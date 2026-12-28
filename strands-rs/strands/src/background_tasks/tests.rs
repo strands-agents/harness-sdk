@@ -1114,6 +1114,39 @@ async fn applies_always_and_never_policies_per_tool() {
     }
 }
 
+#[tokio::test]
+async fn rejects_the_management_tool_name_when_another_tool_has_it() {
+    for (config, tool_name) in [
+        (BackgroundTasksConfig::default(), MANAGE_TOOL_NAME),
+        (
+            BackgroundTasksConfig {
+                manage_tool_name: Some("lookup".into()),
+                ..Default::default()
+            },
+            "lookup",
+        ),
+    ] {
+        let existing = FunctionTool::builder(tool_name, "Already registered.")
+            .input_schema(object_schema())
+            .callback(|_, _| async { Ok(json!("original")) });
+        let mut agent = Agent::builder()
+            .model(MockModel::new())
+            .tools([existing])
+            .background_tasks(config)
+            .printer(false)
+            .build()
+            .unwrap();
+
+        let error = agent.initialize().await.unwrap_err();
+
+        assert!(matches!(error, crate::Error::ToolValidation(_)), "{error:?}");
+        assert_eq!(
+            error.to_string(),
+            format!("manage_tool_name=<{tool_name}> | tool already registered")
+        );
+    }
+}
+
 #[test]
 fn rejects_conflicting_tool_policies() {
     let error = Agent::new(AgentConfig {
@@ -2043,4 +2076,13 @@ async fn rejects_resuming_a_working_task() {
 
     gate.release(ExecutionOutcome::Completed(result("done")));
     engine.wait_for_idle().await;
+}
+
+#[test]
+fn names_a_not_found_task_error_in_spans() {
+    let error = super::types::not_found("missing");
+    assert_eq!(
+        crate::telemetry::SpanError::from(&error).name,
+        "BackgroundTaskNotFoundError"
+    );
 }

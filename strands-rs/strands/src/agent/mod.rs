@@ -171,7 +171,7 @@ pub use config::{AgentBuilder, AgentConfig, InvokeOptions, ModelSource};
 pub(crate) use event_loop::BLANK_TEXT_PLACEHOLDER;
 #[cfg(test)]
 pub(crate) use event_loop::cancelled_error;
-pub(crate) use event_loop::is_cancelled_error;
+pub(crate) use event_loop::{CancelledError, is_cancelled_error};
 pub use invocation_context::{InvocationContext, InvocationContextUsage, InvokeLimits, LimitKey};
 pub use invocation_state::InvocationState;
 pub use invoke_args::InvokeArgs;

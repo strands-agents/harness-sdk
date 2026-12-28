@@ -6,10 +6,10 @@ from unittest.mock import ANY, Mock
 
 import pytest
 
-from strands import Agent, ModelRetryStrategy
+from strands import Agent, ConstantBackoff, ModelRetryStrategy
 from strands.event_loop.event_loop import INITIAL_DELAY, MAX_ATTEMPTS, MAX_DELAY
 from strands.hooks import AfterModelCallEvent, BeforeModelCallEvent
-from strands.types.exceptions import ModelThrottledException
+from strands.types.exceptions import ModelNetworkException, ModelThrottledException
 from tests.fixtures.mocked_model_provider import MockedModelProvider
 
 # Agent Retry Strategy Initialization Tests
@@ -123,6 +123,20 @@ async def test_agent_retries_with_default_strategy(mock_sleep):
     assert mock_sleep.sleep_calls[0] == 4
     # Second retry: 8 seconds (exponential backoff)
     assert mock_sleep.sleep_calls[1] == 8
+
+
+@pytest.mark.asyncio
+async def test_agent_retries_network_exception_with_default_strategy(mock_sleep):
+    model = Mock()
+    model.stream.side_effect = [
+        ModelNetworkException("connection dropped"),
+        MockedModelProvider([{"role": "assistant", "content": [{"text": "ok"}]}]).stream([]),
+    ]
+
+    result = await Agent(model=model).invoke_async("hi")
+
+    assert result.message["content"] == [{"text": "ok"}]
+    assert mock_sleep.sleep_calls == [4]
 
 
 @pytest.mark.parametrize("use_external_signal", [False, True])
@@ -239,3 +253,46 @@ async def test_agent_no_retry_when_retry_strategy_none(mock_sleep):
 
     # Should not have slept at all (no retries)
     assert len(mock_sleep.sleep_calls) == 0
+
+
+@pytest.mark.asyncio
+async def test_agent_retries_with_custom_backoff(mock_sleep):
+    model = Mock()
+    model.stream.side_effect = [
+        ModelThrottledException("ThrottlingException"),
+        ModelThrottledException("ThrottlingException"),
+        MockedModelProvider([{"role": "assistant", "content": [{"text": "Success"}]}]).stream([]),
+    ]
+    agent = Agent(model=model, retry_strategy=ModelRetryStrategy(max_attempts=3, backoff=ConstantBackoff(delay=0.25)))
+
+    result = await agent.invoke_async("test prompt")
+
+    assert result.message["content"][0]["text"] == "Success"
+    assert mock_sleep.sleep_calls == [0.25, 0.25]
+
+
+@pytest.mark.asyncio
+async def test_hook_requested_retries_do_not_consume_retry_budget(mock_sleep):
+    model = Mock()
+    model.stream.side_effect = [
+        ValueError("transient"),
+        ValueError("transient"),
+        ModelThrottledException("ThrottlingException"),
+        ModelThrottledException("ThrottlingException"),
+        MockedModelProvider([{"role": "assistant", "content": [{"text": "Success"}]}]).stream([]),
+    ]
+    agent = Agent(model=model, retry_strategy=ModelRetryStrategy(max_attempts=3, initial_delay=1))
+    attempt_counts = []
+
+    def retry_value_errors(event: AfterModelCallEvent) -> None:
+        attempt_counts.append(event.attempt_count)
+        if isinstance(event.exception, ValueError):
+            event.retry = True
+
+    agent.hooks.add_callback(AfterModelCallEvent, retry_value_errors)
+
+    result = await agent.invoke_async("test prompt")
+
+    assert result.message["content"][0]["text"] == "Success"
+    assert mock_sleep.sleep_calls == [1, 2]
+    assert attempt_counts == [1, 2, 3, 4, 5]

@@ -42,7 +42,7 @@ pub enum StopReason {
     StopSequence,
     /// The model wants to use a tool.
     ToolUse,
-    /// The input exceeded the model's context window.
+    /// The response filled the model's context window.
     ModelContextWindowExceeded,
     /// Any other value, kept verbatim.
     Other(UnknownStopReason),

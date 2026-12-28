@@ -219,6 +219,7 @@ export type ContentBlockData =
   | { citations: CitationsBlockData }
   | { injected: InjectedBlockData }
   | { summary: SummaryBlockData }
+  | { serverTool: ServerToolBlockData }
 
 export type ContentBlock =
   | TextBlock
@@ -234,6 +235,7 @@ export type ContentBlock =
   | CitationsBlock
   | InjectedBlock
   | SummaryBlock
+  | ServerToolBlock
   | UnknownBlock
 
 /**
@@ -405,6 +407,14 @@ export interface ToolUseBlockData {
    * Must be preserved and sent back to the model for multi-turn tool use.
    */
   reasoningSignature?: string
+
+  /**
+   * Provider-native data for the call, which goes back only to the provider that wrote it, such as the namespace the
+   * OpenAI Responses API gives a tool its tool search loaded and needs back with the call.
+   *
+   * @experimental
+   */
+  providerData?: ProviderData
 }
 
 /**
@@ -438,12 +448,23 @@ export class ToolUseBlock implements ToolUseBlockData, JSONSerializable<{ toolUs
    */
   readonly reasoningSignature?: string
 
+  /**
+   * Provider-native data for the call, which goes back only to the provider that wrote it, such as the namespace the
+   * OpenAI Responses API gives a tool its tool search loaded and needs back with the call.
+   *
+   * @experimental
+   */
+  readonly providerData?: ProviderData
+
   constructor(data: ToolUseBlockData) {
     this.name = data.name
     this.toolUseId = data.toolUseId
     this.input = data.input
     if (data.reasoningSignature !== undefined) {
       this.reasoningSignature = data.reasoningSignature
+    }
+    if (data.providerData !== undefined) {
+      this.providerData = data.providerData
     }
   }
 
@@ -458,6 +479,7 @@ export class ToolUseBlock implements ToolUseBlockData, JSONSerializable<{ toolUs
         toolUseId: this.toolUseId,
         input: this.input,
         reasoningSignature: this.reasoningSignature,
+        providerData: this.providerData,
       }),
     }
   }
@@ -501,13 +523,14 @@ export interface ToolReferenceBlockData {
 }
 
 /**
- * A tool whose input schema a tool result loads. `load_tools` returns one for each tool it loads, and any
- * tool can return them too, such as a custom loader that searches the tool catalog.
+ * A tool whose input schema a tool result loads. The SDK's loaders, `load_tools` and `search_tools`, return one for
+ * each tool they load, and any tool can return them too, such as a custom loader that searches the tool catalog.
  *
  * It reaches the model as a reference only when the model defers tools natively
  * (`modelInfo.capabilities.deferredToolLoading` is `'native'`), the request defers this tool, and the tool result holds
- * only such references; the provider then sends a reference the API expands into the tool's definition. Otherwise the
- * model gets the parameters of the request's tool with this name as text, so a tool that changed is shown as it is now.
+ * only such references, which on OpenAI's Responses API must also be a loader's result; the provider then sends a
+ * reference the API expands into the tool's definition. Otherwise the model gets the parameters of the request's tool
+ * with this name as text, so a tool that changed is shown as it is now.
  *
  * @example
  * ```typescript
@@ -717,6 +740,12 @@ export interface ReasoningProviderData {
    */
   data: { [key: string]: JSONValue }
 }
+
+/**
+ * Provider-private data a block carries, which goes back only to a model that takes the provider's format: the shape
+ * {@link ReasoningProviderData} has, under a name that isn't specific to reasoning.
+ */
+export type ProviderData = ReasoningProviderData
 
 /**
  * Data for a reasoning block.
@@ -983,6 +1012,72 @@ export class SummaryBlock implements SummaryBlockData, JSONSerializable<{ summar
 }
 
 /**
+ * Data for a server tool block.
+ *
+ * @experimental
+ */
+export interface ServerToolBlockData {
+  /**
+   * Names of the tools the block loaded into the model's context, as a tool search result does; empty for the call
+   * and for a search that loaded none. This is the part of the block that reaches every other model.
+   */
+  loadedTools: string[]
+
+  /**
+   * The provider's own content block or output item, which goes back to a natively deferring model of that provider.
+   */
+  providerData: ProviderData
+}
+
+/**
+ * A call to a tool the provider runs itself, or its result, such as the provider's tool search. The agent never runs
+ * it. It sits in the assistant message as the provider wrote it, unlike a {@link ToolReferenceBlock}, which an SDK tool
+ * returns in a tool result. A model that takes the provider's format and defers tools natively gets it back, and every
+ * other model leaves it out.
+ *
+ * @experimental
+ */
+export class ServerToolBlock implements ServerToolBlockData, JSONSerializable<{ serverTool: ServerToolBlockData }> {
+  /**
+   * Discriminator for server tool content.
+   */
+  readonly type = 'serverToolBlock' as const
+
+  /**
+   * Names of the tools the block loaded into the model's context, as a tool search result does.
+   */
+  readonly loadedTools: string[]
+
+  /**
+   * The provider's own content block or output item.
+   */
+  readonly providerData: ProviderData
+
+  constructor(data: ServerToolBlockData) {
+    this.loadedTools = [...data.loadedTools]
+    this.providerData = data.providerData
+  }
+
+  /**
+   * Serializes the ServerToolBlock to a JSON-compatible ContentBlockData object.
+   * Called automatically by JSON.stringify().
+   */
+  toJSON(): { serverTool: ServerToolBlockData } {
+    return { serverTool: { loadedTools: [...this.loadedTools], providerData: this.providerData } }
+  }
+
+  /**
+   * Creates a ServerToolBlock instance from its wrapped data format.
+   *
+   * @param data - Wrapped ServerToolBlockData to deserialize
+   * @returns ServerToolBlock instance
+   */
+  static fromJSON(data: { serverTool: ServerToolBlockData }): ServerToolBlock {
+    return new ServerToolBlock(data.serverTool)
+  }
+}
+
+/**
  * Data for a JSON block.
  */
 export interface JsonBlockData {
@@ -1048,7 +1143,7 @@ export class JsonBlock implements JsonBlockData, JSONSerializable<JsonBlockData>
  * - `refusal` - A streaming classifier intervened to handle a potential policy violation
  * - `stopSequence` - A stop sequence was encountered
  * - `toolUse` - Model wants to use a tool
- * - `modelContextWindowExceeded` - Input exceeded the model's context window
+ * - `modelContextWindowExceeded` - The response filled the model's context window
  */
 export type StopReason =
   | 'cancelled'
@@ -1515,6 +1610,8 @@ function parseContentBlock(data: ContentBlockData, onUnknown: OnUnknown): Conten
     return InjectedBlock.fromJSON(data)
   } else if ('summary' in data) {
     return SummaryBlock.fromJSON(data)
+  } else if ('serverTool' in data) {
+    return ServerToolBlock.fromJSON(data)
   }
   return onUnknown(data, 'ContentBlockData')
 }

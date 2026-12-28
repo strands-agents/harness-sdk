@@ -71,7 +71,12 @@ async fn returns_numbered_lines() {
     let path = file(&dir, "f.txt", b"alpha\nbeta\n");
     assert_eq!(
         read_ok(&reader(), json!({"path": path})).await,
-        "     1\talpha\n     2\tbeta\n     3\t"
+        "     1\talpha\n     2\tbeta"
+    );
+    let path = file(&dir, "f.txt", b"a\n\nb\n\n");
+    assert_eq!(
+        read_ok(&reader(), json!({"path": path})).await,
+        "     1\ta\n     2\t\n     3\tb\n     4\t"
     );
 }
 
@@ -92,7 +97,30 @@ async fn offset_past_the_end_returns_a_message() {
     let path = file(&dir, "f.txt", b"one\ntwo\n");
     assert_eq!(
         read_ok(&reader(), json!({"path": path, "offset": 100})).await,
-        "[File has 3 lines; offset 100 is past the end.]"
+        "[File has 2 lines; offset 100 is past the end.]"
+    );
+}
+
+#[tokio::test]
+async fn limit_reaching_the_last_line_has_no_notice() {
+    // guards against a trailing newline counting as a line left to read (#6097)
+    let dir = tempfile::tempdir().unwrap();
+    let path = file(&dir, "f.txt", b"alpha\nbeta\n");
+    assert_eq!(
+        read_ok(&reader(), json!({"path": path, "limit": 2})).await,
+        "     1\talpha\n     2\tbeta"
+    );
+    let path = file(&dir, "f.txt", "x\n".repeat(2000).as_bytes());
+    assert!(read_ok(&reader(), json!({"path": path})).await.ends_with("\n  2000\tx"));
+}
+
+#[tokio::test]
+async fn empty_file_reports_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = file(&dir, "f.txt", b"");
+    assert_eq!(
+        read_ok(&reader(), json!({"path": path})).await,
+        format!("[File {path} is empty.]")
     );
 }
 
@@ -201,7 +229,7 @@ async fn text_representable_formats_stay_on_the_numbered_path() {
     let path = file(&dir, "data.csv", b"a,b\n1,2\n");
     assert_eq!(
         read_ok(&reader(), json!({"path": path})).await,
-        "     1\ta,b\n     2\t1,2\n     3\t"
+        "     1\ta,b\n     2\t1,2"
     );
 }
 
@@ -257,7 +285,7 @@ async fn leaves_text_reads_untouched() {
     let path = file(&dir, "f.txt", b"alpha\nbeta\n");
     assert_eq!(
         read_ok(&reader_text_only(), json!({"path": path})).await,
-        "     1\talpha\n     2\tbeta\n     3\t"
+        "     1\talpha\n     2\tbeta"
     );
 }
 
@@ -283,10 +311,18 @@ async fn rejects_path_traversal() {
 async fn rejects_a_window_exceeding_max_bytes() {
     let dir = tempfile::tempdir().unwrap();
     let path = file(&dir, "big.txt", "x".repeat(1_048_576 + 1).as_bytes());
+    let message = read_err(&reader(), json!({"path": path})).await;
+    assert!(message.starts_with("Line 1 of "), "{message}");
+    assert!(message.contains("exceeding the 1048576-byte limit, so read cannot return it"));
+    let path = file(
+        &dir,
+        "big.txt",
+        format!("{}\n", "x".repeat(600_000)).repeat(2).as_bytes(),
+    );
     assert!(
         read_err(&reader(), json!({"path": path}))
             .await
-            .contains("exceeding the 1048576-byte limit")
+            .contains("(2 lines), exceeding the 1048576-byte limit. Reduce `limit`")
     );
 }
 
@@ -372,10 +408,7 @@ async fn max_media_bytes_is_configurable() {
 async fn keeps_a_leading_byte_order_mark() {
     let dir = tempfile::tempdir().unwrap();
     let path = file(&dir, "bom.txt", &concat(&[&[0xef, 0xbb, 0xbf], b"hello\n"]));
-    assert_eq!(
-        read_ok(&reader(), json!({"path": path})).await,
-        "     1\t\u{FEFF}hello\n     2\t"
-    );
+    assert_eq!(read_ok(&reader(), json!({"path": path})).await, "     1\t\u{FEFF}hello");
 }
 
 #[tokio::test]
@@ -434,10 +467,7 @@ async fn accepts_integer_valued_float_offset_and_limit() {
 async fn uses_the_agent_sandbox_when_unbound() {
     let dir = tempfile::tempdir().unwrap();
     let path = file(&dir, "f.txt", b"hello\n");
-    assert_eq!(
-        ok_text(&read(), json!({"path": path}), &agent()).await,
-        "     1\thello\n     2\t"
-    );
+    assert_eq!(ok_text(&read(), json!({"path": path}), &agent()).await, "     1\thello");
 }
 
 #[test]
@@ -458,4 +488,23 @@ fn media_off_description_omits_the_media_suffix() {
 fn explicit_description_wins() {
     let tool = make_read(MakeReadOptions::builder().media(false).description("Custom.").build());
     assert_eq!(tool.description(), "Custom.");
+}
+
+#[test]
+fn moves_the_offset_and_limit_bounds_into_their_descriptions() {
+    let strict = crate::models::strict_schema::ensure_strict_json_schema(&read().tool_spec().input_schema.unwrap());
+    assert_eq!(
+        strict["properties"]["offset"],
+        json!({
+            "type": "integer",
+            "description": "1-indexed line to start from. Defaults to the first line. Text files only.\n\n{minimum: 1}"
+        })
+    );
+    assert_eq!(
+        strict["properties"]["limit"],
+        json!({
+            "type": "integer",
+            "description": "Maximum number of lines to return. Defaults to 2000. Text files only.\n\n{minimum: 1}"
+        })
+    );
 }

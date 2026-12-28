@@ -272,18 +272,65 @@ mod constructor {
 
     #[test]
     fn throws_error_when_no_api_key_is_available() {
-        let env = |name: &str| (name == "ANTHROPIC_API_KEY").then(String::new);
+        let env = |name: &str| (name == "ANTHROPIC_API_KEY" || name == "ANTHROPIC_AUTH_TOKEN").then(String::new);
         let error = constructing(|| AnthropicModel::with_env(AnthropicModelOptions::default(), &env)).unwrap_err();
         assert!(
             error.to_string().starts_with("Anthropic API key is required"),
             "{error}"
         );
+        assert!(error.to_string().contains("ANTHROPIC_AUTH_TOKEN"), "{error}");
+    }
+
+    #[test]
+    fn accepts_a_bearer_token_without_an_api_key() {
+        let options = AnthropicModelOptions::builder().auth_token("token").build_options();
+        assert!(constructing(|| AnthropicModel::with_env(options, &|_| None)).is_ok());
+        let env = |name: &str| (name == "ANTHROPIC_AUTH_TOKEN").then(|| "token-from-env".to_owned());
+        assert!(constructing(|| AnthropicModel::with_env(AnthropicModelOptions::default(), &env)).is_ok());
+    }
+
+    #[test]
+    fn rejects_an_api_key_combined_with_a_bearer_token() {
+        let options = AnthropicModelOptions::builder()
+            .api_key("sk-test")
+            .auth_token("token")
+            .build_options();
+        let error = constructing(|| AnthropicModel::with_env(options, &|_| None)).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "'api_key' and 'auth_token' cannot be combined: pass one of them."
+        );
+    }
+
+    #[test]
+    fn warns_once_when_both_credential_variables_are_set() {
+        let env = |name: &str| match name {
+            "ANTHROPIC_API_KEY" => Some("sk-env".to_owned()),
+            "ANTHROPIC_AUTH_TOKEN" => Some("env-token".to_owned()),
+            _ => None,
+        };
+        let options = || {
+            AnthropicModelOptions::builder()
+                .model_id("claude-haiku-4-5")
+                .max_tokens(64)
+                .build_options()
+        };
+        let logs = constructing(|| {
+            forget_warning(BOTH_CREDENTIALS_IN_ENV_WARNING);
+            capture_logs(|| {
+                AnthropicModel::with_env(options(), &env).unwrap();
+                AnthropicModel::with_env(options(), &env).unwrap();
+            })
+            .1
+        });
+        assert_eq!(logs.matches(BOTH_CREDENTIALS_IN_ENV_WARNING).count(), 1, "{logs}");
+        assert!(logs.contains("WARN"), "{logs}");
     }
 
     fn construction_logs(options: AnthropicModelOptions) -> String {
         constructing(|| {
             forget_warning(&default_model_warning_message("claude-sonnet-4-6"));
-            forget_warning(&default_max_tokens_warning_message(128_000));
+            forget_warning(&default_max_tokens_warning_message(64_000));
             capture_logs(|| {
                 AnthropicModel::with_env(options, &|name| (name == "ANTHROPIC_API_KEY").then(|| "sk".to_owned()))
                     .unwrap()
@@ -293,18 +340,48 @@ mod constructor {
     }
 
     #[test]
-    fn warns_when_max_tokens_is_not_explicitly_set() {
-        let logs = construction_logs(AnthropicModelOptions::default());
+    fn warns_when_the_64000_max_tokens_fallback_is_used() {
+        let logs = construction_logs(
+            AnthropicModelOptions::builder()
+                .model_id("claude-unknown-9")
+                .build_options(),
+        );
         assert!(
-            logs.contains("WARN") && logs.contains("using default maxTokens"),
+            logs.contains("WARN") && logs.contains("max_tokens=<64000> | using default max_tokens"),
             "{logs}"
         );
     }
 
     #[test]
+    fn does_not_warn_when_max_tokens_comes_from_the_shared_model_info() {
+        let logs = construction_logs(
+            AnthropicModelOptions::builder()
+                .model_id("claude-sonnet-4-6")
+                .build_options(),
+        );
+        assert!(!logs.contains("using default max_tokens"), "{logs}");
+    }
+
+    #[test]
     fn does_not_warn_when_max_tokens_is_explicitly_set() {
-        let logs = construction_logs(AnthropicModelOptions::builder().max_tokens(4096).build_options());
-        assert!(!logs.contains("using default maxTokens"), "{logs}");
+        let logs = construction_logs(
+            AnthropicModelOptions::builder()
+                .model_id("claude-unknown-9")
+                .max_tokens(4096)
+                .build_options(),
+        );
+        assert!(!logs.contains("using default max_tokens"), "{logs}");
+    }
+
+    #[test]
+    fn does_not_warn_when_max_tokens_is_set_through_params() {
+        let logs = construction_logs(
+            AnthropicModelOptions::builder()
+                .model_id("claude-unknown-9")
+                .params(serde_json::json!({"max_tokens": 1000}))
+                .build_options(),
+        );
+        assert!(!logs.contains("using default max_tokens"), "{logs}");
     }
 
     #[test]
@@ -316,8 +393,13 @@ mod constructor {
             },
             ..Default::default()
         };
-        let logs = construction_logs(AnthropicModelOptions::builder().model_info(info).build_options());
-        assert!(!logs.contains("using default maxTokens"), "{logs}");
+        let logs = construction_logs(
+            AnthropicModelOptions::builder()
+                .model_id("claude-unknown-9")
+                .model_info(info)
+                .build_options(),
+        );
+        assert!(!logs.contains("using default max_tokens"), "{logs}");
     }
 
     #[test]
@@ -677,6 +759,7 @@ mod stream_event_handling {
             ("refusal", "refusal"),
             ("max_tokens", "maxTokens"),
             ("stop_sequence", "stopSequence"),
+            ("model_context_window_exceeded", "modelContextWindowExceeded"),
         ] {
             let [delta, stop] = message_end(anthropic_reason, 1);
             let client = MockClient::replying(vec![message_start(1), delta, stop]);
@@ -845,6 +928,8 @@ mod stream_event_handling {
             "input and output tokens exceed your context limit",
             "max_tokens exceeded",
             "input too long",
+            "Too much media: 0 document pages + 101 images > 100",
+            "too many images and documents: 601 + 0 > 600",
         ] {
             let client = MockClient::new(move |_| vec![Err(api_error(400, phrase))]);
             let error = collect(&model(&client, AnthropicModelConfig::default()), hi())
@@ -1845,5 +1930,143 @@ mod bedrock_invoke_model_api_version {
         let client = MockClient::capture();
         let provider = model(&client, AnthropicModelConfig::default());
         assert!(sent_body(&provider, &client).await.get("anthropic_version").is_none());
+    }
+}
+
+mod cancellation {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use futures::StreamExt;
+
+    use super::*;
+    use crate::cancel::{CancelHandle, CancelOptions};
+
+    /// A client whose stream stays open until it is dropped.
+    struct HoldingClient {
+        started: Arc<tokio::sync::Notify>,
+        open: Arc<AtomicBool>,
+        streams: Arc<AtomicUsize>,
+    }
+
+    impl HoldingClient {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                started: Arc::new(tokio::sync::Notify::new()),
+                open: Arc::new(AtomicBool::new(false)),
+                streams: Arc::new(AtomicUsize::new(0)),
+            })
+        }
+
+        fn hold(&self) -> EventStream {
+            let started = Arc::clone(&self.started);
+            let open = Arc::clone(&self.open);
+            open.store(true, Ordering::SeqCst);
+            let guard = DropOpen(Arc::clone(&open));
+            Box::pin(async_stream::stream! {
+                let _guard = guard;
+                started.notify_one();
+                std::future::pending::<()>().await;
+                yield Ok(json!({}));
+            })
+        }
+    }
+
+    struct DropOpen(Arc<AtomicBool>);
+
+    impl Drop for DropOpen {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::SeqCst);
+        }
+    }
+
+    impl AnthropicClient for HoldingClient {
+        fn stream(&self, _request: ClientRequest) -> EventStream {
+            self.streams.fetch_add(1, Ordering::SeqCst);
+            self.hold()
+        }
+
+        fn beta_stream(&self, _request: ClientRequest) -> Option<EventStream> {
+            Some(self.hold())
+        }
+
+        fn count_tokens(
+            &self,
+            _request: ClientRequest,
+        ) -> Option<futures::future::BoxFuture<'static, std::result::Result<JsonValue, HttpError>>> {
+            None
+        }
+    }
+
+    #[tokio::test]
+    async fn stops_the_stream_when_the_cancel_signal_fires() {
+        let client = HoldingClient::new();
+        let provider = AnthropicModel::from_parts(
+            config().model_id("claude-sonnet-4-6").max_tokens(16).build(),
+            Arc::clone(&client) as Arc<dyn AnthropicClient>,
+            Vec::new(),
+            None,
+        );
+        let handle = CancelHandle::new();
+        let mut request = hi();
+        request.cancel_signal = Some(handle.signal());
+        let mut stream = provider.stream(request);
+        let reading = tokio::spawn(async move { while stream.next().await.is_some() {} });
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            while !client.open.load(Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the request should start");
+        handle.cancel(CancelOptions::default());
+        tokio::time::timeout(std::time::Duration::from_secs(1), reading)
+            .await
+            .expect("the stream should end")
+            .unwrap();
+
+        assert!(!client.open.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn stops_compaction_when_the_cancel_signal_fires() {
+        let client = HoldingClient::new();
+        let provider = model_on(
+            Arc::clone(&client) as Arc<dyn AnthropicClient>,
+            config().model_id("claude-sonnet-5-5").max_tokens(1).build(),
+        );
+        let handle = CancelHandle::new();
+        let summarizing = tokio::spawn({
+            let signal = handle.signal();
+            async move {
+                provider
+                    .summarize(
+                        vec![Message::user("hi")],
+                        SummarizeOptions {
+                            cancel_signal: Some(signal),
+                            ..SummarizeOptions::default()
+                        },
+                    )
+                    .await
+            }
+        });
+
+        tokio::time::timeout(std::time::Duration::from_secs(1), client.started.notified())
+            .await
+            .expect("the compaction request should start");
+        handle.cancel(CancelOptions::default());
+        let result = tokio::time::timeout(std::time::Duration::from_secs(1), summarizing)
+            .await
+            .expect("compaction should end")
+            .unwrap()
+            .unwrap();
+
+        assert!(result.content.is_empty());
+        assert_eq!(client.streams.load(Ordering::SeqCst), 0);
+        assert!(!client.open.load(Ordering::SeqCst));
+    }
+
+    fn model_on(client: Arc<dyn AnthropicClient>, config: AnthropicModelConfig) -> AnthropicModel {
+        AnthropicModel::from_parts(config, client, Vec::new(), None)
     }
 }

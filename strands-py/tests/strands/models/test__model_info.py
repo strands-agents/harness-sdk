@@ -145,6 +145,15 @@ def test_lookup_model_resolves_a_dated_snapshot_to_the_undated_model():
     assert lookup_model("gpt-4o-mini-2024-07-18") is lookup_model("gpt-4o-mini")
 
 
+def test_lookup_model_drops_a_leading_provider_segment():
+    """Regression test for https://github.com/strands-agents/harness-sdk/issues/6347."""
+    assert lookup_model("openai/gpt-5.6") is lookup_model("gpt-5.6")
+    assert lookup_model("openai/gpt-5.6-2026-04-23") is lookup_model("gpt-5.6")
+    assert lookup_model("anthropic/claude-3-7-sonnet-20250219") is lookup_model("claude-3-7-sonnet-20250219")
+    assert lookup_model("openrouter/openai/gpt-4o") is lookup_model("gpt-4o")
+    assert lookup_model("bedrock/openai.gpt-6.1-sol") is lookup_model("openai.gpt-6.1-sol")
+
+
 def test_lookup_model_does_not_read_inherited_object_keys():
     assert lookup_model("keys") is None
     assert lookup_model("x.items") is None
@@ -165,7 +174,13 @@ def test_lookup_model_info_returns_the_entry_facts_and_nothing_for_unknown_ids()
         capabilities=ModelCapabilities(prompt_caching="cache_points", accepted_mime_types=_CLAUDE_MIME_TYPES),
         limits=ModelLimits(context_window=1_000_000, max_output_tokens=128_000),
     )
-    for model_id in ("anthropic.claude-opus-5-5", "global.anthropic.claude-fable-5-2", "claude-mythos-5-2"):
+    for model_id in (
+        "anthropic.claude-opus-5-5",
+        "global.anthropic.claude-fable-5-2",
+        "claude-mythos-5-2",
+        "global.anthropic.claude-opus-5-6",
+        "global.anthropic.claude-sonnet-5-6",
+    ):
         assert lookup_model_info(model_id) == ModelInfo(
             capabilities=ModelCapabilities(
                 prompt_caching="cache_points",

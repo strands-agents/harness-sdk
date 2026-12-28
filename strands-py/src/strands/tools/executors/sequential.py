@@ -1,5 +1,6 @@
 """Sequential tool executor implementation."""
 
+import contextlib
 from collections.abc import AsyncGenerator
 from typing import TYPE_CHECKING, Any
 
@@ -72,11 +73,12 @@ class SequentialToolExecutor(ToolExecutor):
                 structured_output_context,
                 invocation_context=invocation_context,
             )
-            async for event in events:
-                if isinstance(event, ToolInterruptEvent):
-                    interrupted = True
+            async with contextlib.aclosing(events):
+                async for event in events:
+                    if isinstance(event, ToolInterruptEvent):
+                        interrupted = True
 
-                yield event
+                    yield event
 
             if interrupted:
                 break

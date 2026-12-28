@@ -59,11 +59,14 @@ export interface ModelCapabilities {
    * How the model and provider defer tool schemas; see {@link DeferredToolLoading}. In the shared data, `'native'` is
    * the path on the model vendor's own API and `'unsupported'` marks a model that can't fill in a stub's parameters,
    * such as one that constrains its tool calls to the stub's open schema. `Model.modelInfo` reports `'stubs'` for every
-   * other model, `'native'` only where the provider sends the deferral flag (`AnthropicModel`), and `'unsupported'`
-   * where the provider needs each tool's full input schema (`BedrockModel` with `strictTools`). A `modelInfo` override
-   * that sets `'unsupported'` sends every full spec to a model that handles stubs badly. On a provider without the
-   * flag, an override that sets `'native'` sends every full spec and only changes the `load_tools` result:
-   * `BedrockModel` names each loaded tool and other providers leave it out.
+   * other model, `'native'` only where the provider sends the deferral flag (`AnthropicModel`, and `OpenAIModel` on the
+   * OpenAI API's Responses endpoint, which sends stubs on a call that loads by name), and `'unsupported'` where the
+   * provider needs each tool's full input schema (`BedrockModel` with `strictTools`). A `modelInfo` override that sets
+   * `'unsupported'` sends every full spec to a model that handles stubs badly. On a provider without the flag, an
+   * override that sets `'native'` sends every full spec and only changes a loader's result: `BedrockModel` names each
+   * loaded tool and other providers leave it out. Such an override also makes the model own the provider's tool search
+   * blocks its `reasoningProvider` names, which the provider doesn't send, so a tool such a search loaded counts as
+   * loaded without reaching the model.
    */
   readonly deferredToolLoading?: DeferredToolLoading | undefined
   /**
@@ -203,8 +206,9 @@ const MODELS: Readonly<Record<string, ModelInfo>> = Object.fromEntries(
 
 /**
  * Finds the entry for a model id. Tries the id as given, then without a trailing Bedrock version
- * suffix, then without a trailing date, then with each leading dot-separated segment removed in
- * turn (`us.anthropic.claude-x` → `anthropic.claude-x` → `claude-x`), the same rule the Python SDK
+ * suffix, then without a trailing date, then with each leading `provider/` segment removed in turn
+ * (`openai/gpt-5.6` → `gpt-5.6`), then with each leading dot-separated segment removed in turn
+ * (`us.anthropic.claude-x` → `anthropic.claude-x` → `claude-x`), the same rule the Python SDK
  * applies. One entry therefore serves a model across providers and snapshots: `claude-opus-5-5`
  * answers for `anthropic.claude-opus-5-5-20260401-v1:0` too.
  *
@@ -225,9 +229,11 @@ function lookupKey(modelId: string): string | undefined {
     for (const key of [candidate, unversioned, unversioned.replace(DATE_SUFFIX, '')]) {
       if (Object.hasOwn(MODELS, key)) return key
     }
-    const dotIndex = candidate.indexOf('.')
-    if (dotIndex === -1) return undefined
-    candidate = candidate.substring(dotIndex + 1)
+    // A `provider/` prefix goes before any dot, so the dot in `openai/gpt-5.6` does not split the model name.
+    const slashIndex = candidate.indexOf('/')
+    const cut = slashIndex === -1 ? candidate.indexOf('.') : slashIndex
+    if (cut === -1) return undefined
+    candidate = candidate.substring(cut + 1)
   }
 }
 

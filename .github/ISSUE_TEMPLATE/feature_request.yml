@@ -23,7 +23,8 @@ body:
       options:
         - Python
         - TypeScript
-        - Both / Not language-specific
+        - Rust
+        - Multiple / Not language-specific
     validations:
       required: true
   - type: textarea

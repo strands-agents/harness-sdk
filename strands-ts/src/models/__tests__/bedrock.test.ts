@@ -34,6 +34,15 @@ import { logger } from '../../logging/logger.js'
 import { z } from 'zod'
 import { clearStructuredOutputSupport, toNativeOutputSchema } from '../native-output.js'
 import { zodSchemaToJsonSchema } from '../../tools/zod-utils.js'
+import { createRetrievalTool } from '../../context-manager/retrieval-tool.js'
+import { Archive } from '../../context-manager/archive.js'
+import {
+  pinContextTool,
+  summarizeContextTool,
+  truncateContextTool,
+} from '../../context-manager/modes/agentic/agentic-context.js'
+import { ContextOffloader } from '../../vended-plugins/context-offloader/plugin.js'
+import { InMemoryStorage } from '../../storage/in-memory-storage.js'
 
 /**
  * Helper function to mock BedrockRuntimeClient implementation with customizable config.
@@ -876,6 +885,29 @@ describe('BedrockModel', () => {
       })
     })
 
+    it('sends requestMetadata when configured', () => {
+      const provider = new BedrockModel()
+      provider.updateConfig({ requestMetadata: { team: 'orchestrator', environment: 'prod' } })
+
+      collectIterator(provider.stream([new Message({ role: 'user', content: [new TextBlock('Hello')] })]))
+
+      expect(mockConverseStreamCommand).toHaveBeenLastCalledWith(
+        expect.objectContaining({ requestMetadata: { team: 'orchestrator', environment: 'prod' } })
+      )
+    })
+
+    it.each([
+      ['unset', {}],
+      ['empty', { requestMetadata: {} }],
+    ])('omits requestMetadata when %s', (_, config) => {
+      const provider = new BedrockModel(config)
+
+      collectIterator(provider.stream([new Message({ role: 'user', content: [new TextBlock('Hello')] })]))
+
+      expect(mockConverseStreamCommand).toHaveBeenCalledOnce()
+      expect(mockConverseStreamCommand.mock.lastCall?.[0]).not.toHaveProperty('requestMetadata')
+    })
+
     it('formats tool use messages', async () => {
       const mockConverseStreamCommand = vi.mocked(ConverseStreamCommand)
       const provider = new BedrockModel()
@@ -1141,7 +1173,7 @@ describe('BedrockModel', () => {
     })
 
     // Covers the strict_tools cases in strands-py test_bedrock.py, plus the TS-only
-    // unsupported-keyword warning.
+    // unsupported-keyword warning and bound moving.
     describe('strictTools', () => {
       const toolSpec = (inputSchema: object) => ({
         name: 'calc',
@@ -1207,18 +1239,79 @@ describe('BedrockModel', () => {
         )
       })
 
-      it('warns with the tool name and keywords when a schema uses bounds', () => {
+      it('moves bounds into the description without warning, and leaves them when strictTools is off', () => {
+        const inputSchema = {
+          type: 'object',
+          properties: { n: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER } },
+        }
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
+
+        collectIterator(
+          new BedrockModel({ strictTools: true }).stream(messages, { toolSpecs: [toolSpec(inputSchema)] })
+        )
+        expect(lastTools()[0]!.toolSpec!.inputSchema!.json).toEqual({
+          type: 'object',
+          properties: { n: { type: 'integer', description: '{minimum: 1}' } },
+          additionalProperties: false,
+        })
+        expect(warnOnce).not.toHaveBeenCalledWith(expect.anything(), expect.stringContaining('strict mode rejects'))
+
+        collectIterator(new BedrockModel().stream(messages, { toolSpecs: [toolSpec(inputSchema)] }))
+        expect(lastTools()[0]!.toolSpec!.inputSchema!.json).toEqual(inputSchema)
+      })
+
+      it('warns with the tool name and keyword when a schema keeps an open additionalProperties', () => {
         const provider = new BedrockModel({ strictTools: true })
         const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
         collectIterator(
           provider.stream(messages, {
-            toolSpecs: [toolSpec({ type: 'object', properties: { n: { type: 'integer', minimum: 0, maximum: 9 } } })],
+            toolSpecs: [
+              toolSpec({
+                type: 'object',
+                properties: { m: { type: 'object', additionalProperties: { type: 'string' } } },
+              }),
+            ],
           })
         )
 
         expect(warnOnce).toHaveBeenCalledWith(
           expect.anything(),
-          expect.stringContaining('tool=<calc>, keywords=<maximum,minimum> | tool schema uses keywords')
+          expect.stringContaining('tool=<calc>, keywords=<additionalProperties> | tool schema uses keywords')
+        )
+      })
+
+      // Guards https://github.com/strands-agents/harness-sdk/issues/6102: zod's .int() emits bounds on every field.
+      it("sends the SDK's own zod integer tools without bounds or a warning", () => {
+        const tools = [
+          createRetrievalTool(new Archive(new InMemoryStorage(), 'session', 'agent')),
+          summarizeContextTool,
+          truncateContextTool,
+          pinContextTool,
+          ...new ContextOffloader({}).getTools(),
+        ]
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
+        collectIterator(
+          new BedrockModel({ strictTools: true }).stream(messages, { toolSpecs: tools.map((tool) => tool.toolSpec) })
+        )
+
+        const sent = JSON.stringify(lastTools().map((entry) => entry.toolSpec!.inputSchema!.json))
+        expect(lastTools()).toHaveLength(5)
+        expect(sent).not.toMatch(
+          /"(minimum|maximum|exclusiveMinimum|exclusiveMaximum|multipleOf|minLength|maxLength)":/
+        )
+        expect(warnOnce).not.toHaveBeenCalledWith(expect.anything(), expect.stringContaining('strict mode rejects'))
+      })
+
+      it('warns about prefixItems for a zod tuple tool', () => {
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
+        const inputSchema = zodSchemaToJsonSchema(z.object({ range: z.tuple([z.number(), z.number()]) }))
+        collectIterator(
+          new BedrockModel({ strictTools: true }).stream(messages, { toolSpecs: [toolSpec(inputSchema)] })
+        )
+
+        expect(warnOnce).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.stringContaining('tool=<calc>, keywords=<prefixItems> | tool schema uses keywords')
         )
       })
 
@@ -1880,6 +1973,31 @@ describe('BedrockModel', () => {
           expected: ContextWindowOverflowError,
         },
         {
+          name: 'ContextWindowOverflowError for Claude media limit (#6402)',
+          error: new ValidationException({
+            message: 'The model returned the following errors: Too much media: 0 document pages + 101 images > 100',
+            $metadata: {},
+          }),
+          expected: ContextWindowOverflowError,
+        },
+        {
+          name: 'ContextWindowOverflowError for Claude images and documents limit (#6402)',
+          error: new ValidationException({
+            message: 'The model returned the following errors: too many images and documents: 601 + 0 > 600',
+            $metadata: {},
+          }),
+          expected: ContextWindowOverflowError,
+        },
+        {
+          name: 'ContextWindowOverflowError for OpenAI image input limit (#6402)',
+          error: new ValidationException({
+            message:
+              'The model returned the following errors: Request contains 101 image inputs but this model supports at most 100.',
+            $metadata: {},
+          }),
+          expected: ContextWindowOverflowError,
+        },
+        {
           name: 'ValidationException for invalid input',
           error: new ValidationException({ message: 'ValidationException', $metadata: {} }),
           expected: ValidationException,
@@ -1893,6 +2011,19 @@ describe('BedrockModel', () => {
         const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
 
         await expect(collectIterator(provider.stream(messages))).rejects.toThrow(expected)
+      })
+
+      it('preserves the Bedrock error as the cause of ContextWindowOverflowError', async () => {
+        const cause = new ValidationException({ message: 'Input is too long for requested model', $metadata: {} })
+        mockBedrockClientImplementation({ send: vi.fn().mockRejectedValue(cause) })
+
+        const provider = new BedrockModel()
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
+
+        const error = await collectIterator(provider.stream(messages)).catch((error: unknown) => error)
+
+        expect(error).toBeInstanceOf(ContextWindowOverflowError)
+        expect((error as Error).cause).toBe(cause)
       })
 
       it('throws for a reasoning block with no text, signature, or redacted content', async () => {
@@ -2019,6 +2150,156 @@ describe('BedrockModel', () => {
         const events = await collectIterator(provider.stream(messages))
 
         expect(events.at(-1)).toEqual({ type: 'modelMessageStopEvent', stopReason: 'maxTokens' })
+      })
+    })
+
+    describe('when Bedrock blocks output with its content filter mid-stream', () => {
+      const contentFilterMessage =
+        'The model returned the following errors: Mantle streaming error for requestId ' +
+        '00000000-0000-0000-0000-000000000000: Output blocked by content filtering policy'
+      const contentFilterError = (): Error => new ValidationException({ message: contentFilterMessage, $metadata: {} })
+      const messages = [new Message({ role: 'user', content: [new TextBlock('Hi')] })]
+
+      it('ends the stream with contentFiltered', async () => {
+        setupMockSend(async function* () {
+          yield { messageStart: { role: 'assistant' } }
+          yield { contentBlockDelta: { delta: { text: 'partial' } } }
+          throw contentFilterError()
+        })
+
+        const events = await collectIterator(new BedrockModel().stream(messages))
+
+        expect(events).toEqual([
+          { type: 'modelMessageStartEvent', role: 'assistant' },
+          { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text: 'partial' } },
+          { type: 'modelContentBlockStopEvent' },
+          { type: 'modelMessageStopEvent', stopReason: 'contentFiltered' },
+        ])
+      })
+
+      it('ends the stream with contentFiltered when the error arrives as a stream event', async () => {
+        setupMockSend(async function* () {
+          yield { messageStart: { role: 'assistant' } }
+          yield { contentBlockDelta: { delta: { text: 'partial' } } }
+          yield { validationException: contentFilterError() }
+        })
+
+        const events = await collectIterator(new BedrockModel().stream(messages))
+
+        expect(events).toEqual([
+          { type: 'modelMessageStartEvent', role: 'assistant' },
+          { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text: 'partial' } },
+          { type: 'modelContentBlockStopEvent' },
+          { type: 'modelMessageStopEvent', stopReason: 'contentFiltered' },
+        ])
+      })
+
+      it('keeps the partial text', async () => {
+        setupMockSend(async function* () {
+          yield { messageStart: { role: 'assistant' } }
+          yield { contentBlockDelta: { delta: { text: 'first ' } } }
+          yield { contentBlockDelta: { delta: { text: 'second' } } }
+          throw contentFilterError()
+        })
+
+        const { result } = await collectGenerator(new BedrockModel().streamAggregated(messages))
+
+        expect({ stopReason: result.stopReason, content: result.message.content }).toEqual({
+          stopReason: 'contentFiltered',
+          content: [new TextBlock('first second')],
+        })
+      })
+
+      it('drops an unfinished tool use block', async () => {
+        setupMockSend(async function* () {
+          yield { messageStart: { role: 'assistant' } }
+          yield { contentBlockDelta: { delta: { text: 'Let me check.' } } }
+          yield { contentBlockStop: {} }
+          yield { contentBlockStart: { start: { toolUse: { toolUseId: 't1', name: 'lookup' } } } }
+          yield { contentBlockDelta: { delta: { toolUse: { input: '{"query": "par' } } } }
+          throw contentFilterError()
+        })
+
+        const { result } = await collectGenerator(new BedrockModel().streamAggregated(messages))
+
+        expect({ stopReason: result.stopReason, content: result.message.content }).toEqual({
+          stopReason: 'contentFiltered',
+          content: [new TextBlock('Let me check.')],
+        })
+      })
+
+      it('keeps cited text', async () => {
+        setupMockSend(async function* () {
+          yield { messageStart: { role: 'assistant' } }
+          yield { contentBlockDelta: { delta: { text: 'cited ' } } }
+          yield {
+            contentBlockDelta: {
+              delta: { citation: { location: { documentChar: { documentIndex: 0, start: 0, end: 5 } }, title: 'Doc' } },
+            },
+          }
+          throw contentFilterError()
+        })
+
+        const { result } = await collectGenerator(new BedrockModel().streamAggregated(messages))
+
+        expect({ stopReason: result.stopReason, content: result.message.content }).toEqual({
+          stopReason: 'contentFiltered',
+          content: [
+            new CitationsBlock({
+              citations: [
+                {
+                  location: { type: 'documentChar', documentIndex: 0, start: 0, end: 5 },
+                  sourceContent: [],
+                  source: '',
+                  title: 'Doc',
+                },
+              ],
+              content: [{ text: 'cited ' }],
+            }),
+          ],
+        })
+      })
+
+      it('drops a tool use block that was only started', async () => {
+        setupMockSend(async function* () {
+          yield { messageStart: { role: 'assistant' } }
+          yield { contentBlockDelta: { delta: { text: 'Let me check.' } } }
+          yield { contentBlockStop: {} }
+          yield { contentBlockStart: { start: { toolUse: { toolUseId: 't1', name: 'lookup' } } } }
+          throw contentFilterError()
+        })
+
+        const { result } = await collectGenerator(new BedrockModel().streamAggregated(messages))
+
+        expect({ stopReason: result.stopReason, content: result.message.content }).toEqual({
+          stopReason: 'contentFiltered',
+          content: [new TextBlock('Let me check.')],
+        })
+      })
+
+      it('drops an unfinished reasoning block', async () => {
+        setupMockSend(async function* () {
+          yield { messageStart: { role: 'assistant' } }
+          yield { contentBlockDelta: { delta: { reasoningContent: { text: 'thinking...' } } } }
+          throw contentFilterError()
+        })
+
+        const { result } = await collectGenerator(new BedrockModel().streamAggregated(messages))
+
+        expect({ stopReason: result.stopReason, content: result.message.content }).toEqual({
+          stopReason: 'contentFiltered',
+          content: [],
+        })
+      })
+
+      it('rethrows any other validationException', async () => {
+        const error = new ValidationException({ message: 'Malformed input request', $metadata: {} })
+        setupMockSend(async function* () {
+          yield { messageStart: { role: 'assistant' } }
+          throw error
+        })
+
+        await expect(collectIterator(new BedrockModel().stream(messages))).rejects.toBe(error)
       })
     })
 
@@ -3342,7 +3623,7 @@ describe('BedrockModel', () => {
       expect(lastBlock).toStrictEqual({ cachePoint: { type: 'default' } })
     })
 
-    it('propagates only messagesTTL when toolsTTL is not set', async () => {
+    it('raises the inherited tools TTL to a longer messagesTTL', async () => {
       const provider = new BedrockModel({ cacheConfig: { strategy: 'auto', messagesTTL: '1h' } })
       const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
       const options: StreamOptions = {
@@ -3359,7 +3640,7 @@ describe('BedrockModel', () => {
 
       const call = mockConverseStreamCommand.mock.lastCall?.[0]
       const toolsLast = call?.toolConfig?.tools?.[call.toolConfig.tools.length - 1]
-      expect(toolsLast).toStrictEqual({ cachePoint: { type: 'default' } })
+      expect(toolsLast).toStrictEqual({ cachePoint: { type: 'default', ttl: '1h' } })
       const userMsg = call?.messages?.[0]
       const lastBlock = userMsg?.content?.[userMsg.content.length - 1]
       expect(lastBlock).toStrictEqual({ cachePoint: { type: 'default', ttl: '1h' } })
@@ -3800,6 +4081,54 @@ describe('BedrockModel', () => {
         new CachePointBlock({ cacheType: 'default', ...(ttl === undefined ? {} : { ttl }) }),
       ]
 
+      it('drops the tools cache point when a request would carry more than four', async () => {
+        // Three caller-placed system points plus the tools and message points make five; Bedrock accepts four.
+        const provider = new BedrockModel({ cacheConfig: {} })
+        const systemPrompt = [
+          new TextBlock('a'),
+          new CachePointBlock({ cacheType: 'default' }),
+          new TextBlock('b'),
+          new CachePointBlock({ cacheType: 'default' }),
+          new TextBlock('c'),
+          new CachePointBlock({ cacheType: 'default' }),
+        ]
+
+        collectIterator(provider.stream(messages, { toolSpecs, systemPrompt }))
+
+        const [tools, conversation] = cachePoints()
+        expect([tools, systemCachePoints().length, conversation]).toStrictEqual([undefined, 3, { type: 'default' }])
+      })
+
+      it('keeps the 1h tools cache point and drops the first system point instead', async () => {
+        // Dropping the earliest point would drop the only 1h point, and with it the 1h TTL the caller set.
+        const provider = new BedrockModel({ cacheConfig: { toolsTTL: '1h' } })
+        const systemPrompt = [
+          new TextBlock('a'),
+          new CachePointBlock({ cacheType: 'default' }),
+          new TextBlock('b'),
+          new CachePointBlock({ cacheType: 'default' }),
+          new TextBlock('c'),
+          new CachePointBlock({ cacheType: 'default' }),
+        ]
+
+        collectIterator(provider.stream(messages, { toolSpecs, systemPrompt }))
+
+        const system = mockConverseStreamCommand.mock.lastCall?.[0]?.system ?? []
+        expect(cachePoints()).toStrictEqual([{ type: 'default', ttl: '1h' }, { type: 'default' }])
+        expect(system.map((block) => ('text' in block ? block.text : 'P'))).toStrictEqual(['a', 'b', 'P', 'c', 'P'])
+      })
+
+      it('raises the system cache point to a longer messagesTTL when the request carries no tools', async () => {
+        const provider = new BedrockModel({ cacheConfig: { messagesTTL: '1h' } })
+
+        collectIterator(provider.stream(messages, { systemPrompt: 'durable system prompt' }))
+
+        expect([systemCachePoints(), cachePoints()[1]]).toStrictEqual([
+          [{ type: 'default', ttl: '1h' }],
+          { type: 'default', ttl: '1h' },
+        ])
+      })
+
       it('caches every section when no strategy is given', async () => {
         // strategy defaults to 'auto', so a config that omits it still enables caching.
         const provider = new BedrockModel({ cacheConfig: {} })
@@ -3987,14 +4316,16 @@ describe('BedrockModel', () => {
         expect(systemCachePoints()).toStrictEqual([{ type: 'default' }])
       })
 
-      it('drops an empty system cache point ttl behind a shorter tools ttl', async () => {
-        // The fill-in stands down behind a shorter tools TTL, but the caller's empty TTL still must not ship.
+      it('fills an empty system cache point ttl with the shorter tools ttl', async () => {
         const provider = new BedrockModel({ cacheConfig: { ttl: '1h', toolsTTL: '5m', messagesTTL: false } })
 
         collectIterator(provider.stream(messages, { toolSpecs, systemPrompt: systemPromptWith('') }))
 
         const [tools] = cachePoints()
-        expect([tools, systemCachePoints()]).toStrictEqual([{ type: 'default', ttl: '5m' }, [{ type: 'default' }]])
+        expect([tools, systemCachePoints()]).toStrictEqual([
+          { type: 'default', ttl: '5m' },
+          [{ type: 'default', ttl: '5m' }],
+        ])
       })
 
       it('does not mutate a system cache point whose empty ttl it drops', async () => {
@@ -4008,28 +4339,29 @@ describe('BedrockModel', () => {
         expect((systemPrompt[1] as CachePointBlock).ttl).toBe('')
       })
 
-      it('leaves a system cache point alone when the tools checkpoint ahead of it is shorter', async () => {
-        // Bedrock rejects a TTL longer than an earlier checkpoint's, so filling in the shared ttl over a
-        // shorter toolsTTL would trade one invalid request for another.
+      it('fills a system cache point with the shared ttl lowered to a shorter toolsTTL', async () => {
+        // Bedrock rejects a TTL longer than an earlier checkpoint's, so the inherited ttl drops to the tools one.
         const provider = new BedrockModel({ cacheConfig: { ttl: '1h', toolsTTL: '5m', messagesTTL: false } })
 
         collectIterator(provider.stream(messages, { toolSpecs, systemPrompt: systemPromptWith() }))
 
         const [tools] = cachePoints()
-        expect([tools, systemCachePoints()]).toStrictEqual([{ type: 'default', ttl: '5m' }, [{ type: 'default' }]])
+        expect([tools, systemCachePoints()]).toStrictEqual([
+          { type: 'default', ttl: '5m' },
+          [{ type: 'default', ttl: '5m' }],
+        ])
       })
 
-      it('leaves a system cache point alone when the tools checkpoint ahead of it is longer', async () => {
-        // The fill-in stands down on ANY difference from the tools TTL, not only a shortening one.
-        // Comparing two durations means parsing them, and CacheTTL accepts arbitrary strings, so a longer
-        // tools TTL is treated the same. The emitted request is equivalent either way: the provider
-        // default this leaves the point at is 5m, which is what the shared ttl would have stamped here.
+      it('fills a system cache point with the shared ttl behind a longer toolsTTL', async () => {
         const provider = new BedrockModel({ cacheConfig: { ttl: '5m', toolsTTL: '1h' } })
 
         collectIterator(provider.stream(messages, { toolSpecs, systemPrompt: systemPromptWith() }))
 
         const [tools] = cachePoints()
-        expect([tools, systemCachePoints()]).toStrictEqual([{ type: 'default', ttl: '1h' }, [{ type: 'default' }]])
+        expect([tools, systemCachePoints()]).toStrictEqual([
+          { type: 'default', ttl: '1h' },
+          [{ type: 'default', ttl: '5m' }],
+        ])
       })
 
       it('applies the shared ttl when the tools section carries it too', async () => {
@@ -4049,12 +4381,13 @@ describe('BedrockModel', () => {
         expect(systemCachePoints()).toStrictEqual([{ type: 'default', ttl: '1h' }])
       })
 
-      it('applies the shared ttl when the request carries no tools at all', async () => {
+      it('keeps the shared ttl within a shorter toolsTTL when the request carries no tools', async () => {
+        // The order is settled from the config, so a section's TTL does not change with the tools of one call.
         const provider = new BedrockModel({ cacheConfig: { ttl: '1h', toolsTTL: '5m' } })
 
         collectIterator(provider.stream(messages, { systemPrompt: systemPromptWith() }))
 
-        expect(systemCachePoints()).toStrictEqual([{ type: 'default', ttl: '1h' }])
+        expect(systemCachePoints()).toStrictEqual([{ type: 'default', ttl: '5m' }])
       })
 
       it('resolves the ttl for a caller-placed cache point too', async () => {
@@ -5499,18 +5832,19 @@ describe('BedrockModel', () => {
       expect(call?.system).toStrictEqual([{ text: 'static prompt' }, { cachePoint: { type: 'default', ttl: '1h' } }])
     })
 
-    it('emits an explicit systemPromptTTL as written, above a shorter tools point', async () => {
-      const provider = new BedrockModel({ cacheConfig: { strategy: 'auto', systemPromptTTL: '1h', toolsTTL: '5m' } })
-      const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
-      const options: StreamOptions = {
-        systemPrompt: 'static prompt',
-        toolSpecs: [{ name: 'calc', description: 'Calculator', inputSchema: { type: 'object', properties: {} } }],
-      }
+    it('rejects an explicit systemPromptTTL longer than an explicit toolsTTL', () => {
+      expect(() => new BedrockModel({ cacheConfig: { systemPromptTTL: '1h', toolsTTL: '5m' } })).toThrow(
+        'cacheConfig.toolsTTL=<5m> is shorter than cacheConfig.systemPromptTTL=<1h>'
+      )
+    })
 
-      collectIterator(provider.stream(messages, options))
+    it('rejects a conflicting cacheConfig passed to updateConfig', () => {
+      const provider = new BedrockModel({ cacheConfig: { ttl: '1h' } })
 
-      const call = mockConverseStreamCommand.mock.lastCall?.[0]
-      expect(call?.system).toStrictEqual([{ text: 'static prompt' }, { cachePoint: { type: 'default', ttl: '1h' } }])
+      expect(() => provider.updateConfig({ cacheConfig: { toolsTTL: '5m', messagesTTL: '1h' } })).toThrow(
+        'cacheConfig.toolsTTL=<5m> is shorter than cacheConfig.messagesTTL=<1h>'
+      )
+      expect(provider.getConfig().cacheConfig).toStrictEqual({ ttl: '1h' })
     })
 
     it('carries an explicit systemPromptTTL into the appended cache point without a shared ttl', async () => {
@@ -5545,7 +5879,7 @@ describe('BedrockModel', () => {
       ])
     })
 
-    it('stands the system cache point TTL down when the tools point carries a different TTL', async () => {
+    it('lowers the inherited system cache point TTL to a shorter toolsTTL', async () => {
       const provider = new BedrockModel({ cacheConfig: { strategy: 'auto', ttl: '1h', toolsTTL: '5m' } })
       const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
       const options: StreamOptions = {
@@ -5556,7 +5890,7 @@ describe('BedrockModel', () => {
       collectIterator(provider.stream(messages, options))
 
       const call = mockConverseStreamCommand.mock.lastCall?.[0]
-      expect(call?.system).toStrictEqual([{ text: 'static prompt' }, { cachePoint: { type: 'default' } }])
+      expect(call?.system).toStrictEqual([{ text: 'static prompt' }, { cachePoint: { type: 'default', ttl: '5m' } }])
     })
 
     it('skips the system cache point when the system prompt is absent', async () => {
@@ -6465,6 +6799,135 @@ describe('BedrockModel', () => {
           })
         }
       )
+    })
+  })
+
+  // https://github.com/strands-agents/harness-sdk/issues/1095
+  describe('json tool result conversion for Amazon Nova models', () => {
+    const mockConverseStreamCommand = vi.mocked(ConverseStreamCommand)
+
+    const toolResultContent = (modelId: string, content: ToolResultBlock['content']) => {
+      const provider = new BedrockModel({ modelId })
+      const messages = [
+        new Message({
+          role: 'user',
+          content: [new ToolResultBlock({ toolUseId: 'tool-123', status: 'success', content })],
+        }),
+      ]
+
+      collectIterator(provider.stream(messages))
+
+      return mockConverseStreamCommand.mock.lastCall?.[0].messages?.[0]?.content?.[0]?.toolResult?.content
+    }
+
+    it('converts json blocks while preserving text blocks', () => {
+      const content = toolResultContent('amazon.nova-lite-v1:0', [
+        new TextBlock('Some text output'),
+        new JsonBlock({ json: { status: 'ok' } }),
+      ])
+
+      expect(content).toEqual([{ text: 'Some text output' }, { text: '{"status":"ok"}' }])
+    })
+
+    it('round-trips nested json through text', () => {
+      const nested = {
+        results: [
+          { id: 1, data: { nested: true } },
+          { id: 2, data: { nested: false } },
+        ],
+        metadata: { total: 2 },
+      }
+      const content = toolResultContent('us.amazon.nova-pro-v1:0', [new JsonBlock({ json: nested })])
+
+      expect(JSON.parse((content?.[0] as { text: string }).text)).toEqual(nested)
+    })
+
+    it.each(['amazon.nova-pro-v1:0', 'us.amazon.nova-pro-v1:0', 'amazon.nova-lite-v1:0', 'amazon.nova-micro-v1:0'])(
+      'converts for Nova variant %s',
+      (modelId) => {
+        expect(toolResultContent(modelId, [new JsonBlock({ json: { a: 1 } })])).toEqual([{ text: '{"a":1}' }])
+      }
+    )
+
+    it.each(['global.anthropic.claude-sonnet-4-6', 'amazon.titan-text-v1', 'us.meta.llama3-1-70b-instruct-v1:0'])(
+      'does not convert for non-Nova model %s',
+      (modelId) => {
+        expect(toolResultContent(modelId, [new JsonBlock({ json: { a: 1 } })])).toEqual([{ json: { a: 1 } }])
+      }
+    )
+  })
+
+  // guards against Bedrock ValidationException on blank object keys during replay (#5667)
+  describe('blank json keys', () => {
+    const mockConverseStreamCommand = vi.mocked(ConverseStreamCommand)
+
+    const formattedContent = (message: Message) => {
+      collectIterator(new BedrockModel().stream([message]))
+      return mockConverseStreamCommand.mock.lastCall?.[0].messages?.[0]?.content?.[0]
+    }
+
+    it.each([
+      [{ sql: 'SELECT 1', '': null }, { sql: 'SELECT 1' }],
+      [{ email: { content: '<p>Hi</p>', '': null } }, { email: { content: '<p>Hi</p>' } }],
+      [{ a: 1, ' ': 'x', '\t': 'y' }, { a: 1 }],
+      [{ keep: { nested: { ok: true, '': false } } }, { keep: { nested: { ok: true } } }],
+      [{ list: [{ '': 1, v: 2 }, { '  ': 3 }] }, { list: [{ v: 2 }, {}] }],
+    ])('strips blank keys from toolUse input %j without mutating it', (input, expected) => {
+      const original = JSON.parse(JSON.stringify(input))
+      const block = formattedContent(
+        new Message({
+          role: 'assistant',
+          content: [new ToolUseBlock({ toolUseId: 'tool_001', name: 'send_message', input })],
+        })
+      )
+
+      expect(block).toEqual({ toolUse: { toolUseId: 'tool_001', name: 'send_message', input: expected } })
+      expect(input).toEqual(original)
+    })
+
+    it('strips blank keys from tool result json without mutating it', () => {
+      const json = { name: 'widget', '': 'x', items: [{ ' ': 1, id: 2 }] }
+      const block = formattedContent(
+        new Message({
+          role: 'user',
+          content: [
+            new ToolResultBlock({ toolUseId: 'tool_001', status: 'success', content: [new JsonBlock({ json })] }),
+          ],
+        })
+      )
+
+      expect(block?.toolResult?.content).toEqual([{ json: { name: 'widget', items: [{ id: 2 }] } }])
+      expect(json).toHaveProperty([''], 'x')
+    })
+  })
+
+  // guards against Bedrock ValidationException on non-object tool-result json (#4923)
+  describe('non-object json tool results', () => {
+    const mockConverseStreamCommand = vi.mocked(ConverseStreamCommand)
+
+    it.each([
+      [[{ id: 1 }, { id: 2 }], { $value: [{ id: 1 }, { id: 2 }] }],
+      [[], { $value: [] }],
+      [[{ id: 1, ' ': 'x' }], { $value: [{ id: 1 }] }],
+      [5, { $value: 5 }],
+      [3.14, { $value: 3.14 }],
+      ['x', { $value: 'x' }],
+      [null, { $value: null }],
+      [true, { $value: true }],
+      [{ key: 'value' }, { key: 'value' }],
+    ])('sends %j as %j', (json, expected) => {
+      const message = new Message({
+        role: 'user',
+        content: [
+          new ToolResultBlock({ toolUseId: 'tool_001', status: 'success', content: [new JsonBlock({ json })] }),
+        ],
+      })
+
+      collectIterator(new BedrockModel().stream([message]))
+
+      expect(mockConverseStreamCommand.mock.lastCall?.[0].messages?.[0]?.content?.[0]?.toolResult?.content).toEqual([
+        { json: expected },
+      ])
     })
   })
 

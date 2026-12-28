@@ -1,6 +1,12 @@
 import type { SageMakerRuntimeClient, SageMakerRuntimeClientConfig } from '@aws-sdk/client-sagemaker-runtime'
 
-import { ContextWindowOverflowError, ModelError, ModelThrottledError, normalizeError } from '../errors.js'
+import {
+  ContextWindowOverflowError,
+  DecisionProviderResponseError,
+  ModelError,
+  ModelThrottledError,
+  normalizeError,
+} from '../errors.js'
 import { DecisionModel } from './decision-model.js'
 import { askSystemOne, resolveDefaultMinConfidence, type SystemOneRequestConfig } from './system-one-http-adapter.js'
 import type { DecisionCallOptions, DecisionInput, DecisionResult, Question } from './types.js'
@@ -133,7 +139,7 @@ export class SageMakerDecisionModel extends DecisionModel {
     try {
       return JSON.parse(text) as unknown
     } catch (error) {
-      throw new ModelError('decision provider returned a non-JSON response', { cause: error })
+      throw new DecisionProviderResponseError('decision provider returned a non-JSON response', { cause: error })
     }
   }
 
@@ -185,10 +191,10 @@ function translateSageMakerError(error: unknown): Error {
   }
   // Throttling by the container or a proxy, matching translateHttpError.
   if (status === 429 || status === 503 || status === 529) return new ModelThrottledError(message, { cause: error })
-  if (status === 413) return new ContextWindowOverflowError(message)
+  if (status === 413) return new ContextWindowOverflowError(message, { cause: error })
   // Validation errors share strands-decider's 422, so only the message tells a context overflow apart.
   if (status === 422 && isContextOverflowMessage(OriginalMessage)) {
-    return new ContextWindowOverflowError(message)
+    return new ContextWindowOverflowError(message, { cause: error })
   }
   return new ModelError(message, { cause: error })
 }

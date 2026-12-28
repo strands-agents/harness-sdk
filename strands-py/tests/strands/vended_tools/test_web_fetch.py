@@ -104,8 +104,47 @@ class TestWebFetchToolCall:
 
         tool = make_web_fetch(client=_client(handler), mode="markdown", max_content_chars=50)
         tru_result = await tool(url="https://example.com/")
-        assert tru_result.startswith("x" * 50)
-        assert "[content truncated]" in tru_result
+        assert tru_result == (
+            "x" * 50 + "\n\n[content truncated: showing characters 0-50 of 200; pass offset=50 to read the next window]"
+        )
+
+    @pytest.mark.asyncio
+    async def test_markdown_offset_returns_next_window(self):
+        body = "a" * 50 + "b" * 50 + "c" * 20
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, headers={"content-type": "text/plain"}, text=body)
+
+        tool = make_web_fetch(client=_client(handler), mode="markdown", max_content_chars=50)
+        middle = await tool(url="https://example.com/", offset=50)
+        assert middle == (
+            "b" * 50
+            + "\n\n[content truncated: showing characters 50-100 of 120; pass offset=100 to read the next window]"
+        )
+
+        last = await tool(url="https://example.com/", offset=100)
+        assert last == "c" * 20 + "\n\n[content truncated: showing characters 100-120 of 120; end of content]"
+
+    @pytest.mark.asyncio
+    async def test_markdown_no_marker_when_content_fits(self):
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, headers={"content-type": "text/plain"}, text="short")
+
+        tool = make_web_fetch(client=_client(handler), mode="markdown", max_content_chars=50)
+        assert await tool(url="https://example.com/") == "short"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("offset", "message"),
+        [(-1, "must be non-negative"), (5, "past the end of the content \\(5 characters\\)"), (50, "past the end")],
+    )
+    async def test_offset_out_of_range_raises(self, offset, message):
+        def handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, headers={"content-type": "text/plain"}, text="short")
+
+        tool = make_web_fetch(client=_client(handler), mode="markdown", max_content_chars=50)
+        with pytest.raises(WebFetchError, match=message):
+            await tool(url="https://example.com/", offset=offset)
 
     @pytest.mark.asyncio
     async def test_rejects_non_http_scheme(self):
@@ -203,6 +242,18 @@ class TestWebFetchToolCall:
             await tool(url="https://example.com/", tool_context=ctx)
 
     @pytest.mark.asyncio
+    async def test_tool_context_stays_the_second_positional_argument(self):
+        # offset is keyword-only so pre-offset positional calls keep binding tool_context.
+        def handler(_request: httpx.Request) -> httpx.Response:
+            raise AssertionError("transport should not be called if cancel is pre-set")
+
+        cancel = threading.Event()
+        cancel.set()
+        tool = make_web_fetch(client=_client(handler), mode="markdown")
+        with pytest.raises(asyncio.CancelledError):
+            await tool("https://example.com/", _make_ctx(cancel))
+
+    @pytest.mark.asyncio
     async def test_mid_flight_cancel_aborts_between_chunks(self):
         cancel = threading.Event()
 
@@ -255,10 +306,48 @@ class TestAnalyst:
             mode="agentic",
             max_content_chars=50,
         )
-        await tool(url="https://example.com/", prompt="Summarize")
-        assert "x" * 50 in received_prompt[0]
-        assert "x" * 51 not in received_prompt[0]
-        assert "[content truncated]" in received_prompt[0]
+        tru_result = await tool(url="https://example.com/", prompt="Summarize")
+        # The analyst sees the bounds only; the paging hint is for the calling agent.
+        assert received_prompt == [
+            "URL: https://example.com/\n\nRequest: Summarize\n\n--- Content ---\n"
+            + "x" * 50
+            + "\n\n[content truncated: showing characters 0-50 of 200]"
+        ]
+        assert tru_result == (
+            "answer\n\n[content truncated: showing characters 0-50 of 200; pass offset=50 to read the next window]"
+        )
+
+    @pytest.mark.asyncio
+    async def test_agentic_offset_selects_window(self, monkeypatch):
+        body = "a" * 50 + "b" * 50
+
+        def page_handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, headers={"content-type": "text/plain"}, text=body)
+
+        received_prompt: list[str] = []
+
+        class _FakeAgent:
+            def __init__(self, **kwargs):
+                pass
+
+            async def invoke_async(self, prompt: str, **kwargs):
+                received_prompt.append(prompt)
+                return "answer"
+
+        monkeypatch.setattr(agent_module, "Agent", _FakeAgent)
+        tool = make_web_fetch(
+            client=_client(page_handler),
+            model=SimpleNamespace(),
+            mode="agentic",
+            max_content_chars=50,
+        )
+        tru_result = await tool(url="https://example.com/", prompt="Summarize", offset=50)
+        assert received_prompt == [
+            "URL: https://example.com/\n\nRequest: Summarize\n\n--- Content ---\n"
+            + "b" * 50
+            + "\n\n[content truncated: showing characters 50-100 of 100]"
+        ]
+        assert tru_result == "answer\n\n[content truncated: showing characters 50-100 of 100; end of content]"
 
     @pytest.mark.asyncio
     async def test_prompt_without_model_and_no_agent_raises(self):
@@ -346,6 +435,75 @@ class TestAnalyst:
         assert len(received_prompt) == 1
         assert "What is this about?" in received_prompt[0]
         assert "page content" in received_prompt[0]
+
+
+_BINARY_BODY = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 188  # 48,136 bytes, NULs and ~half undecodable
+
+
+class TestBinaryContent:
+    """Binary or undecodable bodies come back as a short marker instead of decoded U+FFFD noise."""
+
+    @staticmethod
+    def _binary_client(content_type: str | None, body: bytes) -> httpx.AsyncClient:
+        headers = {"content-type": content_type} if content_type is not None else {}
+        return _client(lambda _request: httpx.Response(200, headers=headers, content=body))
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("content_type", "body", "exp_result"),
+        [
+            ("image/png", _BINARY_BODY, "[binary image/png, 48,136 bytes; not shown]"),
+            ("Audio/MPEG; foo=bar", b"ID3\x04\x00\x00\x00\x00\x00\x00", "[binary audio/mpeg, 10 bytes; not shown]"),
+            ("application/octet-stream", _BINARY_BODY, "[binary application/octet-stream, 48,136 bytes; not shown]"),
+            (
+                "application/pdf; charset=iso-8859-1",
+                b"%PDF-1.7\n\x00\xe2\xe3",
+                "[binary application/pdf, 12 bytes; not shown]",
+            ),
+            ("text/html; charset=utf-8", _BINARY_BODY, "[undecodable text/html, 48,136 bytes; not shown]"),
+            ("text/plain", b"a" * 6 + b"\xff" * 4, "[undecodable text/plain, 10 bytes; not shown]"),
+            (None, b"\x00\x01\x00\x02", "[binary content, 4 bytes; not shown]"),
+        ],
+    )
+    async def test_binary_body_returns_marker(self, content_type, body, exp_result):
+        tool = make_web_fetch(client=self._binary_client(content_type, body), mode="markdown")
+        tru_result = await tool(url="https://example.com/file")
+        assert tru_result == exp_result
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("content_type", "body", "exp_result"),
+        [
+            ("application/octet-stream", b"plain notes", "plain notes"),
+            ("audio/mpegurl", b"#EXTM3U\nsegment1.ts\n", "#EXTM3U\nsegment1.ts\n"),
+            ("text/plain", "caf\xe9 ".encode("latin-1") + b"a" * 20, "caf\ufffd " + "a" * 20),
+            ("text/plain", b"a" * 7 + b"\xff" * 3, "a" * 7 + "\ufffd" * 3),
+            ("text/plain", b"\xff" * 30 + "\U0001f600".encode() * 35, "\ufffd" * 30 + "\U0001f600" * 35),
+        ],
+    )
+    async def test_text_body_is_not_treated_as_binary(self, content_type, body, exp_result):
+        tool = make_web_fetch(client=self._binary_client(content_type, body), mode="markdown")
+        tru_result = await tool(url="https://example.com/file")
+        assert tru_result == exp_result
+
+    @pytest.mark.asyncio
+    async def test_agentic_binary_body_skips_analyst(self, monkeypatch):
+        def _fail(**kwargs):
+            raise AssertionError("analyst must not run for binary content")
+
+        monkeypatch.setattr(agent_module, "Agent", _fail)
+        tool = make_web_fetch(
+            client=self._binary_client("image/png", _BINARY_BODY), model=SimpleNamespace(), mode="agentic"
+        )
+        tru_result = await tool(url="https://example.com/a.png", prompt="Describe it")
+        assert tru_result == "[binary image/png, 48,136 bytes; not shown]"
+
+    @pytest.mark.asyncio
+    async def test_binary_marker_comes_before_offset_check(self):
+        # An offset past the end of the decoded body would raise if the window were selected first.
+        tool = make_web_fetch(client=self._binary_client("image/png", _BINARY_BODY), mode="markdown")
+        tru_result = await tool(url="https://example.com/a.png", offset=1_000_000)
+        assert tru_result == "[binary image/png, 48,136 bytes; not shown]"
 
 
 class TestParseCharset:
@@ -488,7 +646,7 @@ class TestHtmlToMarkdown:
             ("<title>snake_case *bold* &lt;b&gt;</title>", r"# snake\_case \*bold\* &lt;b&gt;"),
             ("<title>\n(1) Inbox\xa0</title>", "# (1) Inbox"),
             ("<html><head><title>\n My Page\n</title></head><body><p>body</p></body></html>", "# My Page\n\nbody"),
-            # the first title starts the output, where TypeScript writes it where it stands
+            # the first title starts the output
             ("<p>a</p><title>Mid</title><p>b</p>", "# Mid\n\na\n\nb"),
             # every title with text is a heading, and a title in a dropped element is dropped
             ("<title> </title><title>One</title><p>body</p><title># Two</title>", "# One\n\nbody\n\n# # Two"),

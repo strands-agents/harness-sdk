@@ -133,7 +133,10 @@ class TestMemoryStore(MemoryStore):
             self._key = f"{_sanitize_name(self.name)}.json"
         elif path is not None:
             file = Path(path)
-            self._storage = LocalFileStorage(str(file.parent))
+            storage = LocalFileStorage(str(file.parent))
+            # The parent is the caller's directory, not one this store owns, so its permissions aren't reported.
+            storage._root_check.done = True
+            self._storage = storage
             self._key = file.name
         else:
             self._storage = LocalFileStorage(str(Path.home() / ".strands" / "memory"))

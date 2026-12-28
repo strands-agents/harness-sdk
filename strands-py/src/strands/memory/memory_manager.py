@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from opentelemetry import trace as trace_api
 
+from .._async import track_run_async_task, wait_for_tasks
 from ..hooks.events import MessageAddedEvent
 from ..injection._message_injection import _create_injection_middleware, _is_user_turn
 from ..injection._xml import _escape_xml_attr, _escape_xml_text
@@ -577,10 +578,14 @@ class MemoryManager(Plugin):
             pass
 
     def _schedule_background(self, coroutine: Any) -> None:
-        """Schedule a coroutine as a tracked background task."""
+        """Schedule a coroutine as a tracked background task.
+
+        A synchronous entry point's temporary event loop waits for the task before closing.
+        """
         task = asyncio.ensure_future(coroutine)
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)
+        track_run_async_task(task)
 
     async def init_agent(self, agent: Agent) -> None:
         """Initialize the plugin with the agent.
@@ -765,11 +770,13 @@ class MemoryManager(Plugin):
         return fire
 
     async def flush(self) -> None:
-        """Save every store's remaining messages and wait for all saves to finish.
+        """Save every store's remaining messages and wait for all writes to finish.
 
-        A no-op when no store has extraction configured. Drains automatic
-        extraction only; ``add_memory`` fire-and-forget writes are not awaited
-        here.
+        Waits for automatic extraction and for ``add_memory`` fire-and-forget
+        writes started on the current event loop, including writes started while
+        waiting. A no-op when nothing is pending.
         """
         if self._coordinator is not None:
             await self._coordinator.flush()
+
+        await wait_for_tasks(self._background_tasks)

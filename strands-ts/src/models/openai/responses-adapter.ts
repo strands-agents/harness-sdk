@@ -15,21 +15,25 @@
  */
 
 import type {
+  FunctionTool,
   ResponseStreamEvent,
   ResponseInputItem,
   ResponseFunctionToolCall,
   ResponseFunctionCallOutputItem,
   ResponseCreateParamsStreaming,
+  ResponseOutputItem,
   ResponseUsage,
   ResponseReasoningItem,
-  ResponseOutputItem,
+  Tool,
 } from 'openai/resources/responses/responses'
 import {
   Message,
   type ReasoningBlock,
   type ReasoningProviderData,
+  type ServerToolBlock,
   type StopReason,
   type ToolResultBlock,
+  type ToolUseBlock,
 } from '../../types/messages.js'
 import type { JSONValue } from '../../types/json.js'
 import type { ImageBlock, DocumentBlock } from '../../types/media.js'
@@ -37,9 +41,10 @@ import { encodeBase64 } from '../../types/media.js'
 import { toMimeType } from '../../mime.js'
 import type { StateStore } from '../../state-store.js'
 import type { ModelStreamEvent } from '../streaming.js'
-import type { StreamOptions } from '../model.js'
+import type { CountTokensOptions, StreamOptions } from '../model.js'
 import { logger } from '../../logging/logger.js'
-import { MODEL_DEFAULTS } from '../defaults.js'
+import { warnOnce } from '../../logging/warn-once.js'
+import { DEFAULT_CONTEXT_WINDOW_LIMIT, MODEL_DEFAULTS } from '../defaults.js'
 import {
   formatDocumentFilename,
   formatImageDataUrl,
@@ -49,6 +54,9 @@ import { applyCacheConfig, CACHE_LIFETIMES } from './cache.js'
 import type { OpenAIResponsesConfig } from './types.js'
 import { lookupSystemPromptPlacement } from '../model-info.js'
 import type { ModelInfo } from '../model-info.js'
+import { referenceText, stub, withToolReferenceText } from '../tool-references.js'
+import { loaderFor, loaderListing, SEARCH_TOOLS_TOOL_NAME, withToolListing } from '../../tools/search-tools.js'
+import type { ToolSpec } from '../../tools/types.js'
 
 export const DEFAULT_RESPONSES_MODEL_ID = MODEL_DEFAULTS.openai.modelId
 
@@ -60,13 +68,34 @@ type InputPart = { type: string; prompt_cache_breakpoint?: { mode: 'explicit'; t
 const MANAGED_PARAMS: ReadonlySet<string> = new Set(['model', 'input', 'stream', 'store'])
 
 /**
- * The `providerData.provider` tag of the reasoning items this adapter captures: their format, not the endpoint.
+ * The `providerData.provider` tag of the reasoning items and server tool blocks this adapter captures: their format,
+ * not the endpoint.
  * Byte-identical to the Python SDK's, since it is persisted.
  *
  * @internal
  */
 export const REASONING_PROVIDER = 'openai_responses'
 const ENCRYPTED_REASONING = 'reasoning.encrypted_content'
+
+/**
+ * How a request to a model that defers tools natively sends its deferred tools and their loads: with `defer_loading`,
+ * and loaded by the provider's tool search, or by the SDK's loader (`load_tools` or `search_tools`) as a client tool
+ * search.
+ */
+interface DeferredToolsRequest {
+  /** The tools the request defers. */
+  readonly deferred: ReadonlySet<string>
+  /** Whether the API searches the deferred tools itself, in place of the loader. */
+  readonly onServer: boolean
+  /** The request's tool specs by name, which a client tool search output loads. */
+  readonly toolSpecs: ReadonlyMap<string, ToolSpec>
+  /** The listing of the deferred tools, which the client tool search shows. */
+  readonly listing: string
+  /** IDs of the loader calls in the messages that loaded tools, which go as client tool searches. */
+  readonly searchCalls: ReadonlySet<string>
+  /** The tools those client tool searches loaded, which the API puts each in a namespace of its own name. */
+  readonly searchLoaded: ReadonlySet<string>
+}
 
 /**
  * Logs a warning for each responses-managed key present in `params`.
@@ -81,7 +110,7 @@ export function warnManagedParams(params: Record<string, unknown> | undefined): 
  * Builds a Responses API streaming request body.
  *
  * @param modelInfo - What the SDK knows about the model; decides whether durable message checkpoints are placed
- * @param replayReasoning - Whether captured reasoning is replayed; false once the endpoint has rejected it
+ * @param replayReasoning - Whether encrypted reasoning is requested and replayed; false once the endpoint has rejected it
  * @internal
  */
 export function formatResponsesRequest(
@@ -98,14 +127,20 @@ export function formatResponsesRequest(
   const reasoningModelId = stateful || !replayReasoning ? undefined : modelId
   const cachePoints = modelInfo.capabilities?.promptCaching === 'cachePoints'
   const cacheMessages = cachePoints && cacheConfig !== undefined && cacheConfig.messagesTTL !== false
+  const deferral = deferredToolsRequest(messages, options, modelInfo)
+  // A model that defers natively gets tool references as they are; on a call that loads by name they go as text.
+  if (!deferral && modelInfo.capabilities?.deferredToolLoading === 'native') {
+    messages = withToolReferenceText(messages, options?.toolSpecs ?? [])
+  }
   const { input, explicitCache } = cacheMessages
     ? formatCacheableResponsesMessages(
         messages,
         options?.dynamicTrailingBlocks,
         cacheConfig.messagesTTL,
-        reasoningModelId
+        reasoningModelId,
+        deferral
       )
-    : { input: formatResponsesMessages(messages, reasoningModelId), explicitCache: false }
+    : { input: formatResponsesMessages(messages, reasoningModelId, deferral), explicitCache: false }
 
   // User `params` are spread first so provider-managed fields (asserted
   // required by `ResponseCreateParamsStreaming` below) always win. The
@@ -123,12 +158,8 @@ export function formatResponsesRequest(
     if (responseId) {
       request.previous_response_id = responseId
     }
-  } else if (request.include === null) {
-    // An explicit null opts out of the SDK default.
-    delete request.include
-  } else if (!request.include?.includes(ENCRYPTED_REASONING)) {
-    // The encrypted reasoning is what lets the next stateless request continue from it.
-    request.include = [...(request.include ?? []), ENCRYPTED_REASONING]
+  } else {
+    setEncryptedReasoning(request, replayReasoning)
   }
 
   const systemPrompt = systemPromptText(options?.systemPrompt)
@@ -142,19 +173,8 @@ export function formatResponsesRequest(
 
   if (options?.toolSpecs && options.toolSpecs.length > 0) {
     const existingTools = request.tools ?? []
-    request.tools = [
-      ...existingTools,
-      ...options.toolSpecs.map((spec) => ({
-        type: 'function' as const,
-        name: spec.name,
-        description: spec.description ?? '',
-        parameters: (spec.inputSchema ?? {}) as Record<string, unknown>,
-        // `null` defers to the OpenAI server default. The SDK's typed
-        // contract requires a value; omitting it (as the Python SDK does)
-        // is not an option here.
-        strict: null,
-      })),
-    ]
+    const toolSpecs = withStubs(options, modelInfo)
+    request.tools = [...existingTools, ...formatTools(toolSpecs, deferral, existingTools)]
 
     if (options.toolChoice) {
       if ('auto' in options.toolChoice) {
@@ -182,6 +202,113 @@ export function formatResponsesRequest(
   return request
 }
 
+/**
+ * The request's tools: a function per spec, each deferred one with `defer_loading`. When the request defers tools,
+ * `search_tools` becomes a client tool search, or the provider's tool search takes its place under `toolSearch` 'auto'
+ * or 'server' or when the caller configured one, since a request takes one tool search.
+ */
+function formatTools(
+  toolSpecs: ToolSpec[],
+  deferral: DeferredToolsRequest | undefined,
+  existingTools: readonly Tool[]
+): Tool[] {
+  const deferred = deferral?.deferred ?? new Set<string>()
+  const configured = existingTools.some((tool) => tool.type === 'tool_search')
+  const tools = toolSpecs.flatMap((spec): Tool[] => {
+    if (!deferral || deferred.size === 0 || spec.name !== SEARCH_TOOLS_TOOL_NAME) {
+      return [functionTool(spec, deferred.has(spec.name))]
+    }
+    if (deferral.onServer || configured) return []
+    // The loader as a client tool search that lists the deferred tools, since the model can't see them.
+    const description = withToolListing(spec.description, deferral.listing)
+    return [{ type: 'tool_search', execution: 'client', description, parameters: spec.inputSchema ?? {} }]
+  })
+  if (deferral?.onServer && !configured) tools.push({ type: 'tool_search' })
+  return tools
+}
+
+/** A tool spec as a function tool. */
+function functionTool(spec: ToolSpec, deferred: boolean): FunctionTool {
+  return {
+    type: 'function',
+    name: spec.name,
+    description: spec.description ?? '',
+    parameters: (spec.inputSchema ?? {}) as Record<string, unknown>,
+    // `null` defers to the OpenAI server default. The SDK's typed
+    // contract requires a value; omitting it (as the Python SDK does)
+    // is not an option here.
+    strict: null,
+    ...(deferred && { defer_loading: true }),
+  }
+}
+
+/**
+ * How the request sends deferred tools and their loads, or undefined when it doesn't defer them natively: the model
+ * doesn't, or the model loads by name. A deferred function loads only through tool search, so only a call that
+ * searches (`search_tools`) defers natively.
+ */
+function deferredToolsRequest(
+  messages: Message[],
+  options: StreamOptions | undefined,
+  modelInfo: ModelInfo
+): DeferredToolsRequest | undefined {
+  if (modelInfo.capabilities?.deferredToolLoading !== 'native' || options?.toolSearch === undefined) return undefined
+  const deferred = options?.deferredTools ?? new Set<string>()
+  const toolSpecs = options?.toolSpecs ?? []
+  const contextWindow = modelInfo.limits?.contextWindow || DEFAULT_CONTEXT_WINDOW_LIMIT
+  return {
+    deferred,
+    onServer: deferred.size > 0 && options?.toolSearch !== 'client',
+    toolSpecs: new Map(toolSpecs.map((spec) => [spec.name, spec])),
+    listing: loaderListing(
+      options?.toolSearch,
+      toolSpecs.filter((spec) => deferred.has(spec.name)),
+      contextWindow
+    ),
+    ...loadingSearchCalls(messages),
+  }
+}
+
+/**
+ * The call's tool specs, each deferred one as a stub when the model defers natively but the call loads by name, as
+ * on a model that takes stubs. A model that takes stubs already got them from the agent.
+ *
+ * @param options - The call's tool specs, deferred tools and tool search
+ * @param modelInfo - The model's model info
+ * @returns The tool specs the request sends
+ * @internal
+ */
+export function withStubs(options: CountTokensOptions, modelInfo: ModelInfo): ToolSpec[] {
+  const deferred = options.deferredTools
+  const toolSpecs = options.toolSpecs ?? []
+  const loadsByName = modelInfo.capabilities?.deferredToolLoading === 'native' && options.toolSearch === undefined
+  if (!deferred?.size || !loadsByName) return toolSpecs
+  const loader = loaderFor(options.toolSearch)
+  return toolSpecs.map((spec) => (deferred.has(spec.name) ? stub(spec, loader) : spec))
+}
+
+/**
+ * IDs of the loader calls whose result loaded tools, since it holds only tool references, and the tools they loaded.
+ * Any other loader call, such as a failed load, goes as a function call with its text.
+ */
+function loadingSearchCalls(messages: Message[]): { searchCalls: Set<string>; searchLoaded: Set<string> } {
+  const searches = new Set<string>()
+  const searchCalls = new Set<string>()
+  const searchLoaded = new Set<string>()
+  for (const block of messages.flatMap((message) => message.content)) {
+    if (block.type === 'toolUseBlock' && block.name === SEARCH_TOOLS_TOOL_NAME) searches.add(block.toolUseId)
+    const onlyReferences =
+      block.type === 'toolResultBlock' &&
+      block.content.length > 0 &&
+      block.content.every((content) => content.type === 'toolReferenceBlock')
+    if (onlyReferences && searches.has(block.toolUseId)) {
+      searchCalls.add(block.toolUseId)
+      for (const content of block.content) if (content.type === 'toolReferenceBlock') searchLoaded.add(content.name)
+    }
+  }
+  return { searchCalls, searchLoaded }
+}
+
 function systemPromptText(systemPrompt: StreamOptions['systemPrompt']): string | undefined {
   if (typeof systemPrompt === 'string') return systemPrompt
   if (!Array.isArray(systemPrompt)) return undefined
@@ -202,7 +329,8 @@ function formatCacheableResponsesMessages(
   messages: Message[],
   dynamicTrailingBlocks = 0,
   messagesTTL?: boolean | string,
-  reasoningModelId?: string
+  reasoningModelId?: string,
+  deferral?: DeferredToolsRequest
 ): { input: ResponseInputItem[]; explicitCache: boolean } {
   const ttl = typeof messagesTTL === 'string' && CACHE_LIFETIMES.has(messagesTTL) ? { ttl: messagesTTL } : {}
   const input: ResponseInputItem[] = []
@@ -212,7 +340,8 @@ function formatCacheableResponsesMessages(
     const boundary = Math.max(0, content.length - dynamicCount)
     const items = formatResponsesMessages(
       [new Message({ role, content: content.slice(0, boundary) })],
-      reasoningModelId
+      reasoningModelId,
+      deferral
     )
     normalizeToolOutputs(items)
     const part = role === 'user' ? lastCacheablePart(items) : undefined
@@ -223,7 +352,11 @@ function formatCacheableResponsesMessages(
       hasCheckpoints = true
     }
     if (dynamicCount > 0) {
-      const tail = formatResponsesMessages([new Message({ role: 'user', content: content.slice(boundary) })])
+      const tail = formatResponsesMessages(
+        [new Message({ role: 'user', content: content.slice(boundary) })],
+        reasoningModelId,
+        deferral
+      )
       normalizeToolOutputs(tail)
       appendDynamicContent(items, tail)
     }
@@ -267,20 +400,26 @@ function appendDynamicContent(items: ResponseInputItem[], tail: ResponseInputIte
 /**
  * Formats SDK messages into Responses API input items.
  *
- * Per message, content blocks are split into three buckets:
+ * Per message, content blocks are split into four buckets:
  * - Text/media → grouped in `{ role, content: [...] }`
- * - Tool calls → separate `{ type: 'function_call', ... }` items
- * - Tool results → separate `{ type: 'function_call_output', ... }` items
+ * - This API's own tool items, such as the provider's tool search → sent as they came
+ * - Tool calls → separate `{ type: 'function_call', ... }` items, or client tool search calls
+ * - Tool results → separate `{ type: 'function_call_output', ... }` items, or client tool search outputs
  * - Reasoning this adapter captured from `reasoningModelId` → `{ type: 'reasoning', ... }` items ahead of the rest;
  *   other reasoning, or all of it when `reasoningModelId` is undefined, is dropped
  */
-function formatResponsesMessages(messages: Message[], reasoningModelId?: string): ResponseInputItem[] {
+function formatResponsesMessages(
+  messages: Message[],
+  reasoningModelId?: string,
+  deferral?: DeferredToolsRequest
+): ResponseInputItem[] {
   const input: ResponseInputItem[] = []
 
   for (const message of messages) {
     const role = message.role === 'assistant' ? 'assistant' : 'user'
     const reasoningItems: ResponseInputItem[] = []
     const contentItems: Array<Record<string, unknown>> = []
+    const serverItems: ResponseInputItem[] = []
     const toolCallItems: ResponseInputItem[] = []
     const toolResultItems: ResponseInputItem[] = []
 
@@ -315,28 +454,17 @@ function formatResponsesMessages(messages: Message[], reasoningModelId?: string)
           break
         }
 
-        case 'toolUseBlock': {
-          const toolBlock = block as { name: string; toolUseId: string; input: unknown }
-          const call: ResponseFunctionToolCall = {
-            type: 'function_call',
-            call_id: toolBlock.toolUseId,
-            name: toolBlock.name,
-            arguments: JSON.stringify(toolBlock.input),
-          }
-          toolCallItems.push(call)
+        case 'toolUseBlock':
+          toolCallItems.push(formatToolCall(block, deferral))
           break
-        }
 
-        case 'toolResultBlock': {
-          const resultBlock = block as ToolResultBlock
-          const result: ResponseInputItem.FunctionCallOutput = {
-            type: 'function_call_output',
-            call_id: resultBlock.toolUseId,
-            output: formatToolResultOutput(resultBlock),
-          }
-          toolResultItems.push(result)
+        case 'toolResultBlock':
+          toolResultItems.push(formatToolCallOutput(block, deferral))
           break
-        }
+
+        case 'serverToolBlock':
+          serverItems.push(...formatServerTool(block, deferral))
+          break
 
         case 'reasoningBlock': {
           const item = formatReasoningItem(block, reasoningModelId)
@@ -400,15 +528,68 @@ function formatResponsesMessages(messages: Message[], reasoningModelId?: string)
       }
     }
 
+    input.push(...serverItems)
     input.push(...toolCallItems)
   }
 
   return input
 }
 
+/** A tool call as a function call with its namespace, or as a client tool search for a load that loaded tools. */
+function formatToolCall(block: ToolUseBlock, deferral: DeferredToolsRequest | undefined): ResponseInputItem {
+  if (deferral?.searchCalls.has(block.toolUseId)) {
+    return {
+      type: 'tool_search_call',
+      call_id: block.toolUseId,
+      execution: 'client',
+      status: 'completed',
+      arguments: block.input,
+    }
+  }
+  const call: ResponseFunctionToolCall = {
+    type: 'function_call',
+    call_id: block.toolUseId,
+    name: block.name,
+    arguments: JSON.stringify(block.input),
+  }
+  const reported = block.providerData?.provider === REASONING_PROVIDER ? block.providerData.data.namespace : undefined
+  if (typeof reported === 'string') return { ...call, namespace: reported }
+  // A call another model made has no namespace, which the API wants for a tool a client tool search loaded.
+  return deferral?.searchLoaded.has(block.name) ? { ...call, namespace: block.name } : call
+}
+
+/** A tool result as a function call output, or as the client tool search output of a loader call that loaded tools. */
+function formatToolCallOutput(block: ToolResultBlock, deferral: DeferredToolsRequest | undefined): ResponseInputItem {
+  if (deferral?.searchCalls.has(block.toolUseId)) return toolSearchOutput(block, deferral)
+  return {
+    type: 'function_call_output',
+    call_id: block.toolUseId,
+    output: formatToolResultOutput(block, deferral?.toolSpecs),
+  }
+}
+
 /**
- * The request without its replayed reasoning, when the endpoint rejected the request because of that reasoning;
- * otherwise undefined.
+ * A server tool block this API wrote, as the item it came as; another provider's is left out. Only a model that defers
+ * tools natively gets one back, since the API rejects a tool search item for a model without tool search.
+ */
+function formatServerTool(block: ServerToolBlock, deferral: DeferredToolsRequest | undefined): ResponseInputItem[] {
+  return deferral && block.providerData.provider === REASONING_PROVIDER
+    ? [block.providerData.data as unknown as ResponseInputItem]
+    : []
+}
+
+/** A loader result as the client tool search output that loads its tools, each the request still has. */
+function toolSearchOutput(block: ToolResultBlock, deferral: DeferredToolsRequest): ResponseInputItem {
+  const tools = block.content.flatMap((content) => {
+    const spec = content.type === 'toolReferenceBlock' ? deferral.toolSpecs.get(content.name) : undefined
+    return spec ? [functionTool(spec, true)] : []
+  })
+  return { type: 'tool_search_output', call_id: block.toolUseId, execution: 'client', status: 'completed', tools }
+}
+
+/**
+ * The request without its replayed reasoning and its encrypted reasoning `include`, when the endpoint rejected the
+ * request because of either; otherwise undefined.
  *
  * @internal
  */
@@ -419,9 +600,30 @@ export function withoutRejectedReasoning(
   const message = error instanceof Error ? error.message.toLowerCase() : ''
   const input = Array.isArray(request.input) ? request.input : []
   const replayed = input.some((item) => item.type === 'reasoning')
-  if ((error as { status?: number }).status !== 400 || !replayed) return undefined
-  if (!message.includes('reasoning') && !message.includes('encrypted')) return undefined
-  return { ...request, input: input.filter((item) => item.type !== 'reasoning') }
+  const requested = request.include?.includes(ENCRYPTED_REASONING) ?? false
+  if ((error as { status?: number }).status !== 400) return undefined
+  const encrypted = message.includes('encrypted')
+  // Non-reasoning models reject the `include` itself: "Encrypted content is not supported with this model."
+  if (!(replayed && (encrypted || message.includes('reasoning'))) && !(requested && encrypted)) return undefined
+  const retry = { ...request, input: input.filter((item) => item.type !== 'reasoning') }
+  setEncryptedReasoning(retry, false)
+  return retry
+}
+
+/**
+ * Adds `reasoning.encrypted_content` to a stateless request's `include` when `requested`; otherwise removes it,
+ * even when the caller set it, since the endpoint rejected it. An explicit null opts out of the SDK default.
+ */
+function setEncryptedReasoning(request: ResponseCreateParamsStreaming, requested: boolean): void {
+  const include = request.include ?? []
+  if (requested && request.include !== null) {
+    // The encrypted reasoning is what lets the next stateless request continue from it.
+    if (!include.includes(ENCRYPTED_REASONING)) request.include = [...include, ENCRYPTED_REASONING]
+    return
+  }
+  const kept = include.filter((value) => value !== ENCRYPTED_REASONING)
+  if (kept.length) request.include = kept
+  else delete request.include
 }
 
 /** The reasoning input item for a block this adapter captured from `modelId`, else undefined. */
@@ -443,7 +645,10 @@ function formatReasoningItem(block: ReasoningBlock, modelId: string | undefined)
  * newlines) or the content-item array shape when the result carries image or
  * document data.
  */
-function formatToolResultOutput(resultBlock: ToolResultBlock): string | ResponseFunctionCallOutputItem[] {
+function formatToolResultOutput(
+  resultBlock: ToolResultBlock,
+  toolSpecs?: ReadonlyMap<string, ToolSpec>
+): string | ResponseFunctionCallOutputItem[] {
   const parts: ResponseFunctionCallOutputItem[] = []
   const texts: string[] = []
   let hasMedia = false
@@ -493,6 +698,13 @@ function formatToolResultOutput(resultBlock: ToolResultBlock): string | Response
         }
         break
       }
+      // A function call output can't load a tool, so a reference goes as its parameters.
+      case 'toolReferenceBlock': {
+        const text = referenceText(c.name, toolSpecs?.get(c.name))
+        texts.push(text)
+        parts.push({ type: 'input_text', text })
+        break
+      }
       case 'unknownBlock':
         break
       default:
@@ -539,11 +751,16 @@ function formatDocumentInput(docBlock: DocumentBlock): Record<string, unknown> |
  */
 export interface ResponsesStreamState {
   dataType: string | null
+  /** The model whose response it is, recorded on its server tool blocks. */
+  modelId: string
   /** The model whose reasoning items are captured for replay; undefined captures none. */
   reasoningModelId: string | undefined
   /** Ids of the reasoning items already captured, so the terminal output only adds the rest. */
   capturedReasoning: Set<string>
-  toolCalls: Map<string, { name: string; arguments: string; callId: string; itemId: string }>
+  toolCalls: Map<
+    string,
+    { name: string; arguments: string; callId: string; itemId: string; namespace?: string | undefined }
+  >
   finalUsage: {
     inputTokens: number
     outputTokens: number
@@ -559,9 +776,10 @@ export interface ResponsesStreamState {
  *
  * @internal
  */
-export function createResponsesStreamState(reasoningModelId?: string): ResponsesStreamState {
+export function createResponsesStreamState(modelId: string, reasoningModelId?: string): ResponsesStreamState {
   return {
     dataType: null,
+    modelId,
     reasoningModelId,
     capturedReasoning: new Set(),
     toolCalls: new Map(),
@@ -701,23 +919,23 @@ export function mapResponsesEventToSDK(
       break
     }
 
-    case 'response.output_item.done': {
-      events.push(...captureReasoning([event.item], state))
-      break
-    }
-
     case 'response.output_item.added': {
       if (event.item.type === 'function_call') {
         // `id` is optional in the SDK type but load-bearing here: it keys
         // subsequent argument delta/done events. Skip rather than collapse
         // to an empty string, which would let distinct calls share a key.
-        const { id: itemId, call_id: callId, name } = event.item
+        const { id: itemId, call_id: callId, name, namespace } = event.item
         if (!itemId) {
           logger.warn(`call_id=<${callId}> name=<${name}> | function_call event missing item id — skipping`)
           break
         }
-        state.toolCalls.set(itemId, { name, arguments: '', callId, itemId })
+        state.toolCalls.set(itemId, { name, arguments: '', callId, itemId, namespace })
       }
+      break
+    }
+
+    case 'response.output_item.done': {
+      events.push(...captureReasoning([event.item], state), ...toolSearchItemEvents(event.item, state))
       break
     }
 
@@ -793,7 +1011,14 @@ export function finalizeResponsesStream(state: ResponsesStreamState): ModelStrea
   for (const [, tc] of state.toolCalls) {
     events.push({
       type: 'modelContentBlockStartEvent',
-      start: { type: 'toolUseStart', name: tc.name, toolUseId: tc.callId },
+      start: {
+        type: 'toolUseStart',
+        name: tc.name,
+        toolUseId: tc.callId,
+        ...(tc.namespace && {
+          providerData: { provider: REASONING_PROVIDER, modelId: state.modelId, data: { namespace: tc.namespace } },
+        }),
+      },
     })
     events.push({
       type: 'modelContentBlockDeltaEvent',
@@ -815,6 +1040,57 @@ export function finalizeResponsesStream(state: ResponsesStreamState): ModelStrea
   events.push({ type: 'modelMessageStopEvent', stopReason })
 
   return events
+}
+
+/**
+ * The events for a finished tool search item. A client tool search is a call to the loader the agent runs, sent with
+ * the other calls at the end; the API's own search becomes a server tool block where it happened.
+ */
+function toolSearchItemEvents(item: ResponseOutputItem, state: ResponsesStreamState): ModelStreamEvent[] {
+  if (item.type !== 'tool_search_call' && item.type !== 'tool_search_output') return []
+  if (item.type === 'tool_search_call' && item.execution === 'client') {
+    const callId = item.call_id ?? item.id
+    const args = JSON.stringify(item.arguments ?? {})
+    state.toolCalls.set(item.id, { name: SEARCH_TOOLS_TOOL_NAME, arguments: args, callId, itemId: item.id })
+    return []
+  }
+  const events: ModelStreamEvent[] = state.dataType !== null ? [{ type: 'modelContentBlockStopEvent' }] : []
+  state.dataType = null
+  const loadedTools = item.type === 'tool_search_output' ? loadedFunctions(item.tools) : []
+  const data = item as unknown as { [key: string]: JSONValue }
+  events.push(
+    { type: 'modelContentBlockStartEvent' },
+    {
+      type: 'modelContentBlockDeltaEvent',
+      delta: {
+        type: 'serverToolDelta',
+        loadedTools,
+        providerData: { provider: REASONING_PROVIDER, modelId: state.modelId, data },
+      },
+    },
+    { type: 'modelContentBlockStopEvent' }
+  )
+  return events
+}
+
+/**
+ * Names of the functions a tool search output loaded, those in a namespace included. An output whose tools yield no
+ * name is logged, since its loads then don't reach a model the conversation switches to.
+ */
+function loadedFunctions(tools: Tool[]): string[] {
+  const names = tools.flatMap((tool) => {
+    if (tool.type === 'function') return [tool.name]
+    if (tool.type !== 'namespace') return []
+    return tool.tools.flatMap((inner) => (inner.type === 'function' ? [inner.name] : []))
+  })
+  if (tools.length > 0 && names.length === 0) {
+    warnOnce(
+      logger,
+      `provider=<openai>, tool_types=<${tools.map((tool) => tool.type).join(',')}> | tool search output loaded no ` +
+        'function the sdk reads | its loads are not tracked'
+    )
+  }
+  return names
 }
 
 /**

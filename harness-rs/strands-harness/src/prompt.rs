@@ -37,10 +37,12 @@ When the conversation grows long, older turns may be summarized and large tool r
 the immediate context, with a way to retrieve them. Work as if the full history remains available; you \
 do not need to wrap up early or hand off mid-task.";
 
-/// Assembles the harness contract, an optional domain block and per-request context, separated by blank lines.
+/// Assembles the harness contract, an optional domain block and conversation-level context, separated by blank lines.
 ///
 /// `instructions` is the consumer's domain block (identity, scope, task policy); an empty one is
-/// skipped. `context_parts` are appended last, for example a timestamp or request-scoped hints.
+/// skipped. `context_parts` are appended last, for example a deployment region supplied by a serving
+/// layer. Prompt caching reuses the system prompt across turns, so keep them the same for every turn
+/// of a conversation; put per-turn values in a `ContextInjector`.
 ///
 /// ```
 /// use strands_harness::{HARNESS_CONTRACT, build_system_prompt};
@@ -94,11 +96,11 @@ mod tests {
 
     #[test]
     fn appends_context_parts_last_in_order() {
-        let prompt = build_system_prompt(Some("domain block"), &["Current time: noon", "Repo: acme"]);
+        let prompt = build_system_prompt(Some("domain block"), &["Region: eu-west-1", "Repo: acme"]);
         let domain = prompt.find("domain block").unwrap();
-        let time = prompt.find("Current time: noon").unwrap();
+        let region = prompt.find("Region: eu-west-1").unwrap();
         let repo = prompt.find("Repo: acme").unwrap();
-        assert!(domain < time);
-        assert!(time < repo);
+        assert!(domain < region);
+        assert!(region < repo);
     }
 }

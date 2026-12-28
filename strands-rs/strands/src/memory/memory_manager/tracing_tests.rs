@@ -16,7 +16,7 @@ use crate::memory::tests::MockStore;
 use crate::memory::{
     ExtractionConfig, ExtractionResult, Extractor, ExtractorContext, InvocationTrigger, MemoryFormat, MemoryQuery,
 };
-use crate::telemetry::test_support::{attr, attr_i64, capture_spans, event_attr, events, is_error};
+use crate::telemetry::test_support::{attr, attr_i64, attr_str, capture_spans, event_attr, events, is_error};
 use crate::testing::MockModel;
 use crate::types::{ToolResultBlock, ToolResultStatus};
 
@@ -353,6 +353,30 @@ async fn passes_the_written_entry_count_to_the_span_end_extractor_route() {
             .as_deref(),
         Some("Extractor")
     );
+}
+
+#[tokio::test]
+async fn ends_the_extract_span_with_an_aggregate_error_when_entry_writes_fail() {
+    let capture = capture_spans();
+    let store = Arc::new(MockStore {
+        writable: true,
+        has_add: true,
+        add_error: Mutex::new(Some("write failed".into())),
+        extraction: Some(
+            ExtractionConfig::default()
+                .with_trigger([Arc::new(InvocationTrigger::new()) as Arc<dyn crate::memory::ExtractionTrigger>])
+                .with_extractor(Arc::new(TwoFacts)),
+        ),
+        ..MockStore::new("personal")
+    });
+    let coordinator = coordinator(&store);
+    coordinator.record(Message::user("remember two things"));
+
+    coordinator.process(0, None).await;
+
+    let span = capture.span("memory.extract");
+    assert!(is_error(&span, "failed to write 2 of 2 extracted entries"));
+    assert_eq!(attr_str(&span, "error.type").as_deref(), Some("AggregateError"));
 }
 
 #[tokio::test]

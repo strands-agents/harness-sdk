@@ -41,6 +41,7 @@ vi.mock('node:child_process', async (importOriginal) => {
   }
 })
 
+import { devFailure } from '../../src/dev/errors.js'
 import { prepareArchiveDependencies } from '../../src/project/archive.js'
 import { importAgentProject } from '../../src/project/import.js'
 import { npmInvocation } from '../../src/terminal/npm.js'
@@ -132,6 +133,49 @@ it.each(['timeout', 'stdout', 'stderr', 'signal'] as const)(
     expect(execute).toHaveBeenCalledTimes(2)
   }
 )
+
+/** Fails the first npm install with `stderr` and returns the thrown error and the expected message prefix. */
+async function failInstall(stderr: string): Promise<{ error: unknown; prefix: string }> {
+  temporary = await mkdtemp(join(tmpdir(), 'strands-archive-'))
+  stubHome(temporary)
+  const archive = join(temporary, 'agent.zip')
+  await writeFile(archive, zipSync({ 'agent.ts': strToU8(''), 'package.json': strToU8('{"private":true}') }))
+  const project = importAgentProject(archive)
+  execute.mockImplementationOnce((_command, _args, _options, callback) => callback(new Error(stderr)))
+  const install = npmInvocation(['install', '--no-audit', '--no-fund'])
+  const error = await prepareArchiveDependencies(project.root, 'typescript').catch((caught: unknown) => caught)
+  const prefix =
+    `Could not install the agent's dependencies. In ${project.root}, run npm install, then launch Strands again.\n` +
+    `Command failed: ${install.command} ${install.args.join(' ')} (1)\n`
+  return { error, prefix }
+}
+
+it('reports the failed installer command and the last 20 lines of its stderr in the thrown message', async () => {
+  const lines = Array.from({ length: 30 }, (_, index) => `npm error line ${index}`)
+
+  const { error, prefix } = await failInstall(lines.join('\r\n'))
+
+  expect(error).toBeInstanceOf(Error)
+  expect((error as Error).message).toBe(prefix + lines.slice(10).join('\n'))
+  expect(devFailure(error, { operation: 'load' }).message).toContain('Agent dependency setup failed.')
+})
+
+it.each([
+  {
+    case: 'drops whole leading lines',
+    stderr: ['a'.repeat(1_500), 'b'.repeat(900), 'c'.repeat(900)],
+    tail: `${'b'.repeat(900)}\n${'c'.repeat(900)}`,
+  },
+  {
+    case: 'keeps the end of a last line longer than the cap',
+    stderr: ['a'.repeat(900), `${'b'.repeat(2_499)}z`],
+    tail: `${'b'.repeat(1_999)}z`,
+  },
+])('caps the stderr tail at 2,000 characters and $case', async ({ stderr, tail }) => {
+  const { error, prefix } = await failInstall(stderr.join('\n'))
+
+  expect((error as Error).message).toBe(prefix + tail)
+})
 
 // https://github.com/strands-agents/harness-sdk/pull/5194#discussion_r4488018108
 it('reports live lock owners and safe recovery without removing their lock', async () => {

@@ -7,10 +7,11 @@ import {
   getPrevNextLinks,
   type DocInfo,
 } from './dynamic-sidebar'
-import { pathWithBase } from './util/links'
+import { getBase, pathWithBase } from './util/links'
 import { navLinks, type NavLink } from './config/navbar'
 import { isNew, NEW_BADGE } from './util/new-badge'
 import { buildIntegrationsSidebar } from './util/integrations-sidebar'
+import { changelogReleaseStreamPath } from './util/changelog-nav'
 import { buildLastModMap, getGitPrefix } from './util/git-dates'
 import { isSampleGuidePath } from './util/sample-guides'
 
@@ -162,6 +163,15 @@ function lastUpdatedFor(filePath: string): Date | undefined {
   return date ? new Date(date) : undefined
 }
 
+/** Mark the sidebar link to `href` current, for a page that lives under it. */
+function markCurrent(entries: SidebarEntry[], href: string): SidebarEntry[] {
+  return entries.map((entry) =>
+    entry.type === 'group'
+      ? { ...entry, entries: markCurrent(entry.entries, href) }
+      : { ...entry, isCurrent: entry.href === href }
+  )
+}
+
 export const onRequest = defineRouteMiddleware(async (context) => {
   const { starlightRoute } = context.locals
   const filePath = starlightRoute.entry?.filePath
@@ -204,6 +214,17 @@ export const onRequest = defineRouteMiddleware(async (context) => {
   // renders with a section header and indented items like the product rails.
   if (currentPath === pathWithBase('/integrations/')) {
     starlightRoute.sidebar = applyCollapse(sidebar)
+    starlightRoute.pagination = { prev: undefined, next: undefined }
+    return
+  }
+
+  // Changelog pages supply their own sidebar (src/util/changelog-nav.ts): one
+  // group of stream links, with SDK and Harness kept open. Skip the base-path
+  // filter and the depth-based collapse, and on a release page mark its
+  // stream's link current.
+  if (currentPath.startsWith(pathWithBase('/changelog/'))) {
+    const streamPath = changelogReleaseStreamPath(currentPath.slice(getBase().length))
+    starlightRoute.sidebar = streamPath ? markCurrent(sidebar, pathWithBase(streamPath)) : sidebar
     starlightRoute.pagination = { prev: undefined, next: undefined }
     return
   }

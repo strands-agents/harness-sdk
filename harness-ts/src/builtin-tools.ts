@@ -6,7 +6,7 @@
 
 import { type Agent, McpClient, MemoryManager, ModelRouter, Tool, type ToolList } from '@strands-agents/sdk'
 import { type AgentBuilder, type AgentSpec, Choice, Fixed } from '@strands-agents/sdk/multiagent'
-import { makeShell } from '@strands-agents/sdk/vended-tools/bash'
+import { makeShell } from '@strands-agents/sdk/vended-tools/shell'
 import { GENERALIST, makeSubagent } from '@strands-agents/sdk/vended-tools/subagent'
 
 import type { HarnessAgentOptions } from './agent.js'

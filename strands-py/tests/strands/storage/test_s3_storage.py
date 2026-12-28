@@ -149,6 +149,27 @@ class TestS3Storage:
             S3Storage("bucket", region_name="us-east-1", boto_session=boto3.Session())
 
     @pytest.mark.asyncio
+    async def test_put_object_kwargs_apply_to_every_write(self, s3_bucket):
+        put_object_kwargs = {"ServerSideEncryption": "AES256", "Metadata": {"owner": "strands"}}
+        storage = S3Storage("test-bucket", boto_session=s3_bucket, put_object_kwargs=put_object_kwargs)
+        put_object_kwargs["ServerSideEncryption"] = "aws:kms"
+
+        await storage.write("key", b"data")
+        await storage.namespace("scoped").write("key", b"data")
+
+        client = s3_bucket.client("s3")
+        for object_key in ("key", "scoped/key"):
+            head = client.head_object(Bucket="test-bucket", Key=object_key)
+            assert (head["ServerSideEncryption"], head["Metadata"]) == ("AES256", {"owner": "strands"})
+
+    @pytest.mark.parametrize(
+        "param", ["Bucket", "Key", "Body", "ContentType", "SSECustomerAlgorithm", "SSECustomerKey", "SSECustomerKeyMD5"]
+    )
+    def test_put_object_kwargs_rejects_managed_and_sse_c_params(self, param):
+        with pytest.raises(StorageError, match=f"put_object_kwargs cannot set {param}"):
+            S3Storage("bucket", put_object_kwargs={param: "x"})
+
+    @pytest.mark.asyncio
     async def test_write_error_raises_storage_error(self, s3_bucket):
         storage = S3Storage("nonexistent-bucket-xyz", boto_session=s3_bucket)
         with pytest.raises(StorageError, match="Failed to write"):

@@ -428,6 +428,7 @@ pub(super) fn map_stop_reason(reason: &str) -> StopReason {
         "tool_use" => StopReason::ToolUse,
         "pause_turn" => StopReason::PauseTurn,
         "refusal" => StopReason::Refusal,
+        "model_context_window_exceeded" => StopReason::ModelContextWindowExceeded,
         other => {
             tracing::warn!("stop_reason=<{other}> | unknown anthropic stop reason");
             serde_json::from_value(JsonValue::String(other.to_owned())).unwrap_or(StopReason::EndTurn)

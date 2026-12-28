@@ -1,12 +1,14 @@
 """Abstract base class for Agent model providers."""
 
 import abc
+import asyncio
+import inspect
 import json
 import logging
 import math
 import threading
 import warnings
-from collections.abc import AsyncGenerator, AsyncIterable, Callable
+from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, TypedDict, TypeVar
 
@@ -18,7 +20,7 @@ from ..types.citations import SearchResultBlock
 from ..types.content import ContentBlock, Messages, SystemContentBlock
 from ..types.streaming import StreamEvent
 from ..types.tools import ToolChoice, ToolSpec
-from ._cache_points import section_ttl
+from ._cache_points import section_ttls
 from ._defaults import DEFAULT_CONTEXT_WINDOW_LIMIT
 from ._model_info import ModelCapabilities, ModelInfo, ModelLimits, lookup_model_info
 from ._model_proxy import _latest_user_index
@@ -31,6 +33,81 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T", bound=BaseModel)
+_AwaitedT = TypeVar("_AwaitedT")
+
+# threading.Event has no async notification hook. Same interval as the agent's cancel watcher.
+_CANCEL_POLL_INTERVAL = 0.05
+
+
+class _Cancelled:
+    """The cancel signal won the race."""
+
+
+class _Exhausted:
+    """The provider stream ended."""
+
+
+_CANCELLED = _Cancelled()
+_EXHAUSTED = _Exhausted()
+
+
+async def _await_unless_cancelled(
+    awaitable: Awaitable[_AwaitedT], cancel_signal: threading.Event | None
+) -> _AwaitedT | _Cancelled:
+    """Await ``awaitable``, giving up and cancelling it once ``cancel_signal`` is set.
+
+    Providers that read their response on the event loop use this. The signal is polled, and the await
+    blocked on the network is cancelled, which is what closes the HTTP response.
+
+    Args:
+        awaitable: The provider call to wait for, such as opening a stream or reading its next event.
+        cancel_signal: The agent's cancellation signal, or None when the call cannot be cancelled.
+
+    Returns:
+        The awaitable's result, or ``_CANCELLED`` when the signal was set first. An awaitable is not
+        started once the signal is set. One that finishes in the same step the signal is seen keeps its result.
+    """
+    if cancel_signal is None:
+        return await awaitable
+    if cancel_signal.is_set():
+        # Closed rather than dropped, so an unstarted coroutine raises no "never awaited" warning.
+        if inspect.iscoroutine(awaitable):
+            awaitable.close()
+        return _CANCELLED
+
+    task = asyncio.ensure_future(awaitable)
+    stopped = False
+    try:
+        while not task.done() and not cancel_signal.is_set():
+            await asyncio.wait({task}, timeout=_CANCEL_POLL_INTERVAL)
+    finally:
+        if not task.done():
+            stopped = True
+            task.cancel()
+        # Also when the task already finished: leaving its error unretrieved warns.
+        await asyncio.gather(task, return_exceptions=True)
+
+    if stopped:
+        return _CANCELLED
+    return task.result()
+
+
+async def _read_unless_cancelled(
+    iterator: AsyncIterator[_AwaitedT], cancel_signal: threading.Event | None
+) -> _AwaitedT | _Cancelled | _Exhausted:
+    """Return the iterator's next item, ``_EXHAUSTED`` when it ends, or ``_CANCELLED``.
+
+    Args:
+        iterator: Provider stream being read.
+        cancel_signal: The agent's cancellation signal, or None when the call cannot be cancelled.
+
+    Returns:
+        The next item, ``_EXHAUSTED`` at the end, or ``_CANCELLED`` when the signal was set first.
+    """
+    try:
+        return await _await_unless_cancelled(anext(iterator), cancel_signal)
+    except StopAsyncIteration:
+        return _EXHAUSTED
 
 
 def _heuristic_estimate_text(text: str) -> int:
@@ -181,10 +258,14 @@ class CacheConfig:
               ``LiteLLMModel`` places them only where the backend can be Claude-style: a Claude model on any
               provider, ``anthropic/``, or a gateway id that doesn't name its backend.
         ttl: Optional TTL duration for cache entries (e.g. "5m", "1h").
-            When specified, auto-injected cache points will include this TTL value. Bedrock requires
-            checkpoint TTLs to be non-increasing across toolConfig, system and messages, and rejects a
-            longer TTL that follows a shorter one. This TTL also fills in for a cache point that carries
-            none of its own.
+            When specified, auto-injected cache points will include this TTL value. Anthropic and Bedrock
+            read checkpoints in the order tools, system prompt, messages, and reject a longer TTL that
+            follows a shorter one. A section that inherits this TTL (or the provider default) therefore bends
+            to fit the TTLs set on other sections, with a warning: ``messages_ttl="1h"`` sends "1h" on the
+            tools and system prompt checkpoints too, and ``ttl="1h", tools_ttl="5m"`` sends "5m" on every
+            checkpoint. TTLs set on two sections that put a longer one after a shorter one, such as
+            ``tools_ttl="5m", messages_ttl="1h"``, raise ``ValueError``. The system prompt section's TTL also
+            fills in for a cache point that carries none of its own.
         system_prompt_ttl: Cache the system prompt, auto-injecting a cache point at its end so repeated calls with
             the same static system prefix hit the cache. A TTL string (e.g. "1h") sets this section's own
             duration and is honored as written; True derives the duration from ``ttl``; False disables it.
@@ -203,8 +284,8 @@ class CacheConfig:
         tools_ttl: Cache the tool definitions, auto-injecting a cache point on the tool block so repeated calls
             with the same tools hit the cache. A TTL string (e.g. "1h") sets this section's own
             duration and is honored as written; True derives the duration from ``ttl``; False disables it.
-            None (the default) leaves it unset, deferring to the deprecated model-level ``cache_tools``;
-            any explicit value — including False — takes precedence over ``cache_tools``.
+            None (the default) caches them, unless the deprecated model-level ``cache_tools`` is set, which then
+            applies; any explicit value — including False — takes precedence over ``cache_tools``.
     """
 
     strategy: Literal["auto", "anthropic"] = "auto"
@@ -214,12 +295,9 @@ class CacheConfig:
     tools_ttl: bool | str | None = None
     messages_ttl: bool | str | None = None
 
-
-def _messages_cache_ttl(cache_config: CacheConfig | None) -> str | None:
-    """TTL for the message cache point: a ``messages_ttl`` string, else ``cache_config.ttl``."""
-    if cache_config is None:
-        return None
-    return section_ttl(cache_config.messages_ttl, cache_config.ttl)
+    def __post_init__(self) -> None:
+        """Reject TTLs set on two sections that no provider accepts in that order."""
+        section_ttls(self)
 
 
 @dataclass
@@ -403,6 +481,8 @@ class Model(abc.ABC):
 
         Raises:
             ModelThrottledException: When the model service is throttling requests from the client.
+            ModelNetworkException: When the connection to the model service fails before or while the response is
+                received.
         """
         pass
 
@@ -453,8 +533,9 @@ class Model(abc.ABC):
         system prompt. The base implementation sends that request closed by an instruction not to act on it or call
         tools, followed by ``instructions`` (or default ones), and otherwise as given, so a caller that replays its
         own conversation can share its prompt cache. The summary is the reply's text, including a reply cut off at the
-        output limit or a stop sequence. A reply that ends for another reason, such as a tool call, a cancellation or
-        a guardrail, or that holds no text, gives an empty result.
+        output limit or a stop sequence. A reply that ends for another reason, such as a cancellation or a guardrail,
+        or that holds no text, gives an empty result. A reply that ends with ``tool_use`` is asked for once more
+        without the tool specs, and its tool call is never run.
 
         Every summary is a ``summary`` block. The base implementation sets its ``provider`` to ``None``. A provider that
         reports ``model_info.capabilities.server_side_summary`` as True overrides this method to summarize

@@ -196,34 +196,6 @@
   --toggle-hover-fg: var(--strands-white);
 }
 
-/* Starlight's Search component is reused on standalone pages, where its layout,
-   surface override, and sl-flex/md:sl-hidden utilities don't load. Reproduce
-   the dialog surface, frame layout, and mobile-only Cancel button here. */
-site-search dialog {
-  background-color: var(--sl-color-bg) !important;
-  border-color: var(--sl-color-hairline-shade) !important;
-}
-
-@media (min-width: 50rem) {
-  site-search dialog {
-    min-height: 0 !important;
-  }
-}
-
-site-search .dialog-frame {
-  display: flex;
-}
-
-site-search button[data-close-modal] {
-  display: flex;
-}
-
-@media (min-width: 50rem) {
-  site-search button[data-close-modal] {
-    display: none;
-  }
-}
-
 /* Mobile: the nav is shorter than the desktop 84px bar, so reserve less space
    above the content (removes the large gap under the header), and widen the
    docs content column's horizontal padding for more breathing room. */

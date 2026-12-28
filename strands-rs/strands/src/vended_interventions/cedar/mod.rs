@@ -28,7 +28,7 @@ mod schema_generator;
 
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::{PoisonError, RwLock};
+use std::sync::{Mutex, PoisonError, RwLock, Weak};
 
 use async_trait::async_trait;
 use cedar_policy::ffi::{AuthorizationCall, ValidationCall, check_parse_policy_set_json, is_authorized, validate};
@@ -42,6 +42,8 @@ use crate::hooks::BeforeToolCallEvent;
 use crate::interventions::{InterventionAction, InterventionHandler, InterventionResult, OnError};
 use crate::state_store::StateStore;
 use crate::types::{JsonObject, JsonValue, ToolSpec};
+
+type TrackedStates = Mutex<Vec<Weak<RwLock<JsonObject>>>>;
 
 /// The app-state key of the per-tool call counts.
 pub const CEDAR_AUTHORIZATION_STATE_KEY: &str = "cedar-authorization";
@@ -240,6 +242,7 @@ pub struct CedarAuthorization {
     on_error: OnError,
     action_type: String,
     resource: TypeAndId,
+    tracked_states: TrackedStates,
 }
 
 impl fmt::Debug for CedarAuthorization {
@@ -292,13 +295,27 @@ impl CedarAuthorization {
             principal_resolver: config.principal_resolver,
             context_enricher: config.context_enricher,
             on_error: config.on_error.unwrap_or_default(),
+            tracked_states: Mutex::new(Vec::new()),
         })
     }
 
-    /// Clears the agent's rate-limit call counts. Pass the agent's `app_state()`.
-    pub fn reset_call_counts(&self, app_state: &StateStore) {
-        if let Err(error) = app_state.set(CEDAR_AUTHORIZATION_STATE_KEY, json!({})) {
-            tracing::warn!("error=<{error}> | failed to reset the cedar call counts");
+    /// Clears rate-limit call counts.
+    ///
+    /// Pass an agent's `app_state()` to clear that agent, or [`None`] to clear the counts of every
+    /// agent this handler has seen.
+    pub fn reset_call_counts(&self, app_state: Option<&StateStore>) {
+        match app_state {
+            Some(app_state) => clear_call_counts(app_state),
+            None => {
+                let mut tracked = self.tracked_states.lock().unwrap_or_else(PoisonError::into_inner);
+                tracked.retain(|weak| match StateStore::upgrade(weak) {
+                    Some(app_state) => {
+                        clear_call_counts(&app_state);
+                        true
+                    }
+                    None => false,
+                });
+            }
         }
     }
 
@@ -312,6 +329,15 @@ impl CedarAuthorization {
         let loaded = self.sources.load()?;
         *self.loaded.write().unwrap_or_else(PoisonError::into_inner) = loaded;
         Ok(())
+    }
+
+    fn track_state(&self, app_state: &StateStore) {
+        let weak = app_state.downgrade();
+        let mut tracked = self.tracked_states.lock().unwrap_or_else(PoisonError::into_inner);
+        tracked.retain(|existing| existing.strong_count() > 0);
+        if !tracked.iter().any(|existing| Weak::ptr_eq(existing, &weak)) {
+            tracked.push(weak);
+        }
     }
 
     fn principal(&self, invocation_state: &InvocationState) -> Result<Option<TypeAndId>, BoxError> {
@@ -331,6 +357,7 @@ impl CedarAuthorization {
         };
         let tool_name = event.tool_use().name.as_str();
         let app_state = event.agent().app_state();
+        self.track_state(app_state);
         let call_count = increment_call_count(app_state, tool_name);
         let tool_input = match &event.tool_use().input {
             JsonValue::Null => json!({}),
@@ -441,6 +468,12 @@ fn evaluate(call: JsonValue) -> Decision {
         return Decision::Deny("Access denied by Cedar policy".to_owned());
     }
     Decision::Deny(format!("Access denied by Cedar policy: {}", details.join(", ")))
+}
+
+fn clear_call_counts(app_state: &StateStore) {
+    if let Err(error) = app_state.set(CEDAR_AUTHORIZATION_STATE_KEY, json!({})) {
+        tracing::warn!("error=<{error}> | failed to reset the cedar call counts");
+    }
 }
 
 fn increment_call_count(app_state: &StateStore, tool_name: &str) -> i64 {

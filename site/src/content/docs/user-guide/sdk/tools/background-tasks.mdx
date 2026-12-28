@@ -404,7 +404,7 @@ On an idle agent, plain <Syntax
   py="agent.cancel()"
   ts="agent.cancel()"
   rs="agent.cancel_handle().cancel(CancelOptions::default())"
-/> cancels the next invocation in Python and has no effect in TypeScript or Rust.
+/> has no effect.
 Cancelling background tasks leaves the next invocation alone.
 If an invocation was only waiting for background tasks, cancellation returns its
 existing turn result; outstanding results arrive on the next invocation.

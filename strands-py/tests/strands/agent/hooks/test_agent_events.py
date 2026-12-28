@@ -39,7 +39,7 @@ def mock_sleep():
     async def wait_for_retry_delay(delay, _cancel_signal):
         await mock(delay)
 
-    with patch.object(strands.event_loop._retry, "_wait_for_retry_delay", wait_for_retry_delay):
+    with patch.object(strands.retry.model_retry_strategy, "_wait_for_retry_delay", wait_for_retry_delay):
         yield mock
 
 

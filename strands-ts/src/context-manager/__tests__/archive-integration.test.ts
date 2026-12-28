@@ -29,6 +29,13 @@ async function archiveAll(archive: Archive, messages: Message[]): Promise<void> 
   for (const message of messages) await archive.storeMessage(message)
 }
 
+/** The reference the offload placeholder in `messages` carries, which is fresh for every removal. */
+function referenceOf(messages: Message[]): string {
+  const placeholder = messages.flatMap((message) => message.content).find((block) => block instanceof OffloadedBlock)
+  expect(placeholder?.ref).toMatch(/^removed-[0-9a-f-]{36}$/)
+  return placeholder!.ref!
+}
+
 describe('ContextManager tool registration', () => {
   it('registers retrieve_context after plugin initialization', async () => {
     const contextManager = new ContextManager()
@@ -249,10 +256,11 @@ describe('Offload strategies with archive', () => {
       const acted = await strategy.apply(makeContext(messages, { archive, utilization: 0.9 }))
 
       expect(acted).toBe(true)
+      const reference = referenceOf(messages)
       const marker = new OffloadedBlock({
-        text: '[Dropped: earlier messages, ~7 tokens] [ref: removed-m1]',
+        text: `[Dropped: earlier messages, ~7 tokens] [ref: ${reference}]`,
         method: 'drop',
-        ref: 'removed-m1',
+        ref: reference,
         tokens: 7,
       })
       expect(messages.map((message) => message.content)).toEqual([
@@ -260,16 +268,14 @@ describe('Offload strategies with archive', () => {
         [new TextBlock('final'), marker],
       ])
       const retrieve = createRetrievalTool(archive)
-      expect(await invokeRetrievalTool(retrieve, { reference: 'removed-m1' })).toEqual([
+      expect(await invokeRetrievalTool(retrieve, { reference })).toEqual([
         new TextBlock('\n---\n[assistant]'),
         new TextBlock('first answer'),
         new TextBlock('\n---\n[user]'),
         new TextBlock('[tool result]'),
         new TextBlock('second question'),
       ])
-      expect(await invokeRetrievalTool(retrieve, { reference: 'removed-m1', pattern: 'second' })).toContain(
-        'second question'
-      )
+      expect(await invokeRetrievalTool(retrieve, { reference, pattern: 'second' })).toContain('second question')
     })
 
     describe('a server-side summary', () => {
@@ -313,21 +319,22 @@ describe('Offload strategies with archive', () => {
         )
 
         expect(acted).toBe(true)
+        const reference = referenceOf(messages)
         // The placeholder follows the summary: a provider sending it as a compaction block rejects content before one.
         expect(messages.map((message) => message.content)).toEqual([
           [new TextBlock('start')],
           [
             compaction,
             new OffloadedBlock({
-              text: '[Summarized: earlier messages, ~11 tokens] [ref: removed-m0]',
+              text: `[Summarized: earlier messages, ~11 tokens] [ref: ${reference}]`,
               method: 'summarize',
-              ref: 'removed-m0',
+              ref: reference,
               tokens: 11,
             }),
           ],
           [new TextBlock('latest')],
         ])
-        expect(await invokeRetrievalTool(createRetrievalTool(archive), { reference: 'removed-m0' })).toEqual(
+        expect(await invokeRetrievalTool(createRetrievalTool(archive), { reference })).toEqual(
           flattenMessagesToContent(covered)
         )
       })
@@ -438,7 +445,7 @@ describe('Offload strategies with archive', () => {
       await strategy.when({ contextUtilization: '50%' }).apply(context)
 
       const marker = markerOf(messages)
-      const ref = `removed-m${first}`
+      const ref = referenceOf(messages)
       // Copies and merges reuse blocks, so a message none of whose blocks are left was removed.
       const kept = new Set(messages.flatMap((message) => message.content))
       const removed = original.filter((message) => !message.content.some((block) => kept.has(block)))

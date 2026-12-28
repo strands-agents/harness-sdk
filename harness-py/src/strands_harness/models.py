@@ -129,6 +129,7 @@ _MODEL_LEVELS = {
         ("gpt-6-astra", _OPENAI_GPT6_LEVELS),
         ("gpt-6.1-sol", _OPENAI_GPT6_LEVELS),
         ("gpt-6.2-", _OPENAI_GPT6_LEVELS),
+        ("gpt-6.3-astra", _OPENAI_GPT6_LEVELS),
     ),
     "bedrock-mantle": (("google.gemma-4-", ("none", "high")),),
 }
@@ -190,7 +191,7 @@ def _bedrock_levels(model_id: str) -> tuple[str, ...]:
         return _BEDROCK_ERGO_LEVELS
     if family.startswith(("openai.gpt-5.4", "openai.gpt-5.5")):
         return _BEDROCK_GPT_NO_MAX_LEVELS
-    if family.startswith(("openai.gpt-6-astra", "openai.gpt-6.1-sol")):
+    if family.startswith(("openai.gpt-6-astra", "openai.gpt-6.1-sol", "openai.gpt-6.2-astra", "openai.gpt-6.2-sol")):
         return _BEDROCK_GPT_NO_NONE_LEVELS
     if family.startswith(_BEDROCK_GPT_PREFIXES):
         return _BEDROCK_GPT_LEVELS
@@ -520,8 +521,8 @@ def supports_web_search(model: Model | ModelRouter | str | None) -> bool:
     return _web_search_kind(model) is not None
 
 
-def supports_thinking(model: Model | str | None) -> bool:
-    if isinstance(model, Model):
+def supports_thinking(model: Model | ModelRouter | str | None) -> bool:
+    if isinstance(model, (Model, ModelRouter)):
         return True
     provider_name, name = _split_provider(model or defaults.DEFAULT_MODEL)
     if provider_name == "bedrock":

@@ -139,6 +139,18 @@ describe('Sidebar filtering with live navigation.yml data', () => {
     expect(getAllLinks(result)).toHaveLength(0)
   })
 
+  it.each(['/changelog/', '/changelog/box/'])('keeps the Products group header on %s', async (path) => {
+    const products = {
+      type: 'group',
+      label: 'Products',
+      entries: [{ type: 'link', label: 'SDK', href: '/changelog/' }],
+    }
+    const starlightRoute = { id: '', sidebar: [products], pagination: {} }
+    const context = { locals: { starlightRoute }, url: new URL(`https://strandsagents.com${path}`) }
+    await onRequest(context as any, async () => {})
+    expect(starlightRoute.sidebar).toEqual([expect.objectContaining({ type: 'group', label: 'Products' })])
+  })
+
   it('includes product links in the fallback Docs sidebar and pagination', async () => {
     const sdkOverview = { href: '/docs/user-guide/sdk/', label: 'Overview' }
     const docs = await loadRoute('docs/user-guide/unscoped', sdkOverview)
@@ -151,10 +163,10 @@ describe('Sidebar filtering with live navigation.yml data', () => {
 
   it('scopes Labs and Decider to their own sidebar links', async () => {
     const labsId = 'docs/labs'
-    const deciderId = 'docs/labs/strands-decider/overview'
-    const deciderOverview = { href: `/${deciderId}/`, label: 'Overview' }
+    const deciderId = 'docs/labs/strands-decider/quickstart'
+    const deciderQuickstart = { href: `/${deciderId}/`, label: 'Quickstart' }
 
-    const labs = await loadRoute(labsId, deciderOverview)
+    const labs = await loadRoute(labsId, deciderQuickstart)
     const labsLinks = getAllLinks(labs.sidebar).map((link) => link.href)
     expect(labsLinks).toContain(`/${labsId}/`)
     expect(labsLinks).toContain('https://github.com/strands-labs/robots')
@@ -163,7 +175,7 @@ describe('Sidebar filtering with live navigation.yml data', () => {
 
     const decider = await loadRoute(deciderId)
     const deciderLinks = getAllLinks(decider.sidebar).map((link) => link.href)
-    expect(deciderLinks).toContain(deciderOverview.href)
+    expect(deciderLinks).toContain(deciderQuickstart.href)
     expect(deciderLinks.every((href) => href.startsWith('/docs/labs/strands-decider/'))).toBe(true)
   })
 

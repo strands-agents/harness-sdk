@@ -36,7 +36,8 @@ pub use model::{
 };
 #[allow(unused_imports, reason = "providers use these crate-internal helpers")]
 pub(crate) use model::{
-    ResolvedCacheSection, heuristic_json, is_js_whitespace, latest_user_index, resolve_cache_section,
+    CacheSection, MAX_CACHE_POINTS, ResolvedCacheSection, heuristic_json, is_js_whitespace, latest_user_index,
+    limit_cache_points, resolve_cache_section, resolve_cache_section_of, resolve_cache_sections,
     resolve_config_metadata, resolve_max_tokens,
 };
 pub use model_info::{DeferredToolLoading, ModelCapabilities, ModelInfo, ModelLimits, PromptCaching};

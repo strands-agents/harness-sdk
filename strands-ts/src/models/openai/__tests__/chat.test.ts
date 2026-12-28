@@ -16,6 +16,7 @@ import {
   UnknownBlock,
 } from '../../../types/messages.js'
 import type { SystemContentBlock } from '../../../types/messages.js'
+import type { ModelStreamEvent } from '../../streaming.js'
 import type { OpenAIChatConfig } from '../types.js'
 import { ImageBlock, DocumentBlock, VideoBlock } from '../../../types/media.js'
 import { warnOnce } from '../../../logging/warn-once.js'
@@ -177,17 +178,20 @@ describe('OpenAIModel', () => {
       expect(provider).toBeDefined()
     })
 
-    it('provided client takes precedence over apiKey and clientConfig', () => {
+    it.each([
+      { name: 'apiKey', options: { apiKey: 'sk-test' } },
+      { name: 'clientConfig', options: { clientConfig: { timeout: 30000 } } },
+    ])('throws when a provided client is combined with $name', ({ options }) => {
+      const mockClient = {} as OpenAI
+      expect(() => new OpenAIModel({ api: 'chat', modelId: 'gpt-5.4', client: mockClient, ...options })).toThrow(
+        "'apiKey' and 'clientConfig' cannot be combined with a pre-built 'client'."
+      )
+    })
+
+    it('accepts a provided client with an empty clientConfig', () => {
       vi.clearAllMocks()
       const mockClient = {} as OpenAI
-      new OpenAIModel({
-        api: 'chat',
-        modelId: 'gpt-5.4',
-        apiKey: 'sk-test',
-        client: mockClient,
-        clientConfig: { timeout: 30000 },
-      })
-      // Should not create a new OpenAI client when client is provided
+      expect(() => new OpenAIModel({ api: 'chat', client: mockClient, clientConfig: {} })).not.toThrow()
       expect(OpenAI).not.toHaveBeenCalled()
     })
 
@@ -1287,6 +1291,173 @@ describe('OpenAIModel', () => {
         ])
       })
     })
+
+    describe('inline tool streaming', () => {
+      const toolCallChunk = (toolCalls: unknown[], finishReason?: string): unknown => ({
+        choices: [{ delta: { tool_calls: toolCalls }, finish_reason: finishReason, index: 0 }],
+      })
+
+      // Mirrors how streamAggregated accumulates tool input: deltas join the most recently started block.
+      const assembleToolUses = (events: ModelStreamEvent[]): [string, string][] => {
+        const toolUses: [string, string][] = []
+        for (const event of events) {
+          if (event.type === 'modelContentBlockStartEvent' && event.start?.type === 'toolUseStart') {
+            toolUses.push([event.start.toolUseId, ''])
+          } else if (event.type === 'modelContentBlockDeltaEvent' && event.delta.type === 'toolUseInputDelta') {
+            toolUses[toolUses.length - 1]![1] += event.delta.input
+          }
+        }
+        return toolUses
+      }
+
+      const consumedAtFirstInputDelta = async (
+        chunks: unknown[]
+      ): Promise<[number | undefined, ModelStreamEvent[]]> => {
+        let consumed = 0
+        const mockClient = createMockClient(async function* () {
+          for (const chunk of chunks) {
+            consumed++
+            yield chunk
+          }
+        })
+        const provider = new OpenAIModel({ api: 'chat', client: mockClient })
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Calculate 2+2')] })]
+
+        let consumedAtDelta: number | undefined
+        const events: ModelStreamEvent[] = []
+        for await (const event of provider.stream(messages)) {
+          events.push(event)
+          if (
+            consumedAtDelta === undefined &&
+            event.type === 'modelContentBlockDeltaEvent' &&
+            event.delta.type === 'toolUseInputDelta'
+          ) {
+            consumedAtDelta = consumed
+          }
+        }
+        return [consumedAtDelta, events]
+      }
+
+      // guards against tool argument fragments only becoming observable after finish_reason (#6972)
+      it('yields tool input deltas while the turn is in flight', async () => {
+        const [consumedAtDelta, events] = await consumedAtFirstInputDelta([
+          toolCallChunk([{ index: 0, id: 'c1', function: { name: 'calculator', arguments: '{"expression"' } }]),
+          toolCallChunk([{ index: 0, function: { arguments: ': "2+2"}' } }]),
+          toolCallChunk([], 'tool_calls'),
+        ])
+
+        expect(consumedAtDelta).toBe(1)
+        expect(assembleToolUses(events)).toEqual([['c1', '{"expression": "2+2"}']])
+      })
+
+      // guards against starting a tool block from a fragment that carries no tool id or name (#6972)
+      it('buffers tool fragments when the opening fragment has no identity', async () => {
+        const chunks = [
+          toolCallChunk([{ index: 0, function: { arguments: '{"expression"' } }]),
+          toolCallChunk([{ index: 0, id: 'c1', function: { name: 'calculator', arguments: ': "2+2"}' } }]),
+          toolCallChunk([], 'tool_calls'),
+        ]
+        const [consumedAtDelta, events] = await consumedAtFirstInputDelta(chunks)
+
+        expect(consumedAtDelta).toBe(chunks.length)
+        // Fragments before the id and name arrive are dropped, as in the buffered path.
+        expect(assembleToolUses(events)).toEqual([['c1', ': "2+2"}']])
+      })
+
+      // guards against an inline tool block being left open when no finish_reason arrives (#6972)
+      it('closes the tool block when the stream ends without finish_reason', async () => {
+        const mockClient = createMockClient(async function* () {
+          yield toolCallChunk([{ index: 0, id: 'c1', function: { name: 'calculator', arguments: '{"expression"' } }])
+          yield toolCallChunk([{ index: 0, function: { arguments: ': "2+2"}' } }])
+        })
+        const provider = new OpenAIModel({ api: 'chat', client: mockClient })
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Calculate 2+2')] })]
+
+        const events = await collectIterator(provider.stream(messages))
+
+        expect([
+          events.filter((e) => e.type === 'modelContentBlockStartEvent').length,
+          events.filter((e) => e.type === 'modelContentBlockStopEvent').length,
+        ]).toEqual([1, 1])
+        expect(assembleToolUses(events)).toEqual([['c1', '{"expression": "2+2"}']])
+      })
+
+      // guards against buffered parallel tool calls being dropped when no finish_reason arrives (#6972)
+      it('replays buffered parallel tool calls when the stream ends without finish_reason', async () => {
+        const mockClient = createMockClient(async function* () {
+          yield toolCallChunk([
+            { index: 0, id: 'c1', function: { name: 'calculator', arguments: '{"expression": "2+2"}' } },
+            { index: 1, id: 'c2', function: { name: 'weather', arguments: '{"city": "Paris"}' } },
+          ])
+        })
+        const provider = new OpenAIModel({ api: 'chat', client: mockClient })
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Do both')] })]
+
+        const events = await collectIterator(provider.stream(messages))
+
+        expect(assembleToolUses(events)).toEqual([
+          ['c1', '{"expression": "2+2"}'],
+          ['c2', '{"city": "Paris"}'],
+        ])
+      })
+
+      // guards against interleaved parallel tool call fragments merging into one input (#6972)
+      it('keeps interleaved parallel tool call inputs separate', async () => {
+        const mockClient = createMockClient(async function* () {
+          yield toolCallChunk([
+            { index: 0, id: 'c1', function: { name: 'calculator', arguments: '{"expression"' } },
+            { index: 1, id: 'c2', function: { name: 'weather', arguments: '{"city"' } },
+          ])
+          yield toolCallChunk([
+            { index: 0, function: { arguments: ': "2+2"}' } },
+            { index: 1, function: { arguments: ': "Paris"}' } },
+          ])
+          yield toolCallChunk([], 'tool_calls')
+        })
+        const provider = new OpenAIModel({ api: 'chat', client: mockClient })
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Calculate 2+2')] })]
+
+        const events = await collectIterator(provider.stream(messages))
+
+        expect(assembleToolUses(events)).toEqual([
+          ['c1', '{"expression": "2+2"}'],
+          ['c2', '{"city": "Paris"}'],
+        ])
+      })
+
+      // guards against text interleaving into an open tool block (#6972)
+      it('holds text that arrives while a tool block is open until the block closes', async () => {
+        const mockClient = createMockClient(async function* () {
+          yield { choices: [{ delta: { role: 'assistant', content: "I'll calculate" }, index: 0 }] }
+          yield toolCallChunk([{ index: 0, id: 'c1', function: { name: 'calculator', arguments: '{"expression"' } }])
+          yield { choices: [{ delta: { content: 'that for you' }, index: 0 }] }
+          yield toolCallChunk([{ index: 0, function: { arguments: ': "2+2"}' } }])
+          yield toolCallChunk([], 'tool_calls')
+        })
+        const provider = new OpenAIModel({ api: 'chat', client: mockClient })
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Calculate 2+2')] })]
+
+        const events = await collectIterator(provider.stream(messages))
+
+        expect(events).toEqual([
+          { type: 'modelMessageStartEvent', role: 'assistant' },
+          { type: 'modelContentBlockStartEvent' },
+          { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text: "I'll calculate" } },
+          { type: 'modelContentBlockStopEvent' },
+          {
+            type: 'modelContentBlockStartEvent',
+            start: { type: 'toolUseStart', name: 'calculator', toolUseId: 'c1' },
+          },
+          { type: 'modelContentBlockDeltaEvent', delta: { type: 'toolUseInputDelta', input: '{"expression"' } },
+          { type: 'modelContentBlockDeltaEvent', delta: { type: 'toolUseInputDelta', input: ': "2+2"}' } },
+          { type: 'modelContentBlockStopEvent' },
+          { type: 'modelContentBlockStartEvent' },
+          { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text: 'that for you' } },
+          { type: 'modelContentBlockStopEvent' },
+          { type: 'modelMessageStopEvent', stopReason: 'toolUse' },
+        ])
+      })
+    })
   })
 
   describe('stop reasons', () => {
@@ -2245,8 +2416,8 @@ describe('OpenAIModel', () => {
       expect(toolMsg.content).toContain('Tool successfully returned an image')
     })
 
-    it('skips document block in tool result with warning', async () => {
-      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    // guards against a PDF returned by a tool being dropped from the request (#5961)
+    it('moves pdf document from tool result into separate user message', async () => {
       const captured: { request: any } = { request: null }
       const mockClient = createMockClientWithCapture(captured)
       const provider = new OpenAIModel({ api: 'chat', client: mockClient })
@@ -2258,8 +2429,12 @@ describe('OpenAIModel', () => {
               toolUseId: 'tool-1',
               status: 'success',
               content: [
-                new TextBlock('result'),
-                new DocumentBlock({ name: 'doc.pdf', format: 'pdf', source: { bytes: new Uint8Array([1]) } }),
+                new TextBlock('Summary'),
+                new DocumentBlock({
+                  name: 'report',
+                  format: 'pdf',
+                  source: { bytes: new TextEncoder().encode('%PDF-1.4') },
+                }),
               ],
             }),
           ],
@@ -2268,8 +2443,92 @@ describe('OpenAIModel', () => {
 
       await collectIterator(provider.stream(messages))
 
-      const toolMsg = captured.request.messages[0]
-      expect(toolMsg.content).toBe('result')
+      expect(captured.request.messages).toStrictEqual([
+        { role: 'tool', tool_call_id: 'tool-1', content: 'Summary' },
+        {
+          role: 'user',
+          content: [
+            { type: 'file', file: { file_data: 'data:application/pdf;base64,JVBERi0xLjQ=', filename: 'report.pdf' } },
+          ],
+        },
+      ])
+    })
+
+    it.each([
+      {
+        name: 'only a pdf',
+        content: [new DocumentBlock({ name: 'report', format: 'pdf', source: { bytes: new Uint8Array([1]) } })],
+        placeholder:
+          'Tool successfully returned a document. The document is being provided in the following user message.',
+      },
+      {
+        name: 'an image and a pdf',
+        content: [
+          new ImageBlock({ format: 'png', source: { bytes: new Uint8Array([1]) } }),
+          new DocumentBlock({ name: 'report', format: 'pdf', source: { bytes: new Uint8Array([1]) } }),
+        ],
+        placeholder:
+          'Tool successfully returned an image. The image is being provided in the following user message.\n' +
+          'Tool successfully returned a document. The document is being provided in the following user message.',
+      },
+    ])('injects placeholder text when tool result contains $name', async ({ content, placeholder }) => {
+      const captured: { request: any } = { request: null }
+      const mockClient = createMockClientWithCapture(captured)
+      const provider = new OpenAIModel({ api: 'chat', client: mockClient })
+      const messages = [
+        new Message({
+          role: 'user',
+          content: [new ToolResultBlock({ toolUseId: 'tool-1', status: 'success', content })],
+        }),
+      ]
+
+      await collectIterator(provider.stream(messages))
+
+      const [toolMsg, userMsg] = captured.request.messages
+      expect(toolMsg.content).toBe(placeholder)
+      expect(userMsg.content.map((p: { type: string }) => p.type)).toStrictEqual(
+        content.map((b) => (b.type === 'imageBlock' ? 'image_url' : 'file'))
+      )
+    })
+
+    it.each([
+      {
+        name: 'a non-pdf document',
+        document: new DocumentBlock({
+          name: 'notes',
+          format: 'txt',
+          source: { bytes: new TextEncoder().encode('hi') },
+        }),
+      },
+      {
+        name: 'a pdf without bytes',
+        document: new DocumentBlock({
+          name: 'report',
+          format: 'pdf',
+          source: { location: { type: 's3', uri: 's3://bucket/report.pdf' } },
+        }),
+      },
+    ])('skips $name in tool result with warning', async ({ document }) => {
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const captured: { request: any } = { request: null }
+      const mockClient = createMockClientWithCapture(captured)
+      const provider = new OpenAIModel({ api: 'chat', client: mockClient })
+      const messages = [
+        new Message({
+          role: 'user',
+          content: [
+            new ToolResultBlock({
+              toolUseId: 'tool-1',
+              status: 'success',
+              content: [new TextBlock('result'), document],
+            }),
+          ],
+        }),
+      ]
+
+      await collectIterator(provider.stream(messages))
+
+      expect(captured.request.messages).toStrictEqual([{ role: 'tool', tool_call_id: 'tool-1', content: 'result' }])
       expect(warnSpy).toHaveBeenCalled()
       warnSpy.mockRestore()
     })

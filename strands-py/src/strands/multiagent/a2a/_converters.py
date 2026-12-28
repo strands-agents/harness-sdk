@@ -1,17 +1,30 @@
 """Conversion functions between Strands and A2A types."""
 
+import base64
 from typing import cast
 from uuid import uuid4
 
+from a2a.types import (
+    FilePart,
+    FileWithBytes,
+    Part,
+    Role,
+    Task,
+    TaskArtifactUpdateEvent,
+    TaskState,
+    TaskStatusUpdateEvent,
+    TextPart,
+)
 from a2a.types import Message as A2AMessage
-from a2a.types import Part, Role, Task, TaskArtifactUpdateEvent, TaskState, TaskStatusUpdateEvent, TextPart
 
 from ...agent.agent_result import AgentResult
 from ...telemetry.metrics import EventLoopMetrics
+from ...types._mime import _MEDIA_MIME_TYPES
 from ...types.a2a import A2AResponse
 from ...types.agent import AgentInput
 from ...types.content import ContentBlock, Message
 from ...types.event_loop import StopReason
+from ...types.media import AudioSource, DocumentSource, ImageSource, VideoSource
 
 # Mapping from A2A TaskState to Strands stop_reason
 _STATE_TO_STOP_REASON: dict[TaskState, StopReason] = {
@@ -77,6 +90,9 @@ def convert_input_to_message(prompt: AgentInput) -> A2AMessage:
 def convert_content_blocks_to_parts(content_blocks: list[ContentBlock]) -> list[Part]:
     """Convert Strands ContentBlocks to A2A Parts.
 
+    Image, video, audio and document blocks with a byte source become base64 file parts. Blocks of other types, and
+    media blocks with any other source, are skipped.
+
     Args:
         content_blocks: List of Strands content blocks.
 
@@ -87,7 +103,52 @@ def convert_content_blocks_to_parts(content_blocks: list[ContentBlock]) -> list[
     for block in content_blocks:
         if "text" in block:
             parts.append(Part(TextPart(kind="text", text=block["text"])))
+        elif "image" in block:
+            file_part = _media_to_file_part("image", block["image"]["format"], block["image"]["source"])
+            if file_part:
+                parts.append(file_part)
+        elif "video" in block:
+            file_part = _media_to_file_part("video", block["video"]["format"], block["video"]["source"])
+            if file_part:
+                parts.append(file_part)
+        elif "audio" in block:
+            file_part = _media_to_file_part("audio", block["audio"]["format"], block["audio"]["source"])
+            if file_part:
+                parts.append(file_part)
+        elif "document" in block:
+            document = block["document"]
+            file_part = _media_to_file_part("document", document["format"], document["source"], document.get("name"))
+            if file_part:
+                parts.append(file_part)
     return parts
+
+
+def _media_to_file_part(
+    kind: str,
+    media_format: str,
+    source: ImageSource | VideoSource | AudioSource | DocumentSource,
+    name: str | None = None,
+) -> Part | None:
+    """Convert a media format and source to an A2A file part.
+
+    Args:
+        kind: Block kind ("image", "video", "audio" or "document").
+        media_format: Strands media format (e.g. "png", "pdf").
+        source: The block's source.
+        name: File name, set for documents.
+
+    Returns:
+        A2A file part carrying the base64-encoded bytes, or None if the source has no bytes.
+    """
+    if "bytes" not in source:
+        return None
+
+    file = FileWithBytes(
+        bytes=base64.b64encode(source["bytes"]).decode("ascii"),
+        mime_type=_MEDIA_MIME_TYPES[kind].get(media_format.lower()),
+        name=name,
+    )
+    return Part(FilePart(kind="file", file=file))
 
 
 def _extract_text_parts(parts: list[Part]) -> list[ContentBlock]:

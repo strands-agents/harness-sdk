@@ -168,6 +168,19 @@ describe('AgentToolStreamer', () => {
     expect(Object.keys(parentState.context[TURNS_KEY] as object)).toEqual(['t'])
   })
 
+  // guards against a built-in toolUseId replacing the turns record's prototype instead of storing the turn (#6903)
+  it('stores the child turn under a toolUseId that is a built-in property name', async () => {
+    const child = new Agent({ model: new MockMessageModel(), printer: false })
+    const parentState = new InterruptState()
+    parentState.context[TURNS_KEY] = { other: {} }
+    const tool = new AgentToolStreamer({ interruptState: parentState, toolUseId: '__proto__', namespace: 'test' })
+    const result = agentResult('interrupt', [new Interrupt({ id: 'approval', name: 'confirm' })])
+
+    await collectGenerator(tool.stream(AGENT_ADAPTER, child, events(result)))
+
+    expect(Object.keys(parentState.context[TURNS_KEY] as object)).toEqual(['other', '__proto__'])
+  })
+
   it('sets an error when the child does not produce a result', async () => {
     const tool = streamer()
 
@@ -260,6 +273,28 @@ describe('AgentToolStreamer', () => {
 
     expect(responses).toEqual([new InterruptResponseContent({ interruptId: 'approval', response: 'approved' })])
     expect(parentState.context[TURNS_KEY]).toEqual({})
+  })
+
+  // guards against a built-in toolUseId resolving to an Object.prototype member as the stored turn (#6903)
+  it('resumes a built-in toolUseId with no stored turn as missing', async () => {
+    const state = new InterruptState()
+    state.registerInterrupt(new Interrupt({ id: 'test:constructor:approval', name: 'confirm' }))
+    state.context[TURNS_KEY] = {}
+    state.activate()
+    state.resume([new InterruptResponseContent({ interruptId: 'test:constructor:approval', response: 'approved' })])
+    const restore = vi.spyOn(AGENT_ADAPTER, 'restore')
+    const child = new Agent({ model: new MockMessageModel(), printer: false })
+    vi.spyOn(logger, 'error').mockImplementation(() => {})
+    const tool = new AgentToolStreamer<AgentResult>({
+      interruptState: state,
+      toolUseId: 'constructor',
+      namespace: 'test',
+    })
+
+    await tool.resume(AGENT_ADAPTER, child, 'unavailable')
+
+    expect(restore).toHaveBeenCalledWith(child, undefined)
+    expect(tool.error).toBe('unavailable')
   })
 
   it.each([

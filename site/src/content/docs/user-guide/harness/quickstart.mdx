@@ -178,8 +178,8 @@ Strands harness runs on the model of your choice. Amazon Bedrock is the default;
     LiteLLM.
   </Tab>
   <Tab label="Rust">
-    Provider aliases cover Amazon Bedrock, Anthropic, OpenAI, and Amazon Bedrock
-    Mantle.
+    Provider aliases cover Amazon Bedrock, Anthropic, OpenAI, Amazon Bedrock
+    Mantle, Ollama, and LiteLLM.
   </Tab>
 </Tabs>
 
@@ -337,7 +337,9 @@ Strands harness can search the web, compare what it finds, and save the results 
         ```
       </Tab>
       <Tab label="Rust">
-        This provider is not available.
+        ```rust
+        --8<-- "user-guide/harness/quickstart.rs:ollama"
+        ```
       </Tab>
     </Tabs>
   </Tab>

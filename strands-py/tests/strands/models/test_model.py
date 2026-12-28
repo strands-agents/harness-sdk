@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import math
@@ -14,7 +15,14 @@ from strands.models import CacheConfig, ModelCapabilities, ModelInfo, ModelLimit
 from strands.models import Model as SAModel
 from strands.models._model_info import lookup_model_info
 from strands.models._summarize import _SUMMARIZE_GUARD, DEFAULT_SUMMARIZE_INSTRUCTIONS
-from strands.models.model import _estimate_tokens_with_heuristic, _ModelPlugin
+from strands.models.model import (
+    _CANCELLED,
+    _EXHAUSTED,
+    _await_unless_cancelled,
+    _estimate_tokens_with_heuristic,
+    _ModelPlugin,
+    _read_unless_cancelled,
+)
 
 
 class Person(BaseModel):
@@ -985,6 +993,86 @@ async def test_summarize_base_returns_an_empty_summary_for_an_unfinished_reply(s
     assert f"stop_reason=<{stop_reason}> | summary reply did not finish" in caplog.text
 
 
+class ToolCallingModel(RecordingModel):
+    """Answers with a tool call for the first ``tool_calling_attempts`` streams and with text after that."""
+
+    def __init__(self, tool_calling_attempts=1):
+        super().__init__()
+        self.tool_calling_attempts = tool_calling_attempts
+        self.attempt = 0
+
+    async def stream(self, messages, tool_specs=None, system_prompt=None, **kwargs):
+        self.calls.append({"messages": messages, "tool_specs": tool_specs, "system_prompt": system_prompt, **kwargs})
+        self.attempt += 1
+        yield {"messageStart": {"role": "assistant"}}
+        if self.attempt <= self.tool_calling_attempts:
+            yield {"contentBlockStart": {"start": {"toolUse": {"toolUseId": "t1", "name": "lookup"}}}}
+            yield {"contentBlockDelta": {"delta": {"toolUse": {"input": '{"q": "x"}'}}}}
+            yield {"contentBlockStop": {}}
+            yield {"messageStop": {"stopReason": "tool_use"}}
+            yield {"metadata": {"usage": {"inputTokens": 10, "outputTokens": 1, "totalTokens": 11}}}
+        else:
+            yield {"contentBlockStart": {"start": {}}}
+            yield {"contentBlockDelta": {"delta": {"text": "the summary"}}}
+            yield {"contentBlockStop": {}}
+            yield {"messageStop": {"stopReason": "end_turn"}}
+            yield {"metadata": {"usage": {"inputTokens": 12, "outputTokens": 4, "totalTokens": 16}}}
+
+
+@pytest.mark.asyncio
+async def test_summarize_base_asks_again_without_the_tool_specs_when_the_reply_calls_a_tool(tool_specs):
+    """A summarizer that answers with a tool call still gives the summary, and the tool is never run."""
+    model = ToolCallingModel()
+
+    result = await model.summarize(HISTORY, tool_specs=tool_specs)
+
+    assert result == SummarizeResult(
+        content=[{"summary": {"provider": None, "text": "the summary"}}],
+        usage={"inputTokens": 22, "outputTokens": 5, "totalTokens": 27},
+    )
+    assert len(model.calls) == 2
+    assert model.calls[0]["tool_specs"] == tool_specs
+    assert not model.calls[1]["tool_specs"]
+
+
+@pytest.mark.asyncio
+async def test_summarize_base_keeps_the_first_reply_when_the_retry_fails(tool_specs):
+    """A failed retry leaves the summary empty rather than raising."""
+    model = ToolCallingModel()
+
+    original_stream = model.stream
+
+    async def failing_stream(messages, tool_specs=None, system_prompt=None, **kwargs):
+        if model.attempt == 0:
+            async for event in original_stream(messages, tool_specs=tool_specs, system_prompt=system_prompt, **kwargs):
+                yield event
+            return
+        model.calls.append({"messages": messages, "tool_specs": tool_specs, "system_prompt": system_prompt, **kwargs})
+        raise RuntimeError("provider is down")
+        yield  # pragma: no cover
+
+    model.stream = failing_stream
+
+    result = await model.summarize(HISTORY, tool_specs=tool_specs)
+
+    assert result == SummarizeResult(content=[], usage={"inputTokens": 10, "outputTokens": 1, "totalTokens": 11})
+    assert len(model.calls) == 2
+    assert model.calls[0]["tool_specs"] == tool_specs
+    assert not model.calls[1]["tool_specs"]
+
+
+@pytest.mark.asyncio
+async def test_summarize_base_returns_an_empty_summary_when_the_retry_calls_a_tool_too(tool_specs):
+    """A retry that calls a tool again leaves the summary empty, with both calls counted."""
+    model = ToolCallingModel(tool_calling_attempts=2)
+
+    result = await model.summarize(HISTORY, tool_specs=tool_specs)
+
+    assert result == SummarizeResult(content=[], usage={"inputTokens": 20, "outputTokens": 2, "totalTokens": 22})
+    assert len(model.calls) == 2
+    assert not model.calls[1]["tool_specs"]
+
+
 @pytest.mark.asyncio
 async def test_summarize_base_returns_an_empty_summary_when_cancelled_mid_stream():
     cancel_signal = threading.Event()
@@ -1075,3 +1163,57 @@ def test_heuristic_counts_search_result_text(in_tool_result):
         user_message([{"text": "s" * 40}, {"text": "t" * 40}, {"text": "x" * 400}])
     )
     assert tru_tokens == exp_tokens
+
+
+@pytest.mark.asyncio
+async def test_await_unless_cancelled_returns_the_result_without_a_signal():
+    async def value() -> int:
+        return 1
+
+    assert await _await_unless_cancelled(value(), None) == 1
+
+
+@pytest.mark.asyncio
+async def test_await_unless_cancelled_does_not_start_a_call_when_the_signal_is_set():
+    started = False
+
+    async def work() -> None:
+        nonlocal started
+        started = True
+
+    signal = threading.Event()
+    signal.set()
+
+    assert await _await_unless_cancelled(work(), signal) is _CANCELLED
+    assert started is False
+
+
+@pytest.mark.asyncio
+async def test_await_unless_cancelled_cancels_a_pending_call():
+    started = asyncio.Event()
+    finished = False
+
+    async def work() -> None:
+        nonlocal finished
+        started.set()
+        await asyncio.Event().wait()
+        finished = True
+
+    signal = threading.Event()
+    pending = asyncio.create_task(_await_unless_cancelled(work(), signal))
+    await started.wait()
+    signal.set()
+
+    assert await asyncio.wait_for(pending, 1) is _CANCELLED
+    assert finished is False
+
+
+@pytest.mark.asyncio
+async def test_read_unless_cancelled_returns_exhausted_when_the_iterator_ends():
+    async def items():
+        yield 1
+
+    iterator = items()
+
+    assert await _read_unless_cancelled(iterator, None) == 1
+    assert await _read_unless_cancelled(iterator, None) is _EXHAUSTED

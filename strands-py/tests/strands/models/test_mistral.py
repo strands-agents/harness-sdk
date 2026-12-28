@@ -3,8 +3,10 @@ import copy
 import logging
 import unittest.mock
 
+import httpx
 import pydantic
 import pytest
+from mistralai.client.errors import SDKError
 from mistralai.client.models import UserMessage
 
 import strands
@@ -39,11 +41,6 @@ def max_tokens():
 @pytest.fixture
 def model(model_id, max_tokens):
     return MistralModel(model_id=model_id, max_tokens=max_tokens)
-
-
-@pytest.fixture
-def messages():
-    return [{"role": "user", "content": [{"text": "test"}]}]
 
 
 @pytest.fixture
@@ -351,7 +348,6 @@ def test_format_request_with_tool_result_preserves_non_ascii(model, model_id):
         "messages": [
             {
                 "role": "tool",
-                "name": "c1",
                 "content": '{"city": "東京"}',
                 "tool_call_id": "c1",
             }
@@ -427,7 +423,6 @@ def test_format_request_with_tool_result(model, model_id):
         "messages": [
             {
                 "role": "tool",
-                "name": "calc",
                 "content": '4\n{"result": 4}',
                 "tool_call_id": "calc_123",
             }
@@ -513,7 +508,7 @@ def test_format_request_messages_orders_tool_results_before_injected_text(model,
                 }
             ],
         },
-        {"role": "tool", "name": "c1", "content": "4", "tool_call_id": "c1"},
+        {"role": "tool", "content": "4", "tool_call_id": "c1"},
     ]
     if text_position:
         exp_messages.append({"role": "user", "content": "Injected context"})
@@ -917,11 +912,26 @@ async def test_tool_choice_not_supported_warns(mistral_client, model, agenerator
 
 @pytest.mark.asyncio
 async def test_stream_rate_limit_error(mistral_client, model, alist):
-    mistral_client.chat.stream_async.side_effect = Exception("rate limit exceeded (429)")
+    error = SDKError("API error occurred", httpx.Response(429, text="Requests rate limit exceeded"))
+    mistral_client.chat.stream_async.side_effect = error
 
     messages = [{"role": "user", "content": [{"text": "test"}]}]
-    with pytest.raises(ModelThrottledException, match="rate limit exceeded"):
+    with pytest.raises(ModelThrottledException) as exc_info:
         await alist(model.stream(messages))
+
+    assert exc_info.value.__cause__ == error
+
+
+@pytest.mark.asyncio
+async def test_stream_bad_request_error(mistral_client, model, alist):
+    error = SDKError("API error occurred", httpx.Response(400, text="Unable to generate a response"))
+    mistral_client.chat.stream_async.side_effect = error
+
+    messages = [{"role": "user", "content": [{"text": "test"}]}]
+    with pytest.raises(SDKError) as exc_info:
+        await alist(model.stream(messages))
+
+    assert exc_info.value == error
 
 
 @pytest.mark.asyncio
@@ -946,6 +956,18 @@ async def test_stream_context_overflow_error(mistral_client, model, alist):
         await alist(model.stream(messages))
 
     assert overflow_message in str(exc_info.value)
+    assert exc_info.value.__cause__ == error
+
+
+@pytest.mark.asyncio
+async def test_structured_output_rate_limit_error(mistral_client, model, test_output_model_cls, alist):
+    error = SDKError("API error occurred", httpx.Response(429, text="Requests rate limit exceeded"))
+    mistral_client.chat.complete_async = unittest.mock.AsyncMock(side_effect=error)
+
+    messages = [{"role": "user", "content": [{"text": "test"}]}]
+    with pytest.raises(ModelThrottledException) as exc_info:
+        await alist(model.structured_output(test_output_model_cls, messages))
+
     assert exc_info.value.__cause__ == error
 
 
@@ -991,6 +1013,9 @@ async def test_structured_output_success(mistral_client, model, test_output_mode
     tru_result = events[-1]
     exp_result = {"output": test_output_model_cls(name="John", age=30)}
     assert tru_result == exp_result
+
+    _, call_kwargs = mistral_client.chat.complete_async.call_args
+    assert call_kwargs["stream"] is False
 
 
 @pytest.mark.asyncio

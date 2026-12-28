@@ -253,7 +253,8 @@ def lookup_model(model_id: str) -> ModelInfo | None:
     """Find the entry for a model id.
 
     Tries the id as given, then without a trailing Bedrock version suffix, then without a trailing
-    date, then with each leading dot-separated segment removed in turn
+    date, then with each leading ``provider/`` segment removed in turn (``openai/gpt-5.6`` to
+    ``gpt-5.6``), then with each leading dot-separated segment removed in turn
     (``us.anthropic.claude-x`` to ``anthropic.claude-x`` to ``claude-x``). One entry therefore serves
     a model across providers and snapshots: ``claude-opus-5-5`` answers for
     ``anthropic.claude-opus-5-5-20260401-v1:0`` too.
@@ -276,10 +277,11 @@ def _lookup_key(model_id: str) -> str | None:
         for key in (candidate, unversioned, _DATE_SUFFIX.sub("", unversioned)):
             if key in _MODELS:
                 return key
-        dot_index = candidate.find(".")
-        if dot_index == -1:
+        # A `provider/` prefix goes before any dot, so the dot in `openai/gpt-5.6` does not split the model name.
+        cut = candidate.find("/") if "/" in candidate else candidate.find(".")
+        if cut == -1:
             return None
-        candidate = candidate[dot_index + 1 :]
+        candidate = candidate[cut + 1 :]
 
 
 def lookup_chat_completions_tools(model_id: str) -> ChatCompletionsTools | None:

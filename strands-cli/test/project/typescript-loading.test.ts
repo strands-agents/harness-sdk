@@ -90,7 +90,8 @@ console.log(JSON.stringify({options: loaded.options, agents}))
   }
 }
 
-describe('TypeScript source loading', () => {
+// Each test starts a tsx subprocess that takes 2-5 s on a busy runner, so the 5 s default is too tight.
+describe('TypeScript source loading', { timeout: 30_000 }, () => {
   it.each([
     {
       session: '{ id: "authored", dir: "custom-sessions" }',
@@ -238,16 +239,18 @@ console.log(JSON.stringify({
     })
   })
 
-  it.each(['skills', 'plugins'])('keeps %s paired with the active authored agent across rebuilds', async (field) => {
-    const source = (name: string, fail = false): string => `
+  it.each(['skills', 'plugins'])(
+    'keeps %s paired with the active authored agent across rebuilds',
+    async (field) => {
+      const source = (name: string, fail = false): string => `
 import { createHarness } from '@strands-agents/harness'
 import { AgentSkills, Skill } from '@strands-agents/sdk/vended-plugins/skills'
 const skills = new AgentSkills({ skills: [new Skill({name: '${name}', description: '${name}', instructions: 'Review.'})] })
 export const agent = await createHarness({ ...${JSON.stringify(defaults)}, ${field}: ${field === 'plugins' ? '[skills]' : 'skills'} })
 ${fail ? "throw new Error('Rejected rebuilt source')" : ''}
 `
-    await writeFile(project().entrypoint, source('first'))
-    const script = `
+      await writeFile(project().entrypoint, source('first'))
+      const script = `
 import { writeFile } from 'node:fs/promises'
 const { loadTypescriptProject } = await import(${JSON.stringify(loaderUrl)})
 const { createInteractiveChat } = await import(${JSON.stringify(new URL('../../src/ui/chat/runtime.ts', import.meta.url).href)})
@@ -279,16 +282,18 @@ try {
   console.log(JSON.stringify({ catalogs, error }))
 } finally { await chat.dispose() }
 `
-    const { stdout } = await run(
-      process.execPath,
-      ['--import', import.meta.resolve('tsx/esm'), '--input-type=module', '--eval', script],
-      { cwd: root }
-    )
-    expect(JSON.parse(stdout)).toEqual({
-      catalogs: [['first'], ['second'], ['second']],
-      error: 'Rejected rebuilt source',
-    })
-  })
+      const { stdout } = await run(
+        process.execPath,
+        ['--import', import.meta.resolve('tsx/esm'), '--input-type=module', '--eval', script],
+        { cwd: root }
+      )
+      expect(JSON.parse(stdout)).toEqual({
+        catalogs: [['first'], ['second'], ['second']],
+        error: 'Rejected rebuilt source',
+      })
+    },
+    15_000
+  )
 
   it.each([
     { phase: 'evaluation', cleanupFails: false },
@@ -638,7 +643,7 @@ const timer = setInterval(() => {
     expect(await readFile(project().entrypoint, 'utf8')).toBe(authored)
     await backend.dispose()
     await stopped(previous)
-  }, 30000)
+  }, 60_000)
 
   it('shouldLeaveTheDevWorkspaceOutOfExportsWhenItIsInsideTheProject', async () => {
     await writeFile(join(root, 'value.ts'), "export const value = 'exported'\n")

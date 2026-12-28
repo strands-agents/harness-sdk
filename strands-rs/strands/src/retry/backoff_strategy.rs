@@ -9,6 +9,9 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::error::{Error, Result};
+use crate::js::js_number;
+
 type RandomSource = Arc<dyn Fn() -> f64 + Send + Sync>;
 
 fn default_random() -> RandomSource {
@@ -21,9 +24,11 @@ fn default_random() -> RandomSource {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct BackoffContext {
-    /// 1-based index of the attempt that just failed.
+    /// 1-based count of the failures the retry strategy has retried with backoff, including the one
+    /// that just failed. Retries requested by other hooks, and retries of errors whose
+    /// [`Error::should_backoff`](crate::Error::should_backoff) is false, do not advance it.
     pub attempt: NonZeroU32,
-    /// Time elapsed since the first failure of the current retry budget.
+    /// Time elapsed since the first failure retried with backoff in the current retry budget.
     pub elapsed: Duration,
     /// The previously computed delay, absent before the first retry.
     pub last_delay: Option<Duration>,
@@ -154,7 +159,7 @@ pub struct LinearBackoffOptions {
     /// Base delay; the delay grows as `base * attempt`. Default 1 s.
     #[builder(default = Duration::from_secs(1))]
     pub base: Duration,
-    /// Upper bound applied before jitter. Default 30 s.
+    /// Upper bound applied before jitter; `Duration::MAX` disables the cap. Default 30 s.
     #[builder(default = Duration::from_secs(30))]
     pub max: Duration,
     /// Jitter mode. Default [`JitterKind::Full`].
@@ -227,10 +232,10 @@ pub struct ExponentialBackoffOptions {
     /// Base delay; the delay grows as `base * multiplier^(attempt - 1)`. Default 1 s.
     #[builder(default = Duration::from_secs(1))]
     pub base: Duration,
-    /// Upper bound applied before jitter. Default 30 s.
+    /// Upper bound applied before jitter; `Duration::MAX` disables the cap. Default 30 s.
     #[builder(default = Duration::from_secs(30))]
     pub max: Duration,
-    /// Growth factor per attempt. Default 2.
+    /// Growth factor per attempt. Must be finite and non-negative. Default 2.
     #[builder(default = 2.0)]
     pub multiplier: f64,
     /// Jitter mode. Default [`JitterKind::Full`].
@@ -254,7 +259,23 @@ pub struct ExponentialBackoff {
 
 impl ExponentialBackoff {
     /// Creates the strategy.
-    pub fn new(options: ExponentialBackoffOptions) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `multiplier` is negative or not finite.
+    pub fn new(options: ExponentialBackoffOptions) -> Result<Self> {
+        let multiplier = options.multiplier;
+        if !multiplier.is_finite() || multiplier < 0.0 {
+            return Err(Error::other(format!(
+                "ExponentialBackoff: multiplier must be a non-negative finite number (got {})",
+                js_number(multiplier)
+            )));
+        }
+        Ok(Self::unchecked(options))
+    }
+
+    /// Creates the strategy from options known to be valid.
+    pub(crate) fn unchecked(options: ExponentialBackoffOptions) -> Self {
         Self {
             options,
             random: default_random(),
@@ -271,7 +292,7 @@ impl ExponentialBackoff {
 
 impl Default for ExponentialBackoff {
     fn default() -> Self {
-        Self::new(ExponentialBackoffOptions::default())
+        Self::unchecked(ExponentialBackoffOptions::default())
     }
 }
 
@@ -299,192 +320,8 @@ impl BackoffStrategy for ExponentialBackoff {
     }
 }
 
+/// Ports `src/retry/__tests__/backoff-strategy.test.ts`.
+///
 /// Jitter draws a fixed sample of 0.5. Attempt validation needs no tests: `attempt` is a `NonZeroU32`.
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn ms(millis: u64) -> Duration {
-        Duration::from_millis(millis)
-    }
-
-    fn ctx(attempt: u32) -> BackoffContext {
-        BackoffContext::new(NonZeroU32::new(attempt).unwrap())
-    }
-
-    fn linear(options: LinearBackoffOptions) -> LinearBackoff {
-        LinearBackoff::new(options).with_random(|| 0.5)
-    }
-
-    fn exponential(options: ExponentialBackoffOptions) -> ExponentialBackoff {
-        ExponentialBackoff::new(options).with_random(|| 0.5)
-    }
-
-    #[test]
-    fn returns_the_configured_delay_regardless_of_attempt() {
-        let backoff = ConstantBackoff::new(ConstantBackoffOptions { delay: ms(250) });
-        assert_eq!(backoff.next_delay(&ctx(1)), ms(250));
-        assert_eq!(backoff.next_delay(&ctx(5)), ms(250));
-    }
-
-    #[test]
-    fn defaults_delay_ms_to_1000() {
-        assert_eq!(ConstantBackoff::default().next_delay(&ctx(1)), ms(1000));
-    }
-
-    #[test]
-    fn grows_as_base_ms_times_attempt() {
-        let backoff = linear(
-            LinearBackoffOptions::builder()
-                .base(ms(100))
-                .jitter(JitterKind::None)
-                .build(),
-        );
-        assert_eq!(backoff.next_delay(&ctx(1)), ms(100));
-        assert_eq!(backoff.next_delay(&ctx(2)), ms(200));
-        assert_eq!(backoff.next_delay(&ctx(3)), ms(300));
-    }
-
-    #[test]
-    fn clamps_to_max_ms_before_jitter() {
-        let backoff = linear(
-            LinearBackoffOptions::builder()
-                .base(ms(1000))
-                .max(ms(2500))
-                .jitter(JitterKind::None)
-                .build(),
-        );
-        assert_eq!(backoff.next_delay(&ctx(10)), ms(2500));
-    }
-
-    #[test]
-    fn applies_full_jitter_by_default_math_random_times_raw() {
-        let backoff = linear(LinearBackoffOptions::builder().base(ms(100)).build());
-        assert_eq!(backoff.next_delay(&ctx(4)), ms(200));
-    }
-
-    #[test]
-    fn grows_as_base_ms_times_multiplier_to_the_attempt_minus_1() {
-        let backoff = exponential(
-            ExponentialBackoffOptions::builder()
-                .base(ms(100))
-                .jitter(JitterKind::None)
-                .build(),
-        );
-        let delays: Vec<_> = (1..=4).map(|attempt| backoff.next_delay(&ctx(attempt))).collect();
-        assert_eq!(delays, [ms(100), ms(200), ms(400), ms(800)]);
-    }
-
-    #[test]
-    fn honors_custom_multiplier() {
-        let backoff = exponential(
-            ExponentialBackoffOptions::builder()
-                .base(ms(100))
-                .multiplier(3.0)
-                .jitter(JitterKind::None)
-                .build(),
-        );
-        assert_eq!(backoff.next_delay(&ctx(3)), ms(900));
-    }
-
-    #[test]
-    fn clamps_to_max_ms() {
-        let backoff = exponential(
-            ExponentialBackoffOptions::builder()
-                .base(ms(100))
-                .max(ms(500))
-                .jitter(JitterKind::None)
-                .build(),
-        );
-        assert_eq!(backoff.next_delay(&ctx(10)), ms(500));
-    }
-
-    #[test]
-    fn applies_full_jitter_by_default() {
-        let backoff = exponential(ExponentialBackoffOptions::builder().base(ms(100)).build());
-        assert_eq!(backoff.next_delay(&ctx(3)), ms(200));
-    }
-
-    #[test]
-    fn applies_equal_jitter_as_raw_half_plus_random_times_raw_half() {
-        let backoff = exponential(
-            ExponentialBackoffOptions::builder()
-                .base(ms(100))
-                .jitter(JitterKind::Equal)
-                .build(),
-        );
-        assert_eq!(backoff.next_delay(&ctx(2)), ms(150));
-    }
-
-    #[test]
-    fn applies_no_jitter_when_set_to_none() {
-        let backoff = exponential(
-            ExponentialBackoffOptions::builder()
-                .base(ms(100))
-                .jitter(JitterKind::None)
-                .build(),
-        );
-        assert_eq!(backoff.next_delay(&ctx(3)), ms(400));
-    }
-
-    #[test]
-    fn falls_back_to_full_jitter_for_decorrelated_when_last_delay_ms_missing() {
-        let backoff = exponential(
-            ExponentialBackoffOptions::builder()
-                .base(ms(100))
-                .jitter(JitterKind::Decorrelated)
-                .build(),
-        );
-        assert_eq!(backoff.next_delay(&ctx(3)), ms(200));
-    }
-
-    #[test]
-    fn applies_decorrelated_jitter_as_uniform_base_ms_to_min_max_ms_last_delay_ms_times_3() {
-        let backoff = exponential(
-            ExponentialBackoffOptions::builder()
-                .base(ms(100))
-                .max(ms(10_000))
-                .jitter(JitterKind::Decorrelated)
-                .build(),
-        );
-        assert_eq!(backoff.next_delay(&ctx(2).with_last_delay(ms(200))), ms(350));
-    }
-
-    #[test]
-    fn caps_decorrelated_upper_at_max_ms() {
-        let backoff = exponential(
-            ExponentialBackoffOptions::builder()
-                .base(ms(100))
-                .max(ms(500))
-                .jitter(JitterKind::Decorrelated)
-                .build(),
-        );
-        assert_eq!(backoff.next_delay(&ctx(2).with_last_delay(ms(1000))), ms(300));
-    }
-
-    #[test]
-    fn floors_decorrelated_upper_at_base_ms_when_last_delay_times_3_is_below_base_ms() {
-        let backoff = exponential(
-            ExponentialBackoffOptions::builder()
-                .base(ms(100))
-                .max(ms(500))
-                .jitter(JitterKind::Decorrelated)
-                .build(),
-        );
-        assert_eq!(backoff.next_delay(&ctx(2).with_last_delay(ms(10))), ms(100));
-    }
-
-    #[test]
-    fn saturates_instead_of_overflowing_for_huge_attempts() {
-        let backoff = exponential(ExponentialBackoffOptions::builder().jitter(JitterKind::None).build());
-        assert_eq!(backoff.next_delay(&ctx(u32::MAX)), Duration::from_secs(30));
-    }
-
-    #[test]
-    fn default_jitter_stays_within_the_raw_delay() {
-        let backoff = ExponentialBackoff::default();
-        for attempt in 1..=10 {
-            assert!(backoff.next_delay(&ctx(attempt)) <= Duration::from_secs(30));
-        }
-    }
-}
+mod tests;

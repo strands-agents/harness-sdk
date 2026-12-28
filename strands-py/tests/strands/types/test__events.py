@@ -54,7 +54,7 @@ class TestInitEventLoopEvent:
     def test_prepare_updates_with_invocation_state(self):
         """Test prepare method updates event with invocation state."""
         event = InitEventLoopEvent()
-        invocation_state = {"request_id": "123", "session": "abc"}
+        invocation_state = {"request_id": "123", "session": "abc", "init_event_loop": False}
         event.prepare(invocation_state)
         assert event["request_id"] == "123"
         assert event["session"] == "abc"
@@ -124,6 +124,19 @@ class TestModelStreamEvent:
         invocation_state = {"request_id": "456"}
         event.prepare(invocation_state)
         assert "request_id" not in event
+
+    def test_prepare_keeps_event_fields_on_key_collision(self):
+        """Test prepare keeps the event's own fields when invocation state uses the same keys.
+
+        Guards against https://github.com/strands-agents/harness-sdk/issues/6951.
+        """
+        event = TextStreamEvent(delta={"text": "hello"}, text="hello")
+        invocation_state = {"data": "state data", "delta": "state delta", "request_id": "456"}
+        event.prepare(invocation_state)
+
+        tru_event = event.as_dict()
+        exp_event = {"data": "hello", "delta": {"text": "hello"}, "request_id": "456"}
+        assert tru_event == exp_event
 
 
 class TestToolUseStreamEvent:
@@ -265,7 +278,7 @@ class TestEventLoopThrottleEvent:
     def test_prepare_updates_with_invocation_state(self):
         """Test prepare method updates event with invocation state."""
         event = EventLoopThrottleEvent(10)
-        invocation_state = {"request_id": "throttle_123"}
+        invocation_state = {"request_id": "throttle_123", "event_loop_throttled_delay": 99}
         event.prepare(invocation_state)
         assert event["request_id"] == "throttle_123"
         assert event["event_loop_throttled_delay"] == 10

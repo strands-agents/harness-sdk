@@ -292,10 +292,9 @@ export abstract class ToolExecutor {
     assistantMessage: Message,
     completedToolResults: ReadonlyMap<string, ToolResultBlock>
   ): void {
-    const serializedResults: Record<string, { toolResult: ToolResultBlockData }> = {}
-    for (const [toolUseId, result] of completedToolResults) {
-      serializedResults[toolUseId] = result.toJSON()
-    }
+    const serializedResults: Record<string, { toolResult: ToolResultBlockData }> = Object.fromEntries(
+      [...completedToolResults].map(([toolUseId, result]) => [toolUseId, result.toJSON()])
+    )
     options.agent._interruptState.setPendingToolExecution({
       assistantMessageData: assistantMessage.toJSON(),
       completedToolResults: serializedResults,

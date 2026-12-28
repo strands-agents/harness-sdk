@@ -8,7 +8,7 @@
  * @internal
  */
 
-import { NAMESPACED, namespace as namespaceStorage, type Storage } from '../storage/storage.js'
+import { EPHEMERAL, NAMESPACED, namespace as namespaceStorage, type Storage } from '../storage/storage.js'
 import { Message, ToolResultBlock } from '../types/messages.js'
 import type { ContentBlock } from '../types/messages.js'
 import type { JSONValue } from '../types/json.js'
@@ -29,7 +29,7 @@ function decode(bytes: Uint8Array): unknown {
 
 /**
  * An archive key, `<id>_<index>`. The id is a tool result's `toolUseId`, a message's `trackingId`,
- * or `removed-<trackingId>` for messages removed together.
+ * or `removed-<uuid>` for messages removed together.
  *
  * @internal
  */
@@ -97,6 +97,16 @@ export class Archive {
   }
 
   /**
+   * Whether the backing storage survives process restarts, so a session snapshot can point at it
+   * instead of embedding its entries.
+   *
+   * @returns true when the storage is not ephemeral
+   */
+  get isDurable(): boolean {
+    return !(EPHEMERAL in this._baseStorage)
+  }
+
+  /**
    * Store a serialized block and return a deterministic reference key.
    *
    * Keys are deterministic (`<id>_<blockIndex>`) so they can be recomputed
@@ -145,13 +155,18 @@ export class Archive {
   /**
    * Store messages removed from the context window as one entry.
    *
+   * The reference is fresh for every removal rather than derived from the messages, because two removals can begin
+   * at the same message: a later pass removes the message an earlier marker was folded into, and a server-side
+   * summary always stands for the messages after message 0. Deriving it would have the second removal overwrite the
+   * first, leaving the earlier content unretrievable.
+   *
    * @param removed - The removed messages, in conversation order
    * @returns The reference the placeholder left in their place carries
    */
   async storeRemoved(removed: Message[]): Promise<string> {
-    const id = `removed-${removed[0]!.trackingId}`
-    await this.store(id, 0, encode(removed.map((message) => message.toJSON())))
-    return id
+    const reference = `removed-${globalThis.crypto.randomUUID()}`
+    await this.store(reference, 0, encode(removed.map((message) => message.toJSON())))
+    return reference
   }
 
   /**

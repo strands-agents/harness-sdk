@@ -74,4 +74,16 @@ export interface Plugin {
    * @returns Array of tools to register with the agent
    */
   getTools?(): Tool[]
+
+  /**
+   * The tools to register with one agent, taken in place of {@link getTools} when present.
+   *
+   * A plugin that builds a tool per agent implements this so that a single instance shared by several agents
+   * gives each one its own.
+   *
+   * @param agent - The agent the tools are being registered with
+   * @returns Array of tools to register with that agent
+   * @internal
+   */
+  _toolsFor?(agent: LocalAgent): Tool[]
 }

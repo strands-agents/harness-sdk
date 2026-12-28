@@ -735,7 +735,9 @@ def test_retry_attempts_share_the_startup_timeout_budget(mock_transport, mock_se
         client._reconnect(None)
 
     assert len(timeouts) == 2
-    assert timeouts[1] <= 2 - 0.3
+    # asyncio fires timers up to one clock tick early, and Windows' monotonic clock ticks every ~15.6 ms
+    clock_tolerance = 0.05
+    assert timeouts[1] <= 2 - 0.3 + clock_tolerance
     client.stop(None, None, None)
 
 

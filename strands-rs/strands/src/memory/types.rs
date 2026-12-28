@@ -336,6 +336,8 @@ pub struct AggregateError {
 }
 
 impl AggregateError {
+    pub(crate) const NAME: &'static str = "AggregateError";
+
     pub(crate) fn new(errors: Vec<Error>, message: impl Into<String>) -> Self {
         Self {
             message: message.into(),

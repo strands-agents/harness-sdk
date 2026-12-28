@@ -24,6 +24,8 @@ use crate::types::{
 const DEFAULT_REDACT_INPUT_MESSAGE: &str = "[User input redacted.]";
 const DEFAULT_REDACT_OUTPUT_MESSAGE: &str = "[Assistant output redacted.]";
 const GUARDRAIL_INTERVENED: &str = "guardrail_intervened";
+/// Bedrock reports an output content-filter block mid-stream as a validationException carrying this.
+const CONTENT_FILTER_STREAM_ERROR_MESSAGE: &str = "Output blocked by content filtering policy";
 
 /// Bedrock stop reasons and the SDK values they map to (`STOP_REASON_MAP`).
 const STOP_REASON_MAP: [(&str, StopReason); 6] = [
@@ -85,8 +87,8 @@ fn snake_to_camel(value: &str) -> String {
 }
 
 /// Maps a Bedrock stop reason to the SDK's; unknown values are converted
-/// to camelCase. A Converse `end_turn` whose content holds a tool use is reported as `tool_use`.
-fn transform_stop_reason(raw: &str, converse_output: Option<&JsonObject>) -> StopReason {
+/// to camelCase. An `end_turn` for a response holding a complete tool use is reported as `tool_use`.
+fn transform_stop_reason(raw: &str, has_tool_use: bool) -> StopReason {
     let mapped = STOP_REASON_MAP
         .iter()
         .find(|(key, _)| *key == raw)
@@ -96,12 +98,6 @@ fn transform_stop_reason(raw: &str, converse_output: Option<&JsonObject>) -> Sto
         tracing::warn!("stop_reason=<{raw}>, fallback=<{camel}> | unknown stop reason, converting to camelCase");
         StopReason::from(camel)
     });
-    let has_tool_use = converse_output
-        .and_then(|output| output.get("output"))
-        .and_then(|output| output.get("message"))
-        .and_then(|message| message.get("content"))
-        .and_then(JsonValue::as_array)
-        .is_some_and(|content| content.iter().any(|block| block.get("toolUse").is_some()));
     if mapped == StopReason::EndTurn && has_tool_use {
         tracing::warn!("stop_reason=<end_turn> | adjusting to tool_use due to tool use in content blocks");
         return StopReason::ToolUse;
@@ -256,7 +252,7 @@ struct MappedChunk {
 }
 
 /// Maps one ConverseStream chunk to SDK events.
-fn map_stream_chunk(chunk: &JsonObject) -> Result<MappedChunk> {
+fn map_stream_chunk(chunk: &JsonObject, has_tool_use: bool) -> Result<MappedChunk> {
     let (event_type, data) = chunk.iter().next().ok_or_else(|| undefined("eventType"))?;
     let mut events = Vec::new();
     let mut stop_reason = None;
@@ -280,7 +276,7 @@ fn map_stream_chunk(chunk: &JsonObject) -> Result<MappedChunk> {
         "contentBlockStop" => events.push(ModelContentBlockStopEvent::new().into()),
         "messageStop" => {
             let raw = defined_str(data.get("stopReason"), "messageStop.stopReason")?;
-            let mut event = ModelMessageStopEvent::new(transform_stop_reason(raw, None));
+            let mut event = ModelMessageStopEvent::new(transform_stop_reason(raw, has_tool_use));
             if let Some(fields) = data
                 .get("additionalModelResponseFields")
                 .filter(|fields| !fields.is_null())
@@ -415,13 +411,17 @@ pub(super) fn generate_redaction_events(
     events
 }
 
-/// The ConverseStream mapping state across chunks: the last stop reason and whether guardrail
-/// redaction was emitted.
+/// The ConverseStream mapping state across chunks: the last stop reason, whether guardrail
+/// redaction was emitted, and which blocks are open.
 pub(super) struct StreamState<'a> {
     guardrail: Option<&'a BedrockGuardrailConfig>,
     last_stop_reason: Option<String>,
     redaction_emitted: bool,
     saw_guardrail_trace: bool,
+    tool_use_open: bool,
+    /// Bedrock sometimes reports `end_turn` for a response with tool use; only a closed block counts.
+    tool_use_completed: bool,
+    text_block_open: bool,
 }
 
 impl<'a> StreamState<'a> {
@@ -431,13 +431,20 @@ impl<'a> StreamState<'a> {
             last_stop_reason: None,
             redaction_emitted: false,
             saw_guardrail_trace: false,
+            tool_use_open: false,
+            tool_use_completed: false,
+            text_block_open: false,
         }
     }
 
     /// Maps one chunk. The guardrail trace arrives with the metadata event and decides between
     /// blocking and masking; without a trace the `guardrail_intervened` stop reason decides.
     pub(super) fn apply(&mut self, chunk: &JsonObject) -> Result<Vec<ModelStreamEvent>> {
-        let mapped = map_stream_chunk(chunk)?;
+        if is_content_filter_error(chunk) {
+            return Ok(self.end_content_filtered());
+        }
+        self.track_blocks(chunk);
+        let mapped = map_stream_chunk(chunk, self.tool_use_completed)?;
         if mapped.stop_reason.is_some() {
             self.last_stop_reason = mapped.stop_reason;
         }
@@ -463,6 +470,35 @@ impl<'a> StreamState<'a> {
         Ok(events)
     }
 
+    fn track_blocks(&mut self, chunk: &JsonObject) {
+        if let Some(start) = chunk.get("contentBlockStart") {
+            self.tool_use_open |= start.get("start").and_then(|start| start.get("toolUse")).is_some();
+            self.text_block_open = false;
+        } else if chunk.contains_key("contentBlockStop") {
+            self.tool_use_completed |= self.tool_use_open;
+            self.tool_use_open = false;
+            self.text_block_open = false;
+        } else if let Some(delta) = chunk.get("contentBlockDelta").and_then(|data| data.get("delta")) {
+            self.text_block_open = delta.get("text").is_some() || delta.get("citation").is_some();
+        }
+    }
+
+    /// Ends the stream as `content_filtered`, keeping streamed text and dropping an unfinished
+    /// tool use or reasoning block.
+    fn end_content_filtered(&mut self) -> Vec<ModelStreamEvent> {
+        tracing::info!(
+            "text_block_open=<{}> | output blocked by content filter, ending stream",
+            self.text_block_open
+        );
+        let mut events = Vec::new();
+        if std::mem::take(&mut self.text_block_open) {
+            events.push(ModelContentBlockStopEvent::new().into());
+        }
+        self.last_stop_reason = Some("content_filtered".to_owned());
+        events.push(ModelMessageStopEvent::new(StopReason::ContentFiltered).into());
+        events
+    }
+
     /// The safety net when `guardrail_intervened` arrived but no metadata event did.
     pub(super) fn finish(&self) -> Vec<ModelStreamEvent> {
         let intervened = self.last_stop_reason.as_deref() == Some(GUARDRAIL_INTERVENED);
@@ -473,6 +509,14 @@ impl<'a> StreamState<'a> {
             _ => Vec::new(),
         }
     }
+}
+
+fn is_content_filter_error(chunk: &JsonObject) -> bool {
+    chunk
+        .get("validationException")
+        .and_then(|data| data.get("message"))
+        .and_then(JsonValue::as_str)
+        .is_some_and(|message| message.contains(CONTENT_FILTER_STREAM_ERROR_MESSAGE))
 }
 
 /// Maps a Converse (non-streaming) output to stream events.
@@ -490,7 +534,10 @@ pub(super) fn map_converse_output(
         }
     }
     let raw_stop_reason = defined_str(output.get("stopReason"), "event.stopReason")?;
-    events.push(ModelMessageStopEvent::new(transform_stop_reason(raw_stop_reason, Some(output))).into());
+    let has_tool_use = content
+        .as_array()
+        .is_some_and(|content| content.iter().any(|block| block.get("toolUse").is_some()));
+    events.push(ModelMessageStopEvent::new(transform_stop_reason(raw_stop_reason, has_tool_use)).into());
     let metadata = map_metadata(&JsonValue::Object(output.clone()), Some("output.usage"))?;
     if let Some(guardrail) = guardrail.filter(|_| raw_stop_reason == GUARDRAIL_INTERVENED) {
         let trace = output

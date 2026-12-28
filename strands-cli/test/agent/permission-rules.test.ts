@@ -66,6 +66,56 @@ describe('permission rule decisions', () => {
     expect(decide('shell', { command: 'echo "rm -rf build"' }, ['shell'], ['shell(rm *)'])).toBe('allow')
   })
 
+  it('denies quoted, escaped, prefixed and grouped forms of a denied command', () => {
+    const commands = [
+      'rm -rf x',
+      'ls && rm -rf x',
+      "'rm' -rf x",
+      'FOO=1 rm -rf x',
+      'FOO+=1 a[0]=1 rm -rf x',
+      '(rm -rf x)',
+      '(cd build && rm)',
+      '{ rm -rf x; }',
+      '! rm -rf x',
+      'if true; then rm -rf x; fi',
+      'time rm -rf x',
+      '>/dev/null rm -rf x',
+      '2> /dev/null rm -rf x',
+    ]
+    // PowerShell reads `\rm` as a path and has no line continuation by backslash.
+    if (process.platform !== 'win32') commands.push('\\rm -rf x', 'cd build && \\\n  rm -rf x', 'r\\\nm -rf x')
+    for (const command of commands) {
+      expect(decide('shell', { command }, ['shell'], ['shell(rm *)']), command).toBe('deny')
+    }
+    expect(decide('shell', { command: 'rm "-rf" x' }, ['shell'], ['shell("rm" -rf x)'])).toBe('deny')
+    for (const command of ['( rm -rf x )', '(rm -rf x) >out', '(cd build && rm -rf x)', 'rm -rf x 2> /dev/null']) {
+      expect(decide('shell', { command }, ['shell'], ['shell(rm -rf x)']), command).toBe('deny')
+    }
+    expect(decide('shell', { command: 'FOO=1 ls' }, ['shell'], ['shell(rm *)'])).toBe('allow')
+  })
+
+  it('still matches deny rules that start with an assignment, keyword or parenthesis', () => {
+    const deny = ['shell(AWS_PROFILE=prod aws *)', 'shell(! grep *)', 'shell(git log --format=(%h) *)']
+    for (const command of ['AWS_PROFILE=prod aws s3 rb s3://b', '! grep -q foo f', 'git log --format=(%h) x']) {
+      expect(decide('shell', { command }, ['shell'], deny), command).toBe('deny')
+    }
+  })
+
+  it('does not let allow rules cover a command a deny rule cannot inspect', () => {
+    const commands = ['$(echo rm) -rf x', 'echo "$(rm -rf x)"']
+    // PowerShell does not substitute backticks and runs a variable's value only through `&`.
+    if (process.platform !== 'win32') commands.push('`echo rm` -rf x', '$CMD -rf x')
+    for (const command of commands) {
+      expect(decide('shell', { command }, ['shell'], ['shell(rm *)']), command).toBeUndefined()
+      expect(decide('shell', { command }, ['shell'])).toBe('allow')
+      expect(decide('shell', { command }, [`shell(${command})`], ['shell(rm *)'])).toBe('allow')
+    }
+    expect(decide('shell', { command: "echo '$(x)' && npm test 2>&1" }, ['shell'], ['shell(rm *)'])).toBe('allow')
+    expect(
+      decide('shell', { command: '"$VENV/bin/python" -m pytest' }, ['shell("$VENV/bin/python" *)'], ['shell(rm *)'])
+    ).toBe('allow')
+  })
+
   it('treats a backslash before a PowerShell separator as a literal character', () => {
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
     Object.defineProperty(process, 'platform', { value: 'win32' })
@@ -74,6 +124,9 @@ describe('permission rule decisions', () => {
       expect(
         decide('shell', { command: 'git status \\; Remove-Item example.txt' }, ['shell'], ['shell(Remove-Item *)'])
       ).toBe('deny')
+      for (const command of ['$env:CI = "1"; npm test', 'Write-Host "a`nb"']) {
+        expect(decide('shell', { command }, ['shell'], ['shell(Remove-Item *)']), command).toBe('allow')
+      }
     } finally {
       Object.defineProperty(process, 'platform', platform)
     }

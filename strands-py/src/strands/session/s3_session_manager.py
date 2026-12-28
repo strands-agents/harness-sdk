@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import TYPE_CHECKING, Any, cast
 
@@ -26,6 +27,7 @@ logger = logging.getLogger(__name__)
 SESSION_PREFIX = "session_"
 AGENT_PREFIX = "agent_"
 MESSAGE_PREFIX = "message_"
+MESSAGE_FILENAME_PATTERN = re.compile(rf"{MESSAGE_PREFIX}(0|[1-9][0-9]*)\.json")
 MULTI_AGENT_PREFIX = "multi_agent_"
 
 
@@ -306,12 +308,12 @@ class S3SessionManager(RepositorySessionManager, SessionRepository):
                 if "Contents" in page:
                     for obj in page["Contents"]:
                         key = obj["Key"]
-                        if key.endswith(".json") and MESSAGE_PREFIX in key:
-                            # Extract the filename part from the full S3 key
-                            filename = key.split("/")[-1]
-                            # Extract index from message_<index>.json format
-                            index = int(filename[len(MESSAGE_PREFIX) : -5])  # Remove prefix and .json suffix
-                            message_index_keys.append((index, key))
+                        filename = key[len(messages_prefix) :]
+                        if filename.startswith(MESSAGE_PREFIX) and filename.endswith(".json"):
+                            if match := MESSAGE_FILENAME_PATTERN.fullmatch(filename):
+                                message_index_keys.append((int(match.group(1)), key))
+                            else:
+                                logger.warning("key=<%s> | skipping malformed message key", key)
 
             # Sort by index and extract just the keys
             message_keys = [k for _, k in sorted(message_index_keys)]

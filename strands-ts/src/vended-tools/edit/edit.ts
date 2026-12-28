@@ -97,10 +97,10 @@ export function makeEdit(
     description: options.description ?? DEFAULT_EDIT_DESCRIPTION,
     inputSchema: editInputSchema,
     callback: async (input, context) => {
-      if (!context) throw new Error('Tool context is required for edit operations')
       validateAbsolutePath(input.path)
+      if (!boundSandbox && !context) throw new Error('Tool context is required for edit operations')
       if (input.old_str === '') throw new Error('old_str must not be empty.')
-      const sandbox = boundSandbox ?? context.agent.sandbox
+      const sandbox = boundSandbox ?? context!.agent.sandbox
 
       const content = await sandbox.readText(input.path)
       const matches = findMatches(content, input.old_str)
@@ -109,7 +109,13 @@ export function makeEdit(
       if (matches.length > 1)
         throw new Error(`old_str appears ${matches.length} times in ${input.path}; make it unique.`)
       const [start, end] = match
-      const replacement = input.new_str.replace(LINE_BREAK, lineEndingAt(content, start))
+      let replacement = input.new_str.replace(LINE_BREAK, lineEndingAt(content, start))
+      // only line endings differ, so the model meant to change them
+      if (
+        input.new_str !== input.old_str &&
+        input.new_str.replace(LINE_BREAK, '\n') === input.old_str.replace(LINE_BREAK, '\n')
+      )
+        replacement = input.new_str
       await sandbox.writeText(input.path, content.slice(0, start) + replacement + content.slice(end))
       return `Edited ${input.path}.`
     },

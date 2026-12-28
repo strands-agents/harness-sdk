@@ -21,7 +21,9 @@ use crate::background_tasks::panic_message;
 use crate::error::{Error, Result};
 use crate::memory::{AddMessagesContext, AggregateError, MemoryStore};
 use crate::models::Model;
-use crate::telemetry::{AgentSpanContext, EndMemoryExtractSpanOptions, StartMemoryExtractSpanOptions, Tracer};
+use crate::telemetry::{
+    AgentSpanContext, EndMemoryExtractSpanOptions, SpanError, StartMemoryExtractSpanOptions, Tracer,
+};
 use crate::types::Message;
 
 /// Consecutive failures after which a store backs off.
@@ -251,7 +253,7 @@ impl ExtractionCoordinator {
             .unwrap_or_else(|payload| Err(Error::other(format!("panicked: {}", panic_message(payload.as_ref())))))
             .map(Some)
         };
-        let error = outcome.as_ref().err().map(ToString::to_string);
+        let error = outcome.as_ref().err().map(SpanError::from);
         {
             let mut state = self.state();
             match &outcome {
@@ -269,13 +271,9 @@ impl ExtractionCoordinator {
             Ok(written) => Some(written.unwrap_or(0)),
             Err(_) => None,
         };
-        self.inner.tracer.end_memory_extract_span(
-            span,
-            EndMemoryExtractSpanOptions {
-                entry_count,
-                error: error.as_deref(),
-            },
-        );
+        self.inner
+            .tracer
+            .end_memory_extract_span(span, EndMemoryExtractSpanOptions { entry_count, error });
     }
 
     /// Writes the batch (`_write`): through the extractor and `add`, or as raw messages through

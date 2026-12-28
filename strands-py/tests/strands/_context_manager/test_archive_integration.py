@@ -127,7 +127,7 @@ class TestContextManagerToolRegistration:
 
         manager.init_agent(agent)
 
-        assert [tool.tool_name for tool in manager.tools] == [RETRIEVAL_TOOL_NAME]
+        assert [tool.tool_name for tool in manager._tools_for(agent)] == [RETRIEVAL_TOOL_NAME]
 
     def test_provides_no_retrieval_tool_when_the_archive_is_disabled(self, storage):
         manager = ContextManager(archive=False)
@@ -137,7 +137,26 @@ class TestContextManagerToolRegistration:
         manager.init_agent(agent)
 
         assert manager.archive is None
-        assert manager.tools == []
+        assert manager._tools_for(agent) == []
+
+    def test_gives_each_agent_of_a_shared_manager_a_tool_bound_to_its_own_archive(self, storage):
+        """One retrieval tool per agent, each reading that agent's archive (issue #6431)."""
+        manager = ContextManager()
+        first, second = make_agent(), make_agent()
+        first.agent_id, second.agent_id = "a1", "a2"
+        first.storage = second.storage = storage
+
+        manager.init_agent(first)
+        manager.init_agent(second)
+
+        first_tools, second_tools = manager._tools_for(first), manager._tools_for(second)
+        assert [tool.tool_name for tool in first_tools] == [RETRIEVAL_TOOL_NAME]
+        assert [tool.tool_name for tool in second_tools] == [RETRIEVAL_TOOL_NAME]
+
+        asyncio.run(manager._archive_for(first).store_message(_text_message("user", "first secret", "t1")))
+        use = {"toolUseId": "t1", "input": {"reference": "t1_0"}}
+        assert asyncio.run(first_tools[0]._tool_func(use))["content"] == [{"text": "first secret"}]
+        assert "first secret" not in json.dumps(asyncio.run(second_tools[0]._tool_func(use))["content"])
 
 
 class TestTruncateWithArchive:

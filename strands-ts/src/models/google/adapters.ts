@@ -29,8 +29,8 @@ import { logger } from '../../logging/logger.js'
 /**
  * Mapping of Gemini finish reasons to SDK stop reasons.
  * Only MAX_TOKENS needs explicit mapping; everything else defaults to endTurn.
- * Tool use stop reason is determined by the hasToolCalls flag in GoogleStreamState,
- * since Gemini does not have a tool use finish reason.
+ * Gemini has no tool use finish reason, so a function call (the hasToolCalls flag in
+ * GoogleStreamState) turns endTurn into toolUse; a truncated turn keeps maxTokens.
  *
  * @internal
  */
@@ -41,6 +41,24 @@ export const FINISH_REASON_MAP: Partial<Record<GeminiFinishReason, StopReason>> 
 // =============================================================================
 // Strands → Gemini
 // =============================================================================
+
+/**
+ * Splits a user turn's parts into one content for the parts, or two when function responses sit alongside other parts.
+ *
+ * Vertex AI rejects a user turn whose function responses are followed by text, so the function responses go in a
+ * turn of their own, right after the model's function calls, and the other parts follow in a second user turn.
+ */
+function splitFunctionResponses(parts: Part[], role: 'user' | 'model'): Content[] {
+  const responses = parts.filter((part) => part.functionResponse)
+  if (role !== 'user' || responses.length === 0 || responses.length === parts.length) {
+    return [{ role, parts }]
+  }
+  const others = parts.filter((part) => !part.functionResponse)
+  return [
+    { role, parts: responses },
+    { role, parts: others },
+  ]
+}
 
 /**
  * Formats an array of messages for the Gemini API.
@@ -71,10 +89,8 @@ export function formatMessages(messages: Message[]): Content[] {
     }
 
     if (parts.length > 0) {
-      contents.push({
-        role: message.role === 'assistant' ? 'model' : 'user',
-        parts,
-      })
+      const role = message.role === 'assistant' ? 'model' : 'user'
+      contents.push(...splitFunctionResponses(parts, role))
     }
   }
 
@@ -540,7 +556,8 @@ export function mapChunkToEvents(chunk: GenerateContentResponse, streamState: Go
     }
     streamState.deferredSignatures = []
 
-    const stopReason = streamState.hasToolCalls ? 'toolUse' : FINISH_REASON_MAP[finishReason] || 'endTurn'
+    const mappedStopReason = FINISH_REASON_MAP[finishReason] || 'endTurn'
+    const stopReason = streamState.hasToolCalls && mappedStopReason === 'endTurn' ? 'toolUse' : mappedStopReason
 
     events.push({
       type: 'modelMessageStopEvent',

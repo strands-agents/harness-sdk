@@ -119,6 +119,10 @@ describe('edit tool', () => {
 
     it('matches a CRLF old_str against an LF file', async () => {
       expect(await editBytes('a\nb\nc\n', 'a\r\nb', 'x\r\ny')).toBe('x\ny\nc\n')
+      // a line-ending-only change is written as given, in both directions
+      expect(await editBytes('a\r\nb\r\n', 'a\r\nb\r\n', 'a\nb\n')).toBe('a\nb\n')
+      expect(await editBytes('a\nb\n', 'a\nb\n', 'a\r\nb\r\n')).toBe('a\r\nb\r\n')
+      expect(await editBytes('a\r\nb\nc', 'a\r\nb\r\nc', 'a\nb\nc')).toBe('a\nb\nc')
     })
 
     it('leaves line endings outside the match untouched', async () => {
@@ -223,6 +227,24 @@ describe('edit tool', () => {
       const filePath = await writeFile('hello')
       await edit.invoke({ path: filePath, old_str: 'hello', new_str: 'world' }, context)
       expect(await readFile(filePath)).toBe('world')
+    })
+
+    it('bound sandbox does not require context', async () => {
+      const boundTool = makeEdit(new NotASandboxLocalEnvironment())
+      const filePath = await writeFile('hello')
+      await boundTool.invoke({ path: filePath, old_str: 'hello', new_str: 'world' })
+      expect(await readFile(filePath)).toBe('world')
+    })
+
+    it('unbound sandbox requires context', async () => {
+      const filePath = await writeFile('hello')
+      await expect(edit.invoke({ path: filePath, old_str: 'hello', new_str: 'world' })).rejects.toThrow(
+        'Tool context is required for edit operations'
+      )
+    })
+
+    it('validates the path before requiring context', async () => {
+      await expect(edit.invoke({ path: 'relative.txt', old_str: 'a', new_str: 'b' })).rejects.toThrow('is not absolute')
     })
   })
 })

@@ -202,6 +202,7 @@ def test_end_span_with_error(mock_span):
 
     mock_span.set_status.assert_called_once_with(StatusCode.ERROR, str(error))
     mock_span.record_exception.assert_called_once_with(error)
+    mock_span.set_attribute.assert_any_call("error.type", "Exception")
     mock_span.end.assert_called_once()
 
 
@@ -534,6 +535,7 @@ def test_end_model_invoke_span(mock_span):
             "gen_ai.usage.completion_tokens": 20,
             "gen_ai.usage.output_tokens": 20,
             "gen_ai.usage.total_tokens": 30,
+            "gen_ai.response.finish_reasons": ["end_turn"],
             "gen_ai.server.time_to_first_token": 10,
             "gen_ai.server.request.duration": 20,
         }
@@ -565,6 +567,7 @@ def test_end_model_invoke_span_latest_conventions(mock_span, monkeypatch):
                 "gen_ai.usage.completion_tokens": 20,
                 "gen_ai.usage.output_tokens": 20,
                 "gen_ai.usage.total_tokens": 30,
+                "gen_ai.response.finish_reasons": ["end_turn"],
                 "gen_ai.server.time_to_first_token": 10,
                 "gen_ai.server.request.duration": 20,
             }
@@ -1577,6 +1580,7 @@ def test_end_model_invoke_span_with_cache_metrics(mock_span):
             "gen_ai.usage.completion_tokens": 20,
             "gen_ai.usage.output_tokens": 20,
             "gen_ai.usage.total_tokens": 30,
+            "gen_ai.response.finish_reasons": ["end_turn"],
             "gen_ai.usage.cache_read.input_tokens": 5,
             "gen_ai.usage.cache_creation.input_tokens": 3,
             "gen_ai.usage.cache_read_input_tokens": 5,
@@ -1617,6 +1621,7 @@ def test_end_model_invoke_span_counts_disjoint_cache_tokens(mock_span):
             "gen_ai.usage.completion_tokens": 20,
             "gen_ai.usage.output_tokens": 20,
             "gen_ai.usage.total_tokens": 58,
+            "gen_ai.response.finish_reasons": ["end_turn"],
             "gen_ai.usage.cache_read.input_tokens": 25,
             "gen_ai.usage.cache_creation.input_tokens": 3,
             "gen_ai.usage.cache_read_input_tokens": 25,
@@ -2292,6 +2297,7 @@ def test_end_model_invoke_span_langfuse_adds_attributes(mock_span, monkeypatch):
             "gen_ai.usage.completion_tokens": 20,
             "gen_ai.usage.output_tokens": 20,
             "gen_ai.usage.total_tokens": 30,
+            "gen_ai.response.finish_reasons": ["end_turn"],
             "gen_ai.server.time_to_first_token": 10,
             "gen_ai.server.request.duration": 20,
         }

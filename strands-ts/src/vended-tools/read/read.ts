@@ -178,7 +178,10 @@ export function makeRead(sandboxOrOptions?: Sandbox | MakeReadOptions, maybeOpti
         })
       }
 
-      const lines = content.split('\n')
+      const lines = content === '' ? [] : content.replace(/\n$/, '').split('\n')
+      if (lines.length === 0) {
+        return `[File ${input.path} is empty.]`
+      }
       const start = input.offset ? input.offset - 1 : 0
       const count = input.limit ?? READ_DEFAULT_LIMIT
       const window = lines.slice(start, start + count)
@@ -187,6 +190,12 @@ export function makeRead(sandboxOrOptions?: Sandbox | MakeReadOptions, maybeOpti
       }
 
       const windowBytes = new TextEncoder().encode(window.join('\n')).length
+      if (windowBytes > maxBytes && window.length === 1) {
+        throw new Error(
+          `Line ${start + 1} of ${input.path} is ${windowBytes} bytes, exceeding the ${maxBytes}-byte limit, so ` +
+            'read cannot return it. If a shell tool is available, use it to read part of the line.'
+        )
+      }
       if (windowBytes > maxBytes) {
         throw new Error(
           `Read window from ${input.path} is ${windowBytes} bytes (${window.length} lines), exceeding the ` +

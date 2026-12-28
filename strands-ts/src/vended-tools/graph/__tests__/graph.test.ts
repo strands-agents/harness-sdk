@@ -24,6 +24,7 @@ import type { JSONValue } from '../../../types/json.js'
 import { serializeStateSerializable } from '../../../types/serializable.js'
 import { TextBlock, ToolResultBlock } from '../../../types/messages.js'
 import { handoffToUser } from '../../handoff-to-user/index.js'
+import { ensureStrictJsonSchema, findUnsupportedStrictKeywords } from '../../../models/strict-schema.js'
 
 const NODES = [
   { name: 'a', instructions: 'Do A.' },
@@ -358,6 +359,116 @@ describe('graph tool', () => {
     })
   })
 
+  describe('child shutdown', () => {
+    /** Builds text agents like {@link textBuilder} and records each one with its `shutdown` spy. */
+    function trackingBuilder(): {
+      builder: (spec: AgentSpec) => Agent
+      shutdowns: Map<string, ReturnType<typeof vi.fn>>
+    } {
+      const shutdowns = new Map<string, ReturnType<typeof vi.fn>>()
+      const builder = (spec: AgentSpec): Agent => {
+        const agent = textBuilder(spec)
+        shutdowns.set(spec.name!, vi.spyOn(agent, 'shutdown').mockResolvedValue(undefined))
+        return agent
+      }
+      return { builder, shutdowns }
+    }
+
+    function interruptingGraphParent(): Agent {
+      const model = toolUseTurn(new MockMessageModel(), 'graph', { task: 'go', nodes: NODES, edges: EDGES }, 'p1')
+      toolUseTurn(model, 'handoff_to_user', { message: 'Approve?' }, 'c1')
+        .addTurn({ type: 'textBlock', text: 'a done' })
+        .addTurn({ type: 'textBlock', text: 'b done' })
+        .addTurn({ type: 'textBlock', text: 'parent final' })
+      return new Agent({ model, tools: [graph, handoffToUser], printer: false })
+    }
+
+    it('shuts every node agent down once after a successful run', async () => {
+      const { builder, shutdowns } = trackingBuilder()
+
+      const { result } = await run(makeGraph({ builder }), { task: 'go', nodes: NODES, edges: EDGES })
+
+      expect(result).toEqual(success('a: a done\nb: b done'))
+      expect([...shutdowns.keys()]).toEqual(['a', 'b'])
+      for (const shutdown of shutdowns.values()) expect(shutdown).toHaveBeenCalledTimes(1)
+    })
+
+    it('shuts every node agent down once after the graph stops with an error', async () => {
+      const { builder, shutdowns } = trackingBuilder()
+
+      const { result } = await run(makeGraph({ builder, maxSteps: 1 }), { task: 'go', nodes: NODES, edges: EDGES })
+
+      expect(result).toEqual(errorResult(/Graph stopped before completing/))
+      for (const shutdown of shutdowns.values()) expect(shutdown).toHaveBeenCalledTimes(1)
+      expect(shutdowns.size).toBe(2)
+    })
+
+    it('shuts down the node agents built before the builder failed', async () => {
+      const { builder, shutdowns } = trackingBuilder()
+      const failingBuilder = (spec: AgentSpec): Agent => {
+        if (spec.name === 'b') throw new Error('model endpoint unavailable')
+        return builder(spec)
+      }
+
+      const { result } = await run(makeGraph({ builder: failingBuilder }), {
+        task: 'go',
+        nodes: NODES,
+        edges: EDGES,
+      })
+
+      expect(result).toEqual(errorResult(/model endpoint unavailable/))
+      expect(shutdowns.get('a')).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps the result and logs a warning when a node agent fails to shut down', async () => {
+      const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      const { builder, shutdowns } = trackingBuilder()
+      const failingBuilder = (spec: AgentSpec): Agent => {
+        const agent = builder(spec)
+        shutdowns.get(spec.name!)!.mockRejectedValue(new Error('close failed'))
+        return agent
+      }
+
+      const { result } = await run(makeGraph({ builder: failingBuilder }), { task: 'go', nodes: NODES, edges: EDGES })
+
+      expect(result).toEqual(success('a: a done\nb: b done'))
+      expect(warn).toHaveBeenCalledWith(
+        'tool_name=<graph>, tool_use_id=<t1>, error=<close failed> | failed to shut down graph agent'
+      )
+      expect(warn).toHaveBeenCalledTimes(2)
+    })
+
+    it('shuts the node agents down after the turn is stored for resume, and again for the rebuilt agents', async () => {
+      const turnsStoredAtShutdown: boolean[] = []
+      const parent = interruptingGraphParent()
+      const shutdown = vi.spyOn(Agent.prototype, 'shutdown').mockImplementation(async function (this: Agent) {
+        if (this !== parent) turnsStoredAtShutdown.push('p1' in storedTurns(parent))
+      })
+
+      const interrupted = await parent.invoke('start')
+
+      expect(interrupted.stopReason).toBe('interrupt')
+      expect(turnsStoredAtShutdown).toEqual([true, true])
+      const result = await parent.invoke([
+        new InterruptResponseContent({ interruptId: interrupted.interrupts![0]!.id, response: 'approved' }),
+      ])
+
+      expect(result.toString()).toBe('parent final')
+      expect(shutdown).toHaveBeenCalledTimes(4)
+    })
+
+    it('still raises the interrupt when a node agent fails to shut down', async () => {
+      vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      vi.spyOn(Agent.prototype, 'shutdown').mockRejectedValue(new Error('close failed'))
+      const parent = interruptingGraphParent()
+
+      const interrupted = await parent.invoke('start')
+
+      expect(interrupted.stopReason).toBe('interrupt')
+      expect(interrupted.interrupts).toMatchObject([{ reason: 'Approve?' }])
+    })
+  })
+
   describe('with real agents', () => {
     it('surfaces a node handoff on the parent, stores the graph under a stable id, and resumes it', async () => {
       const model = toolUseTurn(new MockMessageModel(), 'graph', { task: 'go', nodes: NODES, edges: EDGES }, 'p1')
@@ -451,5 +562,23 @@ describe('graph tool', () => {
       const [block] = parent.messages[2]!.content as ToolResultBlock[]
       expect((block!.content[0] as TextBlock).text.split('\n').sort()).toEqual(['a: a done', 'b: b done'])
     })
+  })
+})
+
+describe('graph strict schema', () => {
+  it('moves the node and edge count bounds into their descriptions', () => {
+    const strict = ensureStrictJsonSchema(graph.toolSpec.inputSchema!)
+    const { nodes, edges } = (strict as { properties: Record<string, Record<string, unknown>> }).properties
+
+    expect(nodes).not.toHaveProperty('minItems')
+    expect(nodes).not.toHaveProperty('maxItems')
+    expect(nodes!['description']).toBe(
+      `Agent specifications, one per node.\n\n{minItems: 2, maxItems: ${DEFAULT_GRAPH_MAX_NODES}}`
+    )
+    expect(edges).not.toHaveProperty('maxItems')
+    expect(edges!['description']).toBe(
+      `Directed edges between node names. Use an empty list for fully parallel nodes.\n\n{maxItems: ${DEFAULT_GRAPH_MAX_EDGES}}`
+    )
+    expect(findUnsupportedStrictKeywords(strict)).toEqual([])
   })
 })

@@ -8,19 +8,44 @@ from typing import TypeVar
 
 T = TypeVar("T")
 
-_RUN_ASYNC_BRIDGE = contextvars.ContextVar("strands_run_async_bridge", default=False)
+# The tasks ``run_async`` waits for before its temporary loop closes, or ``None`` outside that loop.
+_RUN_ASYNC_BRIDGE: contextvars.ContextVar[set[asyncio.Task] | None] = contextvars.ContextVar(
+    "strands_run_async_bridge", default=None
+)
 
 
 def is_run_async_bridge() -> bool:
     """Return whether execution is inside the temporary sync bridge loop."""
-    return _RUN_ASYNC_BRIDGE.get()
+    return _RUN_ASYNC_BRIDGE.get() is not None
+
+
+def track_run_async_task(task: asyncio.Task) -> None:
+    """Keep the temporary sync bridge loop open until ``task`` finishes.
+
+    ``run_async`` closes its loop when it returns, which cancels any task still running on it.
+    A no-op outside the bridge.
+    """
+    tasks = _RUN_ASYNC_BRIDGE.get()
+    if tasks is not None:
+        tasks.add(task)
+
+
+async def wait_for_tasks(tasks: set[asyncio.Task]) -> None:
+    """Wait for the running loop's tasks in ``tasks``, including tasks added while waiting."""
+    loop = asyncio.get_running_loop()
+    # Copy first, since another loop's thread can change the set while this one reads it.
+    while pending := [task for task in tasks.copy() if task.get_loop() is loop and not task.done()]:
+        await asyncio.gather(*pending, return_exceptions=True)
 
 
 def run_async(async_func: Callable[[], Awaitable[T]]) -> T:
     """Run an async function in a separate thread to avoid event loop conflicts.
 
     This utility handles the common pattern of running async code from sync contexts
-    by using ThreadPoolExecutor to isolate the async execution.
+    by using ThreadPoolExecutor to isolate the async execution. Before the temporary
+    loop closes, it waits for every task registered with ``track_run_async_task``,
+    including tasks registered while it waits. It waits whether ``async_func`` returns
+    or raises, so an error reaches the caller only after those tasks finish.
 
     Args:
         async_func: A callable that returns an awaitable
@@ -30,16 +55,34 @@ def run_async(async_func: Callable[[], Awaitable[T]]) -> T:
     """
 
     async def execute_async() -> T:
-        return await async_func()
+        tasks: set[asyncio.Task] = set()
+        # Set inside the loop's main task, so it is scoped to this run and copied into its tasks.
+        _RUN_ASYNC_BRIDGE.set(tasks)
+        try:
+            return await async_func()
+        finally:
+            await wait_for_tasks(tasks)
 
     def execute() -> T:
-        token = _RUN_ASYNC_BRIDGE.set(True)
-        try:
-            return asyncio.run(execute_async())
-        finally:
-            _RUN_ASYNC_BRIDGE.reset(token)
+        return asyncio.run(execute_async())
 
     with ThreadPoolExecutor() as executor:
         context = contextvars.copy_context()
         future = executor.submit(context.run, execute)
         return future.result()
+
+
+def raised_while_closing(error: BaseException) -> bool:
+    """Return whether ``error`` was raised while an async generator was being closed.
+
+    Such an error replaces the ``GeneratorExit`` it was raised under. A handler that catches it must re-raise it
+    without yielding, since a generator that yields while it is being closed fails with ``RuntimeError``.
+    """
+    seen: set[int] = set()
+    context = error.__context__
+    while context is not None and id(context) not in seen:
+        if isinstance(context, GeneratorExit):
+            return True
+        seen.add(id(context))
+        context = context.__context__
+    return False

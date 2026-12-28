@@ -7,11 +7,14 @@
 import base64
 import json
 import logging
+import os
 import re
 import threading
 import warnings
 from collections import Counter
-from collections.abc import AsyncGenerator, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Mapping
+from contextlib import asynccontextmanager
+from importlib.metadata import version
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 from urllib.parse import urlparse
 
@@ -21,7 +24,7 @@ from typing_extensions import Required, Unpack, override
 
 from ..event_loop.streaming import process_stream
 from ..tools.structured_output._structured_output_context import json_object_from_message
-from ..tools.structured_output.structured_output_utils import convert_pydantic_to_tool_spec
+from ..tools.structured_output.structured_output_utils import _output_json_schema, convert_pydantic_to_tool_spec
 from ..types.citations import (
     DocumentCharLocationDict,
     DocumentChunkLocationDict,
@@ -35,16 +38,24 @@ from ..types.event_loop import Usage
 from ..types.exceptions import ContextWindowOverflowException, ModelThrottledException
 from ..types.streaming import CitationsDelta, StreamEvent
 from ..types.tools import ToolChoice, ToolChoiceAuto, ToolChoiceToolDict, ToolSpec
-from ._cache_points import cache_control, section_ttl
+from ._cache_points import (
+    SectionTTLs,
+    cache_control,
+    check_section_ttls,
+    defaults_tools_point,
+    limit_cache_points,
+    section_ttls,
+)
 from ._defaults import resolve_config_metadata, resolve_max_tokens
 from ._model_info import ModelCapabilities, ModelInfo, _accepts_mime_type, lookup_model_info
 from ._native_output import (
     StructuredOutputMechanism,
     handle_rejected_mechanism,
     structured_output_mechanisms,
+    to_native_output_schema,
     unsupported_mechanisms,
 )
-from ._summarize import SummarizeResult
+from ._summarize import SummarizeResult, _sum_usage
 from ._thinking_binding import (
     THINKING_BINDING_BETA,
     StaleThinking,
@@ -60,7 +71,17 @@ from ._validation import (
     _warn_on_deprecated_cache_tools,
     validate_config_keys,
 )
-from .model import BaseModelConfig, CacheConfig, CacheToolsConfig, Model, _messages_cache_ttl
+from .model import (
+    _CANCELLED,
+    BaseModelConfig,
+    CacheConfig,
+    CacheToolsConfig,
+    Model,
+    _await_unless_cancelled,
+    _Cancelled,
+    _Exhausted,
+    _read_unless_cancelled,
+)
 
 if TYPE_CHECKING:
     # AsyncAnthropicBedrockMantle needs anthropic>=0.91, so these are imported for typing only.
@@ -111,15 +132,6 @@ def _format_compaction_usage(usage: Mapping[str, Any]) -> Usage:
     return _format_usage({key: sum(iteration.get(key) or 0 for iteration in iterations) for key in _USAGE_COUNTERS})
 
 
-def _sum_usage(first: Usage | None, second: Usage | None) -> Usage | None:
-    """Return the combined usage of two calls, or whichever one reported usage."""
-    if first is None or second is None:
-        return first or second
-    totals = cast(Mapping[str, int], first)
-    added = cast(Mapping[str, int], second)
-    return cast(Usage, {key: totals.get(key, 0) + added.get(key, 0) for key in totals.keys() | added.keys()})
-
-
 def _is_compaction(block: ContentBlock) -> bool:
     """Whether ``block`` holds a compaction block Anthropic returned."""
     return "summary" in block and block["summary"].get("provider") == "anthropic"
@@ -164,6 +176,9 @@ _SERVER_TOOL_BLOCK_TYPES = frozenset(
 # assistant message to be sent back as-is to resume it. Bounds how many times stream() does so.
 _MAX_PAUSE_TURN_CONTINUATIONS = 10
 
+# Same value as MODEL_DEFAULTS.anthropic.maxTokens in the TypeScript SDK.
+_DEFAULT_MAX_TOKENS = 64_000
+
 _IMAGE_MEDIA_TYPES = {
     "gif": "image/gif",
     "jpeg": "image/jpeg",
@@ -186,13 +201,13 @@ _SENDABLE_MIME_TYPES = (
 )
 
 # Anthropic document sources accept only pdf (base64) and plain text; these formats are delivered as text.
-_TEXT_FILE_FORMATS = frozenset({"csv", "html", "md", "txt"})
+_TEXT_FILE_FORMATS = frozenset({"csv", "html", "json", "md", "txt", "xml"})
 
 # Anthropic accepts ``cache_control`` on these block types only; any other block is rejected.
 # https://docs.claude.com/en/docs/build-with-claude/prompt-caching
 _CACHEABLE_BLOCK_TYPES = frozenset({"document", "image", "text", "tool_result", "tool_use"})
 
-# The anthropic SDK added the output_config request parameter in 0.77.0, after transform_schema (0.75.0).
+# The anthropic SDK added the output_config request parameter in 0.77.0.
 _SDK_SUPPORTS_NATIVE_OUTPUT = tuple(int(part) for part in re.findall(r"\d+", anthropic.__version__)[:2]) >= (0, 77)
 
 # anthropic 1.0 removed the sampling parameters from the messages method signatures, so they travel in
@@ -204,6 +219,8 @@ _SAMPLING_PARAMS = frozenset({"temperature", "top_k", "top_p"})
 # An anthropic_version set in params["extra_body"] wins.
 _BEDROCK_INVOKE_MODEL_API_VERSION = "bedrock-2023-05-31"
 _BEDROCK_THROTTLING_EVENTS = ("throttlingException", "serviceUnavailableException")
+_OVERLOADED_STATUS = 529
+_THROTTLING_ERROR_TYPES = (*_BEDROCK_THROTTLING_EVENTS, "overloaded_error")
 _LEGACY_API_VERSION = "2023-06-01"
 _SAMPLING_PARAMS_REMOVED_VERSION = "2026-10-21"
 _API_VERSION_HEADER = "anthropic-version"
@@ -212,6 +229,24 @@ _API_VERSION_HEADER = "anthropic-version"
 def _is_current_api_version(api_version: str | None) -> bool:
     """Whether the API version drops sampling parameters and assistant documents; None means unknown."""
     return api_version is not None and api_version >= _SAMPLING_PARAMS_REMOVED_VERSION
+
+
+def _with_strands_user_agent(client_args: dict[str, Any]) -> dict[str, Any]:
+    """Return the client args with Strands added to the SDK's ``User-Agent``.
+
+    A ``User-Agent`` set in ``default_headers`` or in the ``ANTHROPIC_CUSTOM_HEADERS`` environment variable is kept,
+    since the header set here would replace one from the environment variable.
+    """
+    headers = dict(client_args.get("default_headers") or {})
+    custom_headers = os.environ.get("ANTHROPIC_CUSTOM_HEADERS", "")
+    if any(name.lower() == "user-agent" for name in headers) or re.search(
+        r"^\s*user-agent\s*:", custom_headers, re.IGNORECASE | re.MULTILINE
+    ):
+        return client_args
+    # A default User-Agent header replaces the SDK's own, so this repeats AsyncAnthropic.user_agent on purpose.
+    # A unit test compares the two, so an SDK release that changes the format fails it.
+    headers["User-Agent"] = f"AsyncAnthropic/Python {anthropic.__version__} strands-agents/{version('strands-agents')}"
+    return {**client_args, "default_headers": headers}
 
 
 def _mechanism_tool_choice(
@@ -234,9 +269,63 @@ def _with_native_output(
     """
     if mechanism != "native" or structured_output_model is None:
         return request
-    schema = anthropic.transform_schema(structured_output_model)
+    schema = to_native_output_schema(_output_json_schema(structured_output_model))
     output_config = {**request.get("output_config", {}), "format": {"type": "json_schema", "schema": schema}}
     return {**request, "tool_choice": {"type": "none"}, "output_config": output_config}
+
+
+def _limit_cache_points(request: dict[str, Any], default_tools_point: bool = False) -> None:
+    """Drop ``cache_control`` marks over the request's limit, the earliest first.
+
+    A dropped mark leaves a copy of its block, so a block the caller passed in through ``params`` is never changed.
+    """
+    system = request.get("system")
+    system_blocks = system if isinstance(system, list) else []
+    messages = request["messages"]
+    contents = [message["content"] if isinstance(message["content"], list) else [] for message in messages]
+    limited = limit_cache_points(
+        [list(request.get("tools") or []), list(system_blocks), *contents],
+        2,
+        lambda block: isinstance(block, dict) and block.get("cache_control") is not None,
+        lambda block: block["cache_control"].get("ttl"),
+        lambda block: {key: value for key, value in block.items() if key != "cache_control"},
+        default_tools_point=default_tools_point,
+    )
+    if limited is None:
+        return
+    if request.get("tools"):
+        request["tools"] = limited[0]
+    if system_blocks:
+        request["system"] = limited[1]
+    request["messages"] = [
+        {**message, "content": content} if isinstance(message["content"], list) else message
+        for message, content in zip(messages, limited[2:], strict=True)
+    ]
+
+
+@asynccontextmanager
+async def _open_unless_cancelled(manager: Any, cancel_signal: threading.Event | None) -> AsyncIterator[Any]:
+    """Enter ``manager``, or yield ``_CANCELLED`` when the signal wins before the response arrives.
+
+    A signal that wins after a successful enter still runs the exit, which closes the HTTP response.
+    ``messages.stream()`` does not send until enter. Callers that see an already-set signal return before
+    calling it, so no request is created.
+
+    Args:
+        manager: Context manager returned by ``messages.stream()``.
+        cancel_signal: The agent's cancellation signal, or None when the call cannot be cancelled.
+
+    Yields:
+        The entered stream, or ``_CANCELLED`` when the signal won before enter completed.
+    """
+    stream = await _await_unless_cancelled(manager.__aenter__(), cancel_signal)
+    if isinstance(stream, _Cancelled):
+        yield _CANCELLED
+        return
+    try:
+        yield stream
+    finally:
+        await manager.__aexit__(None, None, None)
 
 
 class AnthropicModel(Model):
@@ -257,6 +346,8 @@ class AnthropicModel(Model):
         "input is too long",
         "input length exceeds context window",
         "input and output tokens exceed your context limit",
+        "too much media",
+        "too many images and documents",
     }
 
     class AnthropicConfig(BaseModelConfig, total=False):
@@ -269,8 +360,8 @@ class AnthropicModel(Model):
                 by an explicitly set cache_config.tools_ttl.
             max_tokens: Maximum number of tokens to generate. Defaults to the model's output limit from the
                 model info (``model_info.limits.max_output_tokens``), which can move when the shared model
-                info is updated; set it explicitly to pin it. Required when the model info has no output
-                limit for the model, since the Anthropic API needs the field.
+                info is updated; set it explicitly to pin it. Falls back to 64000, with a one-time warning,
+                when the model info has no output limit for the model.
             model_id: Claude model ID (e.g., "claude-sonnet-4-6").
                 For a complete list of supported models, see
                 https://docs.anthropic.com/en/docs/about-claude/models/all-models.
@@ -312,26 +403,35 @@ class AnthropicModel(Model):
                 The model does not close it.
             client_args: Arguments for the underlying Anthropic client (e.g., api_key).
                 For a complete list of supported arguments, see https://docs.anthropic.com/en/api/client-sdks.
+                The client's ``User-Agent`` gets a ``strands-agents/<version>`` suffix unless ``default_headers``
+                or ``ANTHROPIC_CUSTOM_HEADERS`` sets one.
             **model_config: Configuration options for the Anthropic model.
 
         Raises:
-            ValueError: If both ``client`` and ``client_args`` are provided, or if max_tokens is not set and the
-                model info has no output limit for model_id.
+            ValueError: If both ``client`` and ``client_args`` are provided.
         """
         if client is not None and client_args:
             raise ValueError("Only one of 'client' or 'client_args' should be provided, not both.")
 
         validate_config_keys(model_config, self.AnthropicConfig)
         _warn_on_deprecated_cache_tools(model_config, stacklevel=3)
+        check_section_ttls(model_config)
         self.config = AnthropicModel.AnthropicConfig(**model_config)
-        self._resolve_max_tokens(self.config)
+        if self._known_max_tokens(self.config) is None:
+            warnings.warn(
+                f"max_tokens=<{_DEFAULT_MAX_TOKENS}> | using default max_tokens, which is subject to change"
+                " | set max_tokens explicitly to pin the value",
+                stacklevel=2,
+            )
 
         if "anthropic_tools" in self.config:
             self._validate_anthropic_tools(self.config["anthropic_tools"])
 
         logger.debug("config=<%s> | initializing", self.config)
 
-        self.client: _AsyncClient = client if client is not None else anthropic.AsyncAnthropic(**(client_args or {}))
+        self.client: _AsyncClient = (
+            client if client is not None else anthropic.AsyncAnthropic(**_with_strands_user_agent(client_args or {}))
+        )
         self._stale_thinking: StaleThinking = {}
 
     @override
@@ -340,17 +440,13 @@ class AnthropicModel(Model):
 
         Args:
             **model_config: Configuration overrides.
-
-        Raises:
-            ValueError: If the merged config has no max_tokens and the model info has no output limit for
-                its model_id. The config is left unchanged.
         """
         validate_config_keys(model_config, self.AnthropicConfig)
 
         if "anthropic_tools" in model_config:
             self._validate_anthropic_tools(model_config["anthropic_tools"])
 
-        self._resolve_max_tokens(cast(AnthropicModel.AnthropicConfig, {**self.config, **model_config}))
+        check_section_ttls({**self.config, **model_config})
         _warn_on_deprecated_cache_tools(model_config, stacklevel=3)
         self.config.update(model_config)
 
@@ -359,20 +455,23 @@ class AnthropicModel(Model):
     def model_info(self) -> ModelInfo:
         """Everything the SDK knows about the configured model, with ``temporary_messages`` on for supported Claude.
 
-        ``accepted_mime_types`` keeps only the media types this provider sends. ``temporary_messages``
-        follows the model id, not the client, so it is also on through the Bedrock and Vertex clients. If those reject
-        the turn-scoped system messages, set
+        ``accepted_mime_types`` keeps only the media types this provider sends, plus JSON and XML when the model
+        accepts plain text. ``temporary_messages`` follows the model id, not the client, so it is also on through the
+        Bedrock and Vertex clients. If those reject the turn-scoped system messages, set
         ``model_info=ModelInfo(capabilities=ModelCapabilities(temporary_messages=False))``.
         See :attr:`strands.models.Model.model_info`.
         """
         shared = lookup_model_info(self.config.get("model_id"))
         capabilities = shared.capabilities
+        accepted_mime_types = tuple(t for t in _SENDABLE_MIME_TYPES if _accepts_mime_type(shared, t))
+        if _accepts_mime_type(shared, "text/plain"):
+            accepted_mime_types += ("application/json", "application/xml")
         return ModelInfo.merge(
             super().model_info,
             ModelInfo(
                 capabilities=ModelCapabilities(
                     temporary_messages=capabilities.temporary_messages,
-                    accepted_mime_types=tuple(t for t in _SENDABLE_MIME_TYPES if _accepts_mime_type(shared, t)),
+                    accepted_mime_types=accepted_mime_types,
                     # Claude signatures are bound to the vendor, so any Claude model or endpoint takes them back.
                     reasoning_provider="anthropic",
                 )
@@ -395,30 +494,23 @@ class AnthropicModel(Model):
 
     @staticmethod
     def _resolve_max_tokens(config: AnthropicConfig) -> int:
-        """The ``max_tokens`` to send: ``params["max_tokens"]``, else configured, else the model info's limit.
+        """The ``max_tokens`` to send: the known value, else the fixed default."""
+        max_tokens = AnthropicModel._known_max_tokens(config)
+        return _DEFAULT_MAX_TOKENS if max_tokens is None else max_tokens
 
-        ``params`` comes first because ``format_request`` spreads it last, so it is what goes on the wire.
+    @staticmethod
+    def _known_max_tokens(config: AnthropicConfig) -> int | None:
+        """``params["max_tokens"]``, else configured, else the model info's limit, else None.
 
-        Raises:
-            ValueError: If max_tokens is neither configured nor known from the model info.
+        ``params`` comes first because ``format_request`` spreads it last, so it is what goes on the wire. An
+        explicit ``None`` counts as unset.
         """
         params_max_tokens = (config.get("params") or {}).get("max_tokens")
         if params_max_tokens is not None:
             return cast(int, params_max_tokens)
 
-        if "max_tokens" in config and config["max_tokens"] is None:
-            raise ValueError(
-                "max_tokens=<None> | the Anthropic API requires max_tokens | omit the key to use the model's "
-                "output limit from the model info"
-            )
-
-        max_tokens = resolve_max_tokens(config, config["model_id"])
-        if max_tokens is None:
-            raise ValueError(
-                f"model_id=<{config['model_id']}> | max_tokens is required | the model info has no output token "
-                "limit for this model, set max_tokens explicitly"
-            )
-        return max_tokens
+        without_none = {key: value for key, value in config.items() if key != "max_tokens" or value is not None}
+        return resolve_max_tokens(without_none, config["model_id"])
 
     def _format_request_message_content(self, content: ContentBlock) -> dict[str, Any] | None:
         """Format an Anthropic content block.
@@ -546,7 +638,7 @@ class AnthropicModel(Model):
         Returns:
             An Anthropic messages array.
         """
-        configured_ttl = _messages_cache_ttl(self.config.get("cache_config"))
+        configured_ttl = self._section_ttls().messages
         formatted_messages: list[tuple[dict[str, Any], Message]] = []
         dropped_unsigned_reasoning = False
         skipped: Counter[str] = Counter()
@@ -577,7 +669,7 @@ class AnthropicModel(Model):
                         logger.warning("no preceding block accepts a cache point | skipped cache point")
                     continue
 
-                # Check for location sources in image, document, or video content
+                # Check for location sources in image, document, video, or audio content
                 if _has_location_source(content):
                     skipped["Location sources are not supported by Anthropic | skipping content block"] += 1
                     continue
@@ -660,14 +752,22 @@ class AnthropicModel(Model):
         )
         return True
 
+    def _section_ttls(self) -> SectionTTLs:
+        """The TTL of each cache section, the deprecated ``cache_tools`` standing in for an unset ``tools_ttl``."""
+        cache_config = self.config.get("cache_config")
+        if cache_config is None:
+            return SectionTTLs(None, None, None)
+        return section_ttls(cache_config, self.config.get("cache_tools"))
+
     def _resolve_tools_cache(self) -> dict[str, Any] | None:
         """Return the Anthropic ``cache_control`` payload for tool definitions, if enabled.
 
         An explicitly set ``cache_config.tools_ttl`` takes precedence; when it is left unset (None) the
-        deprecated model-level ``cache_tools`` applies instead so existing configs keep working.
+        deprecated model-level ``cache_tools`` applies if it is set, so existing configs keep working, and the
+        tools are cached otherwise.
         """
         cache_config = self.config.get("cache_config")
-        if cache_config is None or cache_config.tools_ttl is None:
+        if cache_config is None or (cache_config.tools_ttl is None and self.config.get("cache_tools")):
             return None if self._auto_caching_unsupported() else self._resolve_deprecated_cache_tools()
 
         if cache_config.tools_ttl is False or cache_config.strategy not in ("auto", "anthropic"):
@@ -676,12 +776,12 @@ class AnthropicModel(Model):
         if self._auto_caching_unsupported():
             return None
 
-        return cache_control(section_ttl(cache_config.tools_ttl, cache_config.ttl))
+        return cache_control(self._section_ttls().tools)
 
     def _resolve_deprecated_cache_tools(self) -> dict[str, Any] | None:
         """Resolve tool caching from the deprecated model-level ``cache_tools`` option.
 
-        Reached only when ``cache_config.tools_ttl`` is unset; an explicit ``tools_ttl`` supersedes this path.
+        Reached when ``cache_tools`` stands in for an unset ``cache_config.tools_ttl``, or without a ``cache_config``.
         """
         cache_tools = self.config.get("cache_tools")
         if not cache_tools:
@@ -690,8 +790,8 @@ class AnthropicModel(Model):
         ttl = cache_tools.ttl if isinstance(cache_tools, CacheToolsConfig) else None
         if not ttl:
             cache_config = self.config.get("cache_config")
-            if cache_config and cache_config.ttl and cache_config.strategy in ("auto", "anthropic"):
-                ttl = cache_config.ttl
+            if cache_config and cache_config.strategy in ("auto", "anthropic"):
+                ttl = self._section_ttls().tools
         return cache_control(ttl)
 
     def _manage_cache_points(self, messages: Messages) -> tuple[Messages, int | None]:
@@ -711,11 +811,11 @@ class AnthropicModel(Model):
         if not cache_config:
             return messages, None
 
-        if cache_config.strategy not in ("auto", "anthropic"):
+        strategy: str = cache_config.strategy
+        if strategy not in ("auto", "anthropic"):
             # Caller depth varies, so stacklevel=1 pins dedup to this line (once per distinct strategy value).
             warnings.warn(
-                f"cache_config.strategy={cache_config.strategy!r} is an unknown cache strategy;"
-                " prompt caching is disabled",
+                f"cache_config.strategy={strategy!r} is an unknown cache strategy; prompt caching is disabled",
                 stacklevel=1,
             )
             return messages, None
@@ -816,7 +916,8 @@ class AnthropicModel(Model):
             )
 
         # A cache_control on the final tool caches all of them, so one cache point suffices.
-        if tools and (tools_cache_control := self._resolve_tools_cache()):
+        tools_cache_control = self._resolve_tools_cache() if tools else None
+        if tools_cache_control:
             tools[-1]["cache_control"] = tools_cache_control
 
         system = self._format_system_prompt(system_prompt, system_prompt_content)
@@ -830,6 +931,12 @@ class AnthropicModel(Model):
             **params,
             "tools": tools,
         }
+
+        _limit_cache_points(
+            request,
+            bool(tools_cache_control)
+            and defaults_tools_point(self.config.get("cache_config"), self.config.get("cache_tools")),
+        )
 
         if self.model_info.capabilities.server_side_summary is True and any(
             _is_compaction(block) for message in messages for block in message["content"]
@@ -941,7 +1048,7 @@ class AnthropicModel(Model):
             auto_inject = False
         else:
             system_prompt_ttl = cache_config.system_prompt_ttl
-            managed_ttl = section_ttl(system_prompt_ttl, cache_config.ttl)
+            managed_ttl = self._section_ttls().system_prompt
             auto_inject = system_prompt_ttl is not False
 
         if system_prompt_content is None:
@@ -1277,6 +1384,7 @@ class AnthropicModel(Model):
         tool_choice: ToolChoice | None = None,
         system_prompt_content: list[SystemContentBlock] | None = None,
         structured_output_model: type[BaseModel] | None = None,
+        cancel_signal: threading.Event | None = None,
         **kwargs: Any,
     ) -> AsyncGenerator[StreamEvent, None]:
         """Stream conversation with the Anthropic model.
@@ -1289,6 +1397,8 @@ class AnthropicModel(Model):
             system_prompt_content: Structured system prompt content blocks, which can carry a cache point.
             structured_output_model: Output model the call must produce; the request is then sent with the strongest
                 structured output mechanism the model supports.
+            cancel_signal: Event that aborts the request. Once it is set the stream stops waiting for the response
+                or its next event and ends, closing the HTTP response. A signal that is already set sends no request.
             **kwargs: Additional keyword arguments for future extensibility.
 
         Yields:
@@ -1327,12 +1437,22 @@ class AnthropicModel(Model):
         retry_with_next_mechanism = False
         try:
             while True:
-                async with self.client.messages.stream(**request) as stream:
+                if cancel_signal is not None and cancel_signal.is_set():
+                    return
+                async with _open_unless_cancelled(self.client.messages.stream(**request), cancel_signal) as stream:
+                    if isinstance(stream, _Cancelled):
+                        return
                     logger.debug("got response from model")
                     server_tool_block_indexes: set[int] = set()
                     next_block_index = block_index_offset
                     stop_reason: str | None = None
-                    async for event in stream:
+                    events = aiter(stream)
+                    while True:
+                        event = await _read_unless_cancelled(events, cancel_signal)
+                        if isinstance(event, _Exhausted):
+                            break
+                        if isinstance(event, _Cancelled):
+                            return
                         if event.type not in AnthropicModel.EVENT_TYPES:
                             continue
                         if event.type == "message_start":
@@ -1362,12 +1482,15 @@ class AnthropicModel(Model):
 
                     message_snapshot = None
                     try:
-                        message_snapshot = await stream.get_final_message()
+                        snapshot = await _await_unless_cancelled(stream.get_final_message(), cancel_signal)
                     except AssertionError as e:
                         logger.warning(
                             "error=<%s> | failed to retrieve message snapshot, usage metadata unavailable", e
                         )
                     else:
+                        if isinstance(snapshot, _Cancelled):
+                            return
+                        message_snapshot = snapshot
                         for key, value in message_snapshot.usage.model_dump().items():
                             if isinstance(value, int):
                                 usage[key] = usage.get(key, 0) + value
@@ -1428,13 +1551,13 @@ class AnthropicModel(Model):
                 raise error
 
         except (anthropic.APIStatusError, ValueError) as error:
-            # Bedrock InvokeModel reports an error that arrives mid-stream as an event on the 200 response, not as
-            # an HTTP status: anthropic raises it as APIStatusError, or as a bare ValueError before 1.0.
+            # An error that arrives mid-stream is an event on the 200 response, not an HTTP status: anthropic raises
+            # it as APIStatusError, or as a bare ValueError before 1.0.
             message = str(error)
             body = getattr(error, "body", None)
             error_type = ((body.get("error") or {}) if isinstance(body, dict) else {}).get("type")
             throttled = (
-                error_type in _BEDROCK_THROTTLING_EVENTS
+                error.status_code == _OVERLOADED_STATUS or error_type in _THROTTLING_ERROR_TYPES
                 if isinstance(error, anthropic.APIStatusError)
                 else any(name in message for name in _BEDROCK_THROTTLING_EVENTS)
             )
@@ -1461,6 +1584,7 @@ class AnthropicModel(Model):
                     tool_choice=tool_choice,
                     system_prompt_content=system_prompt_content,
                     structured_output_model=structured_output_model,
+                    cancel_signal=cancel_signal,
                     **kwargs,
                 ):
                     yielded = True
@@ -1505,7 +1629,8 @@ class AnthropicModel(Model):
             system_prompt: The request's plain string system prompt.
             system_prompt_content: The request's structured system prompt.
             instructions: Summarization instructions replacing the API's own prompt.
-            cancel_signal: Event that aborts the base implementation's call.
+            cancel_signal: Event that aborts the compaction request and the base implementation's call. A cancel is
+                not a failed compaction.
             agent_metadata: Stable identity of the invoking agent, passed to the base implementation.
             **kwargs: Additional keyword arguments for future extensibility.
 
@@ -1525,14 +1650,20 @@ class AnthropicModel(Model):
             return await super().summarize(messages, **base_kwargs)
 
         try:
-            result = await self._compact(messages, tool_specs, system_prompt, system_prompt_content, instructions)
-        except anthropic.APIError as error:
-            logger.warning(
-                "model_id=<%s>, error=<%s> | compaction request failed | summarizing client-side",
-                self.config["model_id"],
-                error,
+            result = await self._compact(
+                messages, tool_specs, system_prompt, system_prompt_content, instructions, cancel_signal
             )
-            result = SummarizeResult()
+        except anthropic.APIError as error:
+            # A cancel aborts the request; the base implementation then sends nothing, so this is no failure.
+            if cancel_signal is not None and cancel_signal.is_set():
+                result = SummarizeResult()
+            else:
+                logger.warning(
+                    "model_id=<%s>, error=<%s> | compaction request failed | summarizing client-side",
+                    self.config["model_id"],
+                    error,
+                )
+                result = SummarizeResult()
         if result.content:
             return result
 
@@ -1546,8 +1677,11 @@ class AnthropicModel(Model):
         system_prompt: str | None,
         system_prompt_content: list[SystemContentBlock] | None,
         instructions: str | None,
+        cancel_signal: threading.Event | None = None,
     ) -> SummarizeResult:
         """Send ``messages`` as a compaction request; the result is empty when the response holds no compaction."""
+        if cancel_signal is not None and cancel_signal.is_set():
+            return SummarizeResult()
         request = self.format_request(messages, tool_specs, system_prompt, system_prompt_content=system_prompt_content)
         # The API rejects these on a compaction request.
         request.pop("stop_sequences", None)
@@ -1557,8 +1691,13 @@ class AnthropicModel(Model):
         request = self._with_beta(request, COMPACTION_BETA)
 
         # The Bedrock/Vertex beta resources alias the first-party stream method, which mypy rejects as a self type.
-        async with self.client.beta.messages.stream(**request) as stream:  # type: ignore[misc]
-            response = cast(dict[str, Any], (await stream.get_final_message()).to_dict())
+        async with _open_unless_cancelled(self.client.beta.messages.stream(**request), cancel_signal) as stream:  # type: ignore[misc]
+            if isinstance(stream, _Cancelled):
+                return SummarizeResult()
+            final = await _await_unless_cancelled(stream.get_final_message(), cancel_signal)
+            if isinstance(final, _Cancelled):
+                return SummarizeResult()
+            response = cast(dict[str, Any], final.to_dict())
         usage = _format_compaction_usage(response["usage"]) if response.get("usage") else None
 
         block = next((block for block in response.get("content") or [] if block.get("type") == "compaction"), None)
