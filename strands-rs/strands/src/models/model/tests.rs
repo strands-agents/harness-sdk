@@ -408,13 +408,13 @@ async fn attaches_syntax_error_as_cause_when_stream_ends_without_a_stop_event_af
 }
 
 #[tokio::test]
-async fn does_not_carry_a_malformed_tool_use_into_the_next_block() {
+async fn resets_tool_use_state_after_malformed_tool_input_so_a_following_text_block_is_preserved_on_max_tokens() {
     let model = provider(vec![
         message_start(),
         tool_start("t", "tool"),
         tool_input("{invalid json"),
         block_stop(),
-        block_start(),
+        // No block start, like Bedrock text blocks, so only the reset at block stop clears the tool state.
         text("after"),
         block_stop(),
         message_stop(StopReason::MaxTokens),

@@ -9,7 +9,7 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 | In-scope spec files | 218 |
 | Out-of-scope spec files | 91 |
 | TS cases in in-scope rows | 5611 (5329 unit, 282 integ) |
-| Ported cases | 4632 (4585 unit, 47 integ) |
+| Ported cases | 4633 (4586 unit, 47 integ) |
 | `it(...)`/`test(...)` call sites in in-scope specs | 5662 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
@@ -115,10 +115,8 @@ won't have, with the reason. The format is in [TESTING.md](TESTING.md#parity-map
 ### `src/models/__tests__/model.test.ts`
 
 - Rust tests: `strands/src/models/model/tests.rs`
-- Ported / total: 82 / 94
+- Ported / total: 83 / 94
 - Not ported yet:
-  - "resets tool-use state after malformed tool input so a following text block is preserved on maxTokens"
-    (Rust leaves the malformed tool use out of the partial message)
   - "resets tool-use state after malformed tool input and still surfaces parse error on endTurn" and "resets tool-use
     state after malformed tool input before a subsequent valid tool-use block"
     ([#6436](https://github.com/strands-agents/harness-sdk/pull/6436))
