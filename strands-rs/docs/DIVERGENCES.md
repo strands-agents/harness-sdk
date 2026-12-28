@@ -502,14 +502,18 @@ Rust-native differences that the design calls for (string slicing by `char`, `Re
 ### A2A client configuration
 
 - Difference: `A2AAgentConfig::headers` (and the same field on an `a2a_client` endpoint) sets headers sent with every
-  request, the card fetch included; TS takes an `@a2a-js/sdk` `ClientFactory`. Every request stays on the agent card's
-  origin (scheme, host and effective port): `A2AAgent` skips JSON-RPC and HTTP+JSON interfaces on another origin or
-  with credentials in their URL, and fails a request that redirects to another origin. A non-A2A HTTP error is
-  reported as `HTTP <status> (response body withheld)`. TS uses whatever interface the card lists and reports the body
+  request, the card fetch included; TS takes an `@a2a-js/sdk` `ClientFactory`. Both keep every request on the agent
+  card's origin (scheme, host and effective port): they skip interfaces on another origin or with credentials in their
+  URL, fail a redirect to another origin, and report a non-A2A HTTP error as `HTTP <status> (response body withheld)`.
+  Rust returns the card as served and uses a filtered copy internally; TS callers see the filtered card. Rust follows
+  same-origin redirects; TS in a browser fails every redirect. A custom TS card resolver or transport makes its own
+  requests
 - Reason: Rust has no `@a2a-js/sdk`; headers cover bearer and API-key authentication without a dependency on a2a-rs.
-  The headers are credentials for the allowlisted endpoint, and reqwest keeps every header but `Authorization` on a
-  cross-origin redirect
-- Wire impact: A card whose only A2A interface is on another origin cannot be called from Rust
+  The headers are credentials for the allowlisted endpoint, and reqwest and `fetch` keep every header but
+  `Authorization` on a cross-origin redirect. A browser returns an `opaqueredirect` response, which hides the
+  destination, so TS cannot check it there
+- Wire impact: A card whose only A2A interface is on another origin cannot be called from either SDK. In a browser, a TS
+  client cannot reach an agent whose endpoint redirects
 
 ### A2A server transport
 
