@@ -124,6 +124,11 @@ class FileMemoryStore(MemoryStore):
         self.extraction: ExtractionConfig | bool | None = self._resolve_extraction(config)
         self._write_lock = asyncio.Lock()
 
+    @property
+    def storage(self) -> Storage:
+        """The namespaced storage backing this store's memory entries."""
+        return self._storage
+
     def _resolve_extraction(self, config: FileMemoryStoreConfig) -> ExtractionConfig | bool | None:
         extraction: ExtractionConfig | bool | None = config.get("extraction")
         if extraction is None or extraction is False:

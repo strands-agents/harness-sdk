@@ -41,6 +41,7 @@ class TestConstructor:
         await store.add("User prefers dark mode")
         assert await storage.read("memory/test-store/user-prefers-dark-mode.md") is not None
         assert await storage.read("user-prefers-dark-mode.md") is None
+        assert await store.storage.read("user-prefers-dark-mode.md") is not None
 
     @pytest.mark.asyncio
     async def test_scopes_distinct_stores_on_shared_backend(self, storage):
