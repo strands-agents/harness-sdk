@@ -4,52 +4,55 @@
   },
   "ag-ui": {
     "downloads": {
-      "python": 226778
+      "python": 221245
     },
-    "stars": 22709
+    "stars": 24039
+  },
+  "agent-budget": {
+    "downloads": {}
   },
   "agent-control": {
     "downloads": {},
-    "stars": 345
+    "stars": 351
   },
   "agent-skills": {
     "downloads": {}
   },
   "agent402": {
     "downloads": {
-      "typescript": 1093
+      "typescript": 449
     },
     "stars": 55
   },
   "agentcore-memory-store": {
     "downloads": {
-      "typescript": 1338243
+      "typescript": 1417433
     },
-    "stars": 101
+    "stars": 104
   },
   "agentcore-memory": {
     "downloads": {},
-    "stars": 786
+    "stars": 790
   },
   "agentcore-payments": {
     "downloads": {},
-    "stars": 786
+    "stars": 790
   },
   "agentcore-push": {
     "downloads": {
-      "python": 188
+      "python": 108
     },
     "stars": 6
   },
   "agentcore-rl-toolkit": {
     "downloads": {
-      "python": 754
+      "python": 643
     },
-    "stars": 128
+    "stars": 133
   },
   "agentcore-tool-search": {
     "downloads": {},
-    "stars": 786
+    "stars": 790
   },
   "aidress-mcp": {
     "downloads": {}
@@ -63,15 +66,21 @@
   "anthropic": {
     "downloads": {}
   },
+  "apache-airflow": {
+    "downloads": {
+      "python": 70766
+    },
+    "stars": 48108
+  },
   "asqav": {
     "downloads": {
-      "python": 1132
+      "python": 1371
     },
-    "stars": 517
+    "stars": 603
   },
   "attenu-guard": {
     "downloads": {
-      "python": 412
+      "python": 328
     },
     "stars": 3
   },
@@ -90,30 +99,30 @@
   },
   "braintrust": {
     "downloads": {
-      "python": 7869862,
-      "typescript": 11521479
+      "python": 7073666,
+      "typescript": 10073049
     },
-    "stars": 22
+    "stars": 24
   },
   "cedar-authorization": {
     "downloads": {}
   },
   "clawskills-strands": {
     "downloads": {
-      "typescript": 49
+      "typescript": 59
     },
     "stars": 10
   },
   "clickhouse-loom": {
     "downloads": {
-      "python": 2702,
-      "typescript": 2749
+      "python": 6509,
+      "typescript": 6934
     },
-    "stars": 294
+    "stars": 406
   },
   "clova-studio": {
     "downloads": {
-      "python": 14
+      "python": 31
     },
     "stars": 1
   },
@@ -122,15 +131,15 @@
   },
   "coinbase-agentkit": {
     "downloads": {
-      "python": 133
+      "python": 136
     },
-    "stars": 1365
+    "stars": 1380
   },
   "confident-trace": {
     "downloads": {
-      "python": 427940
+      "python": 827725
     },
-    "stars": 18
+    "stars": 20
   },
   "context-injector": {
     "downloads": {}
@@ -143,15 +152,23 @@
   },
   "datadog-ai-guard": {
     "downloads": {
-      "python": 43575281
+      "python": 41233291
     },
     "stars": 655
   },
   "decisions-api": {
     "downloads": {}
   },
+  "diagrid": {
+    "downloads": {},
+    "stars": 9
+  },
   "dogwood-authorization": {
     "downloads": {}
+  },
+  "donkey-kit": {
+    "downloads": {},
+    "stars": 1
   },
   "edit": {
     "downloads": {}
@@ -179,7 +196,7 @@
   },
   "grantex": {
     "downloads": {
-      "typescript": 40
+      "typescript": 325
     },
     "stars": 34
   },
@@ -191,19 +208,25 @@
   },
   "headroom": {
     "downloads": {},
-    "stars": 81651
+    "stars": 82676
   },
   "hiddenlayer-strands": {
     "downloads": {
-      "python": 36
+      "python": 49
     },
     "stars": 0
   },
   "hindsight-strands": {
     "downloads": {
-      "python": 2574
+      "python": 3219
     },
-    "stars": 65289
+    "stars": 76797
+  },
+  "hol-guard": {
+    "downloads": {
+      "python": 106308
+    },
+    "stars": 1217
   },
   "http-request": {
     "downloads": {}
@@ -216,17 +239,17 @@
   },
   "langsmith": {
     "downloads": {},
-    "stars": 1087
+    "stars": 1089
   },
   "langwatch": {
     "downloads": {}
   },
   "lelu": {
     "downloads": {
-      "python": 770,
-      "typescript": 1339
+      "python": 1291,
+      "typescript": 2558
     },
-    "stars": 96
+    "stars": 116
   },
   "litellm": {
     "downloads": {}
@@ -242,13 +265,13 @@
   },
   "llm-tracekit-strands": {
     "downloads": {
-      "python": 166
+      "python": 147
     },
     "stars": 12
   },
   "loopgrid-strands": {
     "downloads": {
-      "python": 22
+      "python": 26
     },
     "stars": 0
   },
@@ -260,22 +283,22 @@
   },
   "mem0-strands": {
     "downloads": {
-      "python": 664
+      "python": 567
     },
-    "stars": 70146
+    "stars": 71065
   },
   "membase-strands": {
     "downloads": {
-      "python": 211
+      "python": 67
     },
-    "stars": 164
+    "stars": 223
   },
   "mistral": {
     "downloads": {}
   },
   "mlx": {
     "downloads": {
-      "python": 47
+      "python": 66
     },
     "stars": 39
   },
@@ -287,28 +310,28 @@
   },
   "neo4j-agent-memory-store": {
     "downloads": {
-      "typescript": 717
+      "typescript": 841
     },
-    "stars": 621
+    "stars": 632
   },
   "neo4j-agent-memory": {
     "downloads": {
-      "typescript": 717
+      "typescript": 841
     },
-    "stars": 621
+    "stars": 632
   },
   "notebook": {
     "downloads": {}
   },
   "nvidia-nat-strands": {
     "downloads": {
-      "python": 812
+      "python": 1019
     },
-    "stars": 2723
+    "stars": 2726
   },
   "nvidia-nim": {
     "downloads": {
-      "python": 25
+      "python": 32
     },
     "stars": 2
   },
@@ -323,15 +346,15 @@
   },
   "opencode": {
     "downloads": {
-      "typescript": 82
+      "typescript": 98
     },
     "stars": 0
   },
   "openinference-instrumentation-strands-agents": {
     "downloads": {
-      "python": 39010
+      "python": 40433
     },
-    "stars": 1358
+    "stars": 1384
   },
   "openrouter": {
     "downloads": {}
@@ -342,7 +365,16 @@
   "ovhcloud-ai-endpoints": {
     "downloads": {}
   },
+  "parallel-mcp": {
+    "downloads": {}
+  },
+  "paxa-mcp": {
+    "downloads": {}
+  },
   "portkey": {
+    "downloads": {}
+  },
+  "programmatic-tool-caller": {
     "downloads": {}
   },
   "pushary": {
@@ -356,18 +388,18 @@
   },
   "respan": {
     "downloads": {
-      "typescript": 129
+      "typescript": 391
     },
-    "stars": 61
+    "stars": 65
   },
   "s3-session-manager": {
     "downloads": {}
   },
   "s3-vectors-memory": {
     "downloads": {
-      "python": 251
+      "python": 224
     },
-    "stars": 69
+    "stars": 70
   },
   "sagemaker-decision-model": {
     "downloads": {}
@@ -377,15 +409,15 @@
   },
   "sglang": {
     "downloads": {
-      "python": 22787
+      "python": 27363
     },
     "stars": 81
   },
   "sigil-sdk-strands": {
     "downloads": {
-      "python": 117
+      "python": 158
     },
-    "stars": 264
+    "stars": 298
   },
   "sleep": {
     "downloads": {}
@@ -396,131 +428,134 @@
   "stop": {
     "downloads": {}
   },
+  "straitly": {
+    "downloads": {}
+  },
   "strands-acgs": {
     "downloads": {
-      "python": 161
+      "python": 59
     },
     "stars": 0
   },
   "strands-acp": {
     "downloads": {
-      "typescript": 630
+      "typescript": 301
     },
     "stars": 5
   },
   "strands-adb": {
     "downloads": {
-      "python": 26
+      "python": 43
     },
     "stars": 4
   },
   "strands-agentcore-tools": {
     "downloads": {
-      "python": 65
+      "python": 79
     },
     "stars": 6
   },
   "strands-agt": {
     "downloads": {
-      "python": 21
+      "python": 28
     },
     "stars": 0
   },
   "strands-apify": {
     "downloads": {
-      "python": 291
+      "python": 151
     },
     "stars": 3
   },
   "strands-arise": {
     "downloads": {
-      "python": 16
+      "python": 25
     },
     "stars": 0
   },
   "strands-bitchat": {
     "downloads": {
-      "python": 50
+      "python": 64
     },
     "stars": 9
   },
   "strands-ccxt": {
     "downloads": {
-      "python": 23
+      "python": 30
     },
     "stars": 9
   },
   "strands-cloudflare": {
     "downloads": {
-      "python": 21
+      "python": 40
     },
     "stars": 4
   },
   "strands-code-agent": {
     "downloads": {
-      "python": 2216
+      "python": 2202
     },
     "stars": 14
   },
   "strands-compose-agentcore": {
     "downloads": {
-      "python": 952
+      "python": 529
     },
     "stars": 0
   },
   "strands-cosmos": {
     "downloads": {
-      "python": 47
+      "python": 129
     },
     "stars": 5
   },
   "strands-dakera": {
     "downloads": {
-      "python": 41
+      "python": 50
     },
     "stars": 0
   },
   "strands-deepgram": {
     "downloads": {
-      "python": 21
+      "python": 37
     },
     "stars": 3
   },
   "strands-deepkeep": {
     "downloads": {
-      "python": 154
+      "python": 40
     },
     "stars": 0
   },
   "strands-dynamodb-storage": {
     "downloads": {
-      "python": 5437,
-      "typescript": 1121
+      "python": 6437,
+      "typescript": 1300
     },
-    "stars": 19
+    "stars": 20
   },
   "strands-erc8004": {
     "downloads": {
-      "python": 20
+      "python": 36
     },
     "stars": 5
   },
   "strands-fun-tools": {
     "downloads": {
-      "python": 34
+      "python": 48
     },
     "stars": 1
   },
   "strands-github-storage": {
     "downloads": {
-      "python": 40,
-      "typescript": 30
+      "python": 60,
+      "typescript": 35
     },
     "stars": 1
   },
   "strands-google": {
     "downloads": {
-      "python": 92
+      "python": 106
     },
     "stars": 7
   },
@@ -530,6 +565,12 @@
     },
     "stars": 5
   },
+  "strands-harny": {
+    "downloads": {
+      "python": 175
+    },
+    "stars": 1
+  },
   "strands-hubspot": {
     "downloads": {
       "python": 123
@@ -538,21 +579,21 @@
   },
   "strands-mcp-server": {
     "downloads": {
-      "python": 181
+      "python": 409
     },
     "stars": 7
   },
   "strands-mongodb-memory-store": {
     "downloads": {},
-    "stars": 6
+    "stars": 7
   },
   "strands-mongodb": {
     "downloads": {},
-    "stars": 6
+    "stars": 7
   },
   "strands-neuraltrust": {
     "downloads": {
-      "python": 51
+      "python": 265
     },
     "stars": 0
   },
@@ -564,155 +605,161 @@
   },
   "strands-pack": {
     "downloads": {
-      "python": 18
+      "python": 31
     },
     "stars": 2
   },
   "strands-perplexity": {
     "downloads": {
-      "python": 74
+      "python": 79
     },
     "stars": 1
   },
   "strands-pixeltable": {
     "downloads": {
-      "python": 31
+      "python": 21
     },
     "stars": 0
   },
   "strands-postgresql-session-manager": {
     "downloads": {
-      "python": 69
+      "python": 73
     },
     "stars": 1
   },
   "strands-redis-session-manager": {
     "downloads": {
-      "python": 304
+      "python": 232
     },
     "stars": 6
   },
+  "strands-redis-storage": {
+    "downloads": {
+      "typescript": 428
+    },
+    "stars": 1
+  },
   "strands-rendercv": {
     "downloads": {
-      "python": 7
+      "python": 20
     },
     "stars": 3
   },
   "strands-robots": {
     "downloads": {
-      "python": 847
+      "python": 741
     },
     "stars": 23
   },
   "strands-sapiens": {
     "downloads": {
-      "python": 24
+      "python": 36
     },
     "stars": 3
   },
   "strands-spraay": {
     "downloads": {
-      "python": 84
+      "python": 66
     },
     "stars": 0
   },
   "strands-sprites": {
     "downloads": {
-      "python": 46
+      "python": 34
     },
     "stars": 0
   },
   "strands-sql": {
     "downloads": {
-      "python": 135
+      "python": 78
     },
     "stars": 2
   },
   "strands-stash": {
     "downloads": {
-      "python": 387,
-      "typescript": 719
+      "python": 591,
+      "typescript": 878
     }
   },
   "strands-stigmer": {
     "downloads": {
-      "python": 23
+      "python": 80
     },
     "stars": 0
   },
   "strands-swarms": {
     "downloads": {
-      "python": 22
+      "python": 43
     },
     "stars": 4
   },
   "strands-tealtiger": {
     "downloads": {
-      "python": 41
+      "python": 43
     },
     "stars": 36
   },
   "strands-teams": {
     "downloads": {
-      "python": 21
+      "python": 40
     },
     "stars": 4
   },
   "strands-telegram-listener": {
     "downloads": {
-      "python": 24
+      "python": 33
     },
     "stars": 3
   },
   "strands-telegram": {
     "downloads": {
-      "python": 20
+      "python": 36
     },
     "stars": 5
   },
   "strands-token-telemetry": {
     "downloads": {
-      "python": 64
+      "python": 39
     },
     "stars": 0
   },
   "strands-transformers": {
     "downloads": {
-      "python": 29
+      "python": 48
     },
     "stars": 5
   },
   "strands-valkey-session-manager": {
     "downloads": {
-      "python": 511
+      "python": 1004
     },
     "stars": 4
   },
   "strands-web-llm": {
     "downloads": {
-      "typescript": 463
+      "typescript": 291
     },
     "stars": 0
   },
   "strands-xa11y": {
     "downloads": {
-      "python": 25
+      "python": 47
     },
-    "stars": 99
+    "stars": 105
   },
   "strands-you": {
     "downloads": {
-      "python": 355,
-      "typescript": 845
+      "python": 321,
+      "typescript": 1026
     },
-    "stars": 113
+    "stars": 116
   },
   "subagent": {
     "downloads": {}
   },
   "supabase-strands": {
     "downloads": {
-      "python": 20
+      "python": 27
     },
     "stars": 4
   },
@@ -721,29 +768,29 @@
   },
   "temporal": {
     "downloads": {},
-    "stars": 1263
+    "stars": 1277
   },
   "todos": {
     "downloads": {}
   },
   "traceai": {
     "downloads": {
-      "typescript": 448
+      "typescript": 201
     },
-    "stars": 270
+    "stars": 281
   },
   "typesafe-jev": {
     "downloads": {}
   },
   "utcp": {
     "downloads": {
-      "python": 341
+      "python": 212
     },
-    "stars": 673
+    "stars": 679
   },
   "valyu-agentcore": {
     "downloads": {
-      "python": 63
+      "python": 77
     },
     "stars": 4
   },
@@ -752,9 +799,13 @@
   },
   "vllm": {
     "downloads": {
-      "python": 1156
+      "python": 1201
     },
     "stars": 1
+  },
+  "wayza-human": {
+    "downloads": {},
+    "stars": 0
   },
   "web-fetch": {
     "downloads": {}
@@ -770,7 +821,7 @@
   },
   "xai": {
     "downloads": {
-      "python": 1278
+      "python": 1413
     },
     "stars": 3
   },
@@ -778,6 +829,6 @@
     "downloads": {
       "python": 32
     },
-    "stars": 5040
+    "stars": 5062
   }
 }
