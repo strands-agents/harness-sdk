@@ -3,7 +3,10 @@ description: Finds where a Strands agent got it wrong, even when nothing crashed
 integrationType: observability
 maintainedBy: partner
 languages:
-  python: {}
+  python:
+    package: zespan
+  typescript:
+    package: "@zespan/sdk"
 github: https://github.com/Zespan/examples
 docsUrl: https://docs.zespan.com/sdk/integrations/strands-agents
 addedDate: 2026-12-28
