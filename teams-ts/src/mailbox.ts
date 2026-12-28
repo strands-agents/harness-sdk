@@ -9,7 +9,7 @@
  * What a message is for. `message` is free-form peer traffic; the rest are protocol messages the
  * team machinery writes on a member's behalf.
  */
-export type TeamMessageKind = 'message' | 'idle' | 'error' | 'shutdownRequest' | 'shutdown'
+export type TeamMessageKind = 'message' | 'idle' | 'error' | 'interrupt' | 'shutdownRequest' | 'shutdown'
 
 /** One delivered message. */
 export interface TeamMessage {

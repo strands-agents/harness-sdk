@@ -13,9 +13,10 @@
  */
 
 import { z } from 'zod'
-import { tool } from '@strands-agents/sdk'
+import { InterruptResponseContent, tool } from '@strands-agents/sdk'
 import { _resolveSpecs, _toSchemaProperties } from '@strands-agents/sdk/internal'
-import type { JSONSchema, Tool } from '@strands-agents/sdk'
+import { interruptPrompt } from './team.js'
+import type { JSONSchema, JSONValue, Tool, ToolContext } from '@strands-agents/sdk'
 import type { Choice, Fixed, Inherit, Open, Preset } from '@strands-agents/sdk/multiagent'
 import type { Team } from './team.js'
 
@@ -127,8 +128,9 @@ function awaitTeamTool(team: Team, awaitTimeout: number): Tool {
     name: 'await_team',
     description:
       'Block until a teammate sends you something or every teammate goes idle. Call this instead of doing ' +
-      "a teammate's work yourself — their messages only reach you while you are still running. Returns " +
-      'whatever has arrived, which you should then act on or synthesize.',
+      "a teammate's work yourself — their messages only reach you while you are still running. It is also how " +
+      'a paused teammate gets going again: an approval one is waiting on is put to whoever is running you, and ' +
+      'the answer is passed back. Returns whatever has arrived, which you should then act on or synthesize.',
     inputSchema: z.object({
       timeoutSeconds: z
         .number()
@@ -137,21 +139,59 @@ function awaitTeamTool(team: Team, awaitTimeout: number): Tool {
         .optional()
         .describe(`How long to wait before giving up. Defaults to ${Math.round(awaitTimeout / 1000)}.`),
     }),
-    callback: async (input) => {
+    callback: async (input, context) => {
       if (team.teammates.length === 0) {
         return 'No teammates to wait for. Spawn one first, or finish the work yourself.'
       }
+      if (!context) throw new Error('Tool context is required for await_team.')
+      // Before the wait, never after: relaying throws to pause the lead, which would discard mail
+      // this call had already drained.
+      const resumed = relayInterrupts(team, context)
       const timeout = input.timeoutSeconds !== undefined ? input.timeoutSeconds * 1000 : awaitTimeout
       const reason = await team.waitForMail(team.leadName, timeout)
       const mail = team.mailbox.drain(team.leadName)
-      if (mail.length > 0) {
-        return renderDelivery(mail)
+      const sections = [...resumed, ...(mail.length > 0 ? [renderDelivery(mail)] : [])]
+      if (sections.length > 0) {
+        return sections.join('\n\n')
       }
       return reason === 'timeout'
         ? `No teammate reported within ${Math.round(timeout / 1000)}s. They are still working; wait again or message one directly.`
         : 'Every teammate is idle and none sent anything. Check the task list, or give them more work.'
     },
   })
+}
+
+/**
+ * Puts each paused teammate's interrupt to whoever is running the lead, then resumes the teammate
+ * with the answer that comes back.
+ *
+ * The lead is an agent, so it must not approve on a human's behalf. Re-raising the interrupt here
+ * lands the teammate's ask in the lead's own `interrupts`, where whatever answers the lead's own
+ * approvals answers this one by the same route. The first unanswered ask throws out of this tool,
+ * pausing the lead; on resume the tool runs again and `context.interrupt` hands back the answer.
+ *
+ * @returns One line per teammate resumed
+ * @throws InterruptError when an ask has no answer yet
+ */
+function relayInterrupts(team: Team, context: ToolContext): string[] {
+  const resumed: string[] = []
+  for (const member of team.paused) {
+    const responses = member.interrupts.map(
+      (interrupt) =>
+        new InterruptResponseContent({
+          interruptId: interrupt.id,
+          response: context.interrupt<JSONValue>({
+            // Keyed by the teammate's own interrupt id so a later ask from the same teammate is
+            // not served the answer to an earlier one.
+            name: `teammate:${member.name}:${interrupt.id}`,
+            reason: `Teammate "${member.name}" needs this answered to continue: ${interruptPrompt(interrupt)}`,
+          }),
+        })
+    )
+    team.resume(member.name, responses)
+    resumed.push(`Passed your answer to ${member.name}; it has resumed.`)
+  }
+  return resumed
 }
 
 function shutdownTeammateTool(team: Team): Tool {

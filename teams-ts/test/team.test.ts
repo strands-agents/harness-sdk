@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { Team } from '../src/team.js'
+import { InterruptResponseContent } from '@strands-agents/sdk'
 import { AgentSpec } from '@strands-agents/sdk/multiagent'
-import type { Agent } from '@strands-agents/sdk'
+import type { Agent, Interrupt, InvokeArgs } from '@strands-agents/sdk'
 
 /**
  * A teammate agent whose turn is held open until `release` is called, so a test controls exactly
@@ -35,7 +36,31 @@ function rejectOnAbort(signal?: AbortSignal): Promise<never> {
   })
 }
 
-function makeTeam(stubs: StubTeammate[], maxTeammates = 8): { team: Team; built: AgentSpec[] } {
+/**
+ * A teammate whose first turn pauses on `interrupts` and whose later turns end normally, standing
+ * in for an agent that stopped inside a gated tool call.
+ */
+function pausingTeammate(interrupts: Interrupt[]): { agent: Agent; inputs: InvokeArgs[] } {
+  const inputs: InvokeArgs[] = []
+  const agent = {
+    invoke: (args: InvokeArgs) => {
+      inputs.push(args)
+      return Promise.resolve(
+        inputs.length === 1
+          ? { stopReason: 'interrupt', interrupts, toString: (): string => 'half-done' }
+          : { stopReason: 'endTurn', toString: (): string => `turn ${inputs.length}` }
+      )
+    },
+  } as unknown as Agent
+  return { agent, inputs }
+}
+
+/** An approval interrupt shaped the way an intervention raises one: the prompt is the reason. */
+function approval(id: string, reason: string): Interrupt {
+  return { id, name: 'hitl', reason, source: 'hook' } as unknown as Interrupt
+}
+
+function makeTeam(stubs: { agent: Agent }[], maxTeammates = 8): { team: Team; built: AgentSpec[] } {
   const built: AgentSpec[] = []
   const team = new Team({
     leadName: 'lead',
@@ -124,6 +149,78 @@ describe('Team', () => {
 
       expect(team.mailbox.drain('lead')).toEqual([
         { from: 'researcher', to: 'lead', kind: 'error', text: 'Turn failed: model exploded' },
+      ])
+    })
+  })
+
+  describe('interrupts', () => {
+    it('reports a paused turn as an unanswered ask rather than as a finished one', async () => {
+      const stub = pausingTeammate([approval('ask-1', 'Approve "bash" — rm -rf build?')])
+      const { team } = makeTeam([stub])
+
+      const member = await team.spawn({ spec: new AgentSpec({ name: 'researcher' }), task: 'clean the build' })
+      await team.waitForMail('lead', 1000)
+
+      const [report] = team.mailbox.drain('lead')
+      expect(report?.kind).toBe('interrupt')
+      expect(report?.text).toContain('Approve "bash" — rm -rf build?')
+      expect(member.interrupts).toHaveLength(1)
+      expect(team.paused).toEqual([member])
+      expect(team.renderRoster()).toContain('[paused, needs approval]')
+    })
+
+    it('holds mail for a paused teammate instead of starting a turn it cannot take', async () => {
+      const stub = pausingTeammate([approval('ask-1', 'Approve "bash"?')])
+      const { team } = makeTeam([stub])
+      await team.spawn({ spec: new AgentSpec({ name: 'researcher' }), task: 'clean the build' })
+      await team.waitForMail('lead', 1000)
+
+      team.send({ from: 'lead', to: 'researcher', kind: 'message', text: 'any update?' })
+
+      expect(stub.inputs).toHaveLength(1)
+      expect(team.mailbox.pending('researcher')).toBe(1)
+    })
+
+    it('continues the paused turn from the answer and reports what it ends with', async () => {
+      const stub = pausingTeammate([approval('ask-1', 'Approve "bash"?')])
+      const { team } = makeTeam([stub])
+      const member = await team.spawn({ spec: new AgentSpec({ name: 'researcher' }), task: 'clean the build' })
+      await team.waitForMail('lead', 1000)
+      team.mailbox.drain('lead')
+
+      team.resume('researcher', [new InterruptResponseContent({ interruptId: 'ask-1', response: 'y' })])
+      await team.waitForMail('lead', 1000)
+
+      expect(stub.inputs[1]).toEqual([new InterruptResponseContent({ interruptId: 'ask-1', response: 'y' })])
+      expect(member.interrupts).toEqual([])
+      expect(team.mailbox.drain('lead')).toEqual([{ from: 'researcher', to: 'lead', kind: 'idle', text: 'turn 2' }])
+    })
+
+    it('refuses to resume a teammate that is not paused', async () => {
+      const stub = pausingTeammate([])
+      const { team } = makeTeam([stub])
+      await team.spawn({ spec: new AgentSpec({ name: 'researcher' }), task: 'look into it' })
+      await team.waitForMail('lead', 1000)
+
+      expect(() => team.resume('researcher', [])).toThrow('teammate=<researcher>')
+      expect(() => team.resume('nobody', [])).toThrow('teammate=<nobody>')
+    })
+
+    it('reports an error for a turn that pauses without naming an interrupt', async () => {
+      // Nothing can be answered, so the teammate must not be parked where only an answer frees it.
+      const stub = pausingTeammate([])
+      const { team } = makeTeam([stub])
+      const member = await team.spawn({ spec: new AgentSpec({ name: 'researcher' }), task: 'look into it' })
+      await team.waitForMail('lead', 1000)
+
+      expect(member.interrupts).toEqual([])
+      expect(team.mailbox.drain('lead')).toEqual([
+        {
+          from: 'researcher',
+          to: 'lead',
+          kind: 'error',
+          text: 'Turn paused for input but named no interrupt, so it cannot be resumed.',
+        },
       ])
     })
   })

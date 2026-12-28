@@ -17,6 +17,11 @@
  * folds its inbox into the next model call, so a message reaches a busy teammate mid-task and
  * starts a turn on an idle one. The lead additionally gets `await_team` to block on its inbox,
  * which an SDK session needs and an interactive one gets from its own event loop.
+ *
+ * Approvals are relayed, not decided. A teammate carries the lead's interventions, so a gated tool
+ * call pauses its turn; `await_team` re-raises that interrupt on the lead, which puts it in front of
+ * whoever is running the lead and passes the answer back. No agent on the team approves another's
+ * work, and an unanswered ask is reported to the lead rather than mistaken for a finished turn.
  */
 
 import { createHarness } from '@strands-agents/harness'
@@ -275,7 +280,8 @@ async function leadBriefing(team: Team): Promise<string | undefined> {
   return (
     `${sections.join('\n\n')}\n\n` +
     'Teammates only reach you while you are still running, so use await_team rather than finishing ' +
-    'your turn or doing their work yourself. Shut a teammate down once its work is done.'
+    'your turn or doing their work yourself. A teammate shown as paused is waiting on an approval ' +
+    'that only await_team can put to whoever is running you. Shut a teammate down once its work is done.'
   )
 }
 

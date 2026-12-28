@@ -6,6 +6,13 @@
  * in the same inbox, which its {@link ContextInjector} folds into the turn already running. A turn
  * that ends with the inbox empty reports the teammate's final answer to the lead and goes idle.
  *
+ * A turn can also end paused: a teammate inherits the lead's interventions, so an approval gate or
+ * any other human-in-the-loop interrupt stops its turn with `stopReason: 'interrupt'`. That is not
+ * a finished turn and not a failed one — the teammate is parked until someone answers, which is
+ * what {@link Team.resume} is for. A parked teammate takes no new turns in the meantime, because a
+ * paused agent continues from an interrupt response and a fresh prompt would discard the tool call
+ * it stopped inside.
+ *
  * Turns outlive the tool call that started them, so they run on the team's own cancel signal
  * rather than the spawning tool's.
  */
@@ -15,7 +22,7 @@ import { TaskList } from '@strands-agents/sdk/vended-plugins/todos'
 import { Board } from '@strands-agents/sdk/vended-plugins/message-board'
 import { errorMessage, logger } from './logging.js'
 import { Mailbox } from './mailbox.js'
-import type { Agent } from '@strands-agents/sdk'
+import type { Agent, Interrupt, InterruptResponseContent } from '@strands-agents/sdk'
 import type { Storage } from '@strands-agents/sdk/storage'
 import type { AgentSpec } from '@strands-agents/sdk/multiagent'
 import type { TeamMessage } from './mailbox.js'
@@ -35,6 +42,20 @@ export interface TeamMember {
   busy: boolean
   /** Whether it has shut down and will take no further turns. */
   stopped: boolean
+  /**
+   * Interrupts its current turn is paused on, still unanswered. While this is non-empty the
+   * teammate takes no new turns — only {@link Team.resume} continues the turn that raised them.
+   */
+  interrupts: Interrupt[]
+}
+
+/** What a turn runs on: fresh mail, or the answers to the interrupts the last one paused on. */
+type TurnInput = string | InterruptResponseContent[]
+
+/** A paused turn, held open until {@link Team.resume} answers it or the team stops. */
+interface Parked {
+  answer: Promise<InterruptResponseContent[] | undefined>
+  deliver: (responses: InterruptResponseContent[] | undefined) => void
 }
 
 /** Options for {@link Team.spawn}. */
@@ -90,6 +111,7 @@ export class Team {
   private readonly _maxTeammates: number
   private readonly _controller = new AbortController()
   private readonly _turns = new Set<Promise<void>>()
+  private readonly _parked = new Map<string, Parked>()
 
   constructor(options: { leadName: string; builder: TeammateBuilder; maxTeammates: number; storage?: Storage }) {
     this.leadName = options.leadName
@@ -109,6 +131,11 @@ export class Team {
   /** Whether every teammate is idle or stopped. */
   get settled(): boolean {
     return this.teammates.every((member) => !member.busy)
+  }
+
+  /** Teammates whose turn is paused on an interrupt nobody has answered yet. */
+  get paused(): TeamMember[] {
+    return this.teammates.filter((member) => member.interrupts.length > 0)
   }
 
   /**
@@ -138,6 +165,7 @@ export class Team {
       description: options.description?.trim() || options.spec.agentType || 'teammate',
       busy: false,
       stopped: false,
+      interrupts: [],
     }
     this._members.set(name, member)
     this.mailbox.register(name)
@@ -175,6 +203,27 @@ export class Team {
     this.send({ from, to, kind: 'shutdownRequest', text: `${SHUTDOWN_INSTRUCTION}${because}` })
   }
 
+  /**
+   * Answers the interrupts a teammate's turn paused on, and continues that turn.
+   *
+   * Only the paused turn can take the answers, so anything that arrived in the inbox meanwhile is
+   * folded into it rather than starting a turn of its own.
+   *
+   * @param name - The paused teammate
+   * @param responses - One response per interrupt in its {@link TeamMember.interrupts}
+   * @throws Error if the teammate is not paused on an interrupt.
+   */
+  resume(name: string, responses: InterruptResponseContent[]): void {
+    const member = this._members.get(name)
+    const parked = this._parked.get(name)
+    if (!member || !parked || member.interrupts.length === 0) {
+      throw new Error(`teammate=<${name}> | not paused on an interrupt`)
+    }
+    member.interrupts = []
+    logger.debug(`teammate=<${name}>, responses=<${responses.length}> | resuming paused teammate`)
+    parked.deliver(responses)
+  }
+
   /** Records that `name` has shut down and tells the lead. No-op for an unknown or stopped name. */
   markStopped(name: string, note: string): void {
     const member = this._members.get(name)
@@ -193,12 +242,7 @@ export class Team {
   /** Renders the roster as one line per teammate, for peers deciding who to message. */
   renderRoster(): string {
     if (this._members.size === 0) return 'No teammates have been spawned yet.'
-    return this.teammates
-      .map((member) => {
-        const state = member.stopped ? 'stopped' : member.busy ? 'working' : 'idle'
-        return `  ${member.name} [${state}] ${member.description}`
-      })
-      .join('\n')
+    return this.teammates.map((member) => `  ${member.name} [${memberState(member)}] ${member.description}`).join('\n')
   }
 
   /**
@@ -229,13 +273,16 @@ export class Team {
     for (const member of this.teammates) member.stopped = true
     await Promise.allSettled([...this._turns])
     this._turns.clear()
+    this._parked.clear()
     this._members.clear()
   }
 
   /** Starts the turn loop for a teammate that has mail and is not already running. */
   private _wake(member: TeamMember): void {
-    if (member.busy || member.stopped || this._controller.signal.aborted) return
-    if (this.mailbox.pending(member.name) === 0) return
+    // A paused teammate continues from an interrupt response, never from a fresh prompt; its mail
+    // waits in the inbox and rides along on the resumed turn.
+    if (member.busy || member.stopped || member.interrupts.length > 0) return
+    if (this._controller.signal.aborted || this.mailbox.pending(member.name) === 0) return
 
     member.busy = true
     const turn = this._runTurns(member).finally(() => {
@@ -249,11 +296,32 @@ export class Team {
 
   /** Runs turns back to back while mail keeps arriving, then reports the teammate idle. */
   private async _runTurns(member: TeamMember): Promise<void> {
-    while (!member.stopped && !this._controller.signal.aborted) {
-      const mail = this.mailbox.drain(member.name)
-      if (mail.length === 0) return
-      await this._runTurn(member, mail)
+    let input: TurnInput | undefined = this._nextInput(member)
+    while (input !== undefined) {
+      await this._runTurn(member, input)
+      if (member.stopped || this._controller.signal.aborted) return
+      input = member.interrupts.length > 0 ? await this._awaitAnswer(member) : this._nextInput(member)
     }
+  }
+
+  /**
+   * Holds a paused turn open until {@link resume} answers it, or the team stops.
+   *
+   * Waiting inside the turn is what keeps the teammate `busy`, and so keeps a second turn from
+   * starting on an agent that can only continue from an interrupt response.
+   */
+  private async _awaitAnswer(member: TeamMember): Promise<InterruptResponseContent[] | undefined> {
+    const parked = this._parked.get(member.name)
+    if (!parked) return undefined
+    const responses = await parked.answer
+    this._parked.delete(member.name)
+    return responses
+  }
+
+  /** The next turn's prompt, drained from the inbox, or `undefined` when there is no mail. */
+  private _nextInput(member: TeamMember): string | undefined {
+    const mail = this.mailbox.drain(member.name)
+    return mail.length > 0 ? renderInbox(mail) : undefined
   }
 
   /**
@@ -262,10 +330,15 @@ export class Team {
    * A turn that ends with more mail waiting reports nothing — the next turn covers it, so the lead
    * is not told a teammate is idle when it is about to work again.
    */
-  private async _runTurn(member: TeamMember, mail: TeamMessage[]): Promise<void> {
+  private async _runTurn(member: TeamMember, input: TurnInput): Promise<void> {
     try {
-      const result = await member.agent.invoke(renderInbox(mail), { cancelSignal: this._controller.signal })
-      if (member.stopped || this.mailbox.pending(member.name) > 0) return
+      const result = await member.agent.invoke(input, { cancelSignal: this._controller.signal })
+      if (member.stopped) return
+      if (result.stopReason === 'interrupt') {
+        this._pause(member, result.interrupts ?? [])
+        return
+      }
+      if (this.mailbox.pending(member.name) > 0) return
       this._report(member, 'idle', result.toString())
     } catch (error) {
       if (this._controller.signal.aborted) return
@@ -273,6 +346,37 @@ export class Team {
       logger.warn(`teammate=<${member.name}>, error=<${message}> | teammate turn failed`)
       this._report(member, 'error', `Turn failed: ${message}`)
     }
+  }
+
+  /**
+   * Parks a teammate on the interrupts its turn raised and tells the lead, which is the only place
+   * an answer can come from.
+   *
+   * A paused turn has given up nothing — the agent holds the tool call it stopped inside — but it
+   * makes no further progress until {@link resume} delivers an answer, so reporting it as idle
+   * would tell the lead the work was finished when it has not started.
+   */
+  private _pause(member: TeamMember, interrupts: Interrupt[]): void {
+    if (interrupts.length === 0) {
+      logger.warn(`teammate=<${member.name}> | turn paused without naming an interrupt`)
+      this._report(member, 'error', 'Turn paused for input but named no interrupt, so it cannot be resumed.')
+      return
+    }
+    member.interrupts = interrupts
+    // Parked before the report goes out, so the lead cannot answer before anything is listening.
+    this._parked.set(member.name, this._park())
+    logger.debug(`teammate=<${member.name}>, interrupts=<${interrupts.length}> | teammate paused for input`)
+    this._report(member, 'interrupt', renderPause(member.name, interrupts))
+  }
+
+  /** A fresh parking slot, released with no answer if the team stops while the turn waits. */
+  private _park(): Parked {
+    let deliver!: (responses: InterruptResponseContent[] | undefined) => void
+    const answer = new Promise<InterruptResponseContent[] | undefined>((resolve) => {
+      deliver = resolve
+    })
+    this._controller.signal.addEventListener('abort', () => deliver(undefined), { once: true })
+    return { answer, deliver }
   }
 
   /** Posts a protocol message to the lead, tolerating a lead inbox that has already closed. */
@@ -285,6 +389,33 @@ export class Team {
 /** Renders inbox contents as the prompt text for a turn, or as a reminder body mid-turn. */
 export function renderInbox(mail: TeamMessage[]): string {
   return mail.map(renderMessage).join('\n\n')
+}
+
+/**
+ * The human-readable ask an interrupt carries, falling back to its name when it carries none.
+ *
+ * An intervention puts its approval prompt in `reason`, so that is what a human needs to see.
+ */
+export function interruptPrompt(interrupt: Interrupt): string {
+  if (interrupt.reason === undefined) return interrupt.name
+  return typeof interrupt.reason === 'string' ? interrupt.reason : JSON.stringify(interrupt.reason)
+}
+
+/** What the roster shows a member as doing. */
+function memberState(member: TeamMember): string {
+  if (member.stopped) return 'stopped'
+  if (member.interrupts.length > 0) return 'paused, needs approval'
+  return member.busy ? 'working' : 'idle'
+}
+
+/** Tells the lead what a paused teammate is waiting for, and that passing it on is its job. */
+function renderPause(name: string, interrupts: Interrupt[]): string {
+  const asks = interrupts.map((interrupt) => `  - ${interruptPrompt(interrupt)}`).join('\n')
+  return (
+    `${name} is paused and makes no further progress until this is answered:\n${asks}\n\n` +
+    'Call await_team to put it to whoever is running you. Do not decide it yourself — it was ' +
+    'raised to be answered outside the team.'
+  )
 }
 
 function renderMessage(message: TeamMessage): string {
