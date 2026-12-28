@@ -197,6 +197,10 @@
       "types": "./dist/src/vended-plugins/todos/index.d.ts",
       "default": "./dist/src/vended-plugins/todos/index.js"
     },
+    "./vended-plugins/message-board": {
+      "types": "./dist/src/vended-plugins/message-board/index.d.ts",
+      "default": "./dist/src/vended-plugins/message-board/index.js"
+    },
     "./vended-interventions/hitl": {
       "types": "./dist/src/vended-interventions/hitl/index.d.ts",
       "default": "./dist/src/vended-interventions/hitl/index.js"
