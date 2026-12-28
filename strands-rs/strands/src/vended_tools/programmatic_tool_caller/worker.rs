@@ -87,10 +87,10 @@ impl Session<'_> {
                 }
                 TurnEvent::OsCall {
                     call_id,
-                    allow_eager_await,
+                    function_name,
                     system_sleep: Some(delay),
                     ..
-                } if allow_eager_await => {
+                } if monty_types::OsFunctionCall::accepts_future(&function_name) => {
                     pending.push(
                         async move {
                             tokio::time::sleep(delay).await;

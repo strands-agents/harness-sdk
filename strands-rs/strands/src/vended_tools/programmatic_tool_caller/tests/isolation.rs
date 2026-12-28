@@ -147,6 +147,26 @@ async fn reports_syntax_and_runtime_errors(isolation: Isolation) {
     );
 }
 
+async fn runs_tool_calls_while_the_code_sleeps(isolation: Isolation) {
+    let write = super::sleeper(
+        "write",
+        std::time::Duration::from_millis(100),
+        Arc::default(),
+        Arc::default(),
+    );
+    let mut agent = agent_with(caller(isolation), vec![write]);
+    let code = "import asyncio\nwrite(value=1)\nawait asyncio.sleep(0.5)\nasync def nap():\n    await asyncio.sleep(0.3)\nawait asyncio.gather(*[nap() for _ in range(5)])\nprint('done')";
+    let started = std::time::Instant::now();
+    let result = run(&mut agent, code).await;
+    assert_eq!(result.status, ToolResultStatus::Success, "{}", text(&result));
+    assert_eq!(text(&result), "done");
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(1_400),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
 macro_rules! on_both_engines {
     ($($case:ident),* $(,)?) => {$(
         mod $case {
@@ -172,6 +192,7 @@ on_both_engines!(
     enforces_the_suspension_limit,
     rejects_a_deeply_nested_tool_result,
     runs_tool_calls_and_sleeps,
+    runs_tool_calls_while_the_code_sleeps,
     reports_syntax_and_runtime_errors,
 );
 
