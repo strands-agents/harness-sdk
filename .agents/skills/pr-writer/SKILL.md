@@ -63,6 +63,13 @@ public API.
 
 Apply these rules:
 
+- **Human Overview**: This section belongs to the human. Ask them to write it in their own words. If they decline, or
+  say to go ahead without one, fall back to pasting the prompts the human gave you during this conversation —
+  verbatim and in order, under a `**Prompts**` sub-heading, each prompt as a block-quoted paragraph. Include every
+  prompt the human sent for this change (initial request, follow-ups, corrections); exclude tool output, system
+  reminders, and anything you wrote. Do NOT summarize the work, paraphrase the prompts, or describe what was done
+  — the Description section is for that. If no prompts are available (e.g., the PR was drafted outside a
+  conversation), leave the section with a single line: `_No human overview provided._` and flag this to the user.
 - **Title**: Must follow Conventional Commits format: `<type>(<optional scope>): <subject>`. The subject must start with
   a lowercase letter. Valid types: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`,
   `revert`, `design`. Example: `feat(agents): add streaming support for tool results`.

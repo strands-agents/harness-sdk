@@ -38,7 +38,17 @@ the change touches), use the `pre-push` skill — `bash .agents/skills/pre-push/
 Check whether the current branch has an upstream tracking branch with all commits pushed. If not, push before creating
 the PR. If the push fails, show the error and stop.
 
-### 4. Create the PR
+### 4. Confirm the Human Overview
+
+Before opening the PR, check the `Human Overview` section in the body. If it is empty, still contains the template's
+HTML comment, or is a summary of the work written by you: stop and ask the human to write one in their own words. If
+they decline or tell you to proceed anyway, fall back to pasting the prompts they gave you during this conversation,
+verbatim and in order, under a `**Prompts**` sub-heading — each prompt as a block-quoted paragraph. Include every
+human prompt that shaped this change (initial request, follow-ups, corrections); exclude tool output, system
+reminders, and anything you wrote. Do NOT summarize the work or paraphrase the prompts here — the Description
+section is for that. If there are no prompts to paste, use `_No human overview provided._`.
+
+### 5. Create the PR
 
 Ensure the final PR body is written to `.local/pr-body.md` (create `.local/` if needed), overwriting any earlier draft.
 Then create the PR:

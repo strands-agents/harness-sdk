@@ -171,6 +171,13 @@ an accepted PR. (See [CONTRIBUTING.md](./CONTRIBUTING.md#using-ai-tools) for the
 
 - **Understand before you submit.** The contributor must be able to explain why every line works and defend the design.
   If you produced code you cannot explain plainly, simplify or explain it before opening the PR.
+- **Every PR must have a Human Overview.** The `Human Overview` section of the PR template is required on every PR,
+  per [team/AI_USAGE_POLICY.md](./team/AI_USAGE_POLICY.md). The human should write it in their own words — a short
+  overview of why this change exists and what they asked for. Ask them for it before you open the PR. In the absence
+  of one from the human, fall back to pasting the prompts the human gave you during this conversation — verbatim, in
+  order, as block quotes under a `**Prompts**` sub-heading. The point is transparency to the reviewer about how the
+  change was driven. Do NOT put a summary of the work in this section (that's Description), and do NOT paraphrase the
+  prompts. The human still owns and is accountable for whatever the PR contains.
 - **Keep it small and focused.** One logical change per PR. A branch that touches several sub-projects (`strands-py/`,
   `strands-ts/`, `site/`) is almost always several PRs. Smaller PRs are easier to understand, guide, and merge.
 - **Open an issue first for anything significant**, so maintainers can align on the approach before time is invested.
