@@ -885,6 +885,29 @@ describe('BedrockModel', () => {
       })
     })
 
+    it('sends requestMetadata when configured', () => {
+      const provider = new BedrockModel()
+      provider.updateConfig({ requestMetadata: { team: 'orchestrator', environment: 'prod' } })
+
+      collectIterator(provider.stream([new Message({ role: 'user', content: [new TextBlock('Hello')] })]))
+
+      expect(mockConverseStreamCommand).toHaveBeenLastCalledWith(
+        expect.objectContaining({ requestMetadata: { team: 'orchestrator', environment: 'prod' } })
+      )
+    })
+
+    it.each([
+      ['unset', {}],
+      ['empty', { requestMetadata: {} }],
+    ])('omits requestMetadata when %s', (_, config) => {
+      const provider = new BedrockModel(config)
+
+      collectIterator(provider.stream([new Message({ role: 'user', content: [new TextBlock('Hello')] })]))
+
+      expect(mockConverseStreamCommand).toHaveBeenCalledOnce()
+      expect(mockConverseStreamCommand.mock.lastCall?.[0]).not.toHaveProperty('requestMetadata')
+    })
+
     it('formats tool use messages', async () => {
       const mockConverseStreamCommand = vi.mocked(ConverseStreamCommand)
       const provider = new BedrockModel()
@@ -4058,6 +4081,43 @@ describe('BedrockModel', () => {
         new CachePointBlock({ cacheType: 'default', ...(ttl === undefined ? {} : { ttl }) }),
       ]
 
+      it('drops the tools cache point when a request would carry more than four', async () => {
+        // Three caller-placed system points plus the tools and message points make five; Bedrock accepts four.
+        const provider = new BedrockModel({ cacheConfig: {} })
+        const systemPrompt = [
+          new TextBlock('a'),
+          new CachePointBlock({ cacheType: 'default' }),
+          new TextBlock('b'),
+          new CachePointBlock({ cacheType: 'default' }),
+          new TextBlock('c'),
+          new CachePointBlock({ cacheType: 'default' }),
+        ]
+
+        collectIterator(provider.stream(messages, { toolSpecs, systemPrompt }))
+
+        const [tools, conversation] = cachePoints()
+        expect([tools, systemCachePoints().length, conversation]).toStrictEqual([undefined, 3, { type: 'default' }])
+      })
+
+      it('keeps the 1h tools cache point and drops the first system point instead', async () => {
+        // Dropping the earliest point would drop the only 1h point, and with it the 1h TTL the caller set.
+        const provider = new BedrockModel({ cacheConfig: { toolsTTL: '1h' } })
+        const systemPrompt = [
+          new TextBlock('a'),
+          new CachePointBlock({ cacheType: 'default' }),
+          new TextBlock('b'),
+          new CachePointBlock({ cacheType: 'default' }),
+          new TextBlock('c'),
+          new CachePointBlock({ cacheType: 'default' }),
+        ]
+
+        collectIterator(provider.stream(messages, { toolSpecs, systemPrompt }))
+
+        const system = mockConverseStreamCommand.mock.lastCall?.[0]?.system ?? []
+        expect(cachePoints()).toStrictEqual([{ type: 'default', ttl: '1h' }, { type: 'default' }])
+        expect(system.map((block) => ('text' in block ? block.text : 'P'))).toStrictEqual(['a', 'b', 'P', 'c', 'P'])
+      })
+
       it('raises the system cache point to a longer messagesTTL when the request carries no tools', async () => {
         const provider = new BedrockModel({ cacheConfig: { messagesTTL: '1h' } })
 
@@ -6838,6 +6898,36 @@ describe('BedrockModel', () => {
 
       expect(block?.toolResult?.content).toEqual([{ json: { name: 'widget', items: [{ id: 2 }] } }])
       expect(json).toHaveProperty([''], 'x')
+    })
+  })
+
+  // guards against Bedrock ValidationException on non-object tool-result json (#4923)
+  describe('non-object json tool results', () => {
+    const mockConverseStreamCommand = vi.mocked(ConverseStreamCommand)
+
+    it.each([
+      [[{ id: 1 }, { id: 2 }], { $value: [{ id: 1 }, { id: 2 }] }],
+      [[], { $value: [] }],
+      [[{ id: 1, ' ': 'x' }], { $value: [{ id: 1 }] }],
+      [5, { $value: 5 }],
+      [3.14, { $value: 3.14 }],
+      ['x', { $value: 'x' }],
+      [null, { $value: null }],
+      [true, { $value: true }],
+      [{ key: 'value' }, { key: 'value' }],
+    ])('sends %j as %j', (json, expected) => {
+      const message = new Message({
+        role: 'user',
+        content: [
+          new ToolResultBlock({ toolUseId: 'tool_001', status: 'success', content: [new JsonBlock({ json })] }),
+        ],
+      })
+
+      collectIterator(new BedrockModel().stream([message]))
+
+      expect(mockConverseStreamCommand.mock.lastCall?.[0].messages?.[0]?.content?.[0]?.toolResult?.content).toEqual([
+        { json: expected },
+      ])
     })
   })
 

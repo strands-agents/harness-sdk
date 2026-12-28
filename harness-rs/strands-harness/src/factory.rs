@@ -9,15 +9,17 @@ use strands::models::Model;
 use strands::multiagent::{AgentSpec, Axis, ChildAgentBuilder, Choice, Fixed, SpecValue};
 use strands::plugins::Plugin;
 use strands::tools::Tool;
+use strands::vended_tools::read::{MakeReadOptions, make_read};
 use strands::vended_tools::subagent::{MakeSubagentOptions, generalist, make_subagent};
+use strands::vended_tools::{edit, write};
 use strands::{Agent, ModelSource};
 
 use crate::builtin_tools::WebSearchMode;
 use crate::defaults::DEFAULT_SUBAGENT_MAX_DEPTH;
 use crate::env::Env;
 use crate::plugins::EnvironmentContext;
-use crate::tools::file_tools;
 use crate::tools::programmatic_tool_caller::{ProgrammaticToolCallerConfig, programmatic_tool_caller};
+use crate::tools::shell::shell_tool;
 use crate::tools::web_fetch::{WebFetchConfig, WebFetchTransport, web_fetch_tool};
 use crate::types::ShellConfig;
 
@@ -78,10 +80,15 @@ pub(crate) struct BuiltinToolFactory {
 
 /// The constructors the harness builds its built-ins with.
 pub(crate) const BUILTIN_TOOL_FACTORY: BuiltinToolFactory = BuiltinToolFactory {
-    shell: |config| Ok(Arc::new(file_tools::shell_tool(config.description.clone())?)),
-    read: |options| Ok(Arc::new(file_tools::read_tool(options.media))),
-    write: || Ok(Arc::new(file_tools::write_tool())),
-    edit: || Ok(Arc::new(file_tools::edit_tool())),
+    shell: |config| Ok(Arc::new(shell_tool(config.description.clone())?)),
+    read: |options| {
+        Ok(Arc::new(make_read(MakeReadOptions {
+            media: Some(options.media),
+            ..MakeReadOptions::default()
+        })))
+    },
+    write: || Ok(Arc::new(write::write())),
+    edit: || Ok(Arc::new(edit::edit())),
     web_fetch: |options| {
         let config = WebFetchConfig {
             model: None,

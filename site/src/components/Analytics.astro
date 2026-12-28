@@ -76,14 +76,18 @@
     )
   }
 
-  function dispatchSearchEvent(searchTerm, resultCount) {
-    dispatchXdmEvent('web.awsm.search', {
-      searchOperations: {
-        searchTerm: searchTerm,
-        searchFilter: [],
-        resultCount: resultCount,
+  function dispatchSearchEvent(searchTerm, resultCount, searchFilter, navigates) {
+    dispatchXdmEvent(
+      'web.awsm.search',
+      {
+        searchOperations: {
+          searchTerm: searchTerm,
+          searchFilter: searchFilter || [],
+          resultCount: resultCount,
+        },
       },
-    })
+      !!navigates
+    )
   }
 
   // --- 1. Click Tracking (anchors, nav tabs, code copy, outbound, UI controls) ---
@@ -140,7 +144,7 @@
       // Sidebar collapsible group expand/collapse (nav.sidebar > details > summary).
       // Skip the inner group-link anchor so its navigation is tracked as a normal link, not an expand.
       var sidebarSummary = e.target.closest('nav.sidebar summary')
-      if (sidebarSummary && !e.target.closest('.group-link')) {
+      if (sidebarSummary && !e.target.closest('.group-link, .product-switcher')) {
         var groupLabelEl = sidebarSummary.querySelector('.group-label, .section-label')
         var groupLabel = (groupLabelEl ? groupLabelEl.textContent : sidebarSummary.textContent).trim()
         dispatchCTAClick('sidebar-expand:' + groupLabel, 'click')
@@ -166,7 +170,7 @@
       }
 
       // Blog post cards and navigation
-      var blogCard = e.target.closest('a.blog-card')
+      var blogCard = e.target.closest('a.blog-card, a.blog-featured, a.blog-shelf-item')
       if (blogCard) {
         dispatchCTAClick('blog-card:' + blogCard.getAttribute('href'), 'linkClick', true)
         return
@@ -217,22 +221,42 @@
   // --- 2. Search Events ---
 
   function setupSearchTracking() {
-    var searchTimeout = null
+    // The search waiting out its 800ms debounce, so only the term the user settled on is reported.
+    var pending = null
 
+    function cancelPending() {
+      if (pending) clearTimeout(pending.timeout)
+      pending = null
+    }
+
+    function report(detail, navigates) {
+      cancelPending()
+      dispatchSearchEvent(detail.term, detail.resultCount, detail.filters, navigates)
+    }
+
+    // SiteSearch.astro dispatches strands:search after each completed search, with its filters. Any new
+    // input, clearing included, cancels the pending report.
     document.addEventListener('input', function (e) {
-      var input = e.target
-      if (!input || !input.matches || !input.matches('[data-pagefind-ui] input')) return
-
-      clearTimeout(searchTimeout)
-      // 800ms debounce captures user intent; result count may lag if Pagefind
-      // hasn't responded yet, but this is acceptable for analytics purposes.
-      searchTimeout = setTimeout(function () {
-        var term = input.value
-        if (!term) return
-        var results = document.querySelectorAll('[data-pagefind-ui] .pagefind-ui__result')
-        dispatchSearchEvent(term, results.length)
-      }, 800)
+      if (e.target && e.target.matches && e.target.matches('[data-search-input]')) cancelPending()
     })
+    document.addEventListener('strands:search', function (e) {
+      var detail = e.detail
+      // A filter click after the term was reported is filter use, not another search for the term.
+      if (detail.clickedFilter && !pending) {
+        dispatchCTAClick('search-filter:' + detail.clickedFilter, 'click')
+        return
+      }
+      cancelPending()
+      pending = { detail: detail, timeout: setTimeout(function () { report(detail) }, 800) }
+    })
+    // Closing the dialog, which following a result does, reports a pending search before the page unloads.
+    document.addEventListener(
+      'close',
+      function (e) {
+        if (pending && e.target.closest && e.target.closest('strands-search')) report(pending.detail, true)
+      },
+      true
+    )
   }
 
   // --- 3. Scroll Depth ---

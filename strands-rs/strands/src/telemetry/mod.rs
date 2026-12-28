@@ -5,8 +5,20 @@
 //! `execute_agent_loop_cycle` for each cycle, `chat` for each model call and `execute_tool <tool>`
 //! for each tool call, with `gen_ai.*` attributes as span fields. `OTEL_SEMCONV_STABILITY_OPT_IN`
 //! selects the conventions (`gen_ai_latest_experimental`, `gen_ai_tool_definitions`,
-//! `gen_ai_span_attributes_only`), and a Langfuse endpoint records message content as span
-//! attributes. Any `tracing` subscriber sees the spans.
+//! `gen_ai_span_attributes_only`, `gen_ai_usage_on_model_spans_only`,
+//! `gen_ai_use_latest_invocation_tokens`), and a Langfuse endpoint records message content as span
+//! attributes. `gen_ai_usage_on_model_spans_only` keeps `gen_ai.usage.*` off the `invoke_agent`
+//! span; `gen_ai_use_latest_invocation_tokens` makes that span report this invocation's usage
+//! instead of the running total, and is ignored when the former is set. Any `tracing` subscriber
+//! sees the spans.
+//!
+//! `OTEL_SDK_DISABLED` or `STRANDS_OTEL_DISABLED` set to `true` (case-insensitive) silences the
+//! Strands spans, for every `tracing` subscriber including `fmt` logs, and metrics; the agent's
+//! [`AgentMetrics`] and [`AgentTrace`] are still collected.
+//! `OTEL_SDK_DISABLED` is the OpenTelemetry-standard flag, but the Rust OpenTelemetry SDK does not
+//! read it, so in Rust both variables silence only Strands and the host's own pipeline keeps
+//! recording. Both are read when an agent or
+//! memory manager is built, so set them first.
 //!
 //! Span fields carry names, ids and token counts only, so a `fmt` subscriber's log lines stay
 //! small. Message content (prompts, messages, tool arguments and results, tool definitions) is

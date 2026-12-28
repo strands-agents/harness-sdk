@@ -339,6 +339,63 @@ async fn stores_its_summary_as_text() {
     assert!(!sent_summary);
 }
 
+// A size-only threshold keeps unmeasured media until the model receives it (#6195).
+#[tokio::test]
+async fn sends_the_model_a_new_tool_image_when_targeting_all_tools_or_a_named_tool() {
+    use crate::types::{ImageBlock, ImageFormat, ImageSource, Toggle, ToolResultBlock, ToolResultContent};
+
+    for target in [OffloadTarget::ToolResults, OffloadTarget::tools(["tool::readFile"])] {
+        let image = ImageBlock::new(ImageFormat::Png, ImageSource::Bytes(vec![0; 4000]));
+        let tool_image = image.clone();
+        let read_file = crate::test_support::MockTool::new("readFile")
+            .with_description("reads an image")
+            .with_result(move |context| {
+                ToolResultBlock::success(
+                    context.tool_use().tool_use_id.clone(),
+                    vec![ToolResultContent::Image(tool_image.clone())],
+                )
+                .into()
+            });
+        let model = MockModel::new()
+            .with_turn(MockTurn::content([crate::types::ToolUseBlock::new(
+                "readFile",
+                "image-1",
+                serde_json::json!({}),
+            )]))
+            .with_turn("done");
+        let drop = crate::context_manager::Offload::drop(target.clone())
+            .unwrap()
+            .when(OffloadConditions {
+                block_threshold: Some(500.into()),
+                ..OffloadConditions::default()
+            })
+            .unwrap();
+        let mut agent = Agent::builder()
+            .model(model.clone())
+            .tools([crate::tools::ToolSource::from(read_file)])
+            .printer(false)
+            .context_manager(ContextManagerStrategy::Config(ContextManagerConfig {
+                strategies: Some(vec![drop.into()]),
+                archive: Some(Toggle::Off),
+            }))
+            .build()
+            .unwrap();
+
+        agent.invoke("describe the image").await.unwrap();
+
+        let requests = model.requests();
+        assert_eq!(requests.len(), 2, "{target:?}");
+        assert_eq!(
+            requests[1].messages[2].content,
+            [ContentBlock::ToolResult(ToolResultBlock::success(
+                "image-1",
+                vec![ToolResultContent::Image(image)],
+            ))],
+            "{target:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn stores_and_sends_the_model_its_text_and_resolves_the_tool_use_id_to_the_original() {
     let rows: String = (1..=5000)

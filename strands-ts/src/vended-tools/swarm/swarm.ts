@@ -39,6 +39,7 @@ import {
   DEFAULT_SWARM_TIMEOUT,
 } from './types.js'
 import type { SwarmInput } from './types.js'
+import { shutdownChildren } from '../subagent/subagent.js'
 
 /** Every swarm tool created, so children lose all of them regardless of name or instance. */
 const SWARM_TOOLS = new WeakSet<Tool>()
@@ -56,7 +57,8 @@ const UNAVAILABLE_MESSAGE =
 export interface MakeSwarmOptions extends SwarmConfig {
   /**
    * Turns a resolved spec into an agent. Defaults to a builder that inherits from the parent. Called again with
-   * the same spec when an interrupted swarm resumes, so it must give each spec the same agent id.
+   * the same spec when an interrupted swarm resumes, so it must give each spec the same agent id. Each returned
+   * agent is shut down after each call, so return a fresh agent every time.
    */
   builder?: AgentBuilder
   /** Named roles the model selects via `agent_type`. @defaultValue `{}` */
@@ -152,50 +154,58 @@ export function makeSwarm({
       })
       const { task, specs, entryIndex } = resolveSwarm(input, { axes, maxAgents })
       const build = builder ?? _defaultBuilder(toolContext.agent as unknown as Agent)
-      let agents: Agent[]
+      const agents: Agent[] = []
       try {
-        agents = await buildAgents(specs, build)
-      } catch (error) {
-        if (!streamer.isResuming()) throw error
-        const message = error instanceof Error ? error.message : String(error)
-        logger.warn(`tool_use_id=<${toolUseId}>, error=<${message}> | failed to rebuild interrupted swarm`)
-        // Always throws: a missing child leaves the streamer unfinished.
-        await streamer.resume(SWARM_ADAPTER, undefined, UNAVAILABLE_MESSAGE)
-        throw error
-      }
-
-      // A stable id lets the stored turn be loaded into the swarm rebuilt on resume.
-      const swarm = new Swarm({
-        id: `swarm:${encodeURIComponent(toolUseId)}`,
-        nodes: agents,
-        start: agents[entryIndex]!.id,
-        ...limits,
-      })
-      const resumed = await streamer.resume(SWARM_ADAPTER, swarm, UNAVAILABLE_MESSAGE)
-      const swarmInput: MultiAgentInput = resumed ?? task
-      logger.debug(`task=<${task.slice(0, 120)}>, agents=<${agents.length}> | starting swarm`)
-      // Step and time limits throw, so node results are collected as they stream to keep the partial output.
-      const nodeResults: NodeResult[] = []
-      const { invocationState, cancelSignal, invocationContext } = toolContext
-      const gen = swarm.stream(swarmInput, {
-        invocationState: { ...invocationState },
-        cancelSignal,
-        ...(invocationContext && { invocationContext }),
-      })
-      try {
-        for await (const event of streamer.stream(SWARM_ADAPTER, swarm, gen)) {
-          if (event instanceof NodeResultEvent) nodeResults.push(event.result)
-          yield event as unknown as JSONValue
+        try {
+          await buildAgents(specs, build, agents)
+        } catch (error) {
+          if (!streamer.isResuming()) throw error
+          const message = error instanceof Error ? error.message : String(error)
+          logger.warn(`tool_use_id=<${toolUseId}>, error=<${message}> | failed to rebuild interrupted swarm`)
+          // Always throws: a missing child leaves the streamer unfinished.
+          await streamer.resume(SWARM_ADAPTER, undefined, UNAVAILABLE_MESSAGE)
+          throw error
         }
-      } catch (error) {
-        // The streamer's own interrupt or error is already model-facing.
-        if (streamer.interrupts !== undefined || streamer.error !== undefined) throw error
-        const message = error instanceof Error ? error.message : String(error)
-        throw new Error(`Swarm stopped before completing (${message}). Partial output:\n${renderOutput(nodeResults)}`, {
-          cause: error,
+
+        // A stable id lets the stored turn be loaded into the swarm rebuilt on resume.
+        const swarm = new Swarm({
+          id: `swarm:${encodeURIComponent(toolUseId)}`,
+          nodes: agents,
+          start: agents[entryIndex]!.id,
+          ...limits,
         })
+        const resumed = await streamer.resume(SWARM_ADAPTER, swarm, UNAVAILABLE_MESSAGE)
+        const swarmInput: MultiAgentInput = resumed ?? task
+        logger.debug(`task=<${task.slice(0, 120)}>, agents=<${agents.length}> | starting swarm`)
+        // Step and time limits throw, so node results are collected as they stream to keep the partial output.
+        const nodeResults: NodeResult[] = []
+        const { invocationState, cancelSignal, invocationContext } = toolContext
+        const gen = swarm.stream(swarmInput, {
+          invocationState: { ...invocationState },
+          cancelSignal,
+          ...(invocationContext && { invocationContext }),
+        })
+        try {
+          for await (const event of streamer.stream(SWARM_ADAPTER, swarm, gen)) {
+            if (event instanceof NodeResultEvent) nodeResults.push(event.result)
+            yield event as unknown as JSONValue
+          }
+        } catch (error) {
+          // The streamer's own interrupt or error is already model-facing.
+          if (streamer.interrupts !== undefined || streamer.error !== undefined) throw error
+          const message = error instanceof Error ? error.message : String(error)
+          throw new Error(
+            `Swarm stopped before completing (${message}). Partial output:\n${renderOutput(nodeResults)}`,
+            {
+              cause: error,
+            }
+          )
+        }
+        return renderOutput(streamer.result!.results)
+      } finally {
+        // The streamer has stored an interrupted turn by now, so shutting down cannot lose it.
+        await shutdownChildren(agents, name, toolUseId, 'swarm agent')
       }
-      return renderOutput(streamer.result!.results)
     },
   })
   SWARM_TOOLS.add(swarmTool)
@@ -272,13 +282,12 @@ function resolveSwarm(
 }
 
 /**
- * Builds the swarm's agents, stripping every swarm tool so swarms do not nest.
+ * Builds the swarm's agents into `agents`, stripping every swarm tool so swarms do not nest. Agents built
+ * before a failure stay in `agents`, so the caller can shut them down.
  *
- * @returns One agent per spec.
  * @throws Error if the builder fails.
  */
-async function buildAgents(specs: AgentSpec[], builder: AgentBuilder): Promise<Agent[]> {
-  const agents: Agent[] = []
+async function buildAgents(specs: AgentSpec[], builder: AgentBuilder, agents: Agent[]): Promise<void> {
   for (const spec of specs) {
     const agent = await builder(spec)
     for (const agentTool of agent.toolRegistry.list()) {
@@ -288,7 +297,6 @@ async function buildAgents(specs: AgentSpec[], builder: AgentBuilder): Promise<A
     }
     agents.push(agent)
   }
-  return agents
 }
 
 /**

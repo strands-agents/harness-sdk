@@ -14,7 +14,7 @@ import uuid
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
-from ..storage.storage import _NAMESPACED, _NamespacedStorage
+from ..storage.storage import _EPHEMERAL, _NAMESPACED, _NamespacedStorage
 from ..types.content import ContentBlock
 from .placeholder import is_offloaded
 
@@ -74,6 +74,14 @@ class Archive:
     def storage_type_name(self) -> str:
         """Name of the base storage class, for diagnostic logging."""
         return type(self._base_storage).__name__
+
+    @property
+    def is_durable(self) -> bool:
+        """Whether the backing storage survives process restarts.
+
+        When True, a session snapshot can point at the storage instead of embedding its entries.
+        """
+        return getattr(self._base_storage, "_ephemeral", None) is not _EPHEMERAL
 
     async def store(self, block_id: str, block_index: int, data: bytes, *, keep_existing: bool = False) -> str:
         """Store a content block and return its deterministic reference key.

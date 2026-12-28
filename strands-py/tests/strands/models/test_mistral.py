@@ -348,7 +348,6 @@ def test_format_request_with_tool_result_preserves_non_ascii(model, model_id):
         "messages": [
             {
                 "role": "tool",
-                "name": "c1",
                 "content": '{"city": "東京"}',
                 "tool_call_id": "c1",
             }
@@ -424,7 +423,6 @@ def test_format_request_with_tool_result(model, model_id):
         "messages": [
             {
                 "role": "tool",
-                "name": "calc",
                 "content": '4\n{"result": 4}',
                 "tool_call_id": "calc_123",
             }
@@ -510,7 +508,7 @@ def test_format_request_messages_orders_tool_results_before_injected_text(model,
                 }
             ],
         },
-        {"role": "tool", "name": "c1", "content": "4", "tool_call_id": "c1"},
+        {"role": "tool", "content": "4", "tool_call_id": "c1"},
     ]
     if text_position:
         exp_messages.append({"role": "user", "content": "Injected context"})
@@ -1015,6 +1013,9 @@ async def test_structured_output_success(mistral_client, model, test_output_mode
     tru_result = events[-1]
     exp_result = {"output": test_output_model_cls(name="John", age=30)}
     assert tru_result == exp_result
+
+    _, call_kwargs = mistral_client.chat.complete_async.call_args
+    assert call_kwargs["stream"] is False
 
 
 @pytest.mark.asyncio

@@ -20,7 +20,7 @@ from ..hooks.registry import HookOrder, HookRegistry
 from ..interrupt import InterruptException
 from ..types.content import _generate_tracking_id
 from .actions import Confirm, Deny, Guide, InterventionAction, LifecycleEvent, Proceed, Transform, default_evaluate
-from .handler import InterventionHandler
+from .handler import InterventionHandler, OnError
 
 logger = logging.getLogger(__name__)
 
@@ -218,7 +218,7 @@ class InterventionRegistry:
                 # Always propagate regardless of on_error.
                 raise
             except Exception as error:
-                action = self._handle_error(handler, method, error)
+                action = _resolve_handler_error(handler.name, handler.on_error, method, error)
                 if action is None:
                     continue
 
@@ -237,7 +237,7 @@ class InterventionRegistry:
                 except InterruptException:
                     raise
                 except Exception as error:
-                    error_action = self._handle_error(handler, method, error)
+                    error_action = _resolve_handler_error(handler.name, handler.on_error, method, error)
                     if error_action is not None:
                         if apply(event, error_action, handler.name):
                             return
@@ -247,21 +247,20 @@ class InterventionRegistry:
             feedback = "\n".join(f"[{name}] {g.feedback}" for name, g in guides)
             apply(event, Guide(feedback=feedback), "")
 
-    def _handle_error(self, handler: InterventionHandler, method: str, error: Exception) -> InterventionAction | None:
-        error_msg = str(error)
 
-        if handler.on_error == "throw":
-            raise error
-        elif handler.on_error == "deny":
-            logger.warning("handler=<%s>, event=<%s>, on_error=<deny> | %s", handler.name, method, error_msg)
-            return Deny(reason=f"Handler threw: {error_msg}")
-        elif handler.on_error == "proceed":
-            logger.warning(
-                "handler=<%s>, event=<%s>, on_error=<proceed> | handler error skipped (fail-open) | %s",
-                handler.name,
-                method,
-                error_msg,
-            )
-            return None
-        else:
-            raise error
+def _resolve_handler_error(handler_name: str, on_error: OnError, method: str, error: Exception) -> Deny | None:
+    """Apply an ``on_error`` policy: re-raise for ``'throw'``, return a Deny for ``'deny'``, None for ``'proceed'``."""
+    error_msg = str(error)
+
+    if on_error == "deny":
+        logger.warning("handler=<%s>, event=<%s>, on_error=<deny> | %s", handler_name, method, error_msg)
+        return Deny(reason=f"Handler threw: {error_msg}")
+    elif on_error == "proceed":
+        logger.warning(
+            "handler=<%s>, event=<%s>, on_error=<proceed> | handler error skipped (fail-open) | %s",
+            handler_name,
+            method,
+            error_msg,
+        )
+        return None
+    raise error

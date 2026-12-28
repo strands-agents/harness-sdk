@@ -1,0 +1,139 @@
+---
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro'
+import { getCollection } from 'astro:content'
+
+const TITLE = 'Careers'
+const DESCRIPTION = 'Open roles on the team at AWS that builds Strands Agents.'
+
+const jobs = (await getCollection('jobs')).sort(
+  (a, b) => a.data.title.localeCompare(b.data.title) || a.data.location.localeCompare(b.data.location)
+)
+
+const pageUrl = new URL(Astro.url.pathname, Astro.site ?? 'https://strandsagents.com').href
+const head = [
+  { tag: 'link' as const, attrs: { rel: 'canonical', href: pageUrl } },
+  { tag: 'meta' as const, attrs: { property: 'og:type', content: 'website' } },
+  { tag: 'meta' as const, attrs: { property: 'og:url', content: pageUrl } },
+  { tag: 'meta' as const, attrs: { property: 'og:title', content: TITLE } },
+  { tag: 'meta' as const, attrs: { property: 'og:description', content: DESCRIPTION } },
+  { tag: 'meta' as const, attrs: { name: 'twitter:card', content: 'summary_large_image' } },
+  { tag: 'meta' as const, attrs: { name: 'twitter:title', content: TITLE } },
+  { tag: 'meta' as const, attrs: { name: 'twitter:description', content: DESCRIPTION } },
+]
+---
+
+<StarlightPage
+  frontmatter={{ title: TITLE, description: DESCRIPTION, editUrl: false, tableOfContents: false, head }}
+  hasSidebar={false}
+>
+  <div class="careers-page">
+    <p class="careers-page__intro">
+      Strands Agents is built in the open by a team at AWS. If you want to work on the SDK, the harness, and the tools
+      around them full time, {jobs.length > 0 ? "these are the roles we're hiring for." : 'check back here for openings.'}
+    </p>
+
+    {
+      jobs.length > 0 ? (
+        <ul class="careers-page__jobs" role="list">
+          {jobs.map((job) => (
+            <li class="careers-job">
+              <a href={job.data.href} target="_blank" rel="noopener">
+                <span class="careers-job__title">{job.data.title}</span>{' '}
+                <span class="careers-job__location">{job.data.location}</span>{' '}
+                <span class="careers-job__cta">
+                  View on amazon.jobs <span aria-hidden="true">↗</span>
+                </span>
+              </a>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p class="careers-page__empty">We don't have any open roles right now.</p>
+      )
+    }
+  </div>
+</StarlightPage>
+
+<style>
+  .careers-page {
+    max-width: 58rem;
+  }
+
+  .careers-page__intro {
+    max-width: 48rem;
+    margin: 0;
+    font-size: var(--sl-text-lg);
+    line-height: 1.55;
+    color: var(--sl-color-gray-2);
+  }
+
+  .careers-page__jobs {
+    margin: 2.5rem 0 0;
+    padding: 0;
+    list-style: none;
+    border-top: 1px solid var(--sl-color-hairline);
+  }
+
+  .careers-page__empty {
+    margin: 2.5rem 0 0;
+    padding: 1.25rem 0;
+    border-block: 1px solid var(--sl-color-hairline);
+    color: var(--sl-color-gray-2);
+  }
+
+  .careers-job {
+    margin: 0;
+    border-bottom: 1px solid var(--sl-color-hairline);
+  }
+
+  .careers-job a {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 0.35rem 1.5rem;
+    padding: 1.25rem 0;
+    color: inherit;
+    text-decoration: none;
+  }
+
+  .careers-job__title {
+    font-size: clamp(1.05rem, 2vw, 1.2rem);
+    font-weight: 600;
+    line-height: 1.4;
+    color: var(--sl-color-white);
+  }
+
+  .careers-job__location {
+    grid-column: 1;
+    color: var(--sl-color-gray-2);
+  }
+
+  .careers-job__cta {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    align-self: center;
+    font-family: var(--sl-font-mono);
+    font-size: var(--sl-text-sm);
+    font-weight: 600;
+    color: var(--sl-color-text-accent);
+  }
+
+  .careers-job a:hover .careers-job__title {
+    color: var(--sl-color-text-accent);
+  }
+
+  .careers-job a:focus-visible {
+    outline: 2px solid var(--sl-color-text-accent);
+    outline-offset: 3px;
+  }
+
+  @media (max-width: 40rem) {
+    .careers-job a {
+      grid-template-columns: 1fr;
+    }
+
+    .careers-job__cta {
+      grid-column: 1;
+      grid-row: auto;
+    }
+  }
+</style>

@@ -201,6 +201,11 @@ mod tests {
             let path = dir.path().join("tail.txt");
             let message = write_file(&path, "a\nb\n").await;
             assert_eq!(message, format!("Wrote 2 lines to {}.", path.display()));
+            for (content, expected) in [("\n", "1 line"), ("a\n\n", "2 lines"), ("a\r\nb\r\n", "2 lines")] {
+                let message = write_file(&path, content).await;
+                assert_eq!(message, format!("Wrote {expected} to {}.", path.display()));
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
+            }
         }
 
         #[tokio::test]

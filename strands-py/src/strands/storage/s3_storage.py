@@ -159,7 +159,8 @@ class S3Storage:
 
         try:
             response = await asyncio.to_thread(client.get_object, Bucket=self._bucket, Key=object_key)
-            return await asyncio.to_thread(response["Body"].read)
+            body: bytes = await asyncio.to_thread(response["Body"].read)
+            return body
         except client.exceptions.NoSuchKey:
             return None
         except Exception as error:

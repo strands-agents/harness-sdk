@@ -6,7 +6,9 @@ SDK. These types are modeled after the Bedrock API.
 - Bedrock docs: https://docs.aws.amazon.com/bedrock/latest/APIReference/API_Types_Amazon_Bedrock_Runtime.html
 """
 
+import logging
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -16,7 +18,9 @@ from .citations import CitationsContentBlock, SearchResultBlock
 from .event_loop import Metrics, Usage
 from .media import AudioContent, DocumentContent, ImageContent, VideoContent
 from .offload import OffloadedBlock
-from .tools import ToolResult, ToolUse
+from .tools import ToolResult, ToolResultContent, ToolUse
+
+logger = logging.getLogger(__name__)
 
 
 class GuardContentText(TypedDict):
@@ -169,6 +173,29 @@ class ContentBlock(TypedDict, total=False):
     toolUse: ToolUse
     video: VideoContent
     citationsContent: CitationsContentBlock
+
+
+_KNOWN_CONTENT_BLOCK_KEYS: frozenset[str] = frozenset(ContentBlock.__annotations__)
+"""The keys of every content block type this version has."""
+
+_KNOWN_TOOL_RESULT_CONTENT_KEYS: frozenset[str] = frozenset(ToolResultContent.__annotations__) | (
+    _KNOWN_CONTENT_BLOCK_KEYS
+)
+"""The keys a tool result's item may carry. An item keyed only as a content block is left to the provider."""
+
+
+def _is_unknown_block(block: Mapping[str, Any], *, in_tool_result: bool = False) -> bool:
+    """Whether a block carries no key this version's content block types declare, so a newer version wrote it.
+
+    Args:
+        block: The content block, or an item of a tool result's content.
+        in_tool_result: Whether the block is an item of a tool result's content.
+
+    Returns:
+        True when no key of the block is known.
+    """
+    known = _KNOWN_TOOL_RESULT_CONTENT_KEYS if in_tool_result else _KNOWN_CONTENT_BLOCK_KEYS
+    return not block.keys() & known
 
 
 class _TextBlockData(TypedDict):
@@ -359,6 +386,31 @@ def _ensure_tracking_id(message: Message) -> str:
     if not message.get("tracking_id"):
         message["tracking_id"] = _generate_tracking_id()
     return message["tracking_id"]
+
+
+def _warn_unknown_blocks(messages: Messages) -> None:
+    """Warn once when restored messages hold a content block type this version does not recognize.
+
+    The block stays in history and is saved back unchanged; a model request leaves it out.
+
+    Args:
+        messages: The messages just restored from saved data.
+    """
+    keys: set[str] = set()
+    for message in messages:
+        for block in message.get("content") or []:
+            if _is_unknown_block(block):
+                keys.update(block)
+            # A tool result's content is optional on the wire, so None stands in for no items.
+            items = block.get("toolResult", {}).get("content") or []
+            keys.update(key for item in items if _is_unknown_block(item, in_tool_result=True) for key in item)
+
+    if keys:
+        logger.warning(
+            "block_keys=<%s> | unrecognized content block type | keeping it in history and leaving it out of model "
+            "requests | if a newer sdk version saved it, upgrade to use it",
+            ",".join(sorted(keys)),
+        )
 
 
 def get_message_metadata(message: Message) -> MessageMetadata:

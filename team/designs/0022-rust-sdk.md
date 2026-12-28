@@ -455,6 +455,8 @@ The decisions that shape the public API, each with its reason and the main alter
 
 **Alternative considered.** Tracking TS `main` during the initial port, which moves the target faster than parity can be checked.
 
+**Update (2026-12-17).** The baseline applied to the initial port, which has landed. Parity is now counted against strands-ts and harness-ts in the same checkout: a PR that ports TS cases recounts the affected `PARITY.md` sections against its base branch, and CI warns about TS specs the map hasn't caught up with ([#7339](https://github.com/strands-agents/harness-sdk/issues/7339)). A fixed commit made every later port write its cases up as "not counted until the pin moves" instead of updating the count.
+
 #### Decision: TS bugs fixed in Rust
 
 **Decision.** When porting finds a TS bug, Rust implements the intended behaviour, records the divergence in the crate's divergences list, and the bug is reported against TS. Cross-SDK wire and persisted formats stay interoperable.

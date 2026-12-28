@@ -87,6 +87,21 @@ async fn searches_with_pattern() {
 }
 
 #[tokio::test]
+async fn adds_the_window_note_when_a_tool_result_ends_with_a_window_notice() {
+    let notice = "[Showing lines 1-20 of 4001. Use offset/limit to read more.]";
+    let lines = (1..=20).map(|index| format!("line {index}")).collect::<Vec<_>>();
+    let (archive, reference) = archive_with_text(&format!("{}\n{notice}", lines.join("\n"))).await;
+    assert_eq!(
+        invoke(&archive, json!({ "reference": reference, "pattern": "needle" })).await,
+        json!(concat!(
+            "No matches found for pattern 'needle' (searched 21 lines).\n\n",
+            "[This reference holds only a window of the original output (\"Showing lines 1-20 of 4001. Use offset/limit ",
+            "to read more.\"). The rest is not stored here; call the original tool again with an offset to get it.]"
+        ))
+    );
+}
+
+#[tokio::test]
 async fn returns_line_range() {
     let text = (1..=50)
         .map(|index| format!("line {index}"))
@@ -294,6 +309,20 @@ async fn returns_removed_messages_as_role_markers_and_their_content_and_searches
 }
 
 #[tokio::test]
+async fn adds_no_window_note_to_a_span_ending_in_a_window_notice() {
+    let archive = archive();
+    let removed = json!([
+        {"role": "user", "content": [{"text": "alpha"}]},
+        {"role": "user", "content": [{"text": "[Showing lines 91-120 of 901. Use offset/limit to read more.]"}]}
+    ]);
+    store(&archive, "removed-m1", 0, &removed).await;
+    assert_eq!(
+        invoke(&archive, json!({"reference": "removed-m1", "pattern": "needle"})).await,
+        json!("No matches found for pattern 'needle' (searched 2 lines).")
+    );
+}
+
+#[tokio::test]
 async fn returns_media_in_removed_messages_as_media_and_cuts_only_their_text() {
     let archive = archive();
     let image = json!({"image": {"format": "png", "source": {"bytes": "iVBORw0KGgo="}}});
@@ -338,6 +367,27 @@ async fn retrieves_json_content_as_parsed_object() {
         content(invoke(&archive, json!({ "reference": reference })).await),
         [ToolResultContent::Json(JsonBlock::new(json))]
     );
+}
+
+#[tokio::test]
+async fn refuses_stored_audio_a_tool_result_cannot_carry() {
+    for extra in [json!({}), json!({"pattern": "A"})] {
+        let archive = archive();
+        let data = json!({"audio": {"format": "mp3", "source": {"bytes": "AAAA"}}});
+        let reference = archive
+            .store("msg-1", 1, &serde_json::to_vec(&data).unwrap())
+            .await
+            .unwrap();
+        let mut input = json!({"reference": reference});
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        assert_eq!(
+            invoke_error(&archive, input).await,
+            format!("content for reference {reference} is audio, which a tool result cannot carry")
+        );
+    }
 }
 
 #[tokio::test]

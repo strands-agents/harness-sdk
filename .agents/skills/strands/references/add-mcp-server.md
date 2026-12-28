@@ -39,10 +39,11 @@ import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 import { Agent, McpClient } from '@strands-agents/sdk'
 
 const mcpClient = new McpClient({
-  transport: new StdioClientTransport({
-    command: 'uvx',
-    args: ['awslabs.aws-documentation-mcp-server@latest'],
-  }),
+  transport: () =>
+    new StdioClientTransport({
+      command: 'uvx',
+      args: ['awslabs.aws-documentation-mcp-server@latest'],
+    }),
 })
 
 const agent = new Agent({ tools: [mcpClient] })

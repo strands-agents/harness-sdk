@@ -65,7 +65,7 @@ async function customSubclassExample() {
     readonly name = 'TransientServiceError'
   }
 
-  // Retry throttles (the default retryable set) plus our own transient error class.
+  // Retry the default retryable set plus our own transient error class.
   class WiderRetryStrategy extends DefaultModelRetryStrategy {
     protected override isRetryable(error: Error): boolean {
       return super.isRetryable(error) || error instanceof TransientServiceError

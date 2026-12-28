@@ -2,7 +2,12 @@ import type { SageMakerRuntimeClient } from '@aws-sdk/client-sagemaker-runtime'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { isNode } from '../../__fixtures__/environment.js'
-import { ContextWindowOverflowError, ModelError, ModelThrottledError } from '../../errors.js'
+import {
+  ContextWindowOverflowError,
+  DecisionProviderResponseError,
+  ModelError,
+  ModelThrottledError,
+} from '../../errors.js'
 
 const mockSend = vi.fn()
 const mockSageMakerRuntimeClient = vi.fn(function (this: { send: typeof mockSend }) {
@@ -209,9 +214,9 @@ describe('SageMakerDecisionModel', () => {
 
       const decision = new SageMakerDecisionModel({ endpointName: ENDPOINT_NAME })
 
-      await expect(decision.ask('state', { q: { question: 'ok?', choices: 'boolean' } })).rejects.toThrow(
-        /non-JSON response/
-      )
+      const pending = decision.ask('state', { q: { question: 'ok?', choices: 'boolean' } })
+      await expect(pending).rejects.toBeInstanceOf(DecisionProviderResponseError)
+      await expect(pending).rejects.toThrow(/non-JSON response/)
     })
 
     it.each([
@@ -222,9 +227,9 @@ describe('SageMakerDecisionModel', () => {
 
       const decision = new SageMakerDecisionModel({ endpointName: ENDPOINT_NAME })
 
-      await expect(decision.ask('state', { q: { question: 'ok?', choices: 'boolean' } })).rejects.toThrow(
-        /decision provider response must be an object/
-      )
+      const pending = decision.ask('state', { q: { question: 'ok?', choices: 'boolean' } })
+      await expect(pending).rejects.toBeInstanceOf(DecisionProviderResponseError)
+      await expect(pending).rejects.toThrow(/decision provider response must be an object/)
     })
   })
 

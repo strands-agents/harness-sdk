@@ -132,7 +132,7 @@ impl OffloadBehavior for TruncateBehavior {
             return Ok(false);
         }
         let text = FormattedPlaceholder::new(format_elided);
-        let archive = core.archive();
+        let archive = context.archive.clone();
         remove_messages(context.agent, &middle, &text, OffloadMethod::Truncate, archive.as_ref()).await
     }
 }
@@ -170,8 +170,7 @@ impl TruncateStrategy {
         })
     }
 
-    /// A copy of this strategy, with the same target and config, under `conditions` (`when`). A
-    /// strategy keeps per-agent state, so give each agent its own.
+    /// A copy of this strategy, with the same target and config, under `conditions` (`when`).
     ///
     /// # Errors
     ///

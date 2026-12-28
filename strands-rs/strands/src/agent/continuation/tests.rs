@@ -105,6 +105,37 @@ async fn combines_multiple_follow_up_contributions_with_public_resume_input() {
 }
 
 #[tokio::test]
+async fn abandons_a_follow_up_input_with_a_user_tool_use_and_applies_the_rest() {
+    let model = text_model(&["initial", "final"]);
+    let mut agent = test_agent(model.clone());
+    let abandoned = calls();
+    let resumed = AtomicBool::new(false);
+    let abandoned_hook = abandoned.clone();
+    agent.add_hook(move |event: &mut AfterInvocationEvent<'_>| {
+        if resumed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let abandoned = abandoned_hook.clone();
+        let tool_use = ContentBlock::from(ToolUseBlock::new("probe", "t1", json!({})));
+        event.add_continuation_input(
+            ContinuationInput::new(vec![tool_use]).on_abandoned(move |reason| push(&abandoned, reason.to_string())),
+        );
+        event.add_continuation_input(ContinuationInput::new("valid"));
+    });
+
+    agent.invoke("start").await.unwrap();
+
+    assert_eq!(
+        agent.messages().iter().map(text_of).collect::<Vec<_>>(),
+        ["start", "initial", "valid", "final"]
+    );
+    assert_eq!(
+        taken(&abandoned),
+        ["User messages cannot contain 'toolUse' content blocks."]
+    );
+}
+
+#[tokio::test]
 async fn keeps_prepared_continuation_messages_outside_hook_mutations() {
     let model = text_model(&["initial", "final"]);
     let mut agent = test_agent(model.clone());

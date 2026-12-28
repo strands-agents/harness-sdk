@@ -825,7 +825,12 @@ def test_sync_agent_skips_update_when_state_not_dirty_and_internal_state_unchang
     session_manager = RepositorySessionManager(session_id="test-session", session_repository=mock_repository)
 
     # Create and initialize agent
-    agent = Agent(agent_id="test-agent", session_manager=session_manager)
+    agent = Agent(
+        agent_id="test-agent",
+        model=MockedModelProvider([{"role": "assistant", "content": [{"text": "Hello!"}]}] * 3),
+        session_manager=session_manager,
+        callback_handler=None,
+    )
 
     # Track update_agent calls
     update_agent_calls = []
@@ -846,6 +851,10 @@ def test_sync_agent_skips_update_when_state_not_dirty_and_internal_state_unchang
 
     # Second sync without changes should skip update
     session_manager.sync_agent(agent)
+    assert len(update_agent_calls) == 0
+
+    for _ in range(3):
+        agent("Hello")
     assert len(update_agent_calls) == 0
 
 
@@ -1460,3 +1469,24 @@ def test_redact_latest_message_skips_latest_record_with_different_role(session_m
 
     assert [m.to_message() for m in mock_repository.list_messages("test-session", "a")] == [context_message]
     assert "no stored message holds the redacted message" in caplog.text
+
+
+def test_initialize_keeps_a_restored_content_block_of_an_unrecognized_type(existing_session_manager, agent, caplog):
+    """A newer SDK version's block loads and stays in history, so the session can be resumed (#6052)."""
+    agent.agent_id = "existing-agent"
+    session_agent = SessionAgent(
+        agent_id="existing-agent",
+        state={},
+        conversation_manager_state=SlidingWindowConversationManager().get_state(),
+    )
+    existing_session_manager.session_repository.create_agent("test-session", session_agent)
+    content = [ContentBlock(text="Hello"), {"futureBlock": {"id": "1"}}]
+    existing_session_manager.session_repository.create_message(
+        "test-session", "existing-agent", SessionMessage(message={"role": "user", "content": content}, message_id=0)
+    )
+
+    with caplog.at_level("WARNING", logger="strands.types.content"):
+        existing_session_manager.initialize(agent)
+
+    assert agent.messages == [{"role": "user", "content": content}]
+    assert "block_keys=<futureBlock>" in caplog.text

@@ -166,9 +166,45 @@ describe('webFetch tool', () => {
       const result = await makeWebFetch({ mode: 'markdown', maxContentChars: 50 }).invoke({
         url: 'https://example.com/',
       })
-      expect(result).toContain('x'.repeat(50))
-      expect(result).not.toContain('x'.repeat(51))
-      expect(result).toContain('[content truncated]')
+      expect(result).toBe(
+        'x'.repeat(50) +
+          '\n\n[content truncated: showing characters 0-50 of 200; pass offset=50 to read the next window]'
+      )
+    })
+
+    it('offset returns the next window', async () => {
+      const body = 'a'.repeat(50) + 'b'.repeat(50) + 'c'.repeat(20)
+      const webFetch = makeWebFetch({ mode: 'markdown', maxContentChars: 50 })
+
+      mockFetch(body, { contentType: 'text/plain' })
+      const middle = await webFetch.invoke({ url: 'https://example.com/', offset: 50 })
+      expect(middle).toBe(
+        'b'.repeat(50) +
+          '\n\n[content truncated: showing characters 50-100 of 120; pass offset=100 to read the next window]'
+      )
+
+      mockFetch(body, { contentType: 'text/plain' })
+      const last = await webFetch.invoke({ url: 'https://example.com/', offset: 100 })
+      expect(last).toBe('c'.repeat(20) + '\n\n[content truncated: showing characters 100-120 of 120; end of content]')
+    })
+
+    it('no marker when content fits', async () => {
+      mockFetch('short', { contentType: 'text/plain' })
+      const result = await makeWebFetch({ mode: 'markdown', maxContentChars: 50 }).invoke({
+        url: 'https://example.com/',
+      })
+      expect(result).toBe('short')
+    })
+
+    it.each([
+      [-1, /must be non-negative/],
+      [5, /past the end of the content \(5 characters\)/],
+      [50, /past the end/],
+    ])('rejects out-of-range offset %i', async (offset, message) => {
+      mockFetch('short', { contentType: 'text/plain' })
+      await expect(
+        makeWebFetch({ mode: 'markdown', maxContentChars: 50 }).invoke({ url: 'https://example.com/', offset })
+      ).rejects.toThrow(message)
     })
 
     it('rejects non-http scheme', async () => {
@@ -373,6 +409,16 @@ describe('webFetch tool', () => {
       expect(result).toBe('[binary image/png, 48,136 bytes; not shown]')
       expect(Agent).not.toHaveBeenCalled()
     })
+
+    it('returns the marker before checking the offset', async () => {
+      // An offset past the end of the decoded body would throw if the window were selected first.
+      mockFetch(binaryBody, { contentType: 'image/png' })
+      const result = await makeWebFetch({ mode: 'markdown' }).invoke({
+        url: 'https://example.com/a.png',
+        offset: 1_000_000,
+      })
+      expect(result).toBe('[binary image/png, 48,136 bytes; not shown]')
+    })
   })
 
   describe('agentic mode', () => {
@@ -384,7 +430,17 @@ describe('webFetch tool', () => {
           url: 'https://example.com/',
           ...input,
         })
-        expect(result).toBe('x'.repeat(50) + '\n\n[content truncated]')
+        expect(result).toBe(
+          'x'.repeat(50) +
+            '\n\n[content truncated: showing characters 0-50 of 100; pass offset=50 to read the next window]'
+        )
+        mockFetch('x'.repeat(100), { contentType: 'text/plain' })
+        const next = await makeWebFetch({ mode: 'agentic', maxContentChars: 50 }).invoke({
+          url: 'https://example.com/',
+          offset: 50,
+          ...input,
+        })
+        expect(next).toBe('x'.repeat(50) + '\n\n[content truncated: showing characters 50-100 of 100; end of content]')
         expect(vi.mocked(Agent)).not.toHaveBeenCalled()
       }
     )
@@ -393,7 +449,9 @@ describe('webFetch tool', () => {
       const { description, inputSchema } = makeWebFetch().toolSpec
       expect(description).toBe(
         'Fetches an HTTP(S) URL. With a prompt, an analyst reads the page and returns only its answer, ' +
-          'keeping the page out of your context. Without one, returns the page as markdown.'
+          'keeping the page out of your context. Without one, returns the page as markdown. ' +
+          'Long pages are handled one window at a time: a truncation marker on the result reports ' +
+          'the total length and the offset to pass for the next window.'
       )
       expect(inputSchema).toMatchObject({
         required: ['url'],
@@ -465,14 +523,37 @@ describe('webFetch tool', () => {
     it('truncates content before passing to analyst', async () => {
       mockFetch('x'.repeat(200), { contentType: 'text/plain' })
       mockInvoke.mockResolvedValue(makeAgentResult('answer'))
-      await makeWebFetch({ mode: 'agentic', model: {} as LocalAgent['model'], maxContentChars: 50 }).invoke({
+      const result = await makeWebFetch({
+        mode: 'agentic',
+        model: {} as LocalAgent['model'],
+        maxContentChars: 50,
+      }).invoke({
         url: 'https://example.com/',
         prompt: 'Summarize',
       })
       const [invokePrompt] = mockInvoke.mock.calls[0] ?? []
-      expect(invokePrompt).toContain('x'.repeat(50))
-      expect(invokePrompt).not.toContain('x'.repeat(51))
-      expect(invokePrompt).toContain('[content truncated]')
+      // The analyst sees the bounds only; the paging hint is for the calling agent.
+      expect(invokePrompt).toMatch(/--- Content ---\nx{50}\n\n\[content truncated: showing characters 0-50 of 200\]$/)
+      expect(result).toBe(
+        'answer\n\n[content truncated: showing characters 0-50 of 200; pass offset=50 to read the next window]'
+      )
+    })
+
+    it('offset selects the window passed to the analyst', async () => {
+      mockFetch('a'.repeat(50) + 'b'.repeat(50), { contentType: 'text/plain' })
+      mockInvoke.mockResolvedValue(makeAgentResult('answer'))
+      const result = await makeWebFetch({
+        mode: 'agentic',
+        model: {} as LocalAgent['model'],
+        maxContentChars: 50,
+      }).invoke({
+        url: 'https://example.com/',
+        prompt: 'Summarize',
+        offset: 50,
+      })
+      const [invokePrompt] = mockInvoke.mock.calls[0] ?? []
+      expect(invokePrompt).toMatch(/--- Content ---\nb{50}\n\n\[content truncated: showing characters 50-100 of 100\]$/)
+      expect(result).toBe('answer\n\n[content truncated: showing characters 50-100 of 100; end of content]')
     })
 
     it('wraps analyst error with url context', async () => {

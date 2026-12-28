@@ -47,6 +47,11 @@ export const INDEXABLE_STANDALONE_PAGES: IndexableStandalonePage[] = [
   },
   productLanding('shell'),
   {
+    slug: 'careers',
+    pageFile: 'src/pages/careers.astro',
+    lastmodSources: ['src/pages/careers.astro', 'src/content/jobs/'],
+  },
+  {
     slug: 'decider',
     pageFile: 'src/pages/decider.astro',
     lastmodSources: [
