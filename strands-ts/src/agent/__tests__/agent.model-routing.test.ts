@@ -125,6 +125,37 @@ describe('Agent model routing', () => {
     expect({ primaryCalls: primary.calls, backupCalls: backup.calls }).toEqual({ primaryCalls: 2, backupCalls: 0 })
   })
 
+  it('falls back only once the retry strategy gives up on empty tool use replies', async () => {
+    const primary = new RecordingModel().addTurn(
+      { type: 'textBlock', text: 'calling a tool' },
+      { stopReason: 'toolUse' }
+    )
+    const backup = responseModel('backup')
+    const agent = new Agent({
+      model: new ModelRouter([primary, backup]),
+      retryStrategy: new DefaultModelRetryStrategy({ maxAttempts: 3 }),
+      printer: false,
+    })
+    const attempts: { model: unknown; attemptCount: number }[] = []
+    agent.addHook(
+      AfterModelCallEvent,
+      (event) => {
+        attempts.push({ model: event.model, attemptCount: event.attemptCount })
+      },
+      { order: HookOrder.SDK_LAST }
+    )
+
+    const result = await agent.invoke('hello')
+
+    expect(result.lastMessage.content[0]).toEqual({ type: 'textBlock', text: 'backup' })
+    expect(attempts).toEqual([
+      { model: primary, attemptCount: 1 },
+      { model: primary, attemptCount: 2 },
+      { model: primary, attemptCount: 3 },
+      { model: backup, attemptCount: 1 },
+    ])
+  })
+
   it('reports a downstream middleware model on failure', async () => {
     const selected = responseModel('selected')
     const replacement = new RecordingModel().addTurn(new Error('middleware model failed'))
