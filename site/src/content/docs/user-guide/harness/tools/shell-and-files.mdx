@@ -2,10 +2,12 @@
 title: Shell and file tools
 description: "Strands harness's default shell and read, write, and edit tools let the agent run commands and change files, all routed through the agent's sandbox."
 sourceLinks:
-  - path: harness-py/src/strands_harness/tools/file_tools.py
-  - path: harness-ts/src/tools/file-tools.ts
   - path: harness-py/src/strands_harness/agent.py
-  - path: harness-rs/strands-harness/src/tools/file_tools.rs
+  - path: harness-ts/src/builtin-tools.ts
+  - path: harness-rs/strands-harness/src/factory.rs
+  - path: strands-py/src/strands/vended_tools/read/read.py
+  - path: strands-ts/src/vended-tools/read/read.ts
+  - path: strands-rs/strands/src/vended_tools/read.rs
 sidebar:
   label: "Shell and file tools"
 ---
@@ -27,17 +29,22 @@ call is predictable and safe to route through a sandbox.
 
 ## The file tools
 
-The three file tools are thin wrappers over the agent's sandbox:
+The three file tools are the SDK's [`read`](../../../sdk/tools/vended-tools/read/),
+[`write`](../../../sdk/tools/vended-tools/write/), and [`edit`](../../../sdk/tools/vended-tools/edit/)
+vended tools, which go through the agent's sandbox:
 
 - `read` reads a file. Text comes back as `cat -n` style numbered lines so the agent can
   cite `path:line` and page through a large file with `offset` and `limit` (default limit
-  2000 lines). Images (`png`, `jpg`, `jpeg`, `gif`, `webp`) and binary documents (`pdf`,
-  `doc`, `docx`, `xls`, `xlsx`) are returned as media the model can view directly. An image's
-  format comes from its bytes, not its extension, and a file with an image extension that is not
-  an image fails the call instead of being sent to the model.
+  2000 lines). A window over 1 MB fails the call. Images (`png`, `jpg`, `jpeg`, `gif`, `webp`)
+  and binary documents (`pdf`, `doc`, `docx`, `xls`, `xlsx`) up to 10 MB are returned as media
+  the model can view directly. An image's format comes from its bytes, not its extension, and a
+  file whose bytes do not match its image or document extension fails the call instead of being
+  sent to the model. When the model cannot accept media, `read` describes those files in text.
 - `write` creates a file or overwrites it with the content you give.
 - `edit` replaces an exact string in a file. The `old_str` must appear exactly once, so an
-  ambiguous edit fails rather than changing the wrong place.
+  ambiguous edit fails rather than changing the wrong place. Line breaks in `old_str` match LF
+  or CRLF, and `new_str` is written with the matched line's ending, unless the two differ only
+  in line endings, in which case `new_str` is written as given.
 
 All three take absolute paths and reject path traversal (a `..` segment), so a tool call
 cannot walk outside the intended location by relative path.

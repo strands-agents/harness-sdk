@@ -237,6 +237,9 @@ export class A2AExecutor implements AgentExecutor {
    * reason for the refusal, instead of rejecting. A message refused after the task stopped waiting is
    * answered with a message, so the task keeps its result.
    *
+   * A failed run ends the task as `failed`, with the error text in its status message. So does a
+   * message refused on a new task.
+   *
    * @param context - The A2A request context containing the user message
    * @param eventBus - The event bus for publishing A2A artifact and status events
    */
@@ -250,10 +253,41 @@ export class A2AExecutor implements AgentExecutor {
       protocol().publishWorking(eventBus, { taskId, contextId }, { existing: false, userMessage: context.userMessage })
     }
 
-    if (this._agentFactory !== undefined) {
-      await this._runWithContextAgent(context, prompt, eventBus)
-    } else {
-      await this._runWithSharedAgent(context, prompt, eventBus)
+    await this._runMessage(context, prompt, eventBus)
+  }
+
+  /**
+   * Serves the message on the agent that holds its context, and fails the task if the run fails.
+   *
+   * Where the protocol major has no failed status to publish (1.x), the rejection is rethrown: that
+   * major's request handler fails the task under its own id. On 0.3 a rejection on a new task is not
+   * left to the request handler: it records the failure under a new id, and the task the client holds
+   * stays `working`.
+   *
+   * @param context - The A2A request context containing the user message
+   * @param prompt - The prompt the message converts to, or the error that refuses it
+   * @param eventBus - The event bus for publishing A2A artifact and status events
+   * @throws A2AError raised while serving a message sent to an existing task, which answers the request itself
+   */
+  private async _runMessage(
+    context: RequestContext,
+    prompt: AgentPrompt | Error,
+    eventBus: ExecutionEventBus
+  ): Promise<void> {
+    try {
+      if (this._agentFactory !== undefined) {
+        await this._runWithContextAgent(context, prompt, eventBus)
+      } else {
+        await this._runWithSharedAgent(context, prompt, eventBus)
+      }
+    } catch (error) {
+      // Where the major offers no failed status, its request handler fails the task under its own id
+      // when the executor rejects, so the rejection is the failure contract there.
+      if (protocol().publishFailed === undefined || (protocol().isA2AError(error) && context.task !== undefined)) {
+        logger.error(`task_id=<${context.taskId}> | agent execution failed`, normalizeError(error))
+        throw error
+      }
+      this._publishFailure(error, context, eventBus)
     }
   }
 
@@ -361,49 +395,58 @@ export class A2AExecutor implements AgentExecutor {
 
     this._publishWorking(context, eventBus)
 
-    try {
-      const stream = agent.stream(prompt, {
-        invocationState: { a2aRequestContext: context },
-      })
-      let next = await stream.next()
+    const stream = agent.stream(prompt, {
+      invocationState: { a2aRequestContext: context },
+    })
+    let next = await stream.next()
 
-      while (!next.done) {
-        const event = next.value
+    while (!next.done) {
+      const event = next.value
 
-        // Stream text deltas incrementally into the text artifact
-        if (
-          event instanceof ModelStreamUpdateEvent &&
-          event.event.type === 'modelContentBlockDeltaEvent' &&
-          event.event.delta.type === 'textDelta'
-        ) {
+      // Stream text deltas incrementally into the text artifact
+      if (
+        event instanceof ModelStreamUpdateEvent &&
+        event.event.type === 'modelContentBlockDeltaEvent' &&
+        event.event.delta.type === 'textDelta'
+      ) {
+        protocol().publishArtifact(
+          eventBus,
+          { taskId, contextId },
+          { artifactId, parts: [textPart(event.event.delta.text)], append: !isFirstChunk, lastChunk: false }
+        )
+        isFirstChunk = false
+      }
+
+      // Publish non-text content blocks (images, videos, documents) as separate artifacts
+      if (event instanceof ContentBlockEvent && event.contentBlock.type !== 'textBlock') {
+        const parts = contentBlocksToParts([event.contentBlock])
+        if (parts.length > 0) {
           protocol().publishArtifact(
             eventBus,
             { taskId, contextId },
-            { artifactId, parts: [textPart(event.event.delta.text)], append: !isFirstChunk, lastChunk: false }
+            { artifactId: globalThis.crypto.randomUUID(), parts, append: false, lastChunk: true }
           )
-          isFirstChunk = false
         }
-
-        // Publish non-text content blocks (images, videos, documents) as separate artifacts
-        if (event instanceof ContentBlockEvent && event.contentBlock.type !== 'textBlock') {
-          const parts = contentBlocksToParts([event.contentBlock])
-          if (parts.length > 0) {
-            protocol().publishArtifact(
-              eventBus,
-              { taskId, contextId },
-              { artifactId: globalThis.crypto.randomUUID(), parts, append: false, lastChunk: true }
-            )
-          }
-        }
-
-        next = await stream.next()
       }
 
-      this._publishResult(next.value, artifactId, isFirstChunk, taskId, contextId, eventBus)
-    } catch (error) {
-      logger.error(`task_id=<${taskId}> | error in streaming execution`, normalizeError(error))
-      throw error
+      next = await stream.next()
     }
+
+    this._publishResult(next.value, artifactId, isFirstChunk, taskId, contextId, eventBus)
+  }
+
+  /**
+   * Ends the task as `failed`, with the error text in its status message.
+   *
+   * @param error - Why the run failed
+   * @param context - The A2A request context of the task that failed
+   * @param eventBus - The event bus for publishing status events
+   */
+  private _publishFailure(error: unknown, context: RequestContext, eventBus: ExecutionEventBus): void {
+    const { taskId, contextId } = context
+    const failure = normalizeError(error)
+    logger.error(`task_id=<${taskId}> | agent execution failed`, failure)
+    protocol().publishFailed?.(eventBus, { taskId, contextId }, [textPart(`Agent execution error: ${failure.message}`)])
   }
 
   /**

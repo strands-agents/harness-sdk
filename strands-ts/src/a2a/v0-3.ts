@@ -197,6 +197,14 @@ export async function createV03Protocol(): Promise<A2AProtocol> {
         final: true,
       })
     },
+    publishFailed: (bus, ids, parts): void => {
+      sink(bus).publish({
+        kind: 'status-update',
+        ...ids,
+        status: { state: 'failed', message: agentMessage(parts, ids) },
+        final: true,
+      })
+    },
     publishMessage: (bus, ids, parts): void => {
       sink(bus).publish(agentMessage(parts, ids))
     },

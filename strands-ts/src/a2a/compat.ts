@@ -107,6 +107,11 @@ export interface A2AProtocol {
   ): void
   publishCompleted(bus: EventSink, ids: EventIds): void
   publishInputRequired(bus: EventSink, ids: EventIds, parts: unknown[]): void
+  /**
+   * Ends a task as `failed`. Absent on 1.x, whose request handler fails the task under its own id when
+   * the executor rejects.
+   */
+  readonly publishFailed?: (bus: EventSink, ids: EventIds, parts: unknown[]) => void
   publishMessage(bus: EventSink, ids: EventIds, parts: unknown[]): void
   /** Opens a stream with a stored task before its status changes, where the major requires it. */
   publishStoredTask(bus: EventSink, task: unknown): void
