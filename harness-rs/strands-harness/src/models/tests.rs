@@ -1234,6 +1234,16 @@ mod default_effort {
                 "medium",
             ),
             (
+                "bedrock/global.anthropic.claude-opus-5-6",
+                "/output_config/effort",
+                "medium",
+            ),
+            (
+                "bedrock/global.anthropic.claude-sonnet-5-6",
+                "/output_config/effort",
+                "medium",
+            ),
+            (
                 "bedrock/global.anthropic.claude-opus-4-7",
                 "/output_config/effort",
                 "xhigh",

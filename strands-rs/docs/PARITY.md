@@ -9,7 +9,7 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 | In-scope spec files | 218 |
 | Out-of-scope spec files | 91 |
 | TS cases in in-scope rows | 5611 (5329 unit, 282 integ) |
-| Ported cases | 4513 (4466 unit, 47 integ) |
+| Ported cases | 4519 (4471 unit, 48 integ) |
 | `it(...)`/`test(...)` call sites in in-scope specs | 5662 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
@@ -307,9 +307,9 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
   - Not ported live: the 9 guardrail cases (they create a guardrail; the live tests create no AWS resources), the six
     region cases (unit tests against the built client), the two conversation-manager cases, "the agent with a sliding
     window conversation manager" and "throws ContextWindowOverflowError with NullConversationManager" (Rust has no
-    `conversation_manager` parameter), audio transcription, the leading cache point, "accepts a cache point after a %s document", TTL normalization
-    and automatic injection variants (unit tests on the Converse wire), and the explicit `anthropic` cache strategy for
-    application inference profiles (needs a profile resource).
+    `conversation_manager` parameter), audio transcription, the leading cache point, "accepts a cache point after a %s
+    document", TTL normalization and automatic injection variants (unit tests on the Converse wire), and the explicit
+    `anthropic` cache strategy for application inference profiles (needs a profile resource).
   - Rust adds plain text, streaming deltas, Converse, a model-level tool round trip, forced structured output, reasoning
     replay and an agent tool round trip
 
@@ -450,7 +450,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
   failed run), `strands/src/agent/printer/tests.rs` (printer configuration), `strands/src/mcp/tests/agent.rs` (MCP
   `toolsChanged`, refreshed tools that are invalid or taken, and the configured client order),
   `strands/src/memory/extraction/tests.rs` (`agent_shutdown_flushes_the_memory_manager`)
-- Ported / total: 154 / 168 (hand count, 167 call sites)
+- Ported / total: 159 / 168 (hand count, 167 call sites)
 - Gaps:
   - `it.each`/`it.for` tables are one Rust test each.
   - Under feature `bedrock` the default and string-id models are checked against a `BedrockModel` of the same id by
@@ -474,9 +474,6 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     `removes_old_tools_and_adds_new_tools_when_on_tools_changed_fires`.
   - Not ported yet: "keeps the tool list a running tool batch started with", "sends the tool list the
     BeforeModelCallEvent hooks saw", "applies each client's latest pending refresh in configured order",
-    "adds the recovered partial message to history and continues on the next invocation", "replaces every tool use,
-    keeps metadata, and leaves partialMessage unmodified", "does not add an empty partial message to history", "does
-    not add the partial message when a hook retries the model call", "does not add a message for other model errors",
     "throws and keeps an agent tool named like the structured output tool"
 
 ### `src/agent/__tests__/agent.hook.test.ts`
@@ -2469,12 +2466,10 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 
 ### `test/integ/max-tokens.test.ts`
 
-- Rust tests: none; a port goes in `strands/tests/live_bedrock.rs` (`#[ignore]`, `live_*`)
-- Ported / total: 0 / 1
-- Gaps:
-  - Live-model suite (Bedrock).
-  - The Rust agent does not yet add the recovered partial message to history when the model hits its token limit.
-  - Not ported yet: "adds the recovered partial message to history so the agent can be invoked again"
+- Rust tests: `strands/tests/live_bedrock.rs`
+  (`live_adds_the_recovered_partial_message_to_history_so_the_agent_can_be_invoked_again`, `#[ignore]`)
+- Ported / total: 1 / 1
+- Gaps: Live-model suite (Bedrock)
 
 ### `test/integ/models/classifier-strategy.test.ts`
 

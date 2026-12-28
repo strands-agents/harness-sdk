@@ -5,9 +5,11 @@ into the core SDK later; keep them minimal and SDK-idiomatic.
 """
 
 from strands.multiagent import AgentSpec, Choice, Fixed, Inherit, Open, Option, Preset
+from strands.vended_tools.edit import edit
+from strands.vended_tools.read import make_read, read
 from strands.vended_tools.subagent import make_subagent
+from strands.vended_tools.write import write
 
-from strands_harness.tools.file_tools import edit, make_read, read, write
 from strands_harness.tools.programmatic_tool_caller import (
     DEFAULT_PROGRAMMATIC_TOOL_CALLER_DESCRIPTION,
     make_programmatic_tool_caller,
