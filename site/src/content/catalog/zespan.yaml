@@ -1,5 +1,5 @@
 name: zespan
-description: Finds where a Strands agent got it wrong, even when nothing crashed, with the step, the likely cause and what to change, from its OpenTelemetry traces.
+description: Finds where a Strands agent got it wrong, even when nothing crashed, with the step, the likely cause and what to change.
 integrationType: observability
 maintainedBy: partner
 languages:
