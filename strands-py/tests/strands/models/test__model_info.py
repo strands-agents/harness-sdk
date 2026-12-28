@@ -428,23 +428,21 @@ _GPT_6_FAMILY = ModelInfo(
 
 
 @pytest.mark.parametrize(
-    ("model_id", "window", "max_output", "caching"),
+    ("model_id", "family"),
     [
-        ("claude-opus-5-7", 1_000_000, 128_000, "cache_points"),
-        ("us.anthropic.claude-sonnet-5-7-v1:0", 1_000_000, 128_000, "cache_points"),
-        ("claude-haiku-5-6", 1_000_000, 128_000, "cache_points"),
-        ("claude-fable-5-3", 1_000_000, 128_000, "cache_points"),
-        ("claude-mythos-5-3", 1_000_000, 128_000, "cache_points"),
-        ("gemini-3.9-flash", 1_048_576, None, None),
-        ("gemini-4-xenon", 1_048_576, None, None),
-        ("xai.grok-4.8", 500_000, None, None),
-        ("us.amazon.nova-2-max-v1:0", 1_000_000, None, None),
+        ("claude-opus-5-7", "claude-opus-5*"),
+        ("us.anthropic.claude-sonnet-5-7-v1:0", "claude-sonnet-5*"),
+        ("claude-haiku-5-6", "claude-haiku-5*"),
+        ("claude-fable-5-3", "claude-fable-5*"),
+        ("claude-mythos-5-3", "claude-mythos-5*"),
+        ("gemini-3.9-flash", "gemini-3*"),
+        ("gemini-4-xenon", "gemini-4*"),
+        ("xai.grok-4.8", "grok-4*"),
+        ("us.amazon.nova-2-max-v1:0", "nova-2*"),
     ],
 )
-def test_lookup_gives_an_unlisted_model_its_family_limits_and_caching(model_id, window, max_output, caching):
-    info = lookup_model(model_id)
-    assert info.limits == ModelLimits(context_window=window, max_output_tokens=max_output)
-    assert info.capabilities.prompt_caching == caching
+def test_lookup_gives_an_unlisted_model_its_whole_family_record(model_id, family):
+    assert lookup_model(model_id) == _MODELS[family]
 
 
 @pytest.mark.parametrize("model_id", ["gpt-6.4-astra", "us.openai.gpt-6.9-sol-v1:0", "openai/gpt-6.4-luna-2027-01-01"])
@@ -489,26 +487,6 @@ def test_lookup_lets_a_pattern_with_more_literal_characters_win():
         assert lookup_model("gpt-7.2-x") == broad
 
 
-# What each listed model inherits from a family or a shorter id's entry; any other change fails the test below.
-_INHERITED_FACTS = {
-    **{
-        (model_id, "systemPromptPlacement"): "message"
-        for model_id in (
-            "gpt-6-astra",
-            "gpt-6.1-sol",
-            "openai.gpt-6.1-sol",
-            "gpt-6.1-terra",
-            "openai.gpt-6.1-terra",
-            "gpt-6-sol",
-            "gpt-6-luna",
-            "gpt-6-cyber",
-        )
-    },
-    ("openai.gpt-6.1-terra", "prompt_caching"): "cache_points",
-    ("gpt-6-cyber", "prompt_caching"): "cache_points",
-}
-
-
 def _facts(info, chat_completions_tools, system_prompt_placement):
     return {
         **{field.name: getattr(info.capabilities, field.name) for field in fields(ModelCapabilities)},
@@ -518,7 +496,8 @@ def _facts(info, chat_completions_tools, system_prompt_placement):
     }
 
 
-def test_lookup_changes_no_listed_model_beyond_what_it_is_known_to_inherit():
+def test_lookup_resolves_every_listed_model_to_exactly_its_own_entry():
+    # Entries state every value themselves; a family is only for a model with no entry.
     changed = {}
     for model_id in json.loads(_SHARED_DATA.read_text(encoding="utf-8"))["models"]:
         own = _facts(_MODELS[model_id], _CHAT_COMPLETIONS_TOOLS.get(model_id), _SYSTEM_PROMPT_PLACEMENT.get(model_id))
@@ -528,4 +507,4 @@ def test_lookup_changes_no_listed_model_beyond_what_it_is_known_to_inherit():
             lookup_system_prompt_placement(model_id),
         )
         changed.update({(model_id, name): value for name, value in resolved.items() if value != own[name]})
-    assert changed == _INHERITED_FACTS
+    assert changed == {}

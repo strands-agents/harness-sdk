@@ -1113,8 +1113,9 @@
         "promptCaching": "cachePoints",
         "chatCompletionsTools": "unsupported",
         "defaultEffort": "low",
-        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"],
-        "deferredToolLoading": "native"
+        "deferredToolLoading": "native",
+        "systemPromptPlacement": "message",
+        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"]
       }
     },
     "gpt-6.1-sol": {
@@ -1125,8 +1126,9 @@
         "promptCaching": "cachePoints",
         "chatCompletionsTools": "unsupported",
         "defaultEffort": "low",
-        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"],
-        "deferredToolLoading": "native"
+        "deferredToolLoading": "native",
+        "systemPromptPlacement": "message",
+        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"]
       }
     },
     "openai.gpt-6.1-sol": {
@@ -1137,6 +1139,8 @@
         "promptCaching": "cachePoints",
         "chatCompletionsTools": "unsupported",
         "defaultEffort": "low",
+        "systemPromptPlacement": "message",
+        "deferredToolLoading": "native",
         "acceptedMimeTypes": ["image/*", "application/*", "text/*"]
       }
     },
@@ -1148,8 +1152,9 @@
         "promptCaching": "cachePoints",
         "chatCompletionsTools": "reasoningOff",
         "defaultEffort": "low",
-        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"],
-        "deferredToolLoading": "native"
+        "deferredToolLoading": "native",
+        "systemPromptPlacement": "message",
+        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"]
       }
     },
     "openai.gpt-6.1-terra": {
@@ -1159,6 +1164,9 @@
       "capabilities": {
         "chatCompletionsTools": "reasoningOff",
         "defaultEffort": "low",
+        "promptCaching": "cachePoints",
+        "systemPromptPlacement": "message",
+        "deferredToolLoading": "native",
         "acceptedMimeTypes": ["image/*", "application/*", "text/*"]
       }
     },
@@ -1170,8 +1178,9 @@
         "promptCaching": "cachePoints",
         "chatCompletionsTools": "reasoningOff",
         "defaultEffort": "medium",
-        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"],
-        "deferredToolLoading": "native"
+        "deferredToolLoading": "native",
+        "systemPromptPlacement": "message",
+        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"]
       }
     },
     "gpt-6-luna": {
@@ -1182,8 +1191,9 @@
         "promptCaching": "cachePoints",
         "chatCompletionsTools": "reasoningOff",
         "defaultEffort": "medium",
-        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"],
-        "deferredToolLoading": "native"
+        "deferredToolLoading": "native",
+        "systemPromptPlacement": "message",
+        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"]
       }
     },
     "gpt-6-cyber": {
@@ -1191,6 +1201,9 @@
         "contextWindow": 1050000
       },
       "capabilities": {
+        "promptCaching": "cachePoints",
+        "systemPromptPlacement": "message",
+        "defaultEffort": "low",
         "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"]
       }
     },
@@ -1886,7 +1899,33 @@
         ]
       }
     },
+    "gemini-3-pro-image-preview": {
+      "limits": {
+        "contextWindow": 65536,
+        "maxOutputTokens": 32768
+      },
+      "capabilities": {
+        "acceptedMimeTypes": [
+          "image/png",
+          "image/jpeg",
+          "image/webp",
+          "image/heic",
+          "image/heif",
+          "application/pdf",
+          "text/plain"
+        ]
+      }
+    },
     "gemini-3.1-flash-image": {
+      "limits": {
+        "contextWindow": 131072,
+        "maxOutputTokens": 32768
+      },
+      "capabilities": {
+        "acceptedMimeTypes": ["image/*", "video/*", "application/pdf", "text/plain"]
+      }
+    },
+    "gemini-3.1-flash-image-preview": {
       "limits": {
         "contextWindow": 131072,
         "maxOutputTokens": 32768

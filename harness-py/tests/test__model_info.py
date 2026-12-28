@@ -131,30 +131,8 @@ def test_a_pattern_with_more_literal_characters_wins(monkeypatch):
     assert _lookup_model("gpt-7.1-x") == {"capabilities": {"defaultEffort": "low", "promptCaching": "auto"}}
 
 
-# What each listed model inherits from a family or a shorter id's entry; any other change fails the test below.
-_INHERITED_FACTS = {
-    **{
-        (model_id, "systemPromptPlacement"): "message"
-        for model_id in (
-            "gpt-6-astra",
-            "gpt-6.1-sol",
-            "openai.gpt-6.1-sol",
-            "gpt-6.1-terra",
-            "openai.gpt-6.1-terra",
-            "gpt-6-sol",
-            "gpt-6-luna",
-            "gpt-6-cyber",
-        )
-    },
-    ("openai.gpt-6.1-terra", "promptCaching"): "cachePoints",
-    ("gpt-6-cyber", "promptCaching"): "cachePoints",
-    ("openai.gpt-6.1-sol", "deferredToolLoading"): "native",
-    ("openai.gpt-6.1-terra", "deferredToolLoading"): "native",
-    ("gpt-6-cyber", "defaultEffort"): "low",
-}
-
-
-def test_no_listed_model_changes_beyond_what_it_is_known_to_inherit():
+def test_lookup_resolves_every_listed_model_to_exactly_its_own_entry():
+    # Entries state every value themselves; a family is only for a model with no entry.
     changed = {}
     for model_id, entry in json.loads(_SHARED.read_text(encoding="utf-8"))["models"].items():
         own = {**entry.get("limits", {}), **entry.get("capabilities", {})}
@@ -162,4 +140,4 @@ def test_no_listed_model_changes_beyond_what_it_is_known_to_inherit():
         resolved = {**resolved.get("limits", {}), **resolved.get("capabilities", {})}
         changed.update({(model_id, key): value for key, value in resolved.items() if own.get(key) != value})
         assert own.keys() <= resolved.keys(), model_id
-    assert changed == _INHERITED_FACTS
+    assert changed == {}

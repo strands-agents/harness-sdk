@@ -224,29 +224,18 @@ const GPT_6_FAMILY = { capabilities: { promptCaching: 'cachePoints' }, limits: {
 
 describe('model info families', () => {
   it.each([
-    ['claude-opus-5-7', { contextWindow: 1_000_000, maxOutputTokens: 128_000 }, 'cachePoints', 'native'],
-    [
-      'us.anthropic.claude-sonnet-5-7-v1:0',
-      { contextWindow: 1_000_000, maxOutputTokens: 128_000 },
-      'cachePoints',
-      'native',
-    ],
-    ['claude-haiku-5-6', { contextWindow: 1_000_000, maxOutputTokens: 128_000 }, 'cachePoints', 'native'],
-    ['claude-fable-5-3', { contextWindow: 1_000_000, maxOutputTokens: 128_000 }, 'cachePoints', 'native'],
-    ['claude-mythos-5-3', { contextWindow: 1_000_000, maxOutputTokens: 128_000 }, 'cachePoints', 'native'],
-    ['gemini-3.9-flash', { contextWindow: 1_048_576 }, undefined, undefined],
-    ['gemini-4-xenon', { contextWindow: 1_048_576 }, undefined, undefined],
-    ['xai.grok-4.8', { contextWindow: 500_000 }, undefined, 'unsupported'],
-    ['us.amazon.nova-2-max-v1:0', { contextWindow: 1_000_000 }, undefined, 'unsupported'],
-  ] as const)(
-    'gives the unlisted %s its family limits, caching and tool deferral',
-    (modelId, limits, caching, deferral) => {
-      const info = lookupModel(modelId)
-      expect(info?.limits).toStrictEqual(limits)
-      expect(info?.capabilities?.promptCaching).toBe(caching)
-      expect(info?.capabilities?.deferredToolLoading).toBe(deferral)
-    }
-  )
+    ['claude-opus-5-7', 'claude-opus-5*'],
+    ['us.anthropic.claude-sonnet-5-7-v1:0', 'claude-sonnet-5*'],
+    ['claude-haiku-5-6', 'claude-haiku-5*'],
+    ['claude-fable-5-3', 'claude-fable-5*'],
+    ['claude-mythos-5-3', 'claude-mythos-5*'],
+    ['gemini-3.9-flash', 'gemini-3*'],
+    ['gemini-4-xenon', 'gemini-4*'],
+    ['xai.grok-4.8', 'grok-4*'],
+    ['us.amazon.nova-2-max-v1:0', 'nova-2*'],
+  ])('gives the unlisted %s the whole %s record', (modelId, family) => {
+    expect(lookupModel(modelId)).toStrictEqual(modelInfoData.families[family as keyof typeof modelInfoData.families])
+  })
 
   it.each(['gpt-6.4-astra', 'us.openai.gpt-6.9-sol-v1:0', 'openai/gpt-6.4-luna-2027-01-01'])(
     'gives the unlisted %s its family facts',
@@ -300,27 +289,8 @@ describe('model info families', () => {
     }
   })
 
-  // What each listed model inherits from a family or a shorter id's entry; any other change fails the test.
-  const INHERITED_FACTS = {
-    ...Object.fromEntries(
-      [
-        'gpt-6-astra',
-        'gpt-6.1-sol',
-        'openai.gpt-6.1-sol',
-        'gpt-6.1-terra',
-        'openai.gpt-6.1-terra',
-        'gpt-6-sol',
-        'gpt-6-luna',
-        'gpt-6-cyber',
-      ].map((id) => [`${id} systemPromptPlacement`, 'message'])
-    ),
-    'openai.gpt-6.1-terra promptCaching': 'cachePoints',
-    'gpt-6-cyber promptCaching': 'cachePoints',
-    'openai.gpt-6.1-sol deferredToolLoading': 'native',
-    'openai.gpt-6.1-terra deferredToolLoading': 'native',
-  }
-
-  it('changes no listed model beyond what it is known to inherit', () => {
+  // Entries state every value themselves; a family is only for a model with no entry.
+  it('resolves every listed model to exactly its own entry', () => {
     // Read by other consumers, not by the SDK.
     const untyped = ['defaultEffort', 'toolUse']
     const changed: Record<string, unknown> = {}
@@ -340,6 +310,6 @@ describe('model info families', () => {
         if (JSON.stringify(resolved[key]) !== JSON.stringify(own[key])) changed[`${id} ${key}`] = resolved[key]
       }
     }
-    expect(changed).toStrictEqual(INHERITED_FACTS)
+    expect(changed).toStrictEqual({})
   })
 })

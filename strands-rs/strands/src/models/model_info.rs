@@ -932,65 +932,19 @@ mod tests {
     }
 
     #[test]
-    fn gives_an_unlisted_model_its_family_limits_caching_and_tool_deferral() {
-        for (id, window, max_output, caching, deferral) in [
-            (
-                "claude-opus-5-7",
-                1_000_000,
-                Some(128_000),
-                Some(PromptCaching::CachePoints),
-                Some(DeferredToolLoading::Native),
-            ),
-            (
-                "us.anthropic.claude-sonnet-5-7-v1:0",
-                1_000_000,
-                Some(128_000),
-                Some(PromptCaching::CachePoints),
-                Some(DeferredToolLoading::Native),
-            ),
-            (
-                "claude-haiku-5-6",
-                1_000_000,
-                Some(128_000),
-                Some(PromptCaching::CachePoints),
-                Some(DeferredToolLoading::Native),
-            ),
-            (
-                "claude-fable-5-3",
-                1_000_000,
-                Some(128_000),
-                Some(PromptCaching::CachePoints),
-                Some(DeferredToolLoading::Native),
-            ),
-            (
-                "claude-mythos-5-3",
-                1_000_000,
-                Some(128_000),
-                Some(PromptCaching::CachePoints),
-                Some(DeferredToolLoading::Native),
-            ),
-            ("gemini-3.9-flash", 1_048_576, None, None, None),
-            ("gemini-4-xenon", 1_048_576, None, None, None),
-            (
-                "xai.grok-4.8",
-                500_000,
-                None,
-                None,
-                Some(DeferredToolLoading::Unsupported),
-            ),
-            (
-                "us.amazon.nova-2-max-v1:0",
-                1_000_000,
-                None,
-                None,
-                Some(DeferredToolLoading::Unsupported),
-            ),
+    fn gives_an_unlisted_model_its_whole_family_record() {
+        for (id, family) in [
+            ("claude-opus-5-7", "claude-opus-5*"),
+            ("us.anthropic.claude-sonnet-5-7-v1:0", "claude-sonnet-5*"),
+            ("claude-haiku-5-6", "claude-haiku-5*"),
+            ("claude-fable-5-3", "claude-fable-5*"),
+            ("claude-mythos-5-3", "claude-mythos-5*"),
+            ("gemini-3.9-flash", "gemini-3*"),
+            ("gemini-4-xenon", "gemini-4*"),
+            ("xai.grok-4.8", "grok-4*"),
+            ("us.amazon.nova-2-max-v1:0", "nova-2*"),
         ] {
-            let info = lookup_model(id).unwrap_or_else(|| panic!("{id}"));
-            assert_eq!(info.limits.context_window, Some(window), "{id}");
-            assert_eq!(info.limits.max_output_tokens, max_output, "{id}");
-            assert_eq!(info.capabilities.prompt_caching, caching, "{id}");
-            assert_eq!(info.capabilities.deferred_tool_loading, deferral, "{id}");
+            assert_eq!(lookup_model(id).as_ref(), DATA.families.get(family), "{id}");
         }
     }
 
@@ -1087,27 +1041,8 @@ mod tests {
     }
 
     #[test]
-    fn changes_no_listed_model_beyond_what_it_is_known_to_inherit() {
-        let mut inherited: Vec<(&str, String)> = [
-            "gpt-6-astra",
-            "gpt-6.1-sol",
-            "openai.gpt-6.1-sol",
-            "gpt-6.1-terra",
-            "openai.gpt-6.1-terra",
-            "gpt-6-sol",
-            "gpt-6-luna",
-            "gpt-6-cyber",
-        ]
-        .into_iter()
-        .map(|id| (id, "systemPromptPlacement".to_owned()))
-        .chain([
-            ("openai.gpt-6.1-terra", "promptCaching".to_owned()),
-            ("gpt-6-cyber", "promptCaching".to_owned()),
-            ("openai.gpt-6.1-sol", "deferredToolLoading".to_owned()),
-            ("openai.gpt-6.1-terra", "deferredToolLoading".to_owned()),
-        ])
-        .collect();
-        inherited.sort();
+    fn resolves_every_listed_model_to_exactly_its_own_entry() {
+        // Entries state every value themselves; a family is only for a model with no entry.
         let mut changed = Vec::new();
         for (id, own) in &DATA.models {
             let own_capabilities = &PROVIDER_CAPABILITIES[id.as_str()];
@@ -1131,8 +1066,7 @@ mod tests {
                 "{id}"
             );
         }
-        changed.sort();
-        assert_eq!(changed, inherited);
+        assert_eq!(changed, Vec::<(&str, String)>::new());
     }
 
     #[test]

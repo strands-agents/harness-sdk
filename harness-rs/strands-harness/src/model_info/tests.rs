@@ -152,15 +152,13 @@ fn orders_matching_families_by_literal_characters() {
 }
 
 #[test]
-fn changes_no_listed_model_beyond_what_it_is_known_to_inherit() {
-    let mut changed: Vec<&str> = DATA
+fn resolves_every_listed_model_to_exactly_its_own_entry() {
+    // Entries state every value themselves; a family is only for a model with no entry.
+    let changed: Vec<&str> = DATA
         .models
         .iter()
         .filter(|(id, own)| lookup_model(id) != **own)
         .map(|(id, _)| id.as_str())
         .collect();
-    changed.sort_unstable();
-    // gpt-6-cyber inherits the family's defaultEffort; nothing else the harness reads changes.
-    assert_eq!(changed, ["gpt-6-cyber"]);
-    assert_eq!(lookup_model("gpt-6-cyber"), entry(None, Some("low")));
+    assert!(changed.is_empty(), "{changed:?}");
 }

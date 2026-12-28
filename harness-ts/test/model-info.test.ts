@@ -113,27 +113,8 @@ describe('lookupModel with families', () => {
       vi.resetModules()
     }
   })
-  it('changes no listed model beyond what it is known to inherit', () => {
-    // What each listed model inherits from a family or a shorter id's entry; any other change fails.
-    const inherited: Record<string, unknown> = {
-      ...Object.fromEntries(
-        [
-          'gpt-6-astra',
-          'gpt-6.1-sol',
-          'openai.gpt-6.1-sol',
-          'gpt-6.1-terra',
-          'openai.gpt-6.1-terra',
-          'gpt-6-sol',
-          'gpt-6-luna',
-          'gpt-6-cyber',
-        ].map((modelId) => [`${modelId} systemPromptPlacement`, 'message'])
-      ),
-      'openai.gpt-6.1-terra promptCaching': 'cachePoints',
-      'gpt-6-cyber promptCaching': 'cachePoints',
-      'openai.gpt-6.1-sol deferredToolLoading': 'native',
-      'openai.gpt-6.1-terra deferredToolLoading': 'native',
-      'gpt-6-cyber defaultEffort': 'low',
-    }
+  it('resolves every listed model to exactly its own entry', () => {
+    // Entries state every value themselves; a family is only for a model with no entry.
     type Entry = { limits?: Record<string, unknown>; capabilities?: Record<string, unknown> }
     const data = JSON.parse(readFileSync(new URL('../../shared/model-info.json', import.meta.url), 'utf-8')) as {
       models: Record<string, Entry>
@@ -148,6 +129,6 @@ describe('lookupModel with families', () => {
       }
       expect(Object.keys(resolved), modelId).toEqual(expect.arrayContaining(Object.keys(own)))
     }
-    expect(changed).toStrictEqual(inherited)
+    expect(changed).toStrictEqual({})
   })
 })
