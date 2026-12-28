@@ -64,14 +64,13 @@ use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures::StreamExt;
 use futures::future::BoxFuture;
 
 use self::chat::{
     ChatStreamState, apply_chat_completions_tools, format_chat_request, map_chat_chunk, responses_hint,
     warn_chat_managed_params,
 };
-use self::client::{CHAT_COMPLETIONS_PATH, Env, EventStream, HttpOpenAIClient, OpenAIClient, RESPONSES_PATH};
+use self::client::{CHAT_COMPLETIONS_PATH, Env, HttpOpenAIClient, OpenAIClient, RESPONSES_PATH};
 use self::errors::{OpenAIErrorKind, classify_openai_error};
 use self::formatting::{positive_count, token_count};
 use self::open_a_i_model_options_builder::IsComplete;
@@ -81,7 +80,7 @@ use self::responses::{
     format_responses_request, map_responses_event, warn_responses_managed_params, without_rejected_reasoning,
 };
 use super::defaults::{MODEL_DEFAULTS, default_model_warning_message};
-use super::http::{HttpError, RedactedHeaders, read_env};
+use super::http::{HttpError, RedactedHeaders, next_or_cancelled, read_env};
 use super::model_info::{ChatCompletionsTools, server_side_summary_off};
 use super::streaming::{ModelMetadataEvent, ModelStreamEvent, Usage};
 use super::{
@@ -747,21 +746,6 @@ fn rejects_reasoning_effort(error: &HttpError) -> bool {
             == Some("reasoning_effort")
 }
 
-/// The next event, or `None` once `cancel` fires, which drops the in-flight request.
-async fn next_event(
-    events: &mut EventStream,
-    cancel: Option<&CancelSignal>,
-) -> Option<Option<std::result::Result<JsonValue, HttpError>>> {
-    let Some(cancel) = cancel else {
-        return Some(events.next().await);
-    };
-    tokio::select! {
-        biased;
-        () = cancel.cancelled() => None,
-        event = events.next() => Some(event),
-    }
-}
-
 /// The usage of a Chat Completions chunk, with prompt-cache reads and writes.
 fn chat_usage(usage: &JsonValue) -> Usage {
     let count = |key| token_count(usage.get(key)).unwrap_or_default();
@@ -827,7 +811,7 @@ impl Inner {
             let mut state = ChatStreamState::default();
             let mut buffered_usage: Option<Usage> = None;
             loop {
-                let Some(event) = next_event(&mut events, cancel).await else {
+                let Some(event) = next_or_cancelled(&mut events, cancel).await else {
                     // Closes the connection before the consumer sees the abort.
                     drop(events);
                     yield Err(translate_error(StreamFailure::Aborted));
@@ -899,7 +883,7 @@ impl Inner {
             let mut state = ResponsesStreamState::new((!stateful).then(|| model_id.clone()));
             let mut started = false;
             loop {
-                let Some(event) = next_event(&mut events, cancel).await else {
+                let Some(event) = next_or_cancelled(&mut events, cancel).await else {
                     // Closes the connection before the consumer sees the abort.
                     drop(events);
                     yield Err(translate_error(StreamFailure::Aborted));

@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 use super::model_info::ModelInfo;
-use super::strict_schema::child_schemas;
+use super::strict_schema::{append_to_description, child_schemas};
 use crate::error::{Error, Result};
 use crate::logging::warn_once;
 use crate::types::{JsonObject, JsonSchema, JsonValue, ToolChoice};
@@ -314,22 +314,7 @@ fn convert_node(mut remaining: JsonObject) -> Result<JsonObject> {
     }
 
     if !remaining.is_empty() {
-        let unsupported = remaining
-            .iter()
-            .map(|(key, value)| format!("{key}: {value}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let unsupported = format!("{{{unsupported}}}");
-        let description = match converted.get("description") {
-            Some(description) => {
-                let description = description
-                    .as_str()
-                    .map_or_else(|| description.to_string(), str::to_owned);
-                format!("{description}\n\n{unsupported}")
-            }
-            None => unsupported,
-        };
-        converted.insert("description".to_owned(), JsonValue::String(description));
+        append_to_description(&mut converted, &remaining);
     }
 
     Ok(converted)

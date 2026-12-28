@@ -494,6 +494,42 @@ async fn ends_the_previous_stdio_server_on_reconnect() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn does_not_restart_a_stdio_server_that_exits() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some((pidfile, params)) = pid_tracked(&dir, true) else {
+        return;
+    };
+    let client = McpClient::new(McpClientConfig {
+        transport: Some(McpTransport::stdio(params)),
+        options: McpClientOptions {
+            auto_reconnect: true,
+            ..McpClientOptions::default()
+        },
+        ..McpClientConfig::default()
+    })
+    .unwrap();
+    let echo = tool(&client, "echo").await;
+    let pid = read_pid(&pidfile);
+    let peer = client.client().unwrap();
+
+    let killed = Command::new("/bin/sh").args(["-c", &format!("kill -9 {pid}")]).status();
+    assert!(killed.unwrap().success());
+    for _ in 0..500 {
+        if peer.is_transport_closed() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let error = client
+        .call_tool(&echo, json!({"value": "x"}), McpCallToolOptions::default())
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.to_string(), "Connection closed");
+    assert_eq!(read_pid(&pidfile), pid, "one pid per server started");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn ends_the_stdio_server_when_an_agent_holding_a_tool_change_is_dropped() {
     let dir = tempfile::tempdir().unwrap();
     let Some((pidfile, params)) = pid_tracked(&dir, false) else {

@@ -130,5 +130,4 @@ class LLMSteeringHandler(SteeringHandler):
             case "interrupt":
                 return Interrupt(reason=llm_result.reason)
             case _:
-                logger.warning("decision=<%s> | unknown llm decision, defaulting to proceed", llm_result.decision)  # type: ignore[unreachable]
-                return Proceed(reason="Unknown LLM decision, defaulting to proceed")
+                raise ValueError(f"Unknown LLM steering decision: {llm_result.decision}")

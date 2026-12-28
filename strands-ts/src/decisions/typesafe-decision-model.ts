@@ -22,7 +22,10 @@ export interface TypeSafeDecisionModelOptions {
   readonly modelId?: string
   /** Default minimum confidence. Defaults to `0.5`. */
   readonly defaultMinConfidence?: number
-  /** Custom fetch implementation, primarily for transport configuration and tests. */
+  /**
+   * Custom fetch implementation, primarily for transport configuration and tests. When omitted, the global
+   * `fetch` is used with a 30-second timeout covering the whole request; a custom `fetch` sets its own.
+   */
   readonly fetch?: typeof globalThis.fetch
 }
 

@@ -48,7 +48,9 @@ function openPage(route: string, options: PageOptions = {}) {
 }
 
 const sidebarLinks = (doc: Document) =>
-  [...doc.querySelectorAll<HTMLAnchorElement>('.sidebar-content a')].map((a) => a.textContent?.trim())
+  [...doc.querySelectorAll<HTMLAnchorElement>('.sidebar-content a')]
+    .filter((a) => !a.closest('.product-switcher'))
+    .map((a) => a.textContent?.trim())
 
 describe('changelog overview', () => {
   it('links every stream with its latest version from a card', () => {
@@ -85,7 +87,9 @@ describe('changelog overview', () => {
       'Box',
       'Shell',
     ])
-    const groups = [...doc.querySelectorAll<HTMLDetailsElement>('.sidebar-content details')]
+    const groups = [...doc.querySelectorAll<HTMLDetailsElement>('.sidebar-content details')].filter(
+      (d) => !d.closest('.product-switcher')
+    )
     expect(groups.length).toBeGreaterThan(0)
     expect(groups.every((g) => g.open)).toBe(true)
   })

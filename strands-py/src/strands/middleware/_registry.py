@@ -131,9 +131,12 @@ class MiddlewareRegistry:
                         async for event in handler_gen:
                             yield event
                     finally:
-                        await handler_gen.aclose()
-                        for gen in inner_gens:
-                            await gen.aclose()
+                        try:
+                            await handler_gen.aclose()
+                        finally:
+                            # Close the inner chain even if the handler's own cleanup raised.
+                            for gen in inner_gens:
+                                await gen.aclose()
 
                 return layer
 

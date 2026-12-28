@@ -21,7 +21,7 @@ use super::result::AgentResult;
 use super::stream::Emitter;
 use super::tool_pipeline::{LoopEvent, ToolCallPipeline};
 use crate::cancel::{CancelHandle, CancelOptions, CancelSignal};
-use crate::error::{Error, Result};
+use crate::error::{EmptyToolUseError, Error, Result};
 use crate::hooks::{
     AfterInvocationEvent, AfterModelCallEvent, AfterToolsEvent, AgentResultEvent, AgentStreamEvent,
     BeforeInvocationEvent, BeforeModelCallEvent, BeforeToolsEvent, ContentBlockEvent, EndTurn, InterruptEvent,
@@ -35,13 +35,14 @@ use crate::middleware::{
 };
 use crate::models::model_proxy::{CallToolsRecord, ModelProxy, count_request_tokens};
 use crate::models::routing::{RouterAttachment, same_model};
+use crate::models::streaming::{ModelMetadataEvent, ModelStreamEvent};
 use crate::models::{
     AggregatedEvent, CountTokensOptions, Model, ModelRequest, StreamAggregatedResult, is_js_whitespace,
 };
 use crate::state_store::StateStore;
 use crate::telemetry::{
-    AgentSpan, Cycle, EndAgentSpanOptions, EndModelSpanOptions, ModelSpan, SpanError, StartAgentSpanOptions,
-    StartModelInvokeSpanOptions, Tracer,
+    AgentSpan, Cycle, EndAgentSpanOptions, EndModelSpanOptions, InSpan, Meter, ModelSpan, SpanError,
+    StartAgentSpanOptions, StartModelInvokeSpanOptions, Tracer,
 };
 use crate::tools::executors::{ExecutorItem, ToolBatch, ToolPipelineFn};
 use crate::tools::{STRUCTURED_OUTPUT_TOOL_NAME, StructuredOutputTool, is_valid_tool_name};
@@ -140,6 +141,7 @@ impl Drop for InvocationGuard<'_> {
     fn drop(&mut self) {
         if self.armed {
             self.agent.abandon_invocation();
+            self.agent.mcp.apply_changes(self.agent.local.tool_registry_mut());
         }
     }
 }
@@ -160,6 +162,7 @@ impl Agent {
         guard.armed = false;
         guard.agent.in_flight = None;
         guard.agent.end_cancel_scope();
+        guard.agent.mcp.apply_changes(guard.agent.local.tool_registry_mut());
         result
     }
 
@@ -543,6 +546,7 @@ impl Agent {
             response: ok.map(AgentResult::last_message),
             error: result.as_ref().err().map(SpanError::from),
             accumulated_usage: None,
+            latest_invocation_usage: None,
             stop_reason: ok.map(|result| result.stop_reason()).as_ref().map(StopReason::as_str),
         });
         result
@@ -971,16 +975,18 @@ impl Agent {
             let routed = self.routed_model().unwrap_or_else(|| model.clone());
             // A failure before the terminal ran (in input middleware) is the routed model's.
             let model = invoked.unwrap_or_else(|| if outcome.is_ok() { model } else { routed.clone() });
-            match outcome {
+            if let Ok(result) = &outcome {
+                self.local
+                    .meter()
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .update_cycle(
+                        result.metadata.as_ref().and_then(|metadata| metadata.usage.as_ref()),
+                        result.metadata.as_ref().and_then(|metadata| metadata.metrics.as_ref()),
+                    );
+            }
+            match outcome.and_then(reject_empty_tool_use) {
                 Ok(result) => {
-                    self.local
-                        .meter()
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .update_cycle(
-                            result.metadata.as_ref().and_then(|metadata| metadata.usage.as_ref()),
-                            result.metadata.as_ref().and_then(|metadata| metadata.metrics.as_ref()),
-                        );
                     let hooks = self.local.hooks().clone();
                     let mut event = ModelMessageEvent::new(
                         &mut self.local,
@@ -1020,10 +1026,28 @@ impl Agent {
                         attempt_count = self.next_attempt_count(&routed, attempt_count);
                         continue;
                     }
-                    return Err(Halt::from(error.unwrap_or_else(|| Error::other("model call failed"))));
+                    let error = error.unwrap_or_else(|| Error::other("model call failed"));
+                    self.recover_max_tokens_message(run, &error).await?;
+                    return Err(Halt::from(error));
                 }
             }
         }
+    }
+
+    /// Keeps a truncated response in history so the agent can be invoked again to continue.
+    /// Its tool uses cannot be trusted, so each is replaced with explanatory text rather than
+    /// leaving an unmatched tool use in history. An empty partial message is not appended.
+    async fn recover_max_tokens_message(&mut self, run: &Run<'_>, error: &Error) -> Result<()> {
+        let Error::MaxTokens(error) = error else {
+            return Ok(());
+        };
+        if error.partial_message.content.is_empty() {
+            return Ok(());
+        }
+        tracing::info!("handling maxTokens stop reason - replacing all tool uses with error messages");
+        let mut recovered = (*error.partial_message).clone();
+        recovered.content = recovered.content.into_iter().map(replace_truncated_tool_use).collect();
+        self.append_message(run, recovered).await
     }
 
     /// The model the router chose for this invocation, once its opening selection ran.
@@ -1079,6 +1103,7 @@ impl Agent {
         let model_state = self.local.model_state().snapshot();
         let latest_model_state: Arc<Mutex<Option<StateStore>>> = Arc::default();
         let invoked: Arc<Mutex<Option<Arc<dyn Model>>>> = Arc::default();
+        let finished: Arc<Mutex<Option<ModelMetadataEvent>>> = Arc::default();
         let context = InvokeModelContext {
             agent: self
                 .local
@@ -1105,9 +1130,19 @@ impl Agent {
             invocation_context: run.invocation_context.clone(),
             invoked: invoked.clone(),
             latest_call_tools: self.local.latest_call_tools_record().clone(),
+            meter: self.local.meter().clone(),
+            finished: finished.clone(),
         });
         let stream = self.local.middleware().invoke::<InvokeModelStage>(context, terminal);
+        let finished_call = FinishedCall {
+            meter: self.local.meter().clone(),
+            finished: finished.clone(),
+        };
         let outcome = self.drive_model_stage(run, stream).await;
+        if outcome.is_ok() {
+            finished.lock().unwrap_or_else(PoisonError::into_inner).take();
+        }
+        drop(finished_call);
         let invoked = invoked.lock().unwrap_or_else(PoisonError::into_inner).take();
         let latest_model_state = latest_model_state.lock().unwrap_or_else(PoisonError::into_inner).take();
         if outcome.is_ok()
@@ -1386,6 +1421,48 @@ struct ModelTerminal {
     invocation_context: InvocationContext,
     invoked: Arc<Mutex<Option<Arc<dyn Model>>>>,
     latest_call_tools: CallToolsRecord,
+    meter: Arc<Mutex<Meter>>,
+    /// The metadata of the last call that finished, for the agent to meter if the chain fails or is dropped.
+    finished: Arc<Mutex<Option<ModelMetadataEvent>>>,
+}
+
+/// Meters a call that reached `Done` if the chain above the terminal then fails or is dropped.
+struct FinishedCall {
+    meter: Arc<Mutex<Meter>>,
+    finished: Arc<Mutex<Option<ModelMetadataEvent>>>,
+}
+
+impl Drop for FinishedCall {
+    fn drop(&mut self) {
+        let finished = self.finished.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(metadata) = finished {
+            self.meter
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .update_cycle(metadata.usage.as_ref(), metadata.metrics.as_ref());
+        }
+    }
+}
+
+/// Counts the usage a model call reported if it ends without a result: it fails, is cancelled,
+/// or its stream is dropped.
+struct UnfinishedCall {
+    terminal: Arc<ModelTerminal>,
+    streamed: Option<ModelMetadataEvent>,
+}
+
+impl Drop for UnfinishedCall {
+    fn drop(&mut self) {
+        let Some(metadata) = self.streamed.take() else {
+            return;
+        };
+        ModelProxy::record(metadata.usage.as_ref(), &self.terminal.invocation_context);
+        self.terminal
+            .meter
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .update_cycle(metadata.usage.as_ref(), metadata.metrics.as_ref());
+    }
 }
 
 /// The innermost layer of the model stage: streams the context's model with the context's
@@ -1421,16 +1498,20 @@ fn model_terminal(terminal: ModelTerminal) -> TerminalFn<InvokeModelStage> {
         let request = ModelProxy::new(context.model.clone())
             .with_call_tools_record(terminal.latest_call_tools.clone())
             .prepare_request(request);
-        let mut stream = context.model.stream_aggregated(request);
+        let chat_span = span.span();
+        let stream = chat_span.in_scope(|| context.model.stream_aggregated(request));
+        let mut stream = InSpan::new(stream, chat_span);
         StageStream::new(async_stream::stream! {
             let signal = terminal.cancel_signal.clone();
             let mut span = Some(span);
+            let mut unfinished = UnfinishedCall { terminal: terminal.clone(), streamed: None };
             loop {
                 let item = tokio::select! {
                     biased;
                     item = stream.next() => item,
                     () = signal.cancelled() => {
                         end_model_span_with_error(span.take(), halt_error(&Halt::Cancelled));
+                        drop(unfinished);
                         yield StageItem::Done(Err(MiddlewareError::Cancelled));
                         return;
                     }
@@ -1439,21 +1520,27 @@ fn model_terminal(terminal: ModelTerminal) -> TerminalFn<InvokeModelStage> {
                     None => {
                         let error = Error::other("model stream ended without a result");
                         end_model_span_with_error(span.take(), SpanError::from(&error));
+                        drop(unfinished);
                         yield StageItem::Done(Err(error.into()));
                         return;
                     }
                     Some(Err(error)) => {
                         end_model_span_with_error(span.take(), SpanError::from(&error));
+                        drop(unfinished);
                         yield StageItem::Done(Err(error.into()));
                         return;
                     }
                     Some(Ok(AggregatedEvent::ModelStreamEvent(event))) => {
+                        if let ModelStreamEvent::Metadata(metadata) = &event {
+                            unfinished.streamed = Some(metadata.clone());
+                        }
                         yield StageItem::Event(AgentStreamEvent::ModelStreamUpdate(ModelStreamUpdateEventData::new(event)));
                     }
                     Some(Ok(AggregatedEvent::ContentBlock(block))) => {
                         yield StageItem::Event(AgentStreamEvent::ContentBlock(ContentBlockEventData::new(block)));
                     }
                     Some(Ok(AggregatedEvent::Done(result))) => {
+                        unfinished.streamed = None;
                         if let Some(span) = span.take() {
                             let metadata = result.metadata.as_ref();
                             span.end(EndModelSpanOptions {
@@ -1468,6 +1555,7 @@ fn model_terminal(terminal: ModelTerminal) -> TerminalFn<InvokeModelStage> {
                             result.metadata.as_ref().and_then(|metadata| metadata.usage.as_ref()),
                             &terminal.invocation_context,
                         );
+                        *terminal.finished.lock().unwrap_or_else(PoisonError::into_inner) = result.metadata.clone();
                         yield StageItem::Done(Ok(InvokeModelResult::new(result)));
                         return;
                     }
@@ -1523,6 +1611,16 @@ pub(crate) fn normalize_input(args: &InvokeArgs) -> Result<Vec<Message>> {
         return Err(Error::other(
             "Input prompt is blank. Provide non-blank text or at least one non-text content block.",
         ));
+    }
+    let user_tool_use = messages.iter().any(|message| {
+        message.role == Role::User
+            && message
+                .content
+                .iter()
+                .any(|block| matches!(block, ContentBlock::ToolUse(_)))
+    });
+    if user_tool_use {
+        return Err(Error::other("User messages cannot contain 'toolUse' content blocks."));
     }
     Ok(messages)
 }
@@ -1594,6 +1692,30 @@ fn end_turn_content(end_turn: EndTurn) -> Option<Vec<ContentBlock>> {
         EndTurn::Content(content) if !content.is_empty() => Some(content),
         _ => None,
     }
+}
+
+/// Replaces a tool use from a maxTokens-truncated response with text explaining it was cut off.
+fn replace_truncated_tool_use(block: ContentBlock) -> ContentBlock {
+    let ContentBlock::ToolUse(tool_use) = block else {
+        return block;
+    };
+    let name = if tool_use.name.is_empty() {
+        "<unknown>"
+    } else {
+        tool_use.name.as_str()
+    };
+    tracing::warn!("tool_name=<{name}> | replacing with error message due to maxTokens truncation");
+    ContentBlock::text(format!(
+        "The selected tool {name}'s tool use was incomplete due to maximum token limits being reached."
+    ))
+}
+
+/// Turns a reply that stops for tool use but has no tool use block into an [`EmptyToolUseError`].
+fn reject_empty_tool_use(result: StreamAggregatedResult) -> Flow<StreamAggregatedResult> {
+    if result.stop_reason != StopReason::ToolUse || !tool_use_blocks(&result.message).is_empty() {
+        return Ok(result);
+    }
+    Err(Halt::Error(EmptyToolUseError::new().into()))
 }
 
 pub(crate) fn tool_use_blocks(message: &Message) -> Vec<ToolUseBlock> {

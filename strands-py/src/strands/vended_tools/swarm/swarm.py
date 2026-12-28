@@ -9,6 +9,7 @@ runs the swarm, and maps the result.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import weakref
 from collections.abc import AsyncGenerator, Mapping
@@ -218,8 +219,9 @@ def make_swarm(
             invocation_state=_strip_parent_loop_keys(tool_context.invocation_state),
             invocation_context=tool_context.invocation_context,
         )
-        async for event in tool_streamer.stream(_SWARM_ADAPTER, sdk_swarm, source):
-            yield event
+        async with contextlib.aclosing(tool_streamer.stream(_SWARM_ADAPTER, sdk_swarm, source)) as events:
+            async for event in events:
+                yield event
         yield str(tool_streamer.result)
 
     _SWARM_TOOLS.add(swarm_tool)

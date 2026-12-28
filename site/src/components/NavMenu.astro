@@ -67,16 +67,17 @@ const { id, categories } = Astro.props;
     padding: 24px 32px 32px var(--nav-tab-pad, 20px);
     z-index: 100;
     min-width: 220px;
-    max-height: 0;
-    overflow: hidden;
+    /* Reveal with clip-path, not max-height, so no scrollbar flashes mid-animation. */
+    max-height: calc(100vh - var(--sl-nav-height, 84px));
+    overflow-y: auto;
+    clip-path: inset(0 0 100% 0);
     opacity: 0;
     pointer-events: none;
-    transition: max-height 0.2s ease, opacity 0.15s ease;
+    transition: clip-path 0.2s ease, opacity 0.15s ease;
   }
 
   .nav-menu.is-open {
-    max-height: calc(100vh - var(--sl-nav-height, 84px));
-    overflow-y: auto;
+    clip-path: inset(0);
     opacity: 1;
     pointer-events: auto;
   }

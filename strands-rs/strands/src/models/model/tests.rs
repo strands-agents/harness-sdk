@@ -190,10 +190,7 @@ async fn throws_max_token_error_when_stop_reason_is_max_token_error() {
         metadata(usage(10, 5)),
     ]);
     let error = collect(&model, hi()).await.result.unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "Model reached maximum token limit. This is an unrecoverable state that requires intervention."
-    );
+    assert_eq!(error.to_string(), "Model reached maximum token limit.");
     let Error::MaxTokens(error) = error else {
         panic!("expected MaxTokensError");
     };
@@ -346,8 +343,10 @@ async fn throws_max_token_error_when_stop_reason_is_max_token_error_and_tool_use
         message_stop(StopReason::MaxTokens),
         metadata(usage(10, 8)),
     ]);
-    let error = collect(&model, hi()).await.result.unwrap_err();
-    assert_eq!(error.name(), "MaxTokensError");
+    let Err(Error::MaxTokens(error)) = collect(&model, hi()).await.result else {
+        panic!("expected MaxTokensError");
+    };
+    assert!(error.partial_message.content.is_empty());
 }
 
 #[tokio::test]
@@ -355,13 +354,26 @@ async fn throws_max_tokens_error_when_content_block_stop_arrives_with_truncated_
  {
     let model = provider(vec![
         message_start(),
-        tool_start("t", "tool"),
+        ModelContentBlockStartEvent::new()
+            .with_start(ToolUseStart::new("tool", "t").with_reasoning_signature("sig"))
+            .into(),
         tool_input(r#"{"field": "value""#),
+        block_stop(),
+        block_start(),
+        text("after"),
         block_stop(),
         message_stop(StopReason::MaxTokens),
     ]);
-    let error = collect(&model, hi()).await.result.unwrap_err();
-    assert_eq!(error.name(), "MaxTokensError");
+    let Err(Error::MaxTokens(error)) = collect(&model, hi()).await.result else {
+        panic!("expected MaxTokensError");
+    };
+    assert_eq!(
+        error.partial_message.content,
+        [
+            ContentBlock::ToolUse(ToolUseBlock::new("tool", "t", json!({})).with_reasoning_signature("sig")),
+            ContentBlock::text("after"),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -412,7 +424,13 @@ async fn does_not_carry_a_malformed_tool_use_into_the_next_block() {
     let Err(Error::MaxTokens(error)) = collected.result else {
         panic!("expected MaxTokensError");
     };
-    assert_eq!(error.partial_message.content, [ContentBlock::text("after")]);
+    assert_eq!(
+        error.partial_message.content,
+        [
+            ContentBlock::ToolUse(ToolUseBlock::new("tool", "t", json!({}))),
+            ContentBlock::text("after"),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -1762,6 +1780,7 @@ fn resolve_cache_sections_warns_when_it_changes_an_inherited_ttl() {
     let cases = [
         (
             CacheConfig::builder()
+                .tools_ttl(true)
                 .system_prompt_ttl("1h")
                 .messages_ttl(false)
                 .build(),
@@ -1786,6 +1805,24 @@ fn resolve_cache_sections_warns_when_it_changes_an_inherited_ttl() {
             "{logs}"
         );
     }
+}
+
+#[test]
+fn resolve_cache_sections_raises_an_unset_tools_ttl_with_a_debug_log_not_a_warning() {
+    let config = CacheConfig::builder()
+        .system_prompt_ttl("1h")
+        .messages_ttl(false)
+        .build();
+    let message = "section=<tools_ttl>, ttl=<default>, system_prompt_ttl=<1h> | raised the inherited cache ttl, a longer ttl may not follow a shorter one";
+    crate::logging::forget_warning(message);
+    let (resolved, logs) = crate::test_support::capture_logs(|| resolve_cache_sections(&config).unwrap());
+    assert_eq!(resolved[0].ttl.as_deref(), Some("1h"));
+    assert!(
+        logs.lines()
+            .any(|line| line.contains("DEBUG") && line.ends_with(message)),
+        "{logs}"
+    );
+    assert!(!logs.contains("WARN"), "{logs}");
 }
 
 #[test]
@@ -1832,7 +1869,12 @@ fn reports_deferred_tool_loading_for_a_model_whose_own_api_defers_natively_one_t
 }
 
 /// `sections` after `limit_cache_points`, with `P…` parts as points and `…h` ones as 1h points.
-fn limited(mut sections: Vec<Vec<&'static str>>) -> Vec<Vec<&'static str>> {
+fn limited(sections: Vec<Vec<&'static str>>) -> Vec<Vec<&'static str>> {
+    limited_with(sections, false)
+}
+
+/// [`limited`], saying whether the last tools point is the provider's default one.
+fn limited_with(mut sections: Vec<Vec<&'static str>>, default_tools_point: bool) -> Vec<Vec<&'static str>> {
     let mut parts: Vec<&mut Vec<&str>> = sections.iter_mut().collect();
     limit_cache_points(
         &mut parts,
@@ -1840,8 +1882,48 @@ fn limited(mut sections: Vec<Vec<&'static str>>) -> Vec<Vec<&'static str>> {
         |part| part.starts_with('P'),
         |part| part.ends_with('h').then_some("1h"),
         |_| false,
+        default_tools_point,
     );
     sections
+}
+
+#[test]
+fn limit_cache_points_drops_the_default_tools_point_with_a_debug_log_not_a_warning() {
+    let sections = vec![vec!["t", "P1"], vec!["s", "P2", "s", "P3", "s", "P4"], vec!["m", "P5"]];
+    let (limited, logs) = crate::test_support::capture_logs(|| limited_with(sections, true));
+    assert_eq!(points(limited), [vec![], vec!["P2", "P3", "P4"], vec!["P5"]]);
+    assert!(
+        logs.lines().any(|line| line.contains("DEBUG")
+            && line.ends_with("limit=<4> | dropped the default tools cache point over the limit")),
+        "{logs}"
+    );
+    assert!(!logs.contains("WARN"), "{logs}");
+}
+
+#[test]
+fn limit_cache_points_warns_about_points_the_caller_put_on_earlier_tools_counting_only_those() {
+    // Ten points drop six, one of them the default: no other test warns with this count.
+    let warning =
+        "count=<5>, limit=<4> | dropped the earliest cache points over the limit, a later point caches their content";
+    crate::logging::forget_warning(warning);
+    let sections = vec![
+        vec!["P1", "P2", "P3", "P4", "P5", "P6"],
+        vec!["s", "P7"],
+        vec!["m", "P8"],
+        vec!["m", "P9"],
+        vec!["m", "P10"],
+    ];
+    let (limited, logs) = crate::test_support::capture_logs(|| limited_with(sections, true));
+    assert_eq!(
+        points(limited),
+        [vec![], vec!["P7"], vec!["P8"], vec!["P9"], vec!["P10"]]
+    );
+    assert!(
+        logs.lines()
+            .any(|line| line.contains("WARN") && line.ends_with(warning)),
+        "{logs}"
+    );
+    assert!(logs.contains("dropped the default tools cache point"), "{logs}");
 }
 
 fn points(sections: Vec<Vec<&'static str>>) -> Vec<Vec<&'static str>> {
@@ -1926,6 +2008,7 @@ fn limit_cache_points_keeps_a_part_without_its_point() {
             *part = json!({"stripped": part["p"]});
             true
         },
+        false,
     );
     assert_eq!(
         sections,

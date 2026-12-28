@@ -364,8 +364,9 @@ function stripBlankJsonKeys(value: JSONValue): JSONValue {
  * dropped point removes its block. The lists are replaced, never changed.
  *
  * @param request - The formatted request, modified in place.
+ * @param defaultToolsPoint - Whether the tools cache point is one the caller never configured.
  */
-function limitBedrockCachePoints(request: ConverseStreamCommandInput): void {
+function limitBedrockCachePoints(request: ConverseStreamCommandInput, defaultToolsPoint: boolean): void {
   type Block = Tool | SystemContentBlock | BedrockContentBlock
   const tools = request.toolConfig?.tools ?? []
   const system = request.system ?? []
@@ -375,7 +376,8 @@ function limitBedrockCachePoints(request: ConverseStreamCommandInput): void {
     2,
     (block) => 'cachePoint' in block && block.cachePoint !== undefined,
     (block) => (block as { cachePoint: BedrockCachePointBlock }).cachePoint.ttl,
-    () => undefined
+    () => undefined,
+    defaultToolsPoint
   )
   if (!limited) return
   if (request.toolConfig?.tools) request.toolConfig = { ...request.toolConfig, tools: limited[0] as Tool[] }
@@ -1413,6 +1415,8 @@ export class BedrockModel extends Model<BedrockModelConfig> {
       }
     }
 
+    // Whether the tools cache point below is one the caller never configured.
+    let defaultToolsPoint = false
     if (toolSpecs.length > 0) {
       const strictTools = this._config.strictTools === true
       const tools: Tool[] = toolSpecs.map(
@@ -1432,6 +1436,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
 
       const toolsCache = this._toolsCacheSection()
       if (toolsCache.enabled) {
+        defaultToolsPoint = this._config.cacheConfig?.toolsTTL === undefined
         const cachePoint: BedrockCachePointBlock = { type: 'default' }
         if (toolsCache.ttl) {
           // Bedrock validates TTL values server-side, so accept any string here.
@@ -1453,7 +1458,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
 
     this._applySystemCacheTTL(request)
     // Runs before additionalArgs, whose objects belong to the caller and are sent as written.
-    limitBedrockCachePoints(request)
+    limitBedrockCachePoints(request, defaultToolsPoint)
 
     // Add inference configuration; an additionalArgs inferenceConfig is merged per key over it.
     const additionalArgs = this._config.additionalArgs as Record<string, JSONValue> | undefined
@@ -2180,6 +2185,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
         return undefined
       case 'summaryBlock':
         throw new Error(`content_type=<${block.type}> | unsupported type`)
+      case 'serverToolBlock':
       case 'unknownBlock':
         return undefined
     }

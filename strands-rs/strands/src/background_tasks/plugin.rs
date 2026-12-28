@@ -16,7 +16,7 @@ use crate::agent::continuation::ContinuationInput;
 use crate::agent::{InvocationState, InvokeArgs, LocalAgent};
 use crate::cancel::CancelSignal;
 use crate::clock::iso_timestamp;
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, ToolValidationError};
 use crate::hooks::{AfterInvocationEvent, BeforeModelCallEvent, HookCallbackOptions, HookOrder, InitializedEvent};
 use crate::interrupt::InterruptState;
 use crate::middleware::InvokeModelStage;
@@ -677,6 +677,13 @@ impl Plugin for BackgroundTasksPlugin {
 
     async fn init_agent(&self, agent: &mut LocalAgent) -> Result<()> {
         let plugin = self.0.clone();
+        let manage_tool_name = &plugin.shared.manage_tool_name;
+        if agent.tool_registry().get(manage_tool_name).is_some() {
+            return Err(ToolValidationError::new(format!(
+                "manage_tool_name=<{manage_tool_name}> | tool already registered"
+            ))
+            .into());
+        }
         plugin.validate_registered_tools(agent.tool_registry())?;
         let shared = plugin.shared.clone();
         let _ = shared.app_state.set(agent.app_state().clone());

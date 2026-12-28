@@ -233,7 +233,7 @@ Beyond the [validation errors](../questions.mdx#validation), `ask` raises:
 | <Syntax py="ContextWindowOverflowException" ts="ContextWindowOverflowError" /> | The container returned HTTP 413, or HTTP 422 with a message about the context window, as Strands Decider does when deployed with `--strict-window`. Shorten the input, such as by sending only the latest messages of a conversation. |
 | <Syntax py="botocore.exceptions.ClientError" ts="ModelError" /> | Any other SageMaker error, such as `AccessDeniedException` for missing IAM permission or `ValidationError` for an endpoint that doesn't exist. |
 | <Syntax py="botocore.exceptions.BotoCoreError" ts="ModelError" /> | The call didn't complete, such as a read timeout, a network failure, or missing credentials. |
-| <Syntax py="StructuredOutputException" ts="ModelError" /> | The endpoint returned a response the decision model can't read, such as an answer outside the question's choices. |
+| <Syntax py="DecisionProviderResponseException" ts="DecisionProviderResponseError" /> | The endpoint returned a response the decision model can't read, such as an answer outside the question's choices. |
 
 The throttling errors keep the SageMaker error as their cause. <Syntax
   plain

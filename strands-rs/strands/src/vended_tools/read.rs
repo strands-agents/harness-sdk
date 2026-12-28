@@ -214,6 +214,12 @@ fn numbered_window(
         ));
     }
     let window_bytes = window.iter().map(|line| line.len()).sum::<usize>() + window.len() - 1;
+    if window_bytes > max_bytes && window.len() == 1 {
+        return Err(ToolError::msg(format!(
+            "Line {} of {path} is {window_bytes} bytes, exceeding the {max_bytes}-byte limit, so read cannot return it. If a shell tool is available, use it to read part of the line.",
+            start + 1
+        )));
+    }
     if window_bytes > max_bytes {
         return Err(ToolError::msg(format!(
             "Read window from {path} is {window_bytes} bytes ({} lines), exceeding the {max_bytes}-byte limit. Reduce `limit` or shift `offset` to read a smaller slice.",

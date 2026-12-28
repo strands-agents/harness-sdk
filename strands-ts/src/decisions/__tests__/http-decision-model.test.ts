@@ -16,6 +16,7 @@ import {
   hangingFetch,
   brokenBodyFetch,
   create,
+  expectDecisionProviderResponseError,
   expectModelError,
   expectedSignature,
   type CapturedRequest,
@@ -120,7 +121,10 @@ describe('HttpDecisionModel', () => {
       const fetch = vi.fn(async () => new Response(null, { status })) as unknown as typeof globalThis.fetch
       const decision = create({ fetch })
 
-      await expectModelError(decision.ask('state', QUESTIONS), 'decision provider response must be an object')
+      await expectDecisionProviderResponseError(
+        decision.ask('state', QUESTIONS),
+        'decision provider response must be an object'
+      )
     })
 
     it('reports a connection that drops mid-body as a model error', async () => {

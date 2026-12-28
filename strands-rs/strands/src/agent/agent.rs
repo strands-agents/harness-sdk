@@ -710,7 +710,8 @@ impl Agent {
         self.local.model_state()
     }
 
-    /// The agent's tools.
+    /// The agent's tools. While the agent is idle, an MCP tool-list change shows here only after
+    /// the next model call, direct tool call or [`tool_registry_mut`](Self::tool_registry_mut).
     #[must_use]
     pub fn tool_registry(&self) -> &ToolRegistry {
         self.local.tool_registry()
@@ -718,10 +719,12 @@ impl Agent {
 
     /// The agent's tools, to add or remove some.
     pub fn tool_registry_mut(&mut self) -> &mut ToolRegistry {
+        self.mcp.apply_changes(self.local.tool_registry_mut());
         self.local.tool_registry_mut()
     }
 
-    /// The registered tools (`tools`).
+    /// The registered tools (`tools`). Like [`tool_registry`](Self::tool_registry), these can lag an
+    /// MCP tool-list change while the agent is idle.
     #[must_use]
     pub fn tools(&self) -> Vec<Arc<dyn Tool>> {
         self.local.tool_registry().list()

@@ -351,16 +351,8 @@ async fn keeps_the_request_as_a_user_message_after_summarizing_the_tool_loop() {
         Some(SUMMARY_FOLLOWS_NEXT_USER_MESSAGE)
     );
     assert_eq!(messages[2].tracking_id(), opener);
-    assert!(matches!(messages[3].content[0], ContentBlock::ToolUse(_)));
-    assert!(
-        messages[3]
-            .content
-            .last()
-            .unwrap()
-            .as_text()
-            .unwrap()
-            .starts_with("[Summarized")
-    );
+    assert!(messages[3].content[0].as_text().unwrap().starts_with("[Summarized"));
+    assert!(matches!(messages[3].content.last(), Some(ContentBlock::ToolUse(_))));
     assert_eq!(model.summarize_calls().len(), 1);
 }
 
@@ -639,6 +631,12 @@ fn the_guard_opens_with_stop_and_bans_tool_calls() {
     // Without the STOP, Gemini answered the summarize call with a tool call.
     assert!(SUMMARIZE_GUARD.starts_with("STOP."));
     assert!(SUMMARIZE_GUARD.contains("do not call any tools - tool calls will be rejected"));
+}
+
+#[test]
+fn the_guard_asks_to_keep_tool_results() {
+    // Keeps tool results in the summary (#7190).
+    assert!(SUMMARIZE_GUARD.contains("including the results of any tool calls"));
 }
 
 #[test]

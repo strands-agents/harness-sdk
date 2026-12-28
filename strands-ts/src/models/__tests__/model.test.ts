@@ -8,6 +8,7 @@ import {
   GuardContentBlock,
   InjectedBlock,
   SummaryBlock,
+  ServerToolBlock,
   CachePointBlock,
   type ContentBlock,
   type StopReason,
@@ -1067,6 +1068,40 @@ describe('Model', () => {
       })
     })
 
+    it('aggregates a server tool delta into a ServerToolBlock, and keeps the provider data of a tool use', async () => {
+      const providerData = {
+        provider: 'openai_responses',
+        modelId: 'gpt-5.4',
+        data: { type: 'tool_search_output', tools: [] },
+      }
+      const callData = { provider: 'openai_responses', modelId: 'gpt-5.4', data: { namespace: 'get_weather' } }
+      const provider = new TestModelProvider(async function* () {
+        yield { type: 'modelMessageStartEvent', role: 'assistant' }
+        yield { type: 'modelContentBlockStartEvent' }
+        yield {
+          type: 'modelContentBlockDeltaEvent',
+          delta: { type: 'serverToolDelta', loadedTools: ['get_weather'], providerData },
+        }
+        yield { type: 'modelContentBlockStopEvent' }
+        yield {
+          type: 'modelContentBlockStartEvent',
+          start: { type: 'toolUseStart', name: 'get_weather', toolUseId: 'call_1', providerData: callData },
+        }
+        yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'toolUseInputDelta', input: '{}' } }
+        yield { type: 'modelContentBlockStopEvent' }
+        yield { type: 'modelMessageStopEvent', stopReason: 'toolUse' }
+      })
+
+      const { result } = await collectGenerator(
+        provider.streamAggregated([new Message({ role: 'user', content: [new TextBlock('Hi')] })])
+      )
+
+      expect(result.message.content).toEqual([
+        new ServerToolBlock({ loadedTools: ['get_weather'], providerData }),
+        new ToolUseBlock({ name: 'get_weather', toolUseId: 'call_1', input: {}, providerData: callData }),
+      ])
+    })
+
     describe('when content blocks have no start events', () => {
       it('keeps text and citations scoped to each completed block', async () => {
         const citation = {
@@ -2098,7 +2133,7 @@ describe('resolveCacheSections', () => {
 
   it.each<[CacheConfig, string]>([
     [
-      { systemPromptTTL: '1h', messagesTTL: false },
+      { toolsTTL: true, systemPromptTTL: '1h', messagesTTL: false },
       'section=<toolsTTL>, ttl=<default>, systemPromptTTL=<1h> | raised the inherited cache ttl',
     ],
     [
@@ -2112,6 +2147,25 @@ describe('resolveCacheSections', () => {
 
     expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining(warning))
     warnSpy.mockRestore()
+  })
+
+  it('raises an unset toolsTTL with a debug log, not a warning', () => {
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    const debugSpy = vi.spyOn(logger, 'debug').mockImplementation(() => {})
+
+    expect(resolveCacheSections({ systemPromptTTL: '1h', messagesTTL: false }).toolsTTL).toStrictEqual({
+      enabled: true,
+      ttl: '1h',
+    })
+
+    expect(warnSpy).not.toHaveBeenCalled()
+    expect(debugSpy).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'section=<toolsTTL>, ttl=<default>, systemPromptTTL=<1h> | raised the inherited cache ttl'
+      )
+    )
+    warnSpy.mockRestore()
+    debugSpy.mockRestore()
   })
 
   it('does not warn when every inherited ttl already fits', () => {
@@ -2153,6 +2207,51 @@ describe('limitCachePoints', () => {
     expect(sections).toStrictEqual(original)
     expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('dropped the earliest cache points over the limit'))
     warnSpy.mockRestore()
+  })
+
+  it('drops the default tools point with a debug log, not a warning', () => {
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    const debugSpy = vi.spyOn(logger, 'debug').mockImplementation(() => {})
+    const sections = [
+      ['t', 'P1'],
+      ['s', 'P2', 's', 'P3', 's', 'P4'],
+      ['m', 'P5'],
+    ]
+
+    expect(points(limitCachePoints(sections, 2, isPoint, pointTTL, () => undefined, true))).toStrictEqual([
+      [],
+      ['P2', 'P3', 'P4'],
+      ['P5'],
+    ])
+    expect(warnSpy).not.toHaveBeenCalled()
+    expect(debugSpy).toHaveBeenCalledWith(expect.stringContaining('dropped the default tools cache point'))
+    warnSpy.mockRestore()
+    debugSpy.mockRestore()
+  })
+
+  it('warns when it drops points the caller put on earlier tools, counting only those', () => {
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    const debugSpy = vi.spyOn(logger, 'debug').mockImplementation(() => {})
+    // Each warning text is logged once per process, so this count is one no other test here produces.
+    const sections = [
+      ['P1', 'P2', 'P3', 'P4'],
+      ['s', 'P5'],
+      ['m', 'P6'],
+      ['m', 'P7'],
+      ['m', 'P8'],
+    ]
+
+    expect(points(limitCachePoints(sections, 2, isPoint, pointTTL, () => undefined, true))).toStrictEqual([
+      [],
+      ['P5'],
+      ['P6'],
+      ['P7'],
+      ['P8'],
+    ])
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('count=<3>, limit=<4> | dropped the earliest'))
+    expect(debugSpy).toHaveBeenCalledWith(expect.stringContaining('dropped the default tools cache point'))
+    warnSpy.mockRestore()
+    debugSpy.mockRestore()
   })
 
   it('keeps the last 1h point, so a 1h TTL is not lost to the 5m points after it', () => {

@@ -80,6 +80,14 @@ itself doesn't:
   old path in the same change. The site build only fails on a malformed path or an unmapped file extension, **not** on a
   path that still resolves to the wrong (or now-nonexistent) file, so a stale reference rots silently. Find affected
   pages with `grep -rn "<old/path>" site/src/content/docs`.
+- **Don't reach into another package's private state**: code in one package must not read, set or patch a private
+  member of another package, such as the CLI or a harness reaching into the SDK, or our code into a third-party
+  library. Packages ship on their own schedules, and the CLI and harnesses resolve a newer SDK than they were tested
+  with, so one private rename in the SDK breaks every released CLI. When you need something one of our packages doesn't
+  expose, add public API or an option to that package first, then use it. For a third-party library, use its public
+  API; if it has none, keep the access in one helper with a test that fails when the member changes. Private access
+  between modules of the same package, an `/internal` entry point a package exports for our own tooling
+  (`@strands-agents/harness/internal`), tests and existing usages are excluded.
 
 ### Cross-SDK Conventions
 
@@ -101,8 +109,8 @@ _concepts and names_, not identical code.
     add the matching name in the other.
   - **Some differences are deliberate.** Each port lists its user-visible differences from TypeScript in its
     `docs/DIVERGENCES.md` (`strands-py/`, `strands-rs/`). Check it before changing a port to match TypeScript: removing
-    a listed difference is a behavior change, not a parity fix, so say so in the PR and remove the row in the same
-    change. Record a new user-visible difference there, and keep its row short: what differs, why it stays, and, if
+    a listed difference is a behavior change, not a parity fix, so say so in the PR and remove the entry in the same
+    change. Record a new user-visible difference there, and keep its entry short: what differs, why it stays, and, if
     there is one, how to get the other behavior. Link the PR or issue for history.
 - **Auxiliary model calls resolve through `agent.aux_model` / `agent.auxModel`**: any SDK component that makes its own
   model call outside the main agent loop (summarization, memory extraction, classification, judging, steering, web
@@ -197,13 +205,30 @@ for the setting it touches:
 
 Flag the change at the level that fits, whatever the PR's title or "Type of Change" says:
 
-- **Critical** when it reverses a `team/DECISIONS.md` entry or removes a `docs/DIVERGENCES.md` row: name the record,
+- **Critical** when it reverses a `team/DECISIONS.md` entry or removes a `docs/DIVERGENCES.md` entry: name the record,
   ask whether the reversal is intended, and say it needs `api/needs-review` and an updated record.
 - **Important** when no record covers it and `team/COMPATIBILITY.md` doesn't list it as non-breaking: ask the author to
   say in the PR whether it's breaking and why, and escalate to Critical if it is.
 
 Matching another SDK is not a reason on its own; parity rules are under Cross-SDK Conventions above and in
 `team/DECISIONS.md`.
+
+### Private access across packages
+
+Check the diff for new code in one package that reads, sets or patches a private member of another package (see
+"Don't reach into another package's private state" under Writing Code), however it is written: an `_`-prefixed field
+or module, reflection, a type cast that exposes a private field, prototype patching, or a `#[doc(hidden)]` item. Not
+findings: private access within one package, a class's own members, protocol wire fields that start with `_` (ACP
+`_meta`), entry points a package exports for our own tooling or generated code (`@strands-agents/harness/internal`,
+the `__private` module `strands-macros` emits), tests, and existing usages.
+
+A new caller of an existing helper that does this counts too. Flag it as:
+
+- **Critical** when the CLI or a harness reads or patches SDK internals, because they ship separately and a fresh
+  install resolves a newer SDK. Ask the author to add public SDK API first (with `api/needs-review`) and use it
+  instead, and name the API that would replace the access.
+- **Important** when our code reaches into a third-party library's internals. Ask for that library's public API, or for
+  the access in one helper with a test that fails when the member changes.
 
 ### Documentation changes
 

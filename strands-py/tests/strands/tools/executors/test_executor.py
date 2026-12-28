@@ -173,6 +173,30 @@ async def test_executor_stream_wraps_stream_events_if_no_result(
 
 
 @pytest.mark.asyncio
+async def test_executor_stream_closes_tool_after_result_and_logs_cleanup_error(
+    executor, agent, tool_results, invocation_state, hook_events, weather_tool, alist, caplog
+):
+    """A tool's generator is closed once it yields its result; a failing cleanup is logged, not raised."""
+    tool_use: ToolUse = {"name": "weather_tool", "toolUseId": "1", "input": {}}
+    result_event = ToolResultEvent({"toolUseId": "1", "status": "success", "content": [{"text": "sunny"}]})
+    closed = []
+
+    async def tool_stream():
+        try:
+            yield result_event
+        finally:
+            closed.append(True)
+            raise RuntimeError("cleanup failed")
+
+    weather_tool.stream = MagicMock(return_value=tool_stream())
+    tru_events = await alist(executor._stream(agent, tool_use, tool_results, invocation_state))
+
+    assert tru_events == [result_event]
+    assert closed == [True]
+    assert "error closing tool stream" in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_executor_stream_yields_tool_error(
     executor, agent, tool_results, invocation_state, hook_events, exception_tool, alist
 ):

@@ -19,8 +19,8 @@ from ..types.content import ContentBlock, Messages
 from ..types.event_loop import Usage
 from ..types.exceptions import (
     ContextWindowOverflowException,
+    DecisionProviderResponseException,
     ModelThrottledException,
-    StructuredOutputException,
 )
 from .types import DecisionInput, DecisionMetadata, DecisionResult, Question, Uncertain
 
@@ -240,7 +240,7 @@ def _read_payload(response: httpx.Response) -> Any:
         return json.loads(text, parse_constant=_reject_json_constant)
     except ValueError as error:
         if response.is_success:
-            raise StructuredOutputException("decision provider returned a non-JSON response") from error
+            raise DecisionProviderResponseException("decision provider returned a non-JSON response") from error
         return text
 
 
@@ -265,7 +265,7 @@ def _error_detail(body: Any) -> str | None:
         return body
     if not isinstance(body, dict):
         return None
-    for key in ("error", "message", "detail"):
+    for key in ("error", "message", "Message", "detail"):
         value = body.get(key)
         if isinstance(value, str):
             return value
@@ -286,7 +286,7 @@ def _parse_result(payload: Any, questions: dict[str, Question], default_min_conf
     confidence: dict[str, float] = {}
     for question_id, question in questions.items():
         if question_id not in raw_answers:
-            raise StructuredOutputException(f"decision provider omitted answer for question id=<{question_id}>")
+            raise DecisionProviderResponseException(f"decision provider omitted answer for question id=<{question_id}>")
         parsed = _parse_answer(raw_answers[question_id], question, question_id)
         min_confidence = _resolve_min_confidence(question, default_min_confidence)
         answers[question_id] = (
@@ -313,7 +313,7 @@ def _parse_answer(raw_answer: Any, question: Question, question_id: str) -> _Par
 
 def _parse_noul_answer(answer: dict[str, Any], question_id: str) -> _ParsedAnswer:
     if answer.get("type") != "noul":
-        raise StructuredOutputException(f"answer for boolean question id=<{question_id}> must have type 'noul'")
+        raise DecisionProviderResponseException(f"answer for boolean question id=<{question_id}> must have type 'noul'")
     probability = _require_probability(answer.get("noul"), f"noul for question id=<{question_id}>")
     return _ParsedAnswer(
         answer=probability >= 0.5,
@@ -324,14 +324,18 @@ def _parse_noul_answer(answer: dict[str, Any], question_id: str) -> _ParsedAnswe
 
 def _parse_choice_answer(answer: dict[str, Any], choices: list[str], question_id: str) -> _ParsedAnswer:
     if answer.get("type") != "choice":
-        raise StructuredOutputException(f"answer for choice question id=<{question_id}> must have type 'choice'")
+        raise DecisionProviderResponseException(
+            f"answer for choice question id=<{question_id}> must have type 'choice'"
+        )
     selected = answer.get("choice")
     if not isinstance(selected, str) or selected not in choices:
-        raise StructuredOutputException(f"answer for choice question id=<{question_id}> selected an unknown choice")
+        raise DecisionProviderResponseException(
+            f"answer for choice question id=<{question_id}> selected an unknown choice"
+        )
 
     raw_probabilities = _require_record(answer.get("probabilities"), f"probabilities for question id=<{question_id}>")
     if len(raw_probabilities) != len(choices) or any(choice not in raw_probabilities for choice in choices):
-        raise StructuredOutputException(
+        raise DecisionProviderResponseException(
             f"probabilities for question id=<{question_id}> must contain exactly the requested choices"
         )
 
@@ -347,9 +351,11 @@ def _parse_choice_answer(answer: dict[str, Any], choices: list[str], question_id
     if rounded:
         tolerance += len(choices) * _PROBABILITY_ROUNDING_TOLERANCE
     if abs(sum(values) - 1) > tolerance:
-        raise StructuredOutputException(f"probabilities for question id=<{question_id}> must sum to 1")
+        raise DecisionProviderResponseException(f"probabilities for question id=<{question_id}> must sum to 1")
     if probabilities[selected] + _PROBABILITY_TOLERANCE < max(probabilities.values()):
-        raise StructuredOutputException(f"choice for question id=<{question_id}> must have the highest probability")
+        raise DecisionProviderResponseException(
+            f"choice for question id=<{question_id}> must have the highest probability"
+        )
 
     provider_confidence = _require_probability(answer.get("confidence"), f"confidence for question id=<{question_id}>")
     return _ParsedAnswer(answer=selected, probabilities=probabilities, confidence=provider_confidence)
@@ -385,27 +391,27 @@ def _is_token_count(value: Any) -> TypeGuard[float]:
 
 def _require_record(value: Any, name: str) -> dict[str, Any]:
     if not isinstance(value, dict):
-        raise StructuredOutputException(f"{name} must be an object")
+        raise DecisionProviderResponseException(f"{name} must be an object")
     return value
 
 
 def _require_non_empty_string(value: Any, name: str) -> str:
     if not isinstance(value, str) or not value.strip():
-        raise StructuredOutputException(f"{name} must be a non-empty string")
+        raise DecisionProviderResponseException(f"{name} must be a non-empty string")
     return value
 
 
 def _require_probability(value: Any, name: str) -> float:
     probability = _require_non_negative_number(value, name)
     if probability > 1:
-        raise StructuredOutputException(f"{name} must be in [0.0, 1.0]")
+        raise DecisionProviderResponseException(f"{name} must be in [0.0, 1.0]")
     return probability
 
 
 def _require_non_negative_number(value: Any, name: str) -> float:
     if not isinstance(value, (int, float)) or isinstance(value, bool) or value < 0:
-        raise StructuredOutputException(f"{name} must be a non-negative finite number")
+        raise DecisionProviderResponseException(f"{name} must be a non-negative finite number")
     # Ints are always finite; math.isfinite would overflow converting a huge one to float.
     if isinstance(value, float) and not math.isfinite(value):
-        raise StructuredOutputException(f"{name} must be a non-negative finite number")
+        raise DecisionProviderResponseException(f"{name} must be a non-negative finite number")
     return value

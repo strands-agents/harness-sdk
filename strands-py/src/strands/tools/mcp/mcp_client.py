@@ -42,7 +42,6 @@ from mcp.types import (
     CancelledNotification,
     CancelledNotificationParams,
     ClientNotification,
-    ElicitationRequiredErrorData,
     GetPromptResult,
     Implementation,
     ListPromptsResult,
@@ -441,7 +440,10 @@ class MCPClient(ToolProvider):
                 it also makes `start()` failable: the client must open the server's
                 `subscriptions/listen` stream to receive the notifications, and a failure to open
                 it (other than the server lacking support) raises `MCPClientInitializationError`
-                from `start()`.
+                from `start()`. Without a callback, passing the client to an `Agent` as a tool
+                provider still turns the refresh on: the agent swaps in the client's refreshed
+                tools at once, or during an invocation before its next model call or when the
+                invocation ends, and a subscription failure is only logged.
             meta: Optional request metadata (the MCP spec's `_meta` field) sent with tool calls made through
                 `call_tool_sync`/`call_tool_async`, including model-driven calls dispatched via `MCPAgentTool`,
                 which routes through `call_tool_async`. Trace context is merged on top. A per-call `meta`
@@ -491,6 +493,9 @@ class MCPClient(ToolProvider):
         self._tools_refresh_pending = False
         # Keep refresh tasks alive until they finish; asyncio only retains weak references.
         self._tools_refresh_tasks: set[asyncio.Task[None]] = set()
+        # Per-consumer refresh listeners registered by agents' tool registries.
+        self._tools_changed_listeners: dict[Any, ToolsChanged] = {}
+        self._startup_deadline = 0.0
 
         mcp_instrumentation()
         self._session_id = uuid.uuid4()
@@ -556,6 +561,7 @@ class MCPClient(ToolProvider):
 
     def _start(self, timeout: float | None = None) -> "MCPClient":
         timeout = self._startup_timeout if timeout is None else timeout
+        self._startup_deadline = time.monotonic() + timeout
         if self._is_session_active():
             raise MCPClientInitializationError("the client session is currently running")
 
@@ -618,11 +624,12 @@ class MCPClient(ToolProvider):
     def on_tools_changed(self, callback: ToolsChanged | None) -> None:
         """Register or remove the tools-changed callback.
 
-        On a connection that negotiated MCP 2026-07-28, the `subscriptions/listen`
-        stream that makes the server publish list-changed notifications is opened
-        at session start only when a callback is registered, so a callback set
-        after `start()` receives nothing from such a server until the client is
-        restarted. Servers on earlier protocol versions push the notification
+        On a connection that negotiated MCP 2026-07-28, the server publishes
+        list-changed notifications only on a `subscriptions/listen` stream, which is
+        opened at session start only if a callback or an agent's listener is registered
+        by then. A callback set after `start()` therefore works at once when an agent
+        started the client, but otherwise receives nothing from such a server until the
+        client is restarted. Servers on earlier protocol versions push the notification
         unprompted, so a late-set callback works there immediately.
         """
         self._on_tools_changed = callback
@@ -714,6 +721,20 @@ class MCPClient(ToolProvider):
         self._consumers.add(consumer_id)
         logger.debug("added provider consumer, count=%d", len(self._consumers))
 
+    def _add_tools_changed_listener(self, consumer_id: Any, listener: ToolsChanged) -> None:
+        """Notify `listener` after each tools refresh until `consumer_id` is removed.
+
+        Registering a listener turns on the refresh like `on_tools_changed` does, but a failure to open the
+        2026-07-28 subscription is logged instead of failing `start()`.
+        """
+        self._tools_changed_listeners[consumer_id] = listener
+
+    def _remove_tools_changed_listener(self, consumer_id: Any) -> None:
+        self._tools_changed_listeners.pop(consumer_id, None)
+
+    def _refresh_enabled(self) -> bool:
+        return self._on_tools_changed is not None or bool(self._tools_changed_listeners)
+
     def remove_consumer(self, consumer_id: Any, **kwargs: Any) -> None:
         """Remove a consumer from this tool provider.
 
@@ -723,6 +744,7 @@ class MCPClient(ToolProvider):
         Synchronous to prevent GC deadlocks when called from Agent finalizers.
         Uses existing synchronous stop() method for safe cleanup.
         """
+        self._remove_tools_changed_listener(consumer_id)
         self._consumers.discard(consumer_id)
         logger.debug("removed provider consumer, count=%d", len(self._consumers))
 
@@ -1690,19 +1712,15 @@ class MCPClient(ToolProvider):
                 original exception message.
         """
         if isinstance(exception, MCPError) and exception.error.code == -32042:
-            try:
-                error_data = ElicitationRequiredErrorData.model_validate(exception.error.data)
-                elicitations = [e.model_dump(exclude_none=True) for e in error_data.elicitations]
-
-                return MCPToolResult(
-                    status="error",
-                    toolUseId=tool_use_id,
-                    content=[
-                        {"text": (f"MCP Elicitation required: [{str(exception)}] with data {json.dumps(elicitations)}")}
-                    ],
-                )
-            except Exception:
-                logger.debug("Failed to parse ElicitationRequiredErrorData from -32042 error", exc_info=True)
+            data = exception.error.data
+            elicitations = data.get("elicitations") if isinstance(data, dict) else None
+            if isinstance(elicitations, list) and elicitations:
+                try:
+                    text = f"MCP Elicitation required: [{str(exception)}] with data {json.dumps(elicitations)}"
+                except (TypeError, ValueError):
+                    logger.debug("Failed to serialize elicitations from -32042 error", exc_info=True)
+                else:
+                    return MCPToolResult(status="error", toolUseId=tool_use_id, content=[{"text": text}])
 
         if isinstance(exception, _MCPCallCancelledError):
             result = MCPToolResult(
@@ -1807,21 +1825,8 @@ class MCPClient(ToolProvider):
                     )
 
                     async with AsyncExitStack() as session_scope:
-                        if self._on_tools_changed is not None:
-                            # Bounded so a server that accepts the listen request but never
-                            # acknowledges it cannot hold start() past its startup timeout.
-                            try:
-                                subscription = await asyncio.wait_for(
-                                    session_scope.enter_async_context(tools_changed_subscription(session)),
-                                    timeout=self._startup_timeout,
-                                )
-                            except asyncio.TimeoutError as timeout_error:
-                                raise MCPClientInitializationError(
-                                    "timed out opening the tools list-changed subscription"
-                                ) from timeout_error
-                            self._log_debug_with_thread(
-                                "subscribed=<%s> | tools list-changed notifications ready", subscription is not None
-                            )
+                        if self._refresh_enabled():
+                            await self._open_tools_changed_subscription(session_scope, session)
 
                         # Signal that the session has been created and is ready for use
                         self._init_future.set_result(None)
@@ -1872,7 +1877,7 @@ class MCPClient(ToolProvider):
                 self._log_debug_with_thread("ignoring non-fatal MCP session error: %s", message)
             else:
                 raise message
-        elif is_tools_list_changed(message) and self._on_tools_changed is not None:
+        elif is_tools_list_changed(message) and self._refresh_enabled():
             self._log_debug_with_thread("received tools list-changed notification")
             refresh_task = asyncio.create_task(self._handle_tools_changed())
             self._tools_refresh_tasks.add(refresh_task)
@@ -1915,15 +1920,47 @@ class MCPClient(ToolProvider):
         refreshed_tools = self._list_all_tools_sync()
         self._loaded_tools = refreshed_tools
         self._log_debug_with_thread("refreshed_tools=<%d> | tools refresh complete", len(refreshed_tools))
-        callback = self._on_tools_changed
-        if callback is None:
-            return
+        callbacks = [self._on_tools_changed, *self._tools_changed_listeners.copy().values()]
+        for callback in callbacks:
+            if callback is None:
+                continue
+            try:
+                callback(previous_names, refreshed_tools)
+            except Exception:
+                # The cache is already refreshed; only the notification to the
+                # consumer failed, so name the callback rather than the refresh.
+                logger.warning("the on_tools_changed callback raised", exc_info=True)
+
+    async def _open_tools_changed_subscription(self, session_scope: AsyncExitStack, session: ClientSession) -> None:
+        """Open the server's tools list-changed subscription, required only with an explicit on_tools_changed."""
+        # Bounded so a server that accepts the listen request but never
+        # acknowledges it cannot hold start() past its startup timeout.
+        subscription_timeout: float = self._startup_timeout
+        if self._on_tools_changed is None:
+            # Optional here, so give up while start() still has time to see the session ready.
+            subscription_timeout = max(self._startup_deadline - time.monotonic(), 0) / 2
         try:
-            callback(previous_names, refreshed_tools)
-        except Exception:
-            # The cache is already refreshed; only the notification to the
-            # consumer failed, so name the callback rather than the refresh.
-            logger.warning("the on_tools_changed callback raised", exc_info=True)
+            subscription = await asyncio.wait_for(
+                session_scope.enter_async_context(tools_changed_subscription(session)),
+                timeout=subscription_timeout,
+            )
+            self._log_debug_with_thread(
+                "subscribed=<%s> | tools list-changed notifications ready",
+                subscription is not None,
+            )
+        except Exception as subscription_error:
+            # Only an explicit on_tools_changed makes the subscription required.
+            if self._on_tools_changed is None:
+                logger.warning(
+                    "error=<%r> | failed to open the tools list-changed subscription, continuing without tool refresh",
+                    subscription_error,
+                )
+            elif isinstance(subscription_error, asyncio.TimeoutError):
+                raise MCPClientInitializationError(
+                    "timed out opening the tools list-changed subscription"
+                ) from subscription_error
+            else:
+                raise
 
     def _background_task(self) -> None:
         """Sets up and runs the event loop in the background thread.
