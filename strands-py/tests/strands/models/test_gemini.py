@@ -1357,6 +1357,291 @@ async def test_stream_response_reasoning_and_text(gemini_client, model, messages
 
 
 @pytest.mark.asyncio
+async def test_stream_response_multiple_signed_non_text_parts(gemini_client, model, messages, agenerator, alist):
+    gemini_client.aio.models.generate_content_stream.return_value = agenerator(
+        [
+            genai.types.GenerateContentResponse(
+                candidates=[
+                    genai.types.Candidate(
+                        content=genai.types.Content(
+                            role="model",
+                            parts=[
+                                genai.types.Part(
+                                    executable_code=genai.types.ExecutableCode(code="print(1)", language="PYTHON"),
+                                    thought_signature=b"\x01\x02",
+                                )
+                            ],
+                        )
+                    )
+                ]
+            ),
+            genai.types.GenerateContentResponse(
+                candidates=[
+                    genai.types.Candidate(
+                        content=genai.types.Content(
+                            role="model",
+                            parts=[
+                                genai.types.Part(
+                                    code_execution_result=genai.types.CodeExecutionResult(
+                                        outcome="OUTCOME_OK", output="1"
+                                    )
+                                )
+                            ],
+                        )
+                    )
+                ]
+            ),
+            genai.types.GenerateContentResponse(
+                candidates=[
+                    genai.types.Candidate(
+                        content=genai.types.Content(
+                            role="model",
+                            parts=[
+                                genai.types.Part(
+                                    executable_code=genai.types.ExecutableCode(code="print(2)", language="PYTHON"),
+                                    thought_signature=b"\x03\x04\x05\x06",
+                                )
+                            ],
+                        )
+                    )
+                ]
+            ),
+            genai.types.GenerateContentResponse(
+                candidates=[
+                    genai.types.Candidate(
+                        content=genai.types.Content(
+                            role="model",
+                            parts=[genai.types.Part(text="done")],
+                        ),
+                        finish_reason="STOP",
+                    )
+                ],
+                usage_metadata=genai.types.GenerateContentResponseUsageMetadata(
+                    prompt_token_count=1,
+                    candidates_token_count=1,
+                    total_token_count=2,
+                ),
+            ),
+        ]
+    )
+
+    tru_chunks = await alist(model.stream(messages))
+    exp_chunks = [
+        {"messageStart": {"role": "assistant"}},
+        {"contentBlockStart": {"start": {}}},
+        {
+            "contentBlockDelta": {
+                "delta": {
+                    "reasoningContent": {
+                        "signature": "AQI=",
+                        "providerData": {"provider": "google", "modelId": "m1", "data": {}},
+                    }
+                }
+            }
+        },
+        {"contentBlockStop": {}},
+        {"contentBlockStart": {"start": {}}},
+        {
+            "contentBlockDelta": {
+                "delta": {
+                    "reasoningContent": {
+                        "signature": "AwQFBg==",
+                        "providerData": {"provider": "google", "modelId": "m1", "data": {}},
+                    }
+                }
+            }
+        },
+        {"contentBlockStop": {}},
+        {"contentBlockStart": {"start": {}}},
+        {"contentBlockDelta": {"delta": {"text": "done"}}},
+        {"contentBlockStop": {}},
+        {"messageStop": {"stopReason": "end_turn"}},
+        {"metadata": {"usage": {"inputTokens": 1, "outputTokens": 1, "totalTokens": 2}, "metrics": {"latencyMs": 0}}},
+    ]
+    assert tru_chunks == exp_chunks
+
+
+def test_agent_replay_preserves_multiple_executable_code_signatures(gemini_client, model, agenerator):
+    seen_contents = []
+
+    def make_stream():
+        return agenerator(
+            [
+                genai.types.GenerateContentResponse(
+                    candidates=[
+                        genai.types.Candidate(
+                            content=genai.types.Content(
+                                role="model",
+                                parts=[
+                                    genai.types.Part(
+                                        executable_code=genai.types.ExecutableCode(code="print(1)", language="PYTHON"),
+                                        thought_signature=b"\x01\x02",
+                                    )
+                                ],
+                            )
+                        )
+                    ]
+                ),
+                genai.types.GenerateContentResponse(
+                    candidates=[
+                        genai.types.Candidate(
+                            content=genai.types.Content(
+                                role="model",
+                                parts=[
+                                    genai.types.Part(
+                                        code_execution_result=genai.types.CodeExecutionResult(
+                                            outcome="OUTCOME_OK", output="1"
+                                        )
+                                    )
+                                ],
+                            )
+                        )
+                    ]
+                ),
+                genai.types.GenerateContentResponse(
+                    candidates=[
+                        genai.types.Candidate(
+                            content=genai.types.Content(
+                                role="model",
+                                parts=[
+                                    genai.types.Part(
+                                        executable_code=genai.types.ExecutableCode(code="print(2)", language="PYTHON"),
+                                        thought_signature=b"\x03\x04\x05\x06",
+                                    )
+                                ],
+                            )
+                        )
+                    ]
+                ),
+                genai.types.GenerateContentResponse(
+                    candidates=[
+                        genai.types.Candidate(
+                            content=genai.types.Content(
+                                role="model",
+                                parts=[genai.types.Part(text="done")],
+                            ),
+                            finish_reason="STOP",
+                        )
+                    ],
+                    usage_metadata=genai.types.GenerateContentResponseUsageMetadata(
+                        prompt_token_count=1,
+                        candidates_token_count=1,
+                        total_token_count=2,
+                    ),
+                ),
+            ]
+        )
+
+    async def fake_stream(**kwargs):
+        seen_contents.append(kwargs.get("contents"))
+        return make_stream()
+
+    gemini_client.aio.models.generate_content_stream = fake_stream
+
+    agent = strands.Agent(model=model, callback_handler=None)
+    agent("turn 1")
+
+    assert agent.messages[1]["content"] == [
+        {
+            "reasoningContent": {
+                "reasoningText": {"text": "", "signature": "AQI="},
+                "providerData": {"provider": "google", "modelId": "m1", "data": {}},
+            }
+        },
+        {
+            "reasoningContent": {
+                "reasoningText": {"text": "", "signature": "AwQFBg=="},
+                "providerData": {"provider": "google", "modelId": "m1", "data": {}},
+            }
+        },
+        {"text": "done"},
+    ]
+
+    agent("turn 2")
+    assert seen_contents[1][1] == {
+        "role": "model",
+        "parts": [
+            {"text": "", "thought": True, "thought_signature": "AQI="},
+            {"text": "", "thought": True, "thought_signature": "AwQFBg=="},
+            {"text": "done"},
+        ],
+    }
+
+
+@pytest.mark.asyncio
+async def test_stream_response_signed_thought_followed_by_thought_text(
+    gemini_client, model, messages, agenerator, alist
+):
+    gemini_client.aio.models.generate_content_stream.return_value = agenerator(
+        [
+            genai.types.GenerateContentResponse(
+                candidates=[
+                    genai.types.Candidate(
+                        content=genai.types.Content(
+                            role="model",
+                            parts=[
+                                genai.types.Part(
+                                    text="think A ",
+                                    thought=True,
+                                    thought_signature=b"sig1",
+                                ),
+                                genai.types.Part(
+                                    text="think B",
+                                    thought=True,
+                                ),
+                            ],
+                        )
+                    )
+                ]
+            ),
+            genai.types.GenerateContentResponse(
+                candidates=[
+                    genai.types.Candidate(
+                        content=genai.types.Content(
+                            role="model",
+                            parts=[genai.types.Part(text="answer", thought=False)],
+                        ),
+                        finish_reason="STOP",
+                    )
+                ],
+                usage_metadata=genai.types.GenerateContentResponseUsageMetadata(
+                    prompt_token_count=1,
+                    candidates_token_count=1,
+                    total_token_count=2,
+                ),
+            ),
+        ]
+    )
+
+    tru_chunks = await alist(model.stream(messages))
+    exp_chunks = [
+        {"messageStart": {"role": "assistant"}},
+        {"contentBlockStart": {"start": {}}},
+        {"contentBlockDelta": {"delta": {"reasoningContent": {"text": "think A "}}}},
+        {
+            "contentBlockDelta": {
+                "delta": {
+                    "reasoningContent": {
+                        "signature": "c2lnMQ==",
+                        "providerData": {"provider": "google", "modelId": "m1", "data": {}},
+                    }
+                }
+            }
+        },
+        {"contentBlockStop": {}},
+        {"contentBlockStart": {"start": {}}},
+        {"contentBlockDelta": {"delta": {"reasoningContent": {"text": "think B"}}}},
+        {"contentBlockStop": {}},
+        {"contentBlockStart": {"start": {}}},
+        {"contentBlockDelta": {"delta": {"text": "answer"}}},
+        {"contentBlockStop": {}},
+        {"messageStop": {"stopReason": "end_turn"}},
+        {"metadata": {"usage": {"inputTokens": 1, "outputTokens": 1, "totalTokens": 2}, "metrics": {"latencyMs": 0}}},
+    ]
+    assert tru_chunks == exp_chunks
+
+
+@pytest.mark.asyncio
 async def test_stream_response_max_tokens(gemini_client, model, messages, agenerator, alist):
     gemini_client.aio.models.generate_content_stream.return_value = agenerator(
         [

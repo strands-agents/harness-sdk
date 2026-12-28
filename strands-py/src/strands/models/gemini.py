@@ -889,6 +889,10 @@ class GeminiModel(Model):
                                     "data": part,
                                 },
                             )
+                            # Close the block after each signature: streaming.py concatenates signature
+                            # deltas within a block, which corrupts consecutive base64 strings.
+                            yield self._format_chunk({"chunk_type": "content_stop", "data_type": "reasoning_content"})
+                            data_type = None
 
                 if data_type is not None:
                     yield self._format_chunk({"chunk_type": "content_stop", "data_type": data_type})
