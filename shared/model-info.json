@@ -1869,6 +1869,41 @@
         ]
       }
     },
+    "gemini-3-pro-image": {
+      "limits": {
+        "contextWindow": 65536,
+        "maxOutputTokens": 32768
+      },
+      "capabilities": {
+        "acceptedMimeTypes": [
+          "image/png",
+          "image/jpeg",
+          "image/webp",
+          "image/heic",
+          "image/heif",
+          "application/pdf",
+          "text/plain"
+        ]
+      }
+    },
+    "gemini-3.1-flash-image": {
+      "limits": {
+        "contextWindow": 131072,
+        "maxOutputTokens": 32768
+      },
+      "capabilities": {
+        "acceptedMimeTypes": ["image/*", "video/*", "application/pdf", "text/plain"]
+      }
+    },
+    "gemini-3.1-flash-lite-image": {
+      "limits": {
+        "contextWindow": 65536,
+        "maxOutputTokens": 4096
+      },
+      "capabilities": {
+        "acceptedMimeTypes": ["image/*", "video/*", "application/pdf", "text/plain"]
+      }
+    },
     "mistral-large-latest": {
       "limits": {
         "contextWindow": 1048576

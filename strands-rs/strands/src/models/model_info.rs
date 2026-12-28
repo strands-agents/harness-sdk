@@ -932,19 +932,65 @@ mod tests {
     }
 
     #[test]
-    fn gives_an_unlisted_model_its_family_context_window() {
-        for (id, window) in [
-            ("claude-opus-5-7", 1_000_000),
-            ("us.anthropic.claude-sonnet-5-7-v1:0", 1_000_000),
-            ("claude-haiku-5-6", 1_000_000),
-            ("claude-fable-5-3", 1_000_000),
-            ("claude-mythos-5-3", 1_000_000),
-            ("gemini-3.9-flash", 1_048_576),
-            ("gemini-4-xenon", 1_048_576),
-            ("xai.grok-4.8", 500_000),
-            ("us.amazon.nova-2-max-v1:0", 1_000_000),
+    fn gives_an_unlisted_model_its_family_limits_caching_and_tool_deferral() {
+        for (id, window, max_output, caching, deferral) in [
+            (
+                "claude-opus-5-7",
+                1_000_000,
+                Some(128_000),
+                Some(PromptCaching::CachePoints),
+                Some(DeferredToolLoading::Native),
+            ),
+            (
+                "us.anthropic.claude-sonnet-5-7-v1:0",
+                1_000_000,
+                Some(128_000),
+                Some(PromptCaching::CachePoints),
+                Some(DeferredToolLoading::Native),
+            ),
+            (
+                "claude-haiku-5-6",
+                1_000_000,
+                Some(128_000),
+                Some(PromptCaching::CachePoints),
+                Some(DeferredToolLoading::Native),
+            ),
+            (
+                "claude-fable-5-3",
+                1_000_000,
+                Some(128_000),
+                Some(PromptCaching::CachePoints),
+                Some(DeferredToolLoading::Native),
+            ),
+            (
+                "claude-mythos-5-3",
+                1_000_000,
+                Some(128_000),
+                Some(PromptCaching::CachePoints),
+                Some(DeferredToolLoading::Native),
+            ),
+            ("gemini-3.9-flash", 1_048_576, None, None, None),
+            ("gemini-4-xenon", 1_048_576, None, None, None),
+            (
+                "xai.grok-4.8",
+                500_000,
+                None,
+                None,
+                Some(DeferredToolLoading::Unsupported),
+            ),
+            (
+                "us.amazon.nova-2-max-v1:0",
+                1_000_000,
+                None,
+                None,
+                Some(DeferredToolLoading::Unsupported),
+            ),
         ] {
-            assert_eq!(lookup_model_info(id).limits.context_window, Some(window), "{id}");
+            let info = lookup_model(id).unwrap_or_else(|| panic!("{id}"));
+            assert_eq!(info.limits.context_window, Some(window), "{id}");
+            assert_eq!(info.limits.max_output_tokens, max_output, "{id}");
+            assert_eq!(info.capabilities.prompt_caching, caching, "{id}");
+            assert_eq!(info.capabilities.deferred_tool_loading, deferral, "{id}");
         }
     }
 
@@ -986,7 +1032,15 @@ mod tests {
 
     #[test]
     fn leaves_ids_no_family_fully_matches_unknown() {
-        for id in ["gpt-5.9", "my-gpt-6.4", "unknown-model"] {
+        for id in [
+            "gpt-5.9",
+            "my-gpt-6.4",
+            "unknown-model",
+            "gemini-2.6-flash",
+            "amazon.nova-3-lite-v1:0",
+            "claude-opus-4-9",
+            "xai.grok-5",
+        ] {
             assert_eq!(lookup_model(id), None, "{id}");
         }
     }
