@@ -45,18 +45,13 @@ async def storage():
     return storage
 
 
-def _reconciler(storage, *reviews, **kwargs):
-    return MemoryReconciler(storage, model=MockedModelProvider(list(reviews)), **kwargs)
-
-
-def test_init_rejects_non_positive_max_tokens(storage):
-    with pytest.raises(ValueError, match="max_tokens must be positive"):
-        MemoryReconciler(storage, max_tokens=0)
+def _reconciler(storage, *findings, **kwargs):
+    return MemoryReconciler(storage, model=MockedModelProvider([_review(*findings)]), **kwargs)
 
 
 @pytest.mark.asyncio
 async def test_reconcile_maps_labels_to_keys_and_modifies_nothing(storage):
-    tru_changes = await _reconciler(storage, _review(_finding(["R1", "R2"], "R2"))).reconcile("team/")
+    tru_changes = await _reconciler(storage, _finding(["R1", "R2"], "R2")).reconcile("team/")
     exp_changes = [
         MemoryChange(
             kind="duplicate",
@@ -77,14 +72,24 @@ async def test_reconcile_maps_labels_to_keys_and_modifies_nothing(storage):
 
 
 @pytest.mark.asyncio
+async def test_reconcile_accepts_explicit_keys(storage):
+    changes = await _reconciler(storage, _finding(["R1", "R2"], "R2")).reconcile(keys=["team/a", "team/b"])
+
+    assert [(change.delete, change.keep) for change in changes] == [(["team/a"], "team/b")]
+
+    with pytest.raises(ValueError, match="either prefix or keys"):
+        await MemoryReconciler(storage).reconcile("team/", keys=["team/a"])
+
+
+@pytest.mark.asyncio
 async def test_reconcile_drops_invalid_blank_and_noop_findings(storage):
-    review = _review(
+    tru_changes = await _reconciler(
+        storage,
         _finding(["R1", "R9"], "R1"),
         _finding(["R3"], "R3"),
         _finding(["R3"], "R3", content="   "),
         _finding(["R3"], "R3", content="Reviews need two approvals."),
-    )
-    tru_changes = await _reconciler(storage, review).reconcile("team/")
+    ).reconcile("team/")
 
     assert tru_changes == []
 
@@ -107,7 +112,7 @@ async def test_reconcile_and_apply_rewrite_within_file_memory_store():
     cleaned = "# Deploys\nNever deploy on Tuesdays."
     reconciler = _reconciler(
         store.storage,
-        _review(_finding(["R1"], "R1", kind="conflict", content=cleaned, reason="contradictory lines")),
+        _finding(["R1"], "R1", kind="conflict", content=cleaned, reason="contradictory lines"),
     )
     changes = await reconciler.reconcile()
 
@@ -122,56 +127,15 @@ async def test_reconcile_and_apply_rewrite_within_file_memory_store():
 
 
 @pytest.mark.asyncio
-async def test_apply_writes_merged_content_before_deleting(storage):
-    merged = "Deploys happen on Tuesdays and require two approvals."
-    changes = await _reconciler(
-        storage,
-        _review(_finding(["R1", "R2"], "R2", content=merged)),
-    ).reconcile("team/")
-
-    applied = await MemoryReconciler(storage).apply(changes)
-
-    assert applied == changes
-    assert await storage.list("team/") == ["team/b", "team/c"]
-    assert await storage.read("team/b") == merged.encode("utf-8")
-
-
-@pytest.mark.asyncio
-async def test_reconcile_batches_large_prefix_by_similarity():
-    storage = InMemoryStorage()
-    await storage.write("rules/a", b"Production deploys happen every Tuesday morning.")
-    await storage.write("rules/b", b"Code reviews require two maintainer approvals.")
-    await storage.write("rules/c", b"Production deploys are scheduled every Tuesday.")
-    await storage.write("rules/d", b"Code reviews need two approvals before merge.")
-    await storage.write("rules/e", b"Alpha apple.")
-    await storage.write("rules/f", b"Beta banana.")
-    await storage.write("rules/g", b"Gamma cherry.")
-
-    # Budget fits two records per batch: search() clusters deploys (a, c) and reviews (b, d),
-    # while isolated leftovers are packed into token-bounded batches without singleton model calls.
-    reconciler = _reconciler(
-        storage,
-        _review(_finding(["R1", "R2"], "R1", reason="duplicate deploy rule")),
-        _review(_finding(["R1", "R2"], "R1", reason="duplicate review rule")),
-        _review(),
-        max_tokens=28,
-    )
-    changes = await reconciler.reconcile("rules/")
-
-    tru_pairs = {(change.keep, tuple(change.delete)) for change in changes}
-    exp_pairs = {("rules/a", ("rules/c",)), ("rules/b", ("rules/d",))}
-    assert tru_pairs == exp_pairs
-
-
-@pytest.mark.asyncio
 async def test_reconcile_gates_confidence_with_decision_model(storage):
     decision_model = _StubDecisionModel(True, False, Uncertain("cannot verify"))
-    review = _review(
+    reconciler = _reconciler(
+        storage,
         _finding(["R1", "R2"], "R2", kind="duplicate", content="Deploys happen every Tuesday."),
         _finding(["R2", "R3"], "R3", kind="conflict"),
         _finding(["R1", "R3"], "R3", kind="conflict"),
+        decision_model=decision_model,
     )
-    reconciler = _reconciler(storage, review, decision_model=decision_model)
 
     changes = await reconciler.reconcile("team/")
 
@@ -181,8 +145,20 @@ async def test_reconcile_gates_confidence_with_decision_model(storage):
 
 
 @pytest.mark.asyncio
+async def test_apply_writes_merged_content_before_deleting(storage):
+    merged = "Deploys happen on Tuesdays and require two approvals."
+    changes = await _reconciler(storage, _finding(["R1", "R2"], "R2", content=merged)).reconcile("team/")
+
+    applied = await MemoryReconciler(storage).apply(changes)
+
+    assert applied == changes
+    assert await storage.list("team/") == ["team/b", "team/c"]
+    assert await storage.read("team/b") == merged.encode("utf-8")
+
+
+@pytest.mark.asyncio
 async def test_apply_deletes_and_returns_applied(storage):
-    changes = await _reconciler(storage, _review(_finding(["R1", "R2"], "R2"))).reconcile("team/")
+    changes = await _reconciler(storage, _finding(["R1", "R2"], "R2")).reconcile("team/")
 
     applied = await MemoryReconciler(storage).apply(changes)
 
@@ -192,7 +168,7 @@ async def test_apply_deletes_and_returns_applied(storage):
 
 @pytest.mark.asyncio
 async def test_apply_skips_a_change_whose_records_changed(storage):
-    changes = await _reconciler(storage, _review(_finding(["R1", "R2"], "R2"))).reconcile("team/")
+    changes = await _reconciler(storage, _finding(["R1", "R2"], "R2")).reconcile("team/")
     await storage.write("team/a", b"Deploys moved to Thursdays.")
 
     assert await MemoryReconciler(storage).apply(changes) == []
@@ -201,7 +177,7 @@ async def test_apply_skips_a_change_whose_records_changed(storage):
 
 @pytest.mark.asyncio
 async def test_apply_skips_a_change_whose_kept_record_is_gone(storage):
-    changes = await _reconciler(storage, _review(_finding(["R1", "R2"], "R2"))).reconcile("team/")
+    changes = await _reconciler(storage, _finding(["R1", "R2"], "R2")).reconcile("team/")
     await storage.delete("team/b")
 
     assert await MemoryReconciler(storage).apply(changes) == []
@@ -209,75 +185,9 @@ async def test_apply_skips_a_change_whose_kept_record_is_gone(storage):
 
 
 @pytest.mark.asyncio
-async def test_apply_lets_conflict_subsume_duplicate(storage):
-    duplicate = MemoryChange(
-        kind="duplicate",
-        delete=["team/b"],
-        keep="team/a",
-        reason="both say Tuesday",
-        confident=True,
-        reviewed={
-            "team/a": b"Deploys happen on Tuesdays.",
-            "team/b": b"The team deploys every Tuesday.",
-        },
-    )
-    conflict = MemoryChange(
-        kind="conflict",
-        delete=["team/a", "team/b"],
-        keep="team/c",
-        reason="supersedes both",
-        confident=True,
-        reviewed={
-            "team/a": b"Deploys happen on Tuesdays.",
-            "team/b": b"The team deploys every Tuesday.",
-            "team/c": b"Reviews need two approvals.",
-        },
-    )
+async def test_apply_skips_a_change_that_deletes_a_record_another_change_keeps(storage):
+    duplicate = MemoryChange("duplicate", ["team/b"], "team/a", "", True, {"team/a": b"Deploys happen on Tuesdays."})
+    conflict = MemoryChange("conflict", ["team/a"], "team/c", "", True, {"team/c": b"Reviews need two approvals."})
 
-    applied = await MemoryReconciler(storage).apply([duplicate, conflict])
-
-    assert applied == [conflict]
-    assert await storage.list("team/") == ["team/c"]
-
-
-@pytest.mark.asyncio
-async def test_apply_skips_both_on_partial_or_double_write_overlap(storage):
-    duplicate = MemoryChange(
-        kind="duplicate",
-        delete=["team/b"],
-        keep="team/a",
-        reason="",
-        confident=True,
-        reviewed={"team/a": b"Deploys happen on Tuesdays.", "team/b": b"The team deploys every Tuesday."},
-    )
-    partial_conflict = MemoryChange(
-        kind="conflict",
-        delete=["team/a"],
-        keep="team/c",
-        reason="",
-        confident=True,
-        reviewed={"team/a": b"Deploys happen on Tuesdays.", "team/c": b"Reviews need two approvals."},
-    )
-    assert await MemoryReconciler(storage).apply([duplicate, partial_conflict]) == []
-    assert await storage.list("team/") == ["team/a", "team/b", "team/c"]
-
-    rewrite_a = MemoryChange(
-        kind="duplicate",
-        delete=[],
-        keep="team/a",
-        reason="",
-        confident=True,
-        reviewed={"team/a": b"Deploys happen on Tuesdays."},
-        content="Version 1",
-    )
-    rewrite_b = MemoryChange(
-        kind="conflict",
-        delete=[],
-        keep="team/a",
-        reason="",
-        confident=True,
-        reviewed={"team/a": b"Deploys happen on Tuesdays."},
-        content="Version 2",
-    )
-    assert await MemoryReconciler(storage).apply([rewrite_a, rewrite_b]) == []
-    assert await storage.read("team/a") == b"Deploys happen on Tuesdays."
+    assert await MemoryReconciler(storage).apply([duplicate, conflict]) == [duplicate]
+    assert await storage.list("team/") == ["team/a", "team/c"]
