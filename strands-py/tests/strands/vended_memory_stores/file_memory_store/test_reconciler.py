@@ -1,8 +1,8 @@
 import pytest
 import pytest_asyncio
 
-from strands.memory import MemoryChange, MemoryReconciler
 from strands.storage import InMemoryStorage
+from strands.vended_memory_stores.file_memory_store import MemoryChange, MemoryReconciler
 from tests.fixtures.mocked_model_provider import MockedModelProvider
 
 

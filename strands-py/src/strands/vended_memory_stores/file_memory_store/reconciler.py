@@ -9,8 +9,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from ..models.model import Model
-from ..storage.storage import Storage
+from ...models.model import Model
+from ...storage.storage import Storage
 
 logger = logging.getLogger(__name__)
 
@@ -145,7 +145,7 @@ class MemoryReconciler:
         return records
 
     async def _review(self, labels: dict[str, str], records: dict[str, bytes]) -> _Review:
-        from ..agent.agent import Agent  # Locally imported to avoid circular reference
+        from ...agent.agent import Agent  # Locally imported to avoid circular reference
 
         system_prompt = _SYSTEM_PROMPT + (f"\n\n{self._instructions}" if self._instructions else "")
         agent = Agent(model=self._model, tools=self._tools, system_prompt=system_prompt, callback_handler=None)
