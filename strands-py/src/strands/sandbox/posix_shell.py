@@ -11,6 +11,7 @@ Mirrors ``strands-ts/src/sandbox/posix-shell.ts``.
 import base64
 import errno
 import logging
+import os
 import shlex
 import threading
 import uuid
@@ -24,6 +25,9 @@ from .errors import SandboxPathNotFoundError
 from .types import ExecutionResult, FileInfo, StreamChunk
 
 logger = logging.getLogger(__name__)
+
+# Linux caps one argument, such as the string after ``sh -c``, at 128 KiB (with 4 KiB pages), less a little slack.
+_MAX_ARGUMENT_BYTES = 128 * 1024 - 64
 
 
 def validate_env_keys(env: dict[str, str]) -> None:
@@ -105,6 +109,14 @@ class PosixShellSandbox(Sandbox, ABC):
     - ``cancel_signal`` — a subclass that does not watch it keeps running after
       the caller cancels.
     """
+
+    def _max_command_bytes(self) -> int | None:
+        """Longest command that fits in one argument, or ``None`` if :meth:`write_file` must not use stdin.
+
+        A backend that returns a limit must write the ``input`` keyword argument of :meth:`execute_streaming` to the
+        command's stdin.
+        """
+        return None
 
     async def execute_code_streaming(
         self,
@@ -197,7 +209,8 @@ class PosixShellSandbox(Sandbox, ABC):
 
         Parent directories are created via ``mkdir -p``. The base64-encoded
         content is decoded inside a quoted heredoc on the target, preserving
-        arbitrary binary content.
+        arbitrary binary content. On Docker and SSH, content too large for a
+        command argument is sent over stdin.
 
         Args:
             path: Path to the file to write.
@@ -211,7 +224,18 @@ class PosixShellSandbox(Sandbox, ABC):
         quoted = shlex.quote(path)
         eof = _eof_marker()
         cmd = f"mkdir -p \"$(dirname {quoted})\" && base64 -d << '{eof}' > {quoted}\n{encoded}\n{eof}"
-        result = await self.execute(cmd)
+        stdin: dict[str, Any] = {}
+        max_command_bytes = self._max_command_bytes()
+        if max_command_bytes is not None and len(os.fsencode(cmd)) > max_command_bytes:
+            # Hold all of stdin in a variable and check its length before touching the file, so an interrupted
+            # transfer leaves the file as it was.
+            cmd = (
+                f'{{ strands_data=$(cat); test "${{#strands_data}}" -eq {len(encoded)} || '
+                f'{{ echo "Received ${{#strands_data}} of {len(encoded)} base64 characters" >&2; exit 1; }}; }} && '
+                f'mkdir -p "$(dirname {quoted})" && base64 -d << {eof} > {quoted}\n$strands_data\n{eof}'
+            )
+            stdin["input"] = encoded
+        result = await self.execute(cmd, **stdin)
         if result.exit_code != 0:
             raise OSError(result.stderr or f"Failed to write file: {path}")
 

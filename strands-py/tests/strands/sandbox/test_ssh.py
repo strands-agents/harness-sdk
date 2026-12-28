@@ -188,6 +188,7 @@ async def test_forwards_timeout_cancel_signal_and_enoent_message(mock_stream_pro
     assert mock_stream_process.call_args.kwargs == {
         "timeout": 5,
         "enoent_message": "ssh is not installed or not on PATH",
+        "input": None,
         "cancel_signal": cancel_signal,
     }
 
