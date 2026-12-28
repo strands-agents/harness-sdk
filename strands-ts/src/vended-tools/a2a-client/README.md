@@ -7,6 +7,7 @@ Communicates with remote A2A (Agent-to-Agent) protocol agents. Exposes `discover
 **This tool makes network requests to remote A2A agent endpoints.**
 
 - Only allow endpoints you trust — the allowlist is enforced before any network connection is made
+- Every request of an endpoint, its credentials included, stays on the agent card's origin (scheme, host and port): the card's interfaces on another origin are skipped, a redirect to another origin fails the call, and the body of a non-A2A HTTP error is withheld from the model
 - Requests execute with the network access of the host process
 - For production deployments, consider running in a sandboxed environment (containers, VMs, etc.)
 - Never expose this tool to untrusted users or untrusted prompt input without additional security measures

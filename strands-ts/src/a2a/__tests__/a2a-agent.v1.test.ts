@@ -446,11 +446,12 @@ describe('default client factory', () => {
     await new A2AAgent({ url: 'http://localhost:9000' }).invoke('Hello')
 
     const options = mockCreateFromUrl.mock.calls[0]![0] as {
-      cardResolver: { base: { options: unknown } }
+      cardResolver: { base: { base: { options: unknown } } }
       transports: { options: unknown }[]
     }
     const compat = { legacyCompat: { enabled: true } }
-    expect(options.cardResolver.base.options).toStrictEqual(compat)
+    // The resolver is rebuilt with the same options and a fetch kept on the card's origin.
+    expect(options.cardResolver.base.base.options).toStrictEqual({ ...compat, fetchImpl: expect.any(Function) })
     expect(options.transports.map((transport) => transport.options)).toStrictEqual([compat, compat])
   })
 

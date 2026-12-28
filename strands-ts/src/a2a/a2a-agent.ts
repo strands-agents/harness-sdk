@@ -35,6 +35,11 @@ export interface A2AAgentConfig {
    * Optional custom A2A ClientFactory for authenticating requests (e.g. SigV4, bearer token).
    * The default factory also talks to A2A 0.3 peers; a custom one does so only when its card
    * resolver and transport factories are created with `legacyCompat: { enabled: true }`.
+   *
+   * The credentials it adds reach only the agent card's origin (scheme, host and port): interfaces the card
+   * lists on another origin are skipped, a redirect to another origin fails the request, and the body of a
+   * non-A2A HTTP error is withheld. This holds for the SDK's own card resolver and transports; a custom
+   * resolver class, or a factory that overrides `createFromUrl`, fetches the card itself.
    */
   clientFactory?: ClientFactory
 }

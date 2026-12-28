@@ -37,6 +37,7 @@ import type {
   PartView,
   TaskView,
 } from './compat.js'
+import { cardOrigin, interfacesOnOrigin, keepTransportOnOrigin, sameOriginResolver } from './origin.js'
 
 /** The bytes type of a raw part, `Buffer` in the 1.x SDK. */
 type RawBytes = Extract<NonNullable<Part['content']>, { $case: 'raw' }>['value']
@@ -122,18 +123,47 @@ function readPre03AsV03(base: AgentCardResolver): AgentCardResolver & { readonly
   }
 }
 
+/** Skips the interfaces of the cards `base` resolves that are not on `origin`. */
+function keepCardOnOrigin(
+  base: AgentCardResolver,
+  origin: string
+): AgentCardResolver & { readonly base: AgentCardResolver } {
+  const keep = (card: AgentCard): AgentCard => {
+    const kept = interfacesOnOrigin(card.supportedInterfaces, origin, (entry) => entry.protocolBinding)
+    return kept.length === card.supportedInterfaces.length ? card : { ...card, supportedInterfaces: kept }
+  }
+  return {
+    base,
+    resolve: async (baseUrl, path) => keep(await base.resolve(baseUrl, path)),
+    normalizeAgentCard: (card) => keep(base.normalizeAgentCard?.(card) ?? (card as AgentCard)),
+  }
+}
+
 /**
  * Creates a client from the card at `url` with the factory's own options, so its transports, interceptors
- * and card resolver (and the fetch they carry) stay in force, plus {@link readPre03AsV03}.
- * A factory without public `options` (a duck-typed stand-in) is used as is, without the 0.2 fix.
+ * and card resolver (and the fetch they carry) stay in force, plus {@link readPre03AsV03}, with the card and
+ * its fetch kept on the card's origin. A factory without public `options` (a duck-typed stand-in) is used
+ * as is, without the 0.2 fix or the card check. Either way the transport is kept on the origin.
  */
-function createClient(factory: ClientFactory, url: string, cardPath?: string): Promise<Client> {
+async function createClient(factory: ClientFactory, url: string, cardPath?: string): Promise<Client> {
+  const origin = cardOrigin(url, cardPath)
   const { options } = factory
-  if (options === undefined) return factory.createFromUrl(url, cardPath)
-  const cardResolver = readPre03AsV03(options.cardResolver ?? new clientSdk.DefaultAgentCardResolver())
-  return new clientSdk.ClientFactory(
-    clientSdk.ClientFactoryOptions.createFrom(options, { cardResolver })
-  ).createFromUrl(url, cardPath)
+  let client: Client
+  if (options === undefined) {
+    client = await factory.createFromUrl(url, cardPath)
+  } else {
+    const resolver = sameOriginResolver(
+      options.cardResolver ?? new clientSdk.DefaultAgentCardResolver(),
+      clientSdk.DefaultAgentCardResolver,
+      origin
+    )
+    const cardResolver = keepCardOnOrigin(readPre03AsV03(resolver), origin)
+    client = await new clientSdk.ClientFactory(
+      clientSdk.ClientFactoryOptions.createFrom(options, { cardResolver })
+    ).createFromUrl(url, cardPath)
+  }
+  keepTransportOnOrigin(client, origin)
+  return client
 }
 
 /**

@@ -12,6 +12,8 @@
 import type { JSONValue } from '../types/json.js'
 import { decodeBase64, encodeBase64 } from '../types/media.js'
 import { adaptCardForV03 } from './compat.js'
+import type { Fetch } from './origin.js'
+import { cardOrigin, interfacesOnOrigin, isOnOrigin, keepTransportOnOrigin, sameOriginResolver } from './origin.js'
 import type {
   A2AProtocol,
   A2AStateName,
@@ -91,6 +93,43 @@ interface V03ErrorClass {
   unsupportedOperation(message: string): Error
 }
 
+/** The interfaces of a 0.3 agent card, the fields the client factory selects a transport from. */
+interface V03Card {
+  url: string
+  preferredTransport?: string
+  additionalInterfaces?: { url: string; transport: string }[]
+}
+
+/** A 0.3 card resolver. */
+interface V03CardResolver {
+  resolve(baseUrl: string, path?: string): Promise<V03Card>
+}
+
+/** The parts of a 0.3 `ClientFactory` that {@link createV03Protocol} calls. */
+interface V03ClientFactory {
+  readonly options?: { readonly cardResolver?: V03CardResolver }
+  createFromUrl(baseUrl: string, path?: string): Promise<unknown>
+  createFromAgentCard(card: V03Card): Promise<unknown>
+}
+
+/** The parts of `@a2a-js/sdk/client` 0.3 that {@link createV03Protocol} uses. */
+interface V03ClientModule {
+  ClientFactory: { new (): V03ClientFactory; readonly prototype: V03ClientFactory }
+  DefaultAgentCardResolver: new (options?: { fetchImpl?: Fetch }) => V03CardResolver
+}
+
+/**
+ * `card` without its interfaces on another origin than `origin`. The main interface is `url`, which is blanked
+ * (the factory skips an empty URL) rather than removed, since a 0.3 card always has one.
+ */
+function cardOnOrigin(card: V03Card, origin: string): V03Card {
+  const primary = { url: card.url, transport: card.preferredTransport ?? 'JSONRPC' }
+  const kept = interfacesOnOrigin([primary, ...(card.additionalInterfaces ?? [])], origin, (entry) => entry.transport)
+  if (kept.length === 1 + (card.additionalInterfaces?.length ?? 0)) return card
+  const url = isOnOrigin(card.url, origin) ? card.url : ''
+  return { ...card, url, additionalInterfaces: kept.filter((entry) => entry !== primary) }
+}
+
 function textOf(parts: readonly V03Part[]): string {
   return parts.flatMap((part) => (part.kind === 'text' ? [part.text] : [])).join('\n')
 }
@@ -106,7 +145,7 @@ function sink(bus: EventSink): { publish(event: unknown): void } {
  */
 export async function createV03Protocol(): Promise<A2AProtocol> {
   const server = (await import('@a2a-js/sdk/server')) as unknown as { A2AError: V03ErrorClass }
-  const { ClientFactory } = await import('@a2a-js/sdk/client')
+  const clientSdk = (await import('@a2a-js/sdk/client')) as unknown as V03ClientModule
   const { A2AError } = server
 
   function agentMessage(parts: unknown[], ids: EventIds): V03Message {
@@ -213,9 +252,30 @@ export async function createV03Protocol(): Promise<A2AProtocol> {
     },
     adaptCard: adaptCardForV03,
 
-    createDefaultClientFactory: () => Promise.resolve(new ClientFactory()),
-    createClient: (factory, url, cardPath) =>
-      (factory as InstanceType<typeof ClientFactory>).createFromUrl(url, cardPath),
+    createDefaultClientFactory: () => Promise.resolve(new clientSdk.ClientFactory()),
+    /**
+     * Resolves the card with the factory's resolver and creates the client with its `createFromAgentCard`, as
+     * its `createFromUrl` does, with the card kept on its origin. A factory that overrides `createFromUrl`, or
+     * has no public `options`, is used as is; its transport is still kept on the origin.
+     */
+    createClient: async (factory, url, cardPath): Promise<unknown> => {
+      const typed = factory as V03ClientFactory
+      const origin = cardOrigin(url, cardPath)
+      let client: unknown
+      if (typed.options === undefined || typed.createFromUrl !== clientSdk.ClientFactory.prototype.createFromUrl) {
+        client = await typed.createFromUrl(url, cardPath)
+      } else {
+        const { DefaultAgentCardResolver } = clientSdk
+        const resolver = sameOriginResolver(
+          typed.options.cardResolver ?? new DefaultAgentCardResolver(),
+          DefaultAgentCardResolver,
+          origin
+        )
+        client = await typed.createFromAgentCard(cardOnOrigin(await resolver.resolve(url, cardPath), origin))
+      }
+      keepTransportOnOrigin(client, origin)
+      return client
+    },
     textRequest: (text) => ({
       message: {
         kind: 'message',
