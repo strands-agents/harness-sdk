@@ -1,13 +1,15 @@
 import { describe, expect, it, vi } from 'vitest'
 import { Todos } from '../plugin.js'
-import type { TodoItem } from '../plugin.js'
+import type { TodoItem } from '../tools.js'
 import { createMockAgent } from '../../../__fixtures__/agent-helpers.js'
 import { InvokeModelStage } from '../../../middleware/index.js'
 import { Agent } from '../../../agent/agent.js'
 import { MockMessageModel } from '../../../__fixtures__/mock-message-model.js'
 import { createMockTool } from '../../../__fixtures__/tool-helpers.js'
+import { InMemoryStorage } from '../../../storage/in-memory-storage.js'
 import type { MockAgent } from '../../../__fixtures__/agent-helpers.js'
 import type { InjectionContext } from '../../../injection/types.js'
+import type { Task } from '../task.js'
 import type { InvokableTool, ToolContext } from '../../../tools/tool.js'
 import type { MessageData } from '../../../types/messages.js'
 
@@ -17,6 +19,11 @@ function sampleTodos(): TodoItem[] {
     { content: 'Write tests', activeForm: 'Writing tests', status: 'in_progress' },
     { content: 'Ship', activeForm: 'Shipping', status: 'pending' },
   ]
+}
+
+/** The same list as it is stored: the plugin keeps ids and dependencies on every item. */
+function storedTodos(): Task[] {
+  return sampleTodos().map((todo, index) => ({ ...todo, id: `task-${index + 1}`, dependsOn: [] }))
 }
 
 function toolContext(agent: MockAgent): ToolContext {
@@ -38,10 +45,10 @@ function hasReminder(request: MessageData[]): boolean {
   )
 }
 
-function renderReminder(plugin: Todos, agent: MockAgent): string | undefined {
-  return (plugin as unknown as { _renderReminder(context: InjectionContext): string | undefined })._renderReminder(
-    injectionContext(agent)
-  )
+function renderReminder(plugin: Todos, agent: MockAgent): Promise<string | undefined> {
+  return (
+    plugin as unknown as { _renderReminder(context: InjectionContext): Promise<string | undefined> }
+  )._renderReminder(injectionContext(agent))
 }
 
 describe('Todos', () => {
@@ -50,7 +57,7 @@ describe('Todos', () => {
 
     const result = await write(new Todos(), agent, sampleTodos())
 
-    expect(agent.appState.get('todos')).toEqual(sampleTodos())
+    expect(agent.appState.get('todos')).toEqual(storedTodos())
     expect(result).toBe('2 todos remaining\n  [completed] Read code\n  [in_progress] Writing tests\n  [pending] Ship')
   })
 
@@ -82,25 +89,23 @@ describe('Todos', () => {
     expect(agent.appState.get('todos')).toBeUndefined()
   })
 
-  it('renders the current list as a reminder', () => {
+  it('renders the current list as a reminder', async () => {
     const agent = createMockAgent()
     agent.appState.set('todos', sampleTodos())
 
-    expect(renderReminder(new Todos(), agent)).toBe(
+    expect(await renderReminder(new Todos(), agent)).toBe(
       '<system-reminder>\nYour current todo list:\n' +
         '  [completed] Read code\n  [in_progress] Writing tests\n  [pending] Ship\n' +
         'Keep it up to date with todo_write as you work.\n</system-reminder>'
     )
   })
 
-  it('renders no reminder when the list is empty', () => {
+  it('renders no reminder when the list is empty', async () => {
+    // Whether a list exists is settled by the render, not the trigger: reading the backend is async.
     const agent = createMockAgent()
     const plugin = new Todos()
 
-    expect(renderReminder(plugin, agent)).toBeUndefined()
-    expect(
-      (plugin as unknown as { _reminderDue(context: InjectionContext): boolean })._reminderDue(injectionContext(agent))
-    ).toBe(false)
+    expect(await renderReminder(plugin, agent)).toBeUndefined()
   })
 
   it('scopes the list to the agent, not the plugin', async () => {
@@ -111,9 +116,9 @@ describe('Todos', () => {
 
     await write(plugin, first, sampleTodos())
 
-    expect(first.appState.get('todos')).toEqual(sampleTodos())
+    expect(first.appState.get('todos')).toEqual(storedTodos())
     expect(second.appState.get('todos')).toBeUndefined()
-    expect(renderReminder(plugin, second)).toBeUndefined()
+    expect(await renderReminder(plugin, second)).toBeUndefined()
   })
 
   it('stores the list under a configurable state key', async () => {
@@ -121,8 +126,28 @@ describe('Todos', () => {
 
     await write(new Todos({ stateKey: 'plan' }), agent, sampleTodos())
 
-    expect(agent.appState.get('plan')).toEqual(sampleTodos())
+    expect(agent.appState.get('plan')).toEqual(storedTodos())
     expect(agent.appState.get('todos')).toBeUndefined()
+  })
+
+  it('persists the list to a configured backend instead of agent state', async () => {
+    const storage = new InMemoryStorage()
+    const agent = createMockAgent()
+
+    await write(new Todos({ storage }), agent, sampleTodos())
+
+    expect(agent.appState.get('todos')).toBeUndefined()
+    const stored = await storage.read('todos')
+    expect(JSON.parse(new TextDecoder().decode(stored!))).toEqual(storedTodos())
+  })
+
+  it('shares a configured backend between the agents it is attached to', async () => {
+    // What a team needs: one list, written by one member and read by the next.
+    const plugin = new Todos({ storage: new InMemoryStorage() })
+
+    await write(plugin, createMockAgent(), sampleTodos())
+
+    expect(await renderReminder(plugin, createMockAgent())).toContain('[in_progress] Writing tests')
   })
 
   it('exposes the todo_write tool', () => {

@@ -1,9 +1,16 @@
 /**
  * Todos plugin for maintaining a structured task list across a multi-step run.
  *
- * A single `todo_write` tool writes the current list to agent state; an internal
- * {@link ContextInjector} re-renders that list at intervals, so the agent keeps its plan in view
- * without restating it.
+ * The tools write the current list through {@link Storage}; an internal {@link ContextInjector}
+ * re-renders that list at intervals, so the agent keeps its plan in view without restating it.
+ *
+ * The backend is what scopes the list. By default it is the agent's own `appState`, so the list is
+ * private to the agent and persists with the session. Point `storage` at a shared backend and the
+ * same plugin keeps a list several agents read and write — which is how a team divides work.
+ *
+ * A shared list also wants a different write shape: `todo_write` replaces the list whole, which is
+ * right for the one agent that owns it and loses a peer's task when two agents write at once. Hence
+ * `tools: 'perItem'`, where each call names the single task it changes.
  *
  * Re-surfacing goes through `ContextInjector` rather than editing `agent.messages` directly. The
  * list is rewritten on every `todo_write` call, so what matters is that the model sees one current
@@ -18,11 +25,14 @@
  * has just read only costs tokens.
  */
 
-import { z } from 'zod'
-import { tool } from '../../tools/tool-factory.js'
 import { ContextInjector } from '../context-injector/plugin.js'
+import { AppStateStorage } from './app-state-storage.js'
+import { TaskList } from './task-list.js'
+import { createTodoTools, TODO_TOOL_NAMES } from './tools.js'
+import type { TodoTools } from './tools.js'
 import type { Plugin } from '../../plugins/plugin.js'
 import type { LocalAgent } from '../../types/agent.js'
+import type { Storage } from '../../storage/storage.js'
 import type { Tool } from '../../tools/tool.js'
 import type { InjectionContext } from '../../injection/types.js'
 import type { ContentBlockData } from '../../types/messages.js'
@@ -30,25 +40,7 @@ import type { ContentBlockData } from '../../types/messages.js'
 const STATE_KEY = 'todos'
 const DEFAULT_NAME = 'strands:todos'
 const DEFAULT_REMINDER_INTERVAL = 10
-const TOOL_NAME = 'todo_write'
-
-const todoItemSchema = z.object({
-  content: z.string().describe('The task, imperative: "Run tests".'),
-  activeForm: z.string().describe('Present continuous, shown while in progress: "Running tests".'),
-  status: z.enum(['pending', 'in_progress', 'completed']),
-})
-
-/** One entry in the task list. */
-export type TodoItem = z.infer<typeof todoItemSchema>
-
-function todoLine(todo: TodoItem): string {
-  const label = todo.status === 'in_progress' && todo.activeForm ? todo.activeForm : todo.content
-  return `  [${todo.status}] ${label}`
-}
-
-function renderList(todos: TodoItem[]): string {
-  return todos.map(todoLine).join('\n')
-}
+const DEFAULT_TOOLS: TodoTools = 'wholeList'
 
 /** Configuration for the {@link Todos} plugin. */
 export interface TodosConfig {
@@ -58,7 +50,7 @@ export interface TodosConfig {
    * `'strands:todos'`.
    */
   name?: string
-  /** Agent-state key the list is stored under. Defaults to `'todos'`. */
+  /** Key the list is stored under. Defaults to `'todos'`. */
   stateKey?: string
   /**
    * Re-render the list every this many model calls, counted from the call that last showed it: the
@@ -66,18 +58,31 @@ export interface TodosConfig {
    * already carry a `todo_write` result. Must be a positive integer. Defaults to `10`.
    */
   reminderInterval?: number
+  /**
+   * Backend the list is persisted to. A configured backend is shared by every agent the plugin is
+   * attached to; by default each agent keeps its own list in its `appState`, where it persists with
+   * the session.
+   */
+  storage?: Storage
+  /**
+   * How the list is written. `'wholeList'` registers `todo_write`, which replaces it in one call.
+   * `'perItem'` registers `task_create`, `task_update`, and `task_list`, which name the one task
+   * they change — what a list shared between agents needs, since a whole-list write replaces the
+   * list from one writer's stale read. Defaults to `'wholeList'`.
+   */
+  tools?: TodoTools
 }
 
 /**
- * Gives the agent a `todo_write` tool and keeps the current list in view.
+ * Gives the agent tools for a task list and keeps the current list in view.
  *
- * The tool persists the list to `agent.appState` under `stateKey`; every `reminderInterval` model
+ * The tools persist the list through `storage` under `stateKey`; every `reminderInterval` model
  * calls, counted from the call that last showed the list, the plugin re-renders it as a
- * `<system-reminder>`. Sharing one instance across agents is safe: the list lives in per-agent
- * state, not on the plugin.
+ * `<system-reminder>`. Sharing one instance across agents is safe: with the default backend the
+ * list lives in per-agent state, not on the plugin.
  *
- * One agent takes one `Todos`. The tool is always named `todo_write`, so registering a second
- * instance throws no matter how `name` and `stateKey` are set.
+ * One agent takes one `Todos`. Tool names are fixed per mode, so registering a second instance
+ * throws no matter how `name` and `stateKey` are set.
  *
  * A reminder changes the tail of the request it is sent with. On a provider without explicit
  * cache points that moves the cached prefix boundary, so a lower `reminderInterval` trades cache
@@ -96,6 +101,10 @@ export class Todos implements Plugin {
   private readonly _stateKey: string
   private readonly _reminderInterval: number
   private readonly _injectorName: string
+  private readonly _tools: TodoTools
+  private readonly _shared: TaskList | undefined
+  // Per-agent lists for the default backend. Holding them keeps one serialized write queue per list.
+  private readonly _private = new WeakMap<LocalAgent, TaskList>()
 
   /** @throws Error if `reminderInterval` is not a positive integer. */
   constructor(config: TodosConfig = {}) {
@@ -107,6 +116,8 @@ export class Todos implements Plugin {
     this._stateKey = config.stateKey ?? STATE_KEY
     this._reminderInterval = reminderInterval
     this._injectorName = `${this.name}:injector`
+    this._tools = config.tools ?? DEFAULT_TOOLS
+    this._shared = config.storage ? this._buildList(config.storage) : undefined
   }
 
   initAgent(agent: LocalAgent): void {
@@ -118,43 +129,40 @@ export class Todos implements Plugin {
   }
 
   getTools(): Tool[] {
-    const stateKey = this._stateKey
-    return [
-      tool({
-        name: TOOL_NAME,
-        description:
-          'Create and maintain a structured task list for the current session. Use proactively for ' +
-          'multi-step work (roughly 3+ distinct steps). Keep exactly one item in_progress at a time, ' +
-          'and update status as you go rather than batching. The current list is re-surfaced to you ' +
-          'periodically, so you do not need to restate it. Pass an empty list to clear it when the ' +
-          'work is done.',
-        inputSchema: z.object({
-          todos: z.array(todoItemSchema).describe('The full updated list.'),
-        }),
-        callback: async (input, context) => {
-          if (!context) throw new Error('Tool context is required for todo_write.')
-          if (input.todos.length === 0) {
-            context.agent.appState.delete(stateKey)
-            return 'Todo list cleared'
-          }
-          context.agent.appState.set(stateKey, input.todos)
-          const remaining = input.todos.filter((todo) => todo.status !== 'completed').length
-          return `${remaining} todos remaining\n${renderList(input.todos)}`
-        },
-      }),
-    ]
+    return createTodoTools(this._tools, (agent) => this.tasks(agent))
   }
 
   /**
-   * Whether there is a list and `reminderInterval` model calls have passed since one showed it.
-   * Read from the messages rather than a counter, so there is no state to restore, and a list the
-   * conversation does not show is re-rendered at once.
+   * The list `agent` reads and writes — the shared one when a backend is configured, otherwise the
+   * agent's own.
+   *
+   * @param agent - The agent whose list to resolve
+   * @returns The task list backing this agent
+   */
+  tasks(agent: LocalAgent): TaskList {
+    if (this._shared) {
+      return this._shared
+    }
+    const existing = this._private.get(agent)
+    if (existing) {
+      return existing
+    }
+    const list = this._buildList(new AppStateStorage(agent.appState))
+    this._private.set(agent, list)
+    return list
+  }
+
+  private _buildList(storage: Storage): TaskList {
+    // The per-item tools address a task by id and by owner, so the list has to render both.
+    return new TaskList({ storage, key: this._stateKey, shared: this._tools === 'perItem' })
+  }
+
+  /**
+   * Whether `reminderInterval` model calls have passed since the conversation last showed the list.
+   * Read from the messages rather than a counter, so there is no state to restore. Whether there is
+   * a list to show at all is left to `renderContent`, which can read the backend.
    */
   private _reminderDue(context: InjectionContext): boolean {
-    const todos = context.appState.get(this._stateKey) as TodoItem[] | undefined
-    if (!todos?.length) {
-      return false
-    }
     let callsSinceShown = 0
     for (let index = context.messages.length - 1; index >= 0; index--) {
       const message = context.messages[index]!
@@ -172,18 +180,19 @@ export class Todos implements Plugin {
     if ('injected' in block) {
       return block.injected.source === this._injectorName
     }
-    return 'toolUse' in block && block.toolUse.name === TOOL_NAME
+    return 'toolUse' in block && TODO_TOOL_NAMES[this._tools].includes(block.toolUse.name)
   }
 
-  private _renderReminder(context: InjectionContext): string | undefined {
-    const todos = context.appState.get(this._stateKey) as TodoItem[] | undefined
-    if (!todos || todos.length === 0) {
+  private async _renderReminder(context: InjectionContext): Promise<string | undefined> {
+    const list = this.tasks(context.agent)
+    const tasks = await list.list()
+    if (tasks.length === 0) {
       return undefined
     }
     return (
       '<system-reminder>\nYour current todo list:\n' +
-      `${renderList(todos)}\n` +
-      'Keep it up to date with todo_write as you work.\n</system-reminder>'
+      `${list.renderTasks(tasks)}\n` +
+      `Keep it up to date with ${TODO_TOOL_NAMES[this._tools].join(', ')} as you work.\n</system-reminder>`
     )
   }
 }
