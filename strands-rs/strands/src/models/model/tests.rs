@@ -190,10 +190,7 @@ async fn throws_max_token_error_when_stop_reason_is_max_token_error() {
         metadata(usage(10, 5)),
     ]);
     let error = collect(&model, hi()).await.result.unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "Model reached maximum token limit. This is an unrecoverable state that requires intervention."
-    );
+    assert_eq!(error.to_string(), "Model reached maximum token limit.");
     let Error::MaxTokens(error) = error else {
         panic!("expected MaxTokensError");
     };
@@ -346,8 +343,10 @@ async fn throws_max_token_error_when_stop_reason_is_max_token_error_and_tool_use
         message_stop(StopReason::MaxTokens),
         metadata(usage(10, 8)),
     ]);
-    let error = collect(&model, hi()).await.result.unwrap_err();
-    assert_eq!(error.name(), "MaxTokensError");
+    let Err(Error::MaxTokens(error)) = collect(&model, hi()).await.result else {
+        panic!("expected MaxTokensError");
+    };
+    assert!(error.partial_message.content.is_empty());
 }
 
 #[tokio::test]
@@ -355,13 +354,26 @@ async fn throws_max_tokens_error_when_content_block_stop_arrives_with_truncated_
  {
     let model = provider(vec![
         message_start(),
-        tool_start("t", "tool"),
+        ModelContentBlockStartEvent::new()
+            .with_start(ToolUseStart::new("tool", "t").with_reasoning_signature("sig"))
+            .into(),
         tool_input(r#"{"field": "value""#),
+        block_stop(),
+        block_start(),
+        text("after"),
         block_stop(),
         message_stop(StopReason::MaxTokens),
     ]);
-    let error = collect(&model, hi()).await.result.unwrap_err();
-    assert_eq!(error.name(), "MaxTokensError");
+    let Err(Error::MaxTokens(error)) = collect(&model, hi()).await.result else {
+        panic!("expected MaxTokensError");
+    };
+    assert_eq!(
+        error.partial_message.content,
+        [
+            ContentBlock::ToolUse(ToolUseBlock::new("tool", "t", json!({})).with_reasoning_signature("sig")),
+            ContentBlock::text("after"),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -412,7 +424,13 @@ async fn does_not_carry_a_malformed_tool_use_into_the_next_block() {
     let Err(Error::MaxTokens(error)) = collected.result else {
         panic!("expected MaxTokensError");
     };
-    assert_eq!(error.partial_message.content, [ContentBlock::text("after")]);
+    assert_eq!(
+        error.partial_message.content,
+        [
+            ContentBlock::ToolUse(ToolUseBlock::new("tool", "t", json!({}))),
+            ContentBlock::text("after"),
+        ]
+    );
 }
 
 #[tokio::test]
