@@ -67,7 +67,8 @@ def _build_preview(full_text: str, block_count: int, config: TruncateConfig | No
     marker = f"[... {elided:,} chars elided ...]"
     preview = "\n\n".join(part for part in [head, marker, tail] if part)
 
-    result = format_truncated(block_count, math.ceil(total_chars / CHARS_PER_TOKEN), preview)
+    line_count = len(full_text.split("\n"))
+    result = format_truncated(block_count, math.ceil(total_chars / CHARS_PER_TOKEN), preview, line_count=line_count)
     return full_text if len(result) >= total_chars else result
 
 

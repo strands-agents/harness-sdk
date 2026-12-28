@@ -21,7 +21,7 @@ from ...placeholder import (
     offload_placeholder,
     placeholder_result,
 )
-from ...retrieval_tool import RETRIEVAL_TOOL_NAME
+from ...retrieval_tool import RETRIEVAL_TOOL_NAME, retrieval_tool_for
 from ...types import ContextState, ContextStrategy, is_text_block, is_tool_result_block
 from .conditions import OffloadConditions, ResolvedConditions, build_conditions
 from .target import OffloadTarget, OffloadTargetMatcher, build_tool_name_map, is_media_block, is_protocol_block
@@ -322,7 +322,9 @@ class BaseOffloadStrategy(ABC):
             # store, which would cost a request for every block a strategy turns out to leave alone.
             preview, kept = replaced
             archive_ref = await archive.ensure_archived(block, message, block_index) if archive is not None else None
-            placeholder = offload_placeholder(self._method, preview, archive_ref, tokens)
+            placeholder = offload_placeholder(
+                self._method, preview, archive_ref, tokens, retrieval_tool=retrieval_tool_for(agent)
+            )
             content[block_index] = (
                 placeholder_result(block["toolResult"], [placeholder, *kept])
                 if is_tool_result_block(block)
@@ -422,7 +424,13 @@ class EmergencyTruncateStrategy:
             remove_count += 1
         model = context.agent.model
         if not await remove_messages(
-            messages, removable[:remove_count], model, format_elided, "truncate", context.archive
+            messages,
+            removable[:remove_count],
+            model,
+            format_elided,
+            "truncate",
+            context.archive,
+            retrieval_tool=retrieval_tool_for(context.agent),
         ):
             return False
         repair_alternation(messages)

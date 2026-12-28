@@ -181,6 +181,8 @@ async def remove_messages(
     format_marker: Callable[[int], str],
     method: OffloadMethod,
     archive: Archive | None,
+    *,
+    retrieval_tool: str | None = None,
 ) -> bool:
     """Remove messages with their tool pairs, leaving one ``format_marker(tokens)`` placeholder per contiguous run.
 
@@ -191,7 +193,9 @@ async def remove_messages(
     # Last run first, so removing a run leaves the earlier runs' positions unchanged.
     for run in reversed(_split_into_runs(messages, with_pairs(messages, to_remove))):
         tokens = await removed_tokens(run, model)
-        if await _replace_run(messages, run, format_marker(tokens), tokens, method, archive):
+        if await _replace_run(
+            messages, run, format_marker(tokens), tokens, method, archive, retrieval_tool=retrieval_tool
+        ):
             acted = True
     return acted
 
@@ -204,6 +208,8 @@ async def _replace_run(
     method: OffloadMethod,
     archive: Archive | None,
     keep: Message | None = None,
+    *,
+    retrieval_tool: str | None = None,
 ) -> bool:
     """Replace a contiguous run of messages with one placeholder reading ``text``, archived under its own reference.
 
@@ -227,7 +233,9 @@ async def _replace_run(
             insert_marker(messages, start, offload_placeholder(method, SUMMARY_FOLLOWS_NEXT_USER_MESSAGE, None))
             start += 1
         start += 1
-    insert_marker(messages, start, offload_placeholder(method, text, archive_ref, tokens))
+    insert_marker(
+        messages, start, offload_placeholder(method, text, archive_ref, tokens, retrieval_tool=retrieval_tool)
+    )
     return True
 
 

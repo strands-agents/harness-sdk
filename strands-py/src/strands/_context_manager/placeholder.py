@@ -19,17 +19,31 @@ SUMMARY_FOLLOWS_NEXT_USER_MESSAGE = "[Summarized: earlier messages, the summary 
 """Marker standing before a kept request for the summary that follows it."""
 
 
-def offload_placeholder(method: OffloadMethod, preview: str, archive_ref: str | None, tokens: int = 0) -> ContentBlock:
+def offload_placeholder(
+    method: OffloadMethod,
+    preview: str,
+    archive_ref: str | None,
+    tokens: int = 0,
+    *,
+    retrieval_tool: str | None = None,
+) -> ContentBlock:
     """The block that stands in for offloaded content.
 
-    The preview, followed by the archive reference when the original is retrievable.
+    The preview, followed by retrieval guidance when ``retrieval_tool`` is registered and the archive reference when
+    the original is retrievable.
     """
     offloaded = OffloadedBlock(method=method)
     if archive_ref is not None:
         offloaded["ref"] = archive_ref
     if tokens > 0:
         offloaded["tokens"] = tokens
-    text = preview if archive_ref is None else f"{preview} [ref: {archive_ref}]"
+    if archive_ref is None:
+        text = preview
+    elif retrieval_tool is None:
+        text = f"{preview} [ref: {archive_ref}]"
+    else:
+        guidance = _retrieval_guidance(retrieval_tool)
+        text = f"{preview}\n\n{guidance} [ref: {archive_ref}]"
     return ContentBlock(text=text, offloaded=offloaded)
 
 
@@ -83,10 +97,10 @@ def format_summarized(description: str, tokens: int, summary: str | None = None)
     return _with_body(_marker("Summarized", description, _approx_tokens(tokens)), summary)
 
 
-def format_truncated(block_count: int, tokens: int, preview: str) -> str:
+def format_truncated(block_count: int, tokens: int, preview: str, line_count: int | None = None) -> str:
     """Marker for ``block_count`` blocks shortened to ``preview``, followed by the preview."""
     blocks = f"{block_count} block" if block_count == 1 else f"{block_count} blocks"
-    return _with_body(_marker("Truncated", blocks, _approx_tokens(tokens)), preview)
+    return _with_body(_marker("Truncated", blocks, _line_count(line_count), _approx_tokens(tokens)), preview)
 
 
 def format_elided(tokens: int) -> str:
@@ -104,6 +118,21 @@ def _marker(label: str, *details: str | None) -> str:
 def _approx_tokens(tokens: int) -> str:
     """The size as ``~2,525 tokens``, or empty when the token count could not measure it."""
     return f"~{tokens:,} tokens" if tokens else ""
+
+
+def _line_count(lines: int | None) -> str:
+    """The length as ``2,000 lines``, or empty when no line count was measured."""
+    if lines is None:
+        return ""
+    return "1 line" if lines == 1 else f"{lines:,} lines"
+
+
+def _retrieval_guidance(tool_name: str) -> str:
+    """One-line hint naming ``tool_name`` and its lookup modes before the trailing archive reference."""
+    return (
+        f"If you need more detail, use {tool_name} with this reference and: "
+        "pattern (regex/keyword), line_range ({ start, end }), or omit both for full content."
+    )
 
 
 def _with_body(header: str, body: str | None) -> str:

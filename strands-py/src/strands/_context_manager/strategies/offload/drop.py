@@ -9,6 +9,7 @@ from ....types.content import ContentBlock, Message
 from ....types.tools import ToolResultContent
 from ...message_trimming import remove_messages
 from ...placeholder import format_dropped, format_dropped_messages
+from ...retrieval_tool import retrieval_tool_for
 from ...types import ContextState
 from .base import BaseOffloadStrategy
 from .conditions import OffloadConditions
@@ -40,7 +41,13 @@ class DropStrategy(BaseOffloadStrategy):
         removable = await self._removable_messages(context)
         model = context.agent.model
         return await remove_messages(
-            context.messages, removable, model, format_dropped_messages, "drop", context.archive
+            context.messages,
+            removable,
+            model,
+            format_dropped_messages,
+            "drop",
+            context.archive,
+            retrieval_tool=retrieval_tool_for(context.agent),
         )
 
     async def _replace_block(

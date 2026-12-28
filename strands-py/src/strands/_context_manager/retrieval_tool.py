@@ -8,7 +8,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Union, cast
 
 from ..tools.tools import PythonAgentTool
@@ -25,6 +25,19 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 RETRIEVAL_TOOL_NAME = "retrieve_context"
+
+
+def retrieval_tool_for(agent: object) -> str | None:
+    """The retrieval tool name when ``agent`` has it registered, or None."""
+    tool_names = getattr(agent, "tool_names", None)
+    if (
+        isinstance(tool_names, Sequence)
+        and not isinstance(tool_names, (str, bytes))
+        and RETRIEVAL_TOOL_NAME in tool_names
+    ):
+        return RETRIEVAL_TOOL_NAME
+    return None
+
 
 _DEFAULT_MAX_RESULT_TOKENS = 10_000
 
