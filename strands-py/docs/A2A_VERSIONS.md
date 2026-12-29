@@ -84,10 +84,13 @@ Behavior:
 - Push notifications on 1.x: the webhook receives the A2A 1.0 `StreamResponse` JSON that the `a2a-sdk` 1.x push
   sender posts, with `task`, `statusUpdate` or `artifactUpdate` at the top, and not the 0.3 `Task` JSON, so a 0.3
   receiver that parses the body with `Task.model_validate` fails. The 0.3 server posts the 0.3 `Task`.
-- Push notification configs on 1.x: the request handler keeps the agent card it got when `A2AServer` was created,
-  and that card turns push notifications off. Turning them on later through `server.capabilities` changes the served
-  card only, so the `tasks/pushNotificationConfig/*` methods and their 1.0 counterparts answer `-32003`
-  (`Push notifications are not supported by the agent`). On 0.3 those methods reach the `push_config_store`.
+- Push notification configs: a `push_config_store` turns push notifications on, on both lines. The card then says
+  `pushNotifications: true` and the `tasks/pushNotificationConfig/*` methods, and on 1.x their 1.0 counterparts,
+  reach the store. A store needs a `push_sender` that reads the same configs, so `A2AServer` raises `ValueError` for
+  a store without a sender. Without a store the card leaves push out and those methods answer with an error, `-32003`
+  on 1.3 and later, `-32603` on 1.1 and 1.2, and `-32603` or `-32004` on 0.3. A sender alone still gets every task
+  event. `server.capabilities` must keep the flag the store set: the 1.x request handler keeps the card it got when
+  `A2AServer` was created, so building the app raises `ValueError` when the two disagree.
 - `app_kwargs`: the `rpc_url`, `agent_card_url` and `routes` keys place the routes on both lines. On 0.3 they are
   passed to the SDK's own `build()`, which also serves `extended_agent_card_url` when the card supports an extended
   card; 1.x accepts that key and adds no route.

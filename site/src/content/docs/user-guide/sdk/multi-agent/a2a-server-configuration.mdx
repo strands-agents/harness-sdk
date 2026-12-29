@@ -238,7 +238,7 @@ Custom implementations must follow these interfaces:
 - `push_config_store`: Must implement `PushNotificationConfigStore` interface from `a2a.server.tasks`
 - `push_sender`: Must implement `PushNotificationSender` interface from `a2a.server.tasks`
 
-With `a2a-sdk` 0.3, the push notification config methods reach `push_config_store`, and webhooks receive the 0.3 `Task` JSON. With `a2a-sdk` 1.x, the request handler keeps the agent card it got when `A2AServer` was created, where push notifications are off, so those methods answer `-32003` even after you change `server.capabilities`, and webhooks receive A2A 1.0 `StreamResponse` JSON; see [A2A_VERSIONS.md](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/docs/A2A_VERSIONS.md).
+Passing `push_config_store` turns push notifications on: the agent card advertises them and the push notification config methods reach the store, with `a2a-sdk` 0.3 and 1.x. The store needs a `push_sender` that reads the same configs, such as a `BasePushNotificationSender` built on that store, so a store without a sender raises `ValueError`. Without a store, the card leaves push notifications out and those methods answer with an error. With `a2a-sdk` 0.3, webhooks receive the 0.3 `Task` JSON; with `a2a-sdk` 1.x they receive A2A 1.0 `StreamResponse` JSON; see [A2A_VERSIONS.md](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/docs/A2A_VERSIONS.md).
 
 </Tab>
 <Tab label="TypeScript">

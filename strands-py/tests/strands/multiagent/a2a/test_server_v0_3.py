@@ -1,13 +1,16 @@
 """Tests for the A2AServer class."""
 
+import json
 from collections import OrderedDict
 from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
 from a2a.client import ClientConfig
+from a2a.server.tasks import BasePushNotificationSender, InMemoryPushNotificationConfigStore
 from a2a.types import AgentCapabilities, AgentCard, AgentSkill
 from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from starlette.applications import Starlette
 
 from strands import Agent, ToolContext, tool
@@ -1125,3 +1128,130 @@ async def test_a2a_agent_reads_task_state_from_non_streaming_server(build_model,
 
     assert result.stop_reason == exp_stop_reason
     assert result.state == {"a2a_task_state": exp_task_state}
+
+
+def _push_server(*, store: bool, sender: bool, webhook: list[dict] | None = None) -> A2AServer:
+    """The greeting server with a push config store and a sender that posts to a recording webhook."""
+    config_store = InMemoryPushNotificationConfigStore()
+
+    def record(request: httpx.Request) -> httpx.Response:
+        if webhook is not None:
+            webhook.append(json.loads(request.content))
+        return httpx.Response(200)
+
+    push_sender = BasePushNotificationSender(httpx.AsyncClient(transport=httpx.MockTransport(record)), config_store)
+    return A2AServer(
+        agent_factory=lambda _context_id: Agent(
+            name="Greeter",
+            description="Says hello",
+            model=MockedModelProvider([{"role": "assistant", "content": [{"text": "Hello"}]}]),
+            callback_handler=None,
+        ),
+        skills=[],
+        push_config_store=config_store if store else None,
+        push_sender=push_sender if sender else None,
+        enable_a2a_compliant_streaming=True,
+    )
+
+
+def _rpc(client: TestClient, method: str, params: dict) -> dict:
+    """Call one A2A 0.3 JSON-RPC method."""
+    return client.post("/", json={"jsonrpc": "2.0", "id": method, "method": method, "params": params}).json()
+
+
+def _message_send(message_id: str) -> dict:
+    """The params of an A2A 0.3 `message/send` request."""
+    return {
+        "message": {
+            "kind": "message",
+            "messageId": message_id,
+            "role": "user",
+            "parts": [{"kind": "text", "text": "Hi"}],
+        }
+    }
+
+
+def test_server_rejects_a_push_config_store_without_a_sender():
+    """A store alone would accept push configs and never deliver one, so the server refuses to start."""
+    with pytest.raises(ValueError, match="'push_config_store' needs a 'push_sender'"):
+        _push_server(store=True, sender=False)
+
+
+@pytest.mark.parametrize("sender", [False, True], ids=["neither", "sender_only"])
+def test_server_without_a_push_config_store_neither_advertises_nor_serves_push(sender):
+    """Without a store the card keeps push off and every push config method is refused."""
+    client = TestClient(_push_server(store=False, sender=sender).to_starlette_app())
+    assert "pushNotifications" not in client.get("/.well-known/agent-card.json").json()["capabilities"]
+    task_id = _rpc(client, "message/send", _message_send("m1"))["result"]["id"]
+
+    tru_set = _rpc(
+        client,
+        "tasks/pushNotificationConfig/set",
+        {"taskId": task_id, "pushNotificationConfig": {"url": "https://h.test"}},
+    )
+    tru_others = [
+        _rpc(client, "tasks/pushNotificationConfig/get", {"id": task_id, "pushNotificationConfigId": "c1"}),
+        _rpc(client, "tasks/pushNotificationConfig/list", {"id": task_id}),
+        _rpc(client, "tasks/pushNotificationConfig/delete", {"id": task_id, "pushNotificationConfigId": "c1"}),
+    ]
+
+    assert "Push notifications are not supported by the agent" in tru_set["error"]["message"]
+    assert [response["error"]["code"] for response in tru_others] == [-32004] * 3
+
+
+def test_server_with_a_push_store_and_sender_serves_the_push_config_lifecycle():
+    """With a store and a sender the card turns push on, and the handler serves set, get, list and delete."""
+    client = TestClient(_push_server(store=True, sender=True).to_starlette_app())
+    assert client.get("/.well-known/agent-card.json").json()["capabilities"]["pushNotifications"] is True
+    task_id = _rpc(client, "message/send", _message_send("m1"))["result"]["id"]
+    config = {"id": "c1", "url": "https://hook.test/a2a"}
+
+    set_result = _rpc(client, "tasks/pushNotificationConfig/set", {"taskId": task_id, "pushNotificationConfig": config})
+    get_result = _rpc(client, "tasks/pushNotificationConfig/get", {"id": task_id, "pushNotificationConfigId": "c1"})
+    listed = _rpc(client, "tasks/pushNotificationConfig/list", {"id": task_id})
+    deleted = _rpc(client, "tasks/pushNotificationConfig/delete", {"id": task_id, "pushNotificationConfigId": "c1"})
+    get_deleted = _rpc(client, "tasks/pushNotificationConfig/get", {"id": task_id, "pushNotificationConfigId": "c1"})
+
+    expected = {"taskId": task_id, "pushNotificationConfig": config}
+    assert set_result["result"] == expected
+    assert get_result["result"] == expected
+    assert listed["result"] == [expected]
+    assert "error" not in deleted
+    assert get_deleted["error"]["message"] == "Push notification config not found"
+
+
+def test_server_with_push_posts_the_task_to_the_webhook():
+    """A push config sent with the message makes the sender post the finished 0.3 `Task`."""
+    webhook: list[dict] = []
+    client = TestClient(_push_server(store=True, sender=True, webhook=webhook).to_starlette_app())
+    params = _message_send("m1")
+    params["configuration"] = {"pushNotificationConfig": {"url": "https://hook.test/a2a"}, "blocking": True}
+
+    task = _rpc(client, "message/send", params)["result"]
+
+    assert [(body["id"], body["status"]["state"]) for body in webhook] == [(task["id"], "completed")]
+
+
+@pytest.mark.parametrize(
+    ("store", "capabilities"),
+    [(False, AgentCapabilities(streaming=True, push_notifications=True)), (True, AgentCapabilities(streaming=True))],
+    ids=["push_claimed_without_store", "push_dropped_with_store"],
+)
+@pytest.mark.parametrize("build", ["to_starlette_app", "to_fastapi_app"])
+def test_server_refuses_a_card_whose_push_flag_disagrees_with_the_handler(store, capabilities, build):
+    """Changing `capabilities` cannot make the card claim or deny push against what the handler serves."""
+    server = _push_server(store=store, sender=store)
+    server.capabilities = capabilities
+
+    with pytest.raises(ValueError, match="capabilities.push_notifications must be"):
+        getattr(server, build)()
+
+
+def test_server_with_push_keeps_an_explicit_push_flag():
+    """Restating push on a server that has a store and a sender serves the same card."""
+    server = _push_server(store=True, sender=True)
+    server.capabilities = AgentCapabilities(streaming=True, push_notifications=True)
+
+    client = TestClient(server.to_starlette_app())
+
+    assert client.get("/.well-known/agent-card.json").json()["capabilities"]["pushNotifications"] is True

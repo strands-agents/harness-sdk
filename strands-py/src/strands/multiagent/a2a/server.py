@@ -95,22 +95,32 @@ class A2AServer:
                 uses InMemoryTaskStore.
             queue_manager: Custom queue manager for handling message queues. If None,
                 the request handler streams events in memory.
-            push_config_store: Custom store for push notification configurations. If None,
-                no push notification configuration is used.
-            push_sender: Custom push notification sender implementation. If None,
-                no push notifications are sent.
+            push_config_store: Custom store for push notification configurations. Passing it
+                turns push notifications on: the agent card advertises them and the server serves
+                the push notification config methods. Requires ``push_sender``. If None, the card
+                keeps push notifications off and those methods answer with an error.
+            push_sender: Custom push notification sender implementation. It must read the configs
+                that ``push_config_store`` holds, for example a ``BasePushNotificationSender``
+                built on the same store. If None, no push notifications are sent.
             enable_a2a_compliant_streaming: If True, uses A2A-compliant streaming with
                 artifact updates. If False, uses legacy status updates streaming behavior
                 for backwards compatibility. Defaults to False.
 
         Raises:
             ValueError: If neither or both of ``agent``/``agent_factory`` are provided, if
+                ``push_config_store`` is given without ``push_sender``, if
                 ``max_contexts`` is less than 1, or, on a2a-sdk 1.x, if the agent's ``name`` or
                 ``description`` is None or empty (1.x validates the AgentCard at construction time;
                 0.3 raises the same error when the app is built).
         """
         if (agent is None) == (agent_factory is None):
             raise ValueError("Provide exactly one of 'agent' or 'agent_factory'.")
+        if push_config_store is not None and push_sender is None:
+            # The server would accept push configs and never deliver one.
+            raise ValueError("'push_config_store' needs a 'push_sender' that delivers the configs it stores.")
+        # One bit drives both the card and the handler: the 1.x handler checks the card's flag, and the
+        # 0.3 one checks it on `set` and needs the store for `get`, `list` and `delete`.
+        self._push_notifications = push_config_store is not None
 
         self.host = host
         self.port = port
@@ -137,7 +147,11 @@ class A2AServer:
         self.strands_agent = agent if agent is not None else agent_factory(_AGENT_CARD_CONTEXT_ID)  # type: ignore[misc]
         self.name = self.strands_agent.name
         self.description = self.strands_agent.description
-        self.capabilities = AgentCapabilities(streaming=True)
+        self.capabilities = (
+            AgentCapabilities(streaming=True, push_notifications=True)
+            if self._push_notifications
+            else AgentCapabilities(streaming=True)
+        )
         self._agent_skills = skills
         self._agent_card_url: str | None = None
         executor = StrandsA2AExecutor(
@@ -203,12 +217,19 @@ class A2AServer:
             AgentCard: The public agent card containing metadata about this agent.
 
         Raises:
-            ValueError: If name or description is None or empty.
+            ValueError: If name or description is None or empty, or if ``capabilities`` turns push
+                notifications on or off against the ``push_config_store`` the server was given.
         """
         if not self.name:
             raise ValueError("A2A agent name cannot be None or empty")
         if not self.description:
             raise ValueError("A2A agent description cannot be None or empty")
+        if bool(self.capabilities.push_notifications) != self._push_notifications:
+            raise ValueError(
+                "capabilities.push_notifications must be "
+                f"{self._push_notifications}: push notifications are on exactly when A2AServer gets a "
+                "'push_config_store' and a 'push_sender'."
+            )
 
         if not A2A_V1:
             return AgentCard(
