@@ -602,6 +602,18 @@ def test_config_loads_file_backed_mcp_config(tmp_path, monkeypatch):
     assert kwargs["mcp_servers"]["private"]["headers"]["Authorization"] == "Bearer secret"
 
 
+def test_config_loads_utf8_file_backed_mcp_config(tmp_path):
+    (tmp_path / "mcp.json").write_text(
+        '{"mcpServers":{"café":{"url":"https://example.com/mcp","headers":{"X-Label":"日本語"}}}}',
+        encoding="utf-8",
+    )
+    config = define_harness_agent_config({"mcpServers": "./mcp.json"})
+
+    kwargs = harness_agent_kwargs_from_config(config, tmp_path)
+
+    assert kwargs["mcp_servers"]["café"]["headers"]["X-Label"] == "日本語"
+
+
 def test_config_rejects_missing_module():
     with pytest.raises(ValueError, match="tools.0.module: Field required"):
         normalize_harness_agent_config({**DEFAULT_HARNESS_AGENT_CONFIG, "tools": [{"kind": "tool"}]})
