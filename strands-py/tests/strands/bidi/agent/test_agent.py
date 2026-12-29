@@ -511,6 +511,7 @@ async def test_start_failure_cleans_up_without_stop_hooks(agent, error_type):
 
     await agent.start()
     await agent.stop()
+    await agent.stop()
     on_stop.assert_called_once()
 
 
