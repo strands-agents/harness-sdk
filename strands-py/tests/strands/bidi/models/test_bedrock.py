@@ -618,6 +618,34 @@ async def test_start_requires_credentials(model, client, boto_session):
 
 
 @pytest.mark.asyncio
+async def test_cancelled_restart_on_a_stalled_stream_closes_without_ending_the_prompt(model, client):
+    await model.start()
+    invoke = client.invoke_model_with_bidirectional_stream.side_effect
+    stalled = asyncio.Event()
+
+    async def stalling_invoke(operation):
+        stream = await invoke(operation)
+
+        async def stall(_chunk):
+            stalled.set()
+            await asyncio.Event().wait()
+
+        stream.input_stream.send.side_effect = stall
+        return stream
+
+    client.invoke_model_with_bidirectional_stream.side_effect = stalling_invoke
+    restart = asyncio.create_task(model.restart())
+    await stalled.wait()
+    restart.cancel()
+    await asyncio.wait({restart}, timeout=1)
+
+    assert restart.cancelled()
+    first, second = client.streams
+    assert any("promptEnd" in event for event in first.sent)
+    second.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("failed_step", ["stream", "session"])
 async def test_start_failure_closes_connection(model, client, failed_step):
     invoke = client.invoke_model_with_bidirectional_stream.side_effect

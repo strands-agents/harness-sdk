@@ -488,6 +488,27 @@ async def test_bidi_agent_start_stop_lifecycle(agent):
 
 
 @pytest.mark.asyncio
+async def test_start_rejects_an_overlapping_start(agent):
+    starting = asyncio.Event()
+    start_model = agent.model.start
+
+    async def slow_start(**kwargs):
+        await starting.wait()
+        await start_model(**kwargs)
+
+    with unittest.mock.patch.object(agent.model, "start", side_effect=slow_start):
+        first = asyncio.create_task(agent.start())
+        await asyncio.sleep(0)
+        with pytest.raises(RuntimeError, match="agent already started"):
+            await asyncio.wait_for(agent.start(), 1)
+        starting.set()
+        await first
+
+    assert agent.model._started
+    await agent.stop()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("error_type", [RuntimeError, asyncio.CancelledError], ids=["error", "cancellation"])
 async def test_start_failure_cleans_up_without_stop_hooks(agent, error_type):
     error = error_type("startup failed")

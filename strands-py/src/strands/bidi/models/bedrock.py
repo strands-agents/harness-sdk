@@ -257,6 +257,7 @@ class BedrockNovaSonicModel(BidiModel, AudioCapable, Restartable):
         self._stream: DuplexEventStream | None = None
         self._connection_id: str | None = None
         self._stopping = False
+        self._prompt_open = False
         self._audio_content_id: str | None = None
         self._send_lock = asyncio.Lock()
         self._tool_uses: dict[str, tuple[str, ToolUse]] = {}
@@ -341,6 +342,7 @@ class BedrockNovaSonicModel(BidiModel, AudioCapable, Restartable):
             logger.debug("connection_id=<%s> | nova sonic connection opened", self._connection_id)
 
             await self._send_nova_events(*self._to_nova_session_events(system_prompt, tools, messages))
+            self._prompt_open = True
 
     @override
     async def restart(
@@ -379,7 +381,8 @@ class BedrockNovaSonicModel(BidiModel, AudioCapable, Restartable):
         self._stopping = True
 
         async def stop_prompt() -> None:
-            if self._stream is None:
+            # A failed start skips the prompt end, which would block on a stream that stopped draining.
+            if self._stream is None or not self._prompt_open:
                 return
 
             if self._audio_content_id is not None:
@@ -402,6 +405,7 @@ class BedrockNovaSonicModel(BidiModel, AudioCapable, Restartable):
 
         async def stop_connection() -> None:
             self._connection_id = None
+            self._prompt_open = False
             self._audio_content_id = None
             self._tool_uses = {}
             # Wake tool results waiting on this connection so they wait on the next one.
