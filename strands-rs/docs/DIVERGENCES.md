@@ -493,9 +493,9 @@ Rust-native differences that the design calls for (string slicing by `char`, `Re
 - Difference:
   - There is no `conversation_manager` parameter and no `ConversationManager` trait or manager types;
     `context_manager` is the whole context-management API.
-  - With `context_manager` unset the agent reduces only when the model reports a context overflow — truncating tool
-    results, then removing messages — so it sends a history the estimate alone puts over the limit, where TS runs a
-    40-message sliding window on every turn.
+  - With `context_manager` unset the agent reduces only when the model reports a context overflow, and then only by
+    removing messages, so it sends a history the estimate alone puts over the limit, where TS runs a 40-message sliding
+    window on every turn.
   - A stateful model and `ContextManagerStrategy::Disabled` leave history alone.
   - TS still takes a `conversationManager` and ships `SlidingWindowConversationManager`,
     `SummarizingConversationManager` and `NullConversationManager`, deprecated
@@ -506,10 +506,11 @@ Rust-native differences that the design calls for (string slicing by `char`, `Re
   sends more messages per turn and stores more in a session than TS. Until the model reports an overflow nothing is
   truncated, summarized or dropped, and no message carries `metadata.custom.turn_opener` as it would under a manager
   either SDK is given; the recovery marks the request it is working on before truncating, so a history that survived an
-  overflow carries one mark. Two overflows it does not recover, where the sliding window did: a text message over the
-  window on its own (never removed as message 0, and nothing is removed from a history of three or fewer) and a history
-  far enough over that three passes of 20% cannot get it under. Configure an `Offload` strategy for a history bounded
-  before the limit
+  overflow carries one mark. Two overflows it does not recover, where the sliding window did: a single message over the
+  window on its own, a large prompt or the result of one tool call reading a big file (every pass keeps message 0, the
+  turn's opener and the last message, and nothing is removed from a history of three or fewer), and a history far enough
+  over that three passes of 20% cannot get it under. Configure an `Offload` strategy for a history bounded before the
+  limit
 
 ### Token count failure during reduction
 

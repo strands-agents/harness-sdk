@@ -135,13 +135,12 @@ async fn the_fallback_truncates_and_retries_on_an_overflow_the_model_reports() {
     );
 }
 
-/// A single tool result larger than the window cannot be reduced by removing messages, so the
-/// fallback truncates tool results before it falls back to removing any
-/// (<https://github.com/strands-agents/harness-sdk/pull/7174>). The window has to be one the
-/// truncated result fits in, or removing the whole tool pair recovers the overflow on its own and
-/// the truncation is untested.
+/// Removing whole messages is all the fallback does, so a tool result larger than the window goes
+/// whole rather than being shrunk to a preview
+/// (<https://github.com/strands-agents/harness-sdk/pull/7174>). An agent whose tools return
+/// results that large configures a truncation.
 #[tokio::test]
-async fn the_fallback_truncates_an_oversized_tool_result_on_an_overflow() {
+async fn the_fallback_removes_an_oversized_tool_result_on_an_overflow() {
     let model = MockModel::from_turns([
         MockTurn::error(|| ContextWindowOverflowError::new("too long").into()),
         MockTurn::text("hi"),
@@ -166,9 +165,16 @@ async fn the_fallback_truncates_an_oversized_tool_result_on_an_overflow() {
 
     agent.invoke("next").await.unwrap();
 
-    let result = tool_result_text(agent.messages(), "t1").expect("the tool result was removed, not truncated");
-    assert!(result.starts_with("[Truncated:"), "{result:.80}");
-    assert!(result.len() < oversized.len(), "the tool result kept its full size");
+    assert_eq!(tool_result_text(agent.messages(), "t1"), None);
+    assert_eq!(
+        marked_texts(agent.messages()),
+        [
+            "User: read the file",
+            "Assistant: <elided>",
+            "User: next",
+            "Assistant: hi"
+        ]
+    );
 }
 
 /// A `read_file` tool, the name the scripted turns call, whose result is always `text`.

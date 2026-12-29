@@ -310,41 +310,29 @@ impl ContextManager {
         })
     }
 
-    /// The manager an agent that set no `context_manager` resolves: a tool-result truncation ahead
-    /// of the emergency truncation, both run only on an overflow the model reports, and no archive,
-    /// so no retrieval tool and no model calls of its own.
-    ///
-    /// Truncation comes first because removing messages cannot shrink a single tool result larger
-    /// than the window, which one tool call reading a big file produces. It carries no conditions:
-    /// the fallback reaches its strategies only on overflow, which is the condition.
+    /// The manager an agent that set no `context_manager` resolves: the emergency truncation
+    /// alone, run only on an overflow the model reports, and no archive, so no retrieval tool and
+    /// no model calls of its own.
     ///
     /// Unlike a manager the agent was given, it neither initializes its strategies nor registers a
-    /// pre-model pass, so it does not truncate a tool result as it arrives, count tokens before a
-    /// call, or reduce a history the heuristic estimate puts over the limit — an agent that
-    /// configures nothing sends and stores every message its caller passed, whole, until the model
-    /// refuses one. It marks no turn opener before an invocation either; its overflow recovery
-    /// marks instead, so the truncation keeps the request the turn is working on rather than one a
-    /// resumed session carries a mark from.
+    /// pre-model pass, so it does not count tokens before a call or reduce a history the heuristic
+    /// estimate puts over the limit — an agent that configures nothing sends and stores every
+    /// message its caller passed, whole, until the model refuses one. It marks no turn opener
+    /// before an invocation either; its overflow recovery marks instead, so the truncation keeps
+    /// the request the turn is working on rather than one a resumed session carries a mark from.
     ///
-    /// Two overflows it cannot recover, both because the emergency truncation it ends in removes
-    /// whole messages: a text message over the window on its own, which survives as message 0 or
-    /// inside a history of three or fewer, and a history far enough over that three passes of 20%
-    /// cannot get it under. An agent whose prompts can be that large configures a strategy.
+    /// Removing whole messages is all it does, so two overflows it cannot recover: a single
+    /// message over the window on its own, a large prompt or the tool result of one call reading a
+    /// big file, which survives as message 0, the turn's opener or the last message, and a history
+    /// far enough over that three passes of 20% cannot get it under. An agent whose prompts or
+    /// tool results can be that large configures a strategy.
     ///
     /// # Errors
     ///
-    /// The truncation's configuration, which is fixed here, so in practice never.
+    /// The configuration, which is fixed here, so in practice never.
     pub(crate) fn fallback() -> Result<Self> {
-        let truncate = Offload::truncate(
-            OffloadTarget::ToolResults,
-            TruncateConfig {
-                preview_tokens: Some(TRUNCATE_PREVIEW_TOKENS),
-                ..TruncateConfig::default()
-            },
-        )?
-        .when(OffloadConditions::default())?;
         let mut manager = Self::new(ContextManagerConfig {
-            strategies: Some(vec![truncate.into()]),
+            strategies: Some(Vec::new()),
             archive: Some(Toggle::Off),
         })?;
         manager.is_fallback = true;
@@ -537,9 +525,8 @@ impl Plugin for ContextManager {
             });
         }
         // The fallback reaches its strategies only on an overflow the model reports, so it skips
-        // everything that acts before one: `init`, which for its truncation registers the hook that
-        // previews each tool result as it arrives, the pre-model pass, and the mark, which its
-        // recovery refreshes instead.
+        // everything that acts before one: `init`, which is where a strategy registers a hook of
+        // its own, the pre-model pass, and the mark, which its recovery refreshes instead.
         if !self.is_fallback {
             for strategy in self.strategies.iter() {
                 strategy.init(agent, archive.as_ref())?;
