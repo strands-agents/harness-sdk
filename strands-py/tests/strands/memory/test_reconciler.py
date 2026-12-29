@@ -65,15 +65,46 @@ class _DeleteOnlyStore(MemoryStore):
         self.writable = True
         self.extraction = None
         self._entries = dict(entries)
+        self.list_calls = 0
 
     async def search(self, query: str, options: Any = None) -> list[MemoryEntry]:
         return []
 
     async def list(self) -> list[MemoryEntry]:
+        self.list_calls += 1
         return [MemoryEntry(content=text, id=entry_id) for entry_id, text in self._entries.items()]
 
     async def delete(self, entry_id: str) -> None:
         self._entries.pop(entry_id, None)
+
+
+class _NoGetUpdatableStore(_DeleteOnlyStore):
+    """MemoryStore implementing list(), update(), and delete() (no get())."""
+
+    async def update(self, entry_id: str, content: str, metadata: Any = None) -> None:
+        self._entries[entry_id] = content
+
+
+class _CapturingModelProvider(MockedModelProvider):
+    """MockedModelProvider that records system prompts passed to stream()."""
+
+    def __init__(self, agent_responses: list[Any]) -> None:
+        super().__init__(agent_responses)
+        self.system_prompts: list[str | None] = []
+
+    async def stream(
+        self,
+        messages: Any,
+        tool_specs: Any = None,
+        system_prompt: str | None = None,
+        tool_choice: Any = None,
+        **kwargs: Any,
+    ) -> AsyncGenerator[Any, None]:
+        self.system_prompts.append(system_prompt)
+        async for event in super().stream(
+            messages, tool_specs=tool_specs, system_prompt=system_prompt, tool_choice=tool_choice, **kwargs
+        ):
+            yield event
 
 
 class _SearchOnlyStore(MemoryStore):
@@ -231,11 +262,14 @@ async def test_reconcile_and_apply_on_test_memory_store():
 @pytest.mark.asyncio
 async def test_reconcile_and_apply_on_delete_only_memory_store():
     store = _DeleteOnlyStore({"id-1": "Deploys on Tuesdays.", "id-2": "Team deploys Tuesdays."})
-    reconciler = _reconciler(store, _finding(["R1", "R2"], "R1", content="Ignored rewrite"))
+    model = _CapturingModelProvider([_review(_finding(["R1", "R2"], "R1"))])
+    reconciler = MemoryReconciler(store, model=model)
 
     changes = await reconciler.reconcile(keys=["id-1", "id-2"])
     assert len(changes) == 1
     assert changes[0].content is None
+    assert model.system_prompts[0] is not None
+    assert "does not support updating records in place" in model.system_prompts[0]
 
     applied = await reconciler.apply(changes)
     assert applied == changes
@@ -244,6 +278,115 @@ async def test_reconcile_and_apply_on_delete_only_memory_store():
     # Hand-constructed update against a delete-only store is skipped cleanly.
     rewrite = MemoryChange("duplicate", [], "id-1", "merge", True, {"id-1": "Deploys on Tuesdays."}, content="Updated")
     assert await reconciler.apply([rewrite]) == []
+
+
+@pytest.mark.asyncio
+async def test_reconcile_drops_update_findings_on_delete_only_store_instead_of_deleting():
+    store = _DeleteOnlyStore(
+        {
+            "id-1": "Deploys on Tuesdays.",
+            "id-2": "Deploys on Tuesdays and requires two approvals.",
+        }
+    )
+    reconciler = _reconciler(
+        store,
+        _finding(["R1", "R2"], "R1", content="Deploys on Tuesdays and requires two approvals."),
+    )
+
+    changes = await reconciler.reconcile()
+    assert changes == []
+
+    # Echoing the kept record's existing text unchanged is not an update and still applies as a verbatim keep.
+    verbatim = _reconciler(store, _finding(["R1", "R2"], "R1", content="Deploys on Tuesdays."))
+    verbatim_changes = await verbatim.reconcile()
+    assert len(verbatim_changes) == 1
+    assert verbatim_changes[0].delete == ["id-2"]
+    assert verbatim_changes[0].content is None
+
+
+@pytest.mark.asyncio
+async def test_apply_validates_staleness_via_list_fallback_when_get_is_absent():
+    store = _DeleteOnlyStore(
+        {
+            "id-1": "Deploys on Tuesdays.",
+            "id-2": "Team deploys Tuesdays.",
+            "id-3": "Reviews need two approvals.",
+            "id-4": "Two approvals required for reviews.",
+        }
+    )
+    reconciler = _reconciler(
+        store,
+        _finding(["R1", "R2"], "R1"),
+        _finding(["R3", "R4"], "R3"),
+    )
+    changes = await reconciler.reconcile()
+    assert len(changes) == 2
+
+    # Mutating a reviewed record or deleting the kept record skips that change via list() fallback.
+    store._entries["id-2"] = "Team deploys Thursdays."
+    store.list_calls = 0
+    applied = await reconciler.apply(changes)
+
+    assert store.list_calls == 1
+    assert [change.keep for change in applied] == ["id-3"]
+    assert set(store._entries) == {"id-1", "id-2", "id-3"}
+
+    # Empty apply does not call list().
+    store.list_calls = 0
+    assert await reconciler.apply([]) == []
+    assert store.list_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_apply_list_fallback_tracks_in_batch_updates_and_missing_keep():
+    store = _NoGetUpdatableStore(
+        {
+            "id-1": "Deploys on Tuesdays.",
+            "id-2": "Team deploys Tuesdays.",
+            "id-3": "Deploys happen Tuesday mornings.",
+        }
+    )
+    reconciler = MemoryReconciler(store)
+    first = MemoryChange(
+        kind="duplicate",
+        delete=["id-2"],
+        keep="id-1",
+        reason="merge",
+        confident=True,
+        reviewed={"id-1": "Deploys on Tuesdays.", "id-2": "Team deploys Tuesdays."},
+        content="Deploys happen every Tuesday.",
+    )
+    second = MemoryChange(
+        kind="duplicate",
+        delete=["id-3"],
+        keep="id-1",
+        reason="stale merge against pre-update id-1",
+        confident=True,
+        reviewed={"id-1": "Deploys on Tuesdays.", "id-3": "Deploys happen Tuesday mornings."},
+    )
+
+    store.list_calls = 0
+    applied = await reconciler.apply([first, second])
+
+    assert store.list_calls == 1
+    assert applied == [first]
+    assert store._entries == {
+        "id-1": "Deploys happen every Tuesday.",
+        "id-3": "Deploys happen Tuesday mornings.",
+    }
+
+    # Deleting the kept record before apply prevents deleting the other record.
+    del store._entries["id-1"]
+    missing_keep = MemoryChange(
+        kind="duplicate",
+        delete=["id-3"],
+        keep="id-1",
+        reason="duplicate",
+        confident=True,
+        reviewed={"id-1": "Deploys happen every Tuesday.", "id-3": "Deploys happen Tuesday mornings."},
+    )
+    assert await reconciler.apply([missing_keep]) == []
+    assert "id-3" in store._entries
 
 
 @pytest.mark.asyncio

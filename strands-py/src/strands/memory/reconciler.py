@@ -29,6 +29,11 @@ _SYSTEM_PROMPT = """You review stored memory records and find two kinds of probl
 Only report real problems; most records are fine. Report at most one finding for any group of related records — never
 put the same record in both a duplicate and a conflict. Refer to records by their labels."""
 
+_NO_UPDATE_INSTRUCTION = (
+    "This store does not support updating records in place: always omit content and only report findings where an "
+    "existing record can be kept verbatim without losing information."
+)
+
 
 class _Finding(BaseModel):
     kind: Literal["duplicate", "conflict"]
@@ -124,8 +129,8 @@ class MemoryChange:
         confident: Result of ``decision_model`` gating when configured (``True`` only when the decision model
             confirmed the change, ``False`` when rejected or uncertain), or ``None`` when no ``decision_model`` was
             provided.
-        reviewed: The text each key held when reviewed; :meth:`MemoryReconciler.apply` checks against it when the
-            backend supports point reads.
+        reviewed: The text each key held when reviewed; :meth:`MemoryReconciler.apply` checks against it before
+            applying (using point reads when available, or falling back to a single listing).
         content: Replacement text to write to ``keep`` before deleting ``delete``, or ``None`` to leave ``keep``
             unchanged.
     """
@@ -254,26 +259,38 @@ class MemoryReconciler:
             The changes that were applied.
         """
         changes = list(changes)
+        if not changes:
+            return []
         kept = {change.keep for change in changes}
+        snapshot = None if self._backend.supports_get else await self._backend.list_prefix("")
         applied: list[MemoryChange] = []
         for change in changes:
-            if not await self._can_apply(change, kept):
+            if not await self._can_apply(change, kept, snapshot):
                 continue
-            if change.content is not None:
-                await self._backend.write(change.keep, change.content)
-            for key in change.delete:
-                await self._backend.delete(key)
+            await self._apply_one(change, snapshot)
             applied.append(change)
         return applied
 
-    async def _can_apply(self, change: MemoryChange, kept: set[str]) -> bool:
+    async def _apply_one(self, change: MemoryChange, snapshot: dict[str, str] | None) -> None:
+        if change.content is not None:
+            await self._backend.write(change.keep, change.content)
+        for key in change.delete:
+            await self._backend.delete(key)
+        if snapshot is None:
+            return
+        if change.content is not None:
+            snapshot[change.keep] = change.content
+        for key in change.delete:
+            snapshot.pop(key, None)
+
+    async def _can_apply(self, change: MemoryChange, kept: set[str], snapshot: dict[str, str] | None) -> bool:
         if kept.intersection(change.delete):
             logger.info("keep=<%s> | memory reconciler skipped change, it deletes a kept record", change.keep)
             return False
         if change.content is not None and not self._backend.supports_update:
             logger.info("keep=<%s> | memory reconciler skipped change, backend does not support updates", change.keep)
             return False
-        if self._backend.supports_get and not await self._unchanged(change):
+        if not await self._unchanged(change, snapshot):
             logger.info("keep=<%s> | memory reconciler skipped change, records changed since review", change.keep)
             return False
         return True
@@ -289,7 +306,12 @@ class MemoryReconciler:
     async def _review(self, labels: dict[str, str], records: dict[str, str]) -> _Review:
         from ..agent.agent import Agent  # Locally imported to avoid circular reference
 
-        system_prompt = _SYSTEM_PROMPT + (f"\n\n{self._instructions}" if self._instructions else "")
+        parts = [_SYSTEM_PROMPT]
+        if not self._backend.supports_update:
+            parts.append(_NO_UPDATE_INSTRUCTION)
+        if self._instructions:
+            parts.append(self._instructions)
+        system_prompt = "\n\n".join(parts)
         agent = Agent(model=self._model, tools=self._tools, system_prompt=system_prompt, callback_handler=None)
         listing = "\n\n".join(f"{label}:\n{records[key]}" for label, key in labels.items())
         result = await agent.invoke_async(f"Records:\n{listing}", structured_output_model=_Review)
@@ -310,11 +332,14 @@ class MemoryReconciler:
         keep_key = labels[finding.keep]
         keys = [labels[label] for label in sorted(involved)]
         delete = [key for key in keys if key != keep_key]
-        content = (
-            finding.content
-            if self._backend.supports_update and finding.content is not None and finding.content != records[keep_key]
-            else None
-        )
+        content = finding.content if finding.content is not None and finding.content != records[keep_key] else None
+
+        if content is not None and not self._backend.supports_update:
+            logger.warning(
+                "keep=<%s> | memory reconciler dropped finding requiring update on backend without update support",
+                keep_key,
+            )
+            return None
 
         if not delete and content is None:
             logger.warning("records=<%s> | memory reconciler dropped no-op finding", finding.records)
@@ -363,9 +388,9 @@ class MemoryReconciler:
         answer = result.answers["apply"]
         return not isinstance(answer, Uncertain) and answer is True
 
-    async def _unchanged(self, change: MemoryChange) -> bool:
+    async def _unchanged(self, change: MemoryChange, snapshot: dict[str, str] | None) -> bool:
         for key, text in change.reviewed.items():
-            current = await self._backend.read(key)
+            current = snapshot.get(key) if snapshot is not None else await self._backend.read(key)
             if current is None and key in change.delete:
                 continue
             if current != text:
