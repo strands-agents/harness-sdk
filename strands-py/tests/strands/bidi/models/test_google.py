@@ -355,6 +355,25 @@ async def test_start_failure_leaves_model_stopped(model, client):
 
 
 @pytest.mark.asyncio
+async def test_start_failure_after_connect_closes_session(model, client):
+    connect = client.aio.live.connect.side_effect
+
+    def connect_failing_history(**kwargs):
+        context = connect(**kwargs)
+        context.__aenter__.return_value.send_client_content.side_effect = ConnectionError("closed")
+        return context
+
+    client.aio.live.connect.side_effect = connect_failing_history
+    with pytest.raises(ConnectionError, match="closed"):
+        await model.start(messages=[{"role": "user", "content": [{"text": "Earlier"}]}])
+
+    client.contexts[0].__aexit__.assert_awaited_once()
+    client.aio.live.connect.side_effect = connect
+    await model.start()
+    await model.stop()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("method", ["send", "receive"])
 async def test_methods_require_start(model, method):
     with pytest.raises(RuntimeError, match="not started"):

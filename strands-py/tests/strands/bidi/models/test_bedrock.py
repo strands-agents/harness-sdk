@@ -611,7 +611,6 @@ async def test_start_requires_credentials(model, client, boto_session):
     with pytest.raises(ValueError, match="no AWS credentials"):
         await model.start()
 
-    await model.stop()
     boto_session.get_credentials.return_value = Mock(access_key="key", secret_key="secret", token=None)
     await model.start()
     assert AsyncBedrockRuntimeConfig.resolve.call_args.kwargs["aws_session_token"] is None
@@ -619,13 +618,36 @@ async def test_start_requires_credentials(model, client, boto_session):
 
 
 @pytest.mark.asyncio
-async def test_start_failure_is_cleaned_up_by_stop(model, client):
+async def test_start_failure_closes_client(model, client):
+    invoke = client.invoke_model_with_bidirectional_stream.side_effect
     client.invoke_model_with_bidirectional_stream.side_effect = ConnectionError("refused")
     with pytest.raises(ConnectionError, match="refused"):
         await model.start()
 
-    await model.stop()
     client.close.assert_awaited_once()
+    client.invoke_model_with_bidirectional_stream.side_effect = invoke
+    await model.start()
+    await model.stop()
+
+
+@pytest.mark.asyncio
+async def test_start_failure_after_connect_closes_stream(model, client):
+    invoke = client.invoke_model_with_bidirectional_stream.side_effect
+
+    async def invoke_failing_send(operation):
+        stream = await invoke(operation)
+        stream.input_stream.send.side_effect = ConnectionError("closed")
+        return stream
+
+    client.invoke_model_with_bidirectional_stream.side_effect = invoke_failing_send
+    with pytest.raises(ConnectionError, match="closed"):
+        await model.start()
+
+    client.streams[0].close.assert_awaited_once()
+    client.close.assert_awaited_once()
+    client.invoke_model_with_bidirectional_stream.side_effect = invoke
+    await model.start()
+    await model.stop()
 
 
 @pytest.mark.asyncio

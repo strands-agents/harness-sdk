@@ -50,7 +50,7 @@ from ....types.content import Messages, TextBlock
 from ....types.exceptions import ModelThrottledException
 from ....types.media import ImageBlock
 from ....types.tools import ToolResultBlock, ToolSpec, ToolUse
-from ..._async import stop_all
+from ..._async import stop_all, stop_on_failure
 from ...types.content import BidiContentDelta, BidiMessage
 from ...types.events import (
     BidiAudioDeltaEvent,
@@ -207,7 +207,7 @@ class OpenAILiveModel(BidiModel, AudioCapable, Restartable):
         """Open a new Live session.
 
         ``receive()`` reports when the session is ready.
-        Call ``stop()`` if startup fails or is cancelled.
+        Closes the connection before raising if startup fails or is cancelled.
 
         Args:
             system_prompt: Instructions for Live and, unless overridden, the Responses model.
@@ -217,7 +217,8 @@ class OpenAILiveModel(BidiModel, AudioCapable, Restartable):
         """
         session_config = self._to_openai_session_config(system_prompt, tools, messages)
         self._connection = await self._client.live.connect(max_retries=0).enter()
-        await self._connection.session.start(session=session_config)
+        async with stop_on_failure(self.stop):
+            await self._connection.session.start(session=session_config)
 
         self._state = _LiveSessionState()
         self._started = True
@@ -233,7 +234,7 @@ class OpenAILiveModel(BidiModel, AudioCapable, Restartable):
         """Close the current session and fork its saved conversation.
 
         ``receive()`` reports when the session is ready.
-        Call ``stop()`` if startup fails or is cancelled.
+        Closes the fork before raising if startup fails or is cancelled.
 
         Args:
             system_prompt: Unused; the fork inherits instructions.
@@ -253,7 +254,8 @@ class OpenAILiveModel(BidiModel, AudioCapable, Restartable):
         self._connection = await self._client.live.forks.connect(
             session_id=self._state.connection_id, max_retries=0
         ).enter()
-        await self._connection.session.start(session=session_config)
+        async with stop_on_failure(self.stop):
+            await self._connection.session.start(session=session_config)
 
         self._state = _LiveSessionState(pending_tools=self._state.pending_tools.copy())
         self._started = True
