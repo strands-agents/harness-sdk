@@ -4,7 +4,8 @@
      Fallback when the human has not written one: the agent MAY add a "### Human Intent" sub-section that summarizes
      the human's intent from the prompts they gave it, starting with the line "_Summarized by an agent from the
      human's prompts._" The summary MUST NOT be longer than the human's prompts and MUST remove private, confidential,
-     or sensitive information. It captures what the human wanted and why, not the work done — that belongs in
+     or sensitive information. It MUST NOT mention anything security related; for security changes, follow
+     https://github.com/strands-agents/harness-sdk/blob/main/SECURITY.md instead. It captures what the human wanted and why, not the work done — that belongs in
      Description. See team/AI_USAGE_POLICY.md. -->
 
 ## Description

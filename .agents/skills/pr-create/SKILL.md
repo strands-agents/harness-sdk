@@ -44,8 +44,10 @@ Before opening the PR, check the `Human Overview` section in the body. If it is 
 HTML comment, or is a summary of the work written by you: stop and ask the human to write one in their own words. If
 they decline or tell you to proceed anyway, fall back to a `### Human Intent` sub-section that summarizes the human's
 intent from the prompts they gave you, following the rules in the `pr-writer` skill: no longer than the human's
-prompts combined, private, confidential, or sensitive information removed, and capturing what the human wanted and
-why rather than the work you did. If there are no prompts to summarize, use `_No human overview provided._`.
+prompts combined, private, confidential, or sensitive information removed, nothing security related, and capturing
+what the human wanted and why rather than the work you did. If the change is security related, do not write a summary;
+follow the [security policy](https://github.com/strands-agents/harness-sdk/blob/main/SECURITY.md) instead. If there are
+no prompts to summarize, use `_No human overview provided._`.
 
 ### 5. Create the PR
 

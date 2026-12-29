@@ -71,6 +71,9 @@ Apply these rules:
   - It MUST NOT be longer than the human's prompts combined (count words). Shorter is better.
   - It MUST remove private, confidential, or sensitive information: names, internal URLs and hostnames, ticket,
     account or resource IDs, credentials, customer data, and unreleased plans.
+  - It MUST NOT mention anything security related: vulnerabilities, exploits, their impact, or the fact that a change
+    fixes one. If the change is security related, do not write a summary; follow the
+    [security policy](https://github.com/strands-agents/harness-sdk/blob/main/SECURITY.md) instead.
   - It covers the goal behind the change and the decisions the human made along the way (scope, direction-setting
     corrections, design choices). It is NOT a summary of the work you did — that belongs in Description.
   - Base it only on the human's messages; ignore tool output, system reminders, and your own replies.
