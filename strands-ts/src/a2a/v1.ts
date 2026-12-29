@@ -8,9 +8,11 @@
  */
 
 // Namespace imports, read by property, because a bundler that follows this file for an app on 0.3 fails
-// on a missing named import and only warns on a missing member of a namespace. `@a2a-js/sdk/errors` has
-// no 0.3 counterpart, so it is imported inside `createV1Protocol`.
-import * as sdk from '@a2a-js/sdk'
+// on a missing named import and only warns on a missing member of a namespace. webpack 5 and ncc also
+// reject a member read straight off the namespace binding, so each namespace is bound to a local constant
+// below and read through that. `@a2a-js/sdk/errors` has no 0.3 counterpart, so it is imported inside
+// `createV1Protocol`.
+import * as sdkNamespace from '@a2a-js/sdk'
 import type {
   AgentCard,
   Artifact,
@@ -22,9 +24,9 @@ import type {
   TaskStatus,
 } from '@a2a-js/sdk'
 import type { TaskState } from '@a2a-js/sdk'
-import * as clientSdk from '@a2a-js/sdk/client'
+import * as clientNamespace from '@a2a-js/sdk/client'
 import type { AgentCardResolver, Client, ClientFactory } from '@a2a-js/sdk/client'
-import * as serverSdk from '@a2a-js/sdk/server'
+import * as serverNamespace from '@a2a-js/sdk/server'
 import type { ExecutionEventBus } from '@a2a-js/sdk/server'
 import type { JSONValue } from '../types/json.js'
 import type {
@@ -38,6 +40,10 @@ import type {
   TaskView,
 } from './compat.js'
 import { cardOrigin, interfacesOnOrigin, keepTransportOnOrigin, sameOriginResolver } from './origin.js'
+
+const sdk = sdkNamespace
+const clientSdk = clientNamespace
+const serverSdk = serverNamespace
 
 /** The bytes type of a raw part, `Buffer` in the 1.x SDK. */
 type RawBytes = Extract<NonNullable<Part['content']>, { $case: 'raw' }>['value']
