@@ -97,6 +97,8 @@ This means the same evaluator can grade a mixed experiment containing both multi
 
 HTTP(S) URLs are auto-fetched via `urllib.request` from the standard library, so no extra dependencies are required. The `format` field (`"jpeg"`, `"png"`, `"gif"`, `"webp"`) is auto-detected from the extension or data URL when omitted. S3 URIs and boto3 auto-fetch are not supported; pre-download S3 objects to bytes or a local path before constructing `ImageData`.
 
+Media sources are trusted input. URLs are fetched, redirects included, from the machine that runs the evaluation, and file paths are read from its disk. For a dataset you don't control, download its media yourself and pass bytes, or run the evaluation where it can't reach internal services.
+
 ## Built-in rubrics
 
 The following rubric constants are available from `strands_evals.evaluators.prompt_templates.multimodal`:
