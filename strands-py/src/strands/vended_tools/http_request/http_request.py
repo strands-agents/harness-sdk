@@ -16,6 +16,7 @@ signalled with :class:`asyncio.CancelledError`.
 from __future__ import annotations
 
 import asyncio
+import math
 import threading
 from typing import TYPE_CHECKING, Any
 
@@ -128,8 +129,8 @@ def _resolve_timeout(
 
     if model_timeout is None:
         return client_timeout
-    if model_timeout <= 0:
-        raise HttpRequestError("timeout must be positive")
+    if not math.isfinite(model_timeout) or model_timeout <= 0:
+        raise HttpRequestError("timeout must be a finite positive number")
     if client_timeout is None:
         return float(model_timeout)
     return min(float(model_timeout), client_timeout)
