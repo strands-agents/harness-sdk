@@ -1,10 +1,10 @@
 ## Human Overview
 <!-- If an AI agent drafted this PR, a human must give a short overview here in their own words (50 words).
 
-     Fallback when the human has not written one: the agent MAY paste up to the five most important prompts the human
-     gave it, verbatim and in chronological order, under a "Prompts" sub-heading — the ones that shaped the final
-     change. The agent MUST NOT write its own summary of the work in this section — that belongs in Description.
-     See team/AI_USAGE_POLICY.md. -->
+     Fallback when the human has not written one: the agent MAY summarize the prompts the human gave it, under a
+     "Prompt summary (agent-written)" sub-heading. The summary MUST NOT be longer than the human's prompts and MUST
+     remove private, confidential, or sensitive information. It summarizes what the human asked for, not the work
+     done — that belongs in Description. See team/AI_USAGE_POLICY.md. -->
 
 ## Description
 <!-- Describe the changes in this PR. Longer background belongs in the Additional Details section below. (150 words) -->

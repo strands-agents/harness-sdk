@@ -174,12 +174,12 @@ an accepted PR. (See [CONTRIBUTING.md](./CONTRIBUTING.md#using-ai-tools) for the
 - **Every PR must have a Human Overview.** The `Human Overview` section of the PR template is required on every PR,
   per [team/AI_USAGE_POLICY.md](./team/AI_USAGE_POLICY.md). The human should write it in their own words — a short
   overview of why this change exists and what they asked for. Ask them for it before you open the PR. In the absence
-  of one from the human, fall back to pasting up to the **five most important** prompts the human gave you during
-  this conversation — verbatim, in chronological order, as block quotes under a `**Prompts**` sub-heading. Pick the
-  prompts that most shaped the final change (the initial ask, direction-setting corrections, scope decisions); drop
-  minor nudges, retries, and formatting tweaks. The point is transparency to the reviewer about how the
-  change was driven. Do NOT put a summary of the work in this section (that's Description), and do NOT paraphrase the
-  prompts. The human still owns and is accountable for whatever the PR contains.
+  of one from the human, fall back to a summary of the prompts the human gave you, under a
+  `**Prompt summary (agent-written)**` sub-heading. The summary MUST NOT be longer than the human's prompts combined,
+  and MUST remove private, confidential, or sensitive information (names, internal URLs, ticket or account IDs,
+  credentials, customer data, unreleased plans). Summarize what the human asked for and decided, not what you did —
+  the work belongs in Description. The point is transparency to the reviewer about how the change was driven. The
+  human still owns and is accountable for whatever the PR contains.
 - **Keep it small and focused.** One logical change per PR. A branch that touches several sub-projects (`strands-py/`,
   `strands-ts/`, `site/`) is almost always several PRs. Smaller PRs are easier to understand, guide, and merge.
 - **Open an issue first for anything significant**, so maintainers can align on the approach before time is invested.

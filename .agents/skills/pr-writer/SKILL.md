@@ -64,13 +64,16 @@ public API.
 Apply these rules:
 
 - **Human Overview**: This section belongs to the human. Ask them to write it in their own words. If they decline, or
-  say to go ahead without one, fall back to pasting up to the **five most important** prompts the human gave you
-  during this conversation — verbatim and in chronological order, under a `**Prompts**` sub-heading, each prompt as a
-  block-quoted paragraph. Select the prompts that most shaped the final change: the initial ask, direction-setting
-  corrections, scope or design decisions. Drop minor nudges, retries, "fix the typo" tweaks, and anything purely
-  about formatting or tool use. Exclude tool output, system reminders, and anything you wrote. Do NOT summarize the
-  work, paraphrase the prompts, or describe what was done — the Description section is for that. If no prompts are
-  available (e.g., the PR was drafted outside a conversation), leave the section with a single line:
+  say to go ahead without one, fall back to summarizing the prompts the human gave you during this conversation, under
+  a `**Prompt summary (agent-written)**` sub-heading. Rules for the summary:
+  - It MUST NOT be longer than the human's prompts combined (count words). Shorter is better.
+  - It MUST remove private, confidential, or sensitive information: names, internal URLs and hostnames, ticket,
+    account or resource IDs, credentials, customer data, and unreleased plans.
+  - It covers what the human asked for and decided (the initial ask, direction-setting corrections, scope or design
+    decisions), in the order they happened. It is NOT a summary of the work you did — that belongs in Description.
+  - Base it only on the human's messages; ignore tool output, system reminders, and your own replies.
+
+  If no prompts are available (e.g., the PR was drafted outside a conversation), leave the section with a single line:
   `_No human overview provided._` and flag this to the user.
 - **Title**: Must follow Conventional Commits format: `<type>(<optional scope>): <subject>`. The subject must start with
   a lowercase letter. Valid types: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`,
