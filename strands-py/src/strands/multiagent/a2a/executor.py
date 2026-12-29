@@ -488,7 +488,7 @@ class StrandsA2AExecutor(AgentExecutor):
         if pending_interrupts:
             parts.append(_compat.data_part({INTERRUPTS_KEY: pending_interrupts}))
 
-        await updater.requires_input(message=updater.new_agent_message(parts=parts))
+        await _compat.requires_input(updater, updater.new_agent_message(parts=parts))
 
     async def _handle_streaming_event(
         self, event: dict[str, Any], updater: TaskUpdater, stream_state: _StreamState | None

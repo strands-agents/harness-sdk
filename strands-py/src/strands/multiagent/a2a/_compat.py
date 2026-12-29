@@ -13,10 +13,13 @@ import base64
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Any, Literal, TypeAlias
+from typing import TYPE_CHECKING, Any, Literal, TypeAlias
 
 import a2a.types
 from a2a.types import Message, Part, Role, Task, TaskStatus
+
+if TYPE_CHECKING:
+    from a2a.server.tasks import TaskUpdater
 
 __all__ = [
     "A2A_V1",
@@ -43,6 +46,7 @@ __all__ = [
     "part_data",
     "part_file",
     "part_text",
+    "requires_input",
     "send_message",
     "status_message_parts",
     "task_has_status",
@@ -182,6 +186,10 @@ if A2A_V1:
     def unsupported_operation() -> Exception:
         """Build the error for an operation the task does not allow in its state."""
         return UnsupportedOperationError()
+
+    async def requires_input(updater: "TaskUpdater", message: Message) -> None:
+        """Park the task in ``input-required``; the request's event stream ends with this update."""
+        await updater.requires_input(message=message)
 
     def task_state_name(state: Any) -> str:
         """Render a task state in kebab case, for example ``"input-required"``."""
@@ -338,6 +346,17 @@ else:
     def unsupported_operation() -> Exception:
         """Build the error for an operation the task does not allow in its state."""
         return ServerError(error=a2a.types.UnsupportedOperationError())
+
+    async def requires_input(updater: "TaskUpdater", message: Message) -> None:
+        """Park the task in ``input-required``; the request's event stream ends with this update.
+
+        A2A 0.3 marks the last event of a stream ``final``, and input-required ends it. The flag is also what
+        lets the SDK's event consumer close the queue itself: without it the consumer waits for the request
+        handler to close the queue after ``execute`` returns, and on Python 3.13+ a2a-sdk 0.3.0 and 0.3.1
+        fail that request with ``Queue is closed.`` when the close lands while the consumer is not waiting
+        on the queue.
+        """
+        await updater.requires_input(message=message, final=True)
 
     def task_state_name(state: Any) -> str:
         """Render a task state in kebab case, for example ``"input-required"``."""

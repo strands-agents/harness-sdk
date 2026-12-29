@@ -1,14 +1,33 @@
 """Tests for the A2AServer class."""
 
+import asyncio
 import json
+import sys
 from collections import OrderedDict
 from unittest.mock import MagicMock, patch
+from uuid import uuid4
 
 import httpx
 import pytest
 from a2a.client import ClientConfig
+from a2a.server.request_handlers import DefaultRequestHandler
 from a2a.server.tasks import BasePushNotificationSender, InMemoryPushNotificationConfigStore
-from a2a.types import AgentCapabilities, AgentCard, AgentSkill
+from a2a.types import (
+    AgentCapabilities,
+    AgentCard,
+    AgentSkill,
+    DataPart,
+    Message,
+    MessageSendParams,
+    Part,
+    Role,
+    Task,
+    TaskIdParams,
+    TaskNotFoundError,
+    TaskState,
+    TextPart,
+)
+from a2a.utils.errors import ServerError
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.applications import Starlette
@@ -1255,3 +1274,246 @@ def test_server_with_push_keeps_an_explicit_push_flag():
     client = TestClient(server.to_starlette_app())
 
     assert client.get("/.well-known/agent-card.json").json()["capabilities"]["pushNotifications"] is True
+
+
+# A request that never finishes would otherwise wait for the 90 s pytest timeout; each one gets this long.
+_LIFECYCLE_TIMEOUT = 10
+
+
+def _gated_server(gate: asyncio.Event, cycles: int = 1) -> A2AServer:
+    """A server whose agent parks a contract interrupt once ``gate`` opens, and ends its turn after the answer.
+
+    Each context gets its own agent, scripted for ``cycles`` park-and-answer rounds.
+    """
+
+    @tool(context=True)
+    async def sign_contract(tool_context: ToolContext) -> str:
+        """Wait for the contract board, then ask the client to sign."""
+        # Bounded, so a gate a broken test never opens fails the tool instead of blocking the run.
+        await asyncio.wait_for(gate.wait(), _LIFECYCLE_TIMEOUT)
+        return str(tool_context.interrupt("signature", reason="Sign the kraken contract?"))
+
+    def script() -> list:
+        turns: list = []
+        for cycle in range(cycles):
+            tool_use = {"toolUse": {"toolUseId": f"t{cycle}", "name": "sign_contract", "input": {}}}
+            turns += [
+                {"role": "assistant", "content": [tool_use]},
+                {"role": "assistant", "content": [{"text": "Done"}]},
+            ]
+        return turns
+
+    return A2AServer(
+        agent_factory=lambda _context_id: Agent(
+            name="Contract board",
+            description="Parks a contract until it is signed",
+            model=MockedModelProvider(script()),
+            tools=[sign_contract],
+            callback_handler=None,
+        ),
+        skills=[],
+        enable_a2a_compliant_streaming=True,
+    )
+
+
+def _send_params(text_or_data: str | dict, *, context_id: str, task_id: str | None = None) -> MessageSendParams:
+    """The params of a 0.3 send carrying one text or data part."""
+    part = (
+        Part(root=TextPart(text=text_or_data))
+        if isinstance(text_or_data, str)
+        else Part(root=DataPart(data=text_or_data))
+    )
+    return MessageSendParams(
+        message=Message(role=Role.user, parts=[part], message_id=str(uuid4()), context_id=context_id, task_id=task_id)
+    )
+
+
+def _answer(task: Task, interrupt_id: str | None = None) -> dict:
+    """The interrupt response for the interrupt ``task`` is parked on, or for ``interrupt_id``."""
+    parked = next(part.root.data for part in task.status.message.parts if isinstance(part.root, DataPart))
+    return {
+        "interruptResponse": {
+            "interruptId": interrupt_id or parked["interrupts"][0]["interruptId"],
+            "response": "signed",
+        }
+    }
+
+
+async def _assert_released(handler, task_id: str) -> None:
+    """The request handler keeps no queue and no producer for a task once its request is over."""
+    async with asyncio.timeout(_LIFECYCLE_TIMEOUT):
+        while task_id in handler._running_agents:
+            await asyncio.sleep(0.01)
+    assert await handler._queue_manager.get(task_id) is None
+
+
+async def _stream(handler, params: MessageSendParams) -> list:
+    """Collect every event of one 0.3 ``message/stream`` request."""
+    async with asyncio.timeout(_LIFECYCLE_TIMEOUT):
+        return [event async for event in handler.on_message_send_stream(params)]
+
+
+@pytest.mark.asyncio
+async def test_blocking_send_parks_refuses_and_resumes_in_one_context():
+    """Every round parks, refuses a wrong answer without losing the interrupt, and completes.
+
+    The parking send is the one a2a-sdk 0.3.0 and 0.3.1 failed with ``Queue is closed.`` on Python 3.13+.
+    """
+    board_context = str(uuid4())
+    gate = asyncio.Event()
+    gate.set()
+    handler = _gated_server(gate, cycles=4).request_handler
+
+    for _ in range(4):
+        async with asyncio.timeout(_LIFECYCLE_TIMEOUT):
+            parked = await handler.on_message_send(_send_params("Post the contract", context_id=board_context))
+            await _assert_released(handler, parked.id)
+            assert parked.status.state == TaskState.input_required
+            # A refused message moves the 0.3 status message into history, so read the interrupt id now.
+            answer = _answer(parked)
+
+            with pytest.raises(ServerError) as refused:
+                await handler.on_message_send(
+                    _send_params(_answer(parked, "no-such-id"), context_id=board_context, task_id=parked.id)
+                )
+            # No release check here: on a refused message the 0.3 handler re-raises from its own cleanup
+            # and keeps the producer entry until the next request on the task finishes.
+            assert refused.value.error.code == -32602
+            assert (await handler.task_store.get(parked.id)).status.state == TaskState.input_required
+
+            done = await handler.on_message_send(_send_params(answer, context_id=board_context, task_id=parked.id))
+            await _assert_released(handler, parked.id)
+            assert done.status.state == TaskState.completed
+
+
+@pytest.mark.asyncio
+async def test_streaming_send_ends_on_a_final_input_required_update():
+    """A 0.3 stream ends with ``final: true`` at input-required, as the spec says, and a streamed answer completes."""
+    stream_context = str(uuid4())
+    gate = asyncio.Event()
+    gate.set()
+    handler = _gated_server(gate).request_handler
+
+    parked_events = await _stream(handler, _send_params("Post the contract", context_id=stream_context))
+    parked = await handler.task_store.get(parked_events[0].id)
+    await _assert_released(handler, parked.id)
+    done_events = await _stream(handler, _send_params(_answer(parked), context_id=stream_context, task_id=parked.id))
+    await _assert_released(handler, parked.id)
+
+    tru_ends = [(events[-1].status.state, events[-1].final) for events in (parked_events, done_events)]
+    assert tru_ends == [(TaskState.input_required, True), (TaskState.completed, True)]
+    assert all(not getattr(event, "final", False) for event in parked_events[:-1] + done_events[:-1])
+
+
+def test_streaming_send_marks_input_required_final_on_the_wire():
+    """The SSE a 0.3 client reads carries the ``final`` flag on the input-required update."""
+    gate = asyncio.Event()
+    gate.set()
+    client = TestClient(_gated_server(gate).to_starlette_app())
+    body = {
+        "jsonrpc": "2.0",
+        "id": "stream",
+        "method": "message/stream",
+        "params": {
+            "message": {
+                "kind": "message",
+                "messageId": "m1",
+                "role": "user",
+                "parts": [{"kind": "text", "text": "Post the contract"}],
+            }
+        },
+    }
+
+    lines = client.post("/", json=body).text.splitlines()
+
+    events = [json.loads(line.removeprefix("data:")) for line in lines if line.startswith("data:")]
+    assert all("error" not in event for event in events)
+    last = events[-1]["result"]
+    assert (last["kind"], last["status"]["state"], last["final"]) == ("status-update", "input-required", True)
+
+
+@pytest.mark.asyncio
+async def test_sender_and_resubscribers_all_see_the_task_park():
+    """Two resubscribers that join a running task end with the sender at input-required; then the queue is gone."""
+    watch_context = str(uuid4())
+    gate = asyncio.Event()
+    handler = _gated_server(gate).request_handler
+
+    sender = asyncio.create_task(_stream(handler, _send_params("Post the contract", context_id=watch_context)))
+    async with asyncio.timeout(_LIFECYCLE_TIMEOUT):
+        while not handler._running_agents:
+            await asyncio.sleep(0.01)
+        (task_id,) = handler._running_agents
+        while await handler._queue_manager.get(task_id) is None:
+            await asyncio.sleep(0.01)
+
+    async def resubscribe() -> list:
+        async with asyncio.timeout(_LIFECYCLE_TIMEOUT):
+            return [event async for event in handler.on_resubscribe_to_task(TaskIdParams(id=task_id))]
+
+    watchers = [asyncio.create_task(resubscribe()) for _ in range(2)]
+    try:
+        await asyncio.sleep(0.05)
+        gate.set()
+        streams = await asyncio.gather(sender, *watchers)
+    finally:
+        # A failed wait must not leave the agent blocked on the gate once this test's loop is gone.
+        gate.set()
+        await asyncio.gather(sender, *watchers, return_exceptions=True)
+    await _assert_released(handler, task_id)
+
+    assert [(events[-1].status.state, events[-1].final) for events in streams] == [(TaskState.input_required, True)] * 3
+    with pytest.raises(ServerError) as late:
+        await resubscribe()
+    assert isinstance(late.value.error, TaskNotFoundError)
+
+
+@pytest.mark.asyncio
+async def test_independent_contexts_park_and_resume_concurrently():
+    """Eight contexts park at once and are answered at once, each on its own queue."""
+    gate = asyncio.Event()
+    gate.set()
+    handler = _gated_server(gate).request_handler
+    contexts = [str(uuid4()) for _ in range(8)]
+
+    async with asyncio.timeout(_LIFECYCLE_TIMEOUT):
+        parked = await asyncio.gather(
+            *(handler.on_message_send(_send_params("Post the contract", context_id=context)) for context in contexts)
+        )
+        # The task store hands out the live task, which the answers below move on, so read the states now.
+        parked_states = {task.status.state for task in parked}
+        done = await asyncio.gather(
+            *(
+                handler.on_message_send(_send_params(_answer(task), context_id=task.context_id, task_id=task.id))
+                for task in parked
+            )
+        )
+    for task in parked:
+        await _assert_released(handler, task.id)
+
+    assert parked_states == {TaskState.input_required}
+    assert {task.status.state for task in done} == {TaskState.completed}
+    assert len({task.id for task in parked}) == len(contexts)
+
+
+@pytest.mark.asyncio
+@pytest.mark.xfail(
+    sys.version_info < (3, 13) and not hasattr(DefaultRequestHandler, "_track_background_task"),
+    reason="Before Python 3.13 an early a2a-sdk 0.3 handler stops reading a dropped stream, and its queue close "
+    "waits for those events to be read, so the producer never ends",
+    raises=TimeoutError,
+    strict=True,
+)
+async def test_disconnected_stream_releases_the_task():
+    """A client that drops its stream before the task parks leaves no producer or queue behind."""
+    gone_context = str(uuid4())
+    gate = asyncio.Event()
+    handler = _gated_server(gate).request_handler
+
+    stream = handler.on_message_send_stream(_send_params("Post the contract", context_id=gone_context))
+    async with asyncio.timeout(_LIFECYCLE_TIMEOUT):
+        first = await anext(stream)
+        gate.set()
+        await stream.aclose()
+
+    await _assert_released(handler, first.id)
