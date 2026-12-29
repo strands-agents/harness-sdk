@@ -214,12 +214,12 @@ class _AgentLoop:
         """Stop the agent loop.
 
         Closes the send gate and cancels the restart timer, then cancels background tasks (the
-        model reader and running tools) and stops the model. The session span is ended and
-        ``BidiAgentStopEvent`` fires even if teardown fails.
+        model reader and running tools) and stops the model. The session span is ended and, if the
+        loop had started, ``BidiAgentStopEvent`` fires even if teardown fails.
         """
         logger.debug("agent loop stopping")
 
-        self._started = False
+        was_started, self._started = self._started, False
         self._send_gate.clear()
         self._restart_timer.cancel()
         # Unblock a deadline callback waiting on a turn boundary (it is past the timer's cancel);
@@ -247,7 +247,8 @@ class _AgentLoop:
                 )
                 self._session_span = None
 
-            await self._agent.hooks.invoke_callbacks_async(BidiAgentStopEvent(agent=self._agent))
+            if was_started:
+                await self._agent.hooks.invoke_callbacks_async(BidiAgentStopEvent(agent=self._agent))
 
     async def send(self, content: BidiMessage | BidiContentDelta) -> None:
         """Send a complete message or an individual delta to the model.

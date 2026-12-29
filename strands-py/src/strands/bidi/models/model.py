@@ -79,7 +79,7 @@ class BidiModel(Model, abc.ABC):
         Opens a bidirectional connection that remains active for real-time communication.
         The connection supports concurrent sending and receiving of events until explicitly
         closed. Must be called before any send() or receive() operations. If startup fails or
-        is cancelled, close anything already opened before raising, since stop() is not called.
+        is cancelled, close anything already opened before raising.
 
         Args:
             system_prompt: System instructions to configure model behavior.
