@@ -7,16 +7,16 @@ export const DECIDER_LANDING_TITLE = 'Strands Decider | A model built to decide'
 export const DECIDER_LANDING_DESCRIPTION =
   'Strands Decider routes, classifies, and scores known outcomes with a decision model that returns typed answers and probability signals without generating text.'
 
-export const DECIDER_REPOSITORY_URL = 'https://github.com/strands-labs/strands-decider'
+export const DECIDER_REPOSITORY_URL = 'https://github.com/strands-agents/strands-decider'
 export const DECIDER_DEFAULT_MODEL = 'StrandsAgents/strands-decider-E2B-gemma4-v2-2611'
 export const DECIDER_INSTALL_COMMAND = 'pip install strands-decider'
 const DECIDER_HUGGING_FACE_URL = 'https://huggingface.co/StrandsAgents'
 const DECIDER_MATURITY_NOTE = 'Strands Labs · Experimental'
 
 export const DECIDER_LINKS = {
-  quickstart: '/docs/labs/strands-decider/quickstart/',
-  introduction: '/docs/labs/strands-decider/introduction/',
-  models: '/docs/labs/strands-decider/models/',
+  quickstart: '/docs/user-guide/strands-decider/quickstart/',
+  introduction: '/docs/user-guide/strands-decider/introduction/',
+  models: '/docs/user-guide/strands-decider/models/',
   sdk: '/docs/user-guide/sdk/decision-models/',
 } as const
 

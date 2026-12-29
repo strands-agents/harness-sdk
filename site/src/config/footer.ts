@@ -19,7 +19,7 @@ export const PRODUCT_ISSUE_REPOSITORY: Record<string, string> = {
   Box: 'box',
   Stash: 'stash',
   Evals: 'evals',
-  Decider: 'strands-labs/strands-decider',
+  Decider: 'strands-agents/strands-decider',
 }
 
 export function issueRepositoryForProduct(productLabel: string | undefined): string {

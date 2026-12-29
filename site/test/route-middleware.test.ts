@@ -163,20 +163,20 @@ describe('Sidebar filtering with live navigation.yml data', () => {
 
   it('scopes Labs and Decider to their own sidebar links', async () => {
     const labsId = 'docs/labs'
-    const deciderId = 'docs/labs/strands-decider/quickstart'
+    const deciderId = 'docs/user-guide/strands-decider/quickstart'
     const deciderQuickstart = { href: `/${deciderId}/`, label: 'Quickstart' }
 
     const labs = await loadRoute(labsId, deciderQuickstart)
     const labsLinks = getAllLinks(labs.sidebar).map((link) => link.href)
     expect(labsLinks).toContain(`/${labsId}/`)
     expect(labsLinks).toContain('https://github.com/strands-labs/robots')
-    expect(labsLinks.some((href) => href.startsWith('/docs/labs/strands-decider/'))).toBe(false)
+    expect(labsLinks.some((href) => href.startsWith('/docs/user-guide/strands-decider/'))).toBe(false)
     expect(labs.pagination.next).toBeUndefined()
 
     const decider = await loadRoute(deciderId)
     const deciderLinks = getAllLinks(decider.sidebar).map((link) => link.href)
     expect(deciderLinks).toContain(deciderQuickstart.href)
-    expect(deciderLinks.every((href) => href.startsWith('/docs/labs/strands-decider/'))).toBe(true)
+    expect(deciderLinks.every((href) => href.startsWith('/docs/user-guide/strands-decider/'))).toBe(true)
   })
 
   it('has no doc-sidebar section for integrations (dynamic catalog sidebar)', () => {

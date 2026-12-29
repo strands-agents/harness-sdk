@@ -12,10 +12,10 @@
     },
     {
       "id": "strands-decider",
-      "repository": "https://github.com/strands-labs/strands-decider",
+      "repository": "https://github.com/strands-agents/strands-decider",
       "ref": "main",
       "manifest": "docs/site-manifest.json",
-      "routePrefix": "docs/labs/strands-decider",
+      "routePrefix": "docs/user-guide/strands-decider",
       "navLabel": "Strands Decider",
       "publicationStatus": "stable"
     },

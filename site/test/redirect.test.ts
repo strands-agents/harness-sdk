@@ -53,6 +53,16 @@ const redirectCases: Array<{ description: string; input: string; expected: strin
     input: 'docs/labs/strands-decider/overview',
     expected: 'decider',
   },
+  {
+    description: 'Strands Decider user-guide root redirects to the product landing page',
+    input: 'docs/user-guide/strands-decider',
+    expected: 'decider',
+  },
+  {
+    description: 'Strands Decider labs page redirects to its user-guide path',
+    input: 'docs/labs/strands-decider/deployment/sagemaker',
+    expected: 'docs/user-guide/strands-decider/deployment/sagemaker',
+  },
   // Vanity URLs → external
   { description: '/discord redirects to Discord invite', input: 'discord', expected: 'https://discord.gg/strands' },
   // No redirect

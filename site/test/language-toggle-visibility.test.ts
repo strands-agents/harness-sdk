@@ -43,7 +43,7 @@ describe('showLanguageToggle', () => {
     '/docs/user-guide/box/getting-started/',
     '/docs/user-guide/box/reference/python/',
     '/docs/user-guide/stash/',
-    '/docs/labs/strands-decider/',
+    '/docs/user-guide/strands-decider/',
   ])('hides the toggle on %s', (path) => {
     expect(showLanguageToggle(path)).toBe(false)
   })
