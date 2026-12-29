@@ -15,7 +15,7 @@ use serde_json::json;
 
 use super::input::InputReader;
 use crate::a2a::types::TaskState;
-use crate::a2a::{A2AAgent, A2AAgentConfig, A2AEventData, A2AStreamEvent, text_from_parts};
+use crate::a2a::{A2AAgent, A2AAgentConfig, A2AEventData, A2AStreamEvent, display_url, text_from_parts};
 use crate::error::Result;
 use crate::tools::{FunctionTool, ToolError};
 use crate::types::{JsonSchema, JsonValue};
@@ -88,7 +88,7 @@ pub fn make_a2a_client(options: MakeA2AClientOptions) -> Result<FunctionTool> {
         .into_iter()
         .map(|config| (config.url.clone(), config))
         .collect();
-    let permitted = endpoints.keys().cloned().collect::<Vec<_>>().join(", ");
+    let permitted = permitted(&endpoints);
     let description = options
         .description
         .unwrap_or_else(|| format!("{DEFAULT_A2A_CLIENT_DESCRIPTION} Permitted endpoints: {permitted}."));
@@ -136,10 +136,11 @@ async fn run(
     let message = reader.nullable_string("message");
     reader.finish()?;
     let endpoint = endpoint.unwrap_or_default();
-    let Some(config) = endpoints.get(endpoint) else {
-        let permitted = endpoints.keys().cloned().collect::<Vec<_>>().join(", ");
+    let Some(config) = find_endpoint(endpoints, endpoint) else {
         return Err(ToolError::msg(format!(
-            "Endpoint '{endpoint}' is not in the allowed endpoints list. Permitted endpoints: {permitted}"
+            "Endpoint '{}' is not in the allowed endpoints list. Permitted endpoints: {}",
+            display_url(endpoint),
+            permitted(endpoints)
         )));
     };
     let agent = A2AAgent::new(config.clone());
@@ -152,16 +153,44 @@ async fn run(
     }
 }
 
+/// The permitted endpoints as the model sees them, without URL credentials.
+fn permitted(endpoints: &BTreeMap<String, A2AAgentConfig>) -> String {
+    endpoints
+        .keys()
+        .map(|url| display_url(url))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The endpoint named `endpoint`, or the only one shown to the model as `endpoint` once its URL
+/// credentials are stripped.
+fn find_endpoint<'a>(endpoints: &'a BTreeMap<String, A2AAgentConfig>, endpoint: &str) -> Option<&'a A2AAgentConfig> {
+    endpoints.get(endpoint).or_else(|| {
+        let mut shown = endpoints.iter().filter(|(url, _)| display_url(url) == endpoint);
+        match (shown.next(), shown.next()) {
+            (Some((_, config)), None) => Some(config),
+            _ => None,
+        }
+    })
+}
+
 async fn discover(agent: &A2AAgent) -> std::result::Result<JsonValue, ToolError> {
-    let card = agent
-        .get_agent_card()
-        .await
-        .map_err(|error| ToolError::msg(format!("Failed to discover agent card at '{}': {error}", agent.id())))?;
+    let card = agent.get_agent_card().await.map_err(|error| {
+        ToolError::msg(format!(
+            "Failed to discover agent card at '{}': {error}",
+            display_url(agent.id())
+        ))
+    })?;
     serde_json::to_value(card).map_err(ToolError::new)
 }
 
 async fn send_message(agent: &A2AAgent, message: &str) -> std::result::Result<JsonValue, ToolError> {
-    let failed = |error: crate::Error| ToolError::msg(format!("Failed to send message to '{}': {error}", agent.id()));
+    let failed = |error: crate::Error| {
+        ToolError::msg(format!(
+            "Failed to send message to '{}': {error}",
+            display_url(agent.id())
+        ))
+    };
     let mut task_state = None;
     let mut status_text = String::new();
     let mut result = None;
@@ -189,7 +218,7 @@ async fn send_message(agent: &A2AAgent, message: &str) -> std::result::Result<Js
         return Err(ToolError::msg(
             format!(
                 "Remote agent at '{}' did not complete: task state is '{}'. {status_text}",
-                agent.id(),
+                display_url(agent.id()),
                 state_name(&state)
             )
             .trim_end(),

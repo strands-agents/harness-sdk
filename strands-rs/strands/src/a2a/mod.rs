@@ -60,6 +60,7 @@ pub use ::a2a::A2AError;
 /// An A2A event (`A2AEventData`): a message, a task, a status update or an artifact update.
 pub use ::a2a::StreamResponse as A2AEventData;
 pub use ::a2a_server::{InMemoryTaskStore, TaskStore};
+pub(crate) use a2a_agent::display_url;
 pub use a2a_agent::{A2AAgent, A2AAgentConfig, A2AAgentConfigBuilder};
 pub use events::{A2AResultEvent, A2AStreamEvent, A2AStreamUpdateEvent};
 pub use executor::{

@@ -1,5 +1,6 @@
 //! [`A2AAgent`]: a remote A2A agent called like a local one.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -58,9 +59,9 @@ pub struct A2AAgentConfig {
 impl fmt::Debug for A2AAgentConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("A2AAgentConfig")
-            .field("url", &self.url)
+            .field("url", &display_url(&self.url))
             .field("agent_card_path", &self.agent_card_path)
-            .field("id", &self.id)
+            .field("id", &self.id.as_deref().map(display_url))
             .field("name", &self.name)
             .field("description", &self.description)
             .field("headers", &self.headers.as_ref().map(BTreeMap::len))
@@ -265,7 +266,8 @@ impl Connection {
     async fn connect(base_url: &str, path: Option<&str>, headers: HeaderMap) -> Result<Self> {
         let card_url = reqwest::Url::parse(base_url)
             .and_then(|base| base.join(path.unwrap_or(DEFAULT_AGENT_CARD_PATH)))
-            .map_err(|error| Error::other(format!("Invalid agent URL '{base_url}': {error}")))?;
+            .map_err(|error| Error::other(format!("Invalid agent URL: {error}")))?;
+        let shown = display_url(card_url.as_str()).into_owned();
         let http = reqwest::Client::builder()
             .default_headers(headers)
             .redirect(same_origin_redirects(card_url.clone()))
@@ -273,20 +275,19 @@ impl Connection {
             .map_err(|error| Error::other(format!("failed to create the HTTP client: {error}")))?;
         let response = http.get(card_url.clone()).send().await.map_err(|error| {
             Error::other(format!(
-                "Failed to fetch Agent Card from {card_url}: {}",
-                error_chain(&error)
+                "Failed to fetch Agent Card from {shown}: {}",
+                error_chain(&error.without_url())
             ))
         })?;
         if !response.status().is_success() {
             return Err(Error::other(format!(
-                "Failed to fetch Agent Card from {card_url}: {}",
+                "Failed to fetch Agent Card from {shown}: {}",
                 response.status().as_u16()
             )));
         }
-        let card: AgentCard = response
-            .json()
+        let card = read_card(response)
             .await
-            .map_err(|error| Error::other(format!("Failed to parse Agent Card from {card_url}: {error}")))?;
+            .map_err(|problem| problem.into_error(&shown))?;
         let reachable = same_origin_card(&card, &card_url)?;
         let client = A2AClientFactory::builder()
             .no_defaults()
@@ -325,8 +326,8 @@ impl Connection {
 impl fmt::Debug for A2AAgent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("A2AAgent")
-            .field("id", &self.id)
-            .field("url", &self.config.url)
+            .field("id", &display_url(&self.id))
+            .field("url", &display_url(&self.config.url))
             .field("connected", &self.client.initialized())
             .finish_non_exhaustive()
     }
@@ -388,6 +389,166 @@ fn same_origin_card(card: &AgentCard, card_url: &reqwest::Url) -> Result<AgentCa
         )));
     }
     Ok(reachable)
+}
+
+/// Largest agent card body read, so a peer cannot make the client buffer an unbounded body.
+const MAX_AGENT_CARD_BYTES: usize = 1024 * 1024;
+
+/// `value` as it may be shown in errors, logs and `Debug`: a URL without its username and password.
+/// A value that is not a URL with credentials, such as a custom id, is returned unchanged. A
+/// malformed URL loses everything between `://` and the last `@` of its authority.
+pub(crate) fn display_url(value: &str) -> Cow<'_, str> {
+    match reqwest::Url::parse(value) {
+        Ok(url) if url.username().is_empty() && url.password().is_none() => Cow::Borrowed(value),
+        Ok(mut url) => {
+            // Both succeed: a URL with credentials has a host, so it can drop them.
+            let _ = url.set_username("");
+            let _ = url.set_password(None);
+            Cow::Owned(url.into())
+        }
+        Err(_) => {
+            let Some(start) = value.find("://").map(|index| index + 3) else {
+                return Cow::Borrowed(value);
+            };
+            let authority = &value[start..];
+            let end = authority.find(['/', '?', '#']).unwrap_or(authority.len());
+            match authority[..end].rfind('@') {
+                Some(at) => Cow::Owned(format!("{}{}", &value[..start], &authority[at + 1..])),
+                None => Cow::Borrowed(value),
+            }
+        }
+    }
+}
+
+/// Why a fetched body is not a usable agent card. Each variant renders a fixed text, never the
+/// body or a field of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CardProblem {
+    /// A JSON card with the A2A 0.3 shape: Rust A2A speaks 1.0 only.
+    A2A03,
+    /// Anything else that is not an A2A 1.0 card, with the fixed reason shown.
+    Invalid(&'static str),
+}
+
+impl CardProblem {
+    fn into_error(self, shown: &str) -> Error {
+        match self {
+            Self::A2A03 => Error::other(format!(
+                "Agent Card from {shown} is an A2A 0.3 card, and Rust A2A requires A2A 1.0: \
+                 the remote agent must serve an A2A 1.0 Agent Card (with supportedInterfaces)"
+            )),
+            Self::Invalid(reason) => Error::other(format!(
+                "Failed to parse Agent Card from {shown}: not a valid A2A 1.0 Agent Card ({reason}); \
+                 Rust A2A requires A2A 1.0"
+            )),
+        }
+    }
+}
+
+/// Reads at most [`MAX_AGENT_CARD_BYTES`] of a JSON response and parses it as an A2A 1.0 card,
+/// telling an A2A 0.3 card apart from other bodies.
+async fn read_card(mut response: reqwest::Response) -> std::result::Result<AgentCard, CardProblem> {
+    let json_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .is_none_or(|value| value.to_str().is_ok_and(is_json_media_type));
+    if !json_type {
+        return Err(CardProblem::Invalid("the response is not JSON"));
+    }
+    const TOO_LARGE: CardProblem = CardProblem::Invalid("the response is larger than 1 MiB");
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_AGENT_CARD_BYTES as u64)
+    {
+        return Err(TOO_LARGE);
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| CardProblem::Invalid("the response body could not be read"))?
+    {
+        if body.len() + chunk.len() > MAX_AGENT_CARD_BYTES {
+            return Err(TOO_LARGE);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    parse_card(&body)
+}
+
+/// Parses `body` as JSON, then as an A2A 1.0 card. A card with the A2A 0.3 shape fails as such,
+/// whether or not it also parses as 1.0, since it then lists no 1.0 interface.
+fn parse_card(body: &[u8]) -> std::result::Result<AgentCard, CardProblem> {
+    let value: serde_json::Value =
+        serde_json::from_slice(body).map_err(|_| CardProblem::Invalid("the response is not JSON"))?;
+    if is_a2a_0_3_card(&value) {
+        return Err(CardProblem::A2A03);
+    }
+    serde_json::from_slice(body).map_err(|_| CardProblem::Invalid("the JSON is not an A2A 1.0 Agent Card"))
+}
+
+/// `application/json` or a `+json` type, parameters ignored.
+fn is_json_media_type(value: &str) -> bool {
+    let essence = value.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
+    essence == "application/json" || (essence.starts_with("application/") && essence.ends_with("+json"))
+}
+
+/// `0.3` or `0.3.<digits>`.
+fn is_0_3_version(version: Option<&serde_json::Value>) -> bool {
+    version.and_then(serde_json::Value::as_str).is_some_and(|version| {
+        version == "0.3"
+            || version
+                .strip_prefix("0.3.")
+                .is_some_and(|patch| !patch.is_empty() && patch.bytes().all(|byte| byte.is_ascii_digit()))
+    })
+}
+
+/// Whether `card` is an A2A 0.3 agent card: `protocolVersion` 0.3 or 0.3.x, every field a 0.3
+/// card requires with its 0.3 type, and no A2A 1.0 interface (`supportedInterfaces` absent, or
+/// listing only 0.3 entries as an SDK's 0.3 compatibility card does). A version field alone is not
+/// enough.
+fn is_a2a_0_3_card(card: &serde_json::Value) -> bool {
+    let Some(card) = card.as_object() else {
+        return false;
+    };
+    let is_string = |key: &str| card.get(key).is_some_and(serde_json::Value::is_string);
+    let is_strings = |key: &str| {
+        card.get(key)
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|items| items.iter().all(serde_json::Value::is_string))
+    };
+    let web_url = card
+        .get("url")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|url| reqwest::Url::parse(url).ok())
+        .is_some_and(|url| matches!(url.scheme(), "http" | "https"));
+    let only_0_3_interfaces = card.get("supportedInterfaces").is_none_or(|interfaces| {
+        interfaces.as_array().is_some_and(|interfaces| {
+            interfaces
+                .iter()
+                .all(|interface| is_0_3_version(interface.get("protocolVersion")))
+        })
+    });
+    let additional_interfaces = card.get("additionalInterfaces").is_none_or(|interfaces| {
+        interfaces.as_array().is_some_and(|interfaces| {
+            interfaces.iter().all(|interface| {
+                interface.get("url").is_some_and(serde_json::Value::is_string)
+                    && interface.get("transport").is_some_and(serde_json::Value::is_string)
+            })
+        })
+    });
+    is_0_3_version(card.get("protocolVersion"))
+        && web_url
+        && is_string("name")
+        && is_string("description")
+        && is_string("version")
+        && card.get("capabilities").is_some_and(serde_json::Value::is_object)
+        && is_strings("defaultInputModes")
+        && is_strings("defaultOutputModes")
+        && card.get("skills").is_some_and(serde_json::Value::is_array)
+        && card.get("preferredTransport").is_none_or(serde_json::Value::is_string)
+        && additional_interfaces
+        && only_0_3_interfaces
 }
 
 /// `error` with its sources, which reqwest leaves out of its message.

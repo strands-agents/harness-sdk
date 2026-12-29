@@ -579,17 +579,6 @@ async fn fails_when_the_card_offers_no_a2a_1_0_interface() {
 }
 
 #[tokio::test]
-async fn fails_on_an_a2a_0_3_agent_card() {
-    let card = json!({"name": "x", "url": "http://x/", "protocolVersion": "0.3.0", "capabilities": {}});
-    let server = TestServer::start(move |_| Reply::ok("application/json", card.to_string())).await;
-    let error = A2AAgent::new(server.url.as_str()).invoke("Hi").await.unwrap_err();
-    assert!(
-        error.to_string().starts_with("Failed to parse Agent Card from "),
-        "{error}"
-    );
-}
-
-#[tokio::test]
 async fn returns_a_json_rpc_error_streamed_by_the_server() {
     let base = Arc::new(OnceLock::<String>::new());
     let url = base.clone();
@@ -828,7 +817,7 @@ async fn refuses_a_cross_origin_redirect_of_the_card() {
         assert_eq!(
             error.to_string(),
             format!(
-                "Failed to fetch Agent Card from {0}/.well-known/agent-card.json: error following redirect for url ({0}/.well-known/agent-card.json): redirect to another origin refused",
+                "Failed to fetch Agent Card from {0}/.well-known/agent-card.json: error following redirect: redirect to another origin refused",
                 card.url
             ),
             "{status}"
@@ -1008,4 +997,643 @@ fn keeps_protocol_errors_and_other_messages() {
     }
     let error = without_response_body(super::super::A2AError::invalid_params("HTTP 400 Bad Request: body"));
     assert_eq!(error.message, "HTTP 400 Bad Request: body");
+}
+
+// Rust-only: an A2A 0.3 card fails with the protocol it speaks, and any other body that is not an
+// A2A 1.0 card fails with a fixed reason, neither showing the body nor a credential of the URL.
+
+/// The A2A 0.3 card `a2a-sdk` 0.3 serves for a Python `A2AServer`, carrying [`BODY_SENTINEL`].
+fn python_0_3_card(url: &str) -> JsonValue {
+    json!({"name": BODY_SENTINEL, "description": BODY_SENTINEL, "url": url, "version": "0.0.1",
+        "protocolVersion": "0.3.0", "preferredTransport": "JSONRPC",
+        "capabilities": {"streaming": true}, "defaultInputModes": ["text/plain"],
+        "defaultOutputModes": ["text/plain"],
+        "skills": [{"id": BODY_SENTINEL, "name": BODY_SENTINEL, "description": BODY_SENTINEL, "tags": [BODY_SENTINEL]}]})
+}
+
+/// The A2A 0.3 card `@a2a-js/sdk` 0.3 serves, with its `additionalInterfaces`.
+fn typescript_0_3_card(url: &str) -> JsonValue {
+    let mut card = python_0_3_card(url);
+    card["capabilities"] = json!({"streaming": true, "pushNotifications": false});
+    card["additionalInterfaces"] = json!([{"url": url, "transport": "JSONRPC"}]);
+    card
+}
+
+/// The 0.3 compatibility card a TypeScript `A2AServer` serves on `@a2a-js/sdk` 0.3: the 1.x shape
+/// listing only its 0.3 interface, with the 0.3 top-level fields. It also parses as a 1.0 card.
+fn typescript_compat_0_3_card(url: &str) -> JsonValue {
+    let mut card = python_0_3_card(url);
+    card["supportedInterfaces"] =
+        json!([{"url": url, "protocolBinding": "JSONRPC", "tenant": "", "protocolVersion": "0.3"}]);
+    card
+}
+
+fn a2a_0_3_error(base: &str) -> String {
+    format!(
+        "Agent Card from {base}/.well-known/agent-card.json is an A2A 0.3 card, and Rust A2A requires A2A 1.0: the remote agent must serve an A2A 1.0 Agent Card (with supportedInterfaces)"
+    )
+}
+
+fn invalid_card_error(base: &str, reason: &str) -> String {
+    format!(
+        "Failed to parse Agent Card from {base}/.well-known/agent-card.json: not a valid A2A 1.0 Agent Card ({reason}); Rust A2A requires A2A 1.0"
+    )
+}
+
+/// Serves `reply` for the card and answers any other request, so a request that should not happen
+/// is recorded.
+async fn card_server(reply: impl Fn(&str) -> Reply + Send + Sync + 'static) -> TestServer {
+    server(move |base, request| {
+        if request.method == "GET" {
+            reply(base)
+        } else {
+            rpc_reply(request)
+        }
+    })
+    .await
+}
+
+/// Connects to `remote` with the sentinel headers and returns the error, asserting that no body
+/// or header sentinel reaches the error or the logs and that only the card was requested.
+async fn card_error(remote: &TestServer) -> String {
+    let (logs, guard) = crate::test_support::record_logs();
+    let error = sentinel_agent(&remote.url).invoke("Hi").await.unwrap_err().to_string();
+    drop(guard);
+    for sentinel in [BODY_SENTINEL, SENTINEL_KEY, SENTINEL_BEARER] {
+        assert!(!error.contains(sentinel), "{error}");
+        assert!(!logs.text().contains(sentinel), "{}", logs.text());
+    }
+    let methods: Vec<_> = remote.requests().iter().map(|request| request.method.clone()).collect();
+    assert_eq!(methods, ["GET"], "{error}");
+    error
+}
+
+#[tokio::test]
+async fn fails_on_a2a_0_3_cards_naming_the_required_a2a_1_0() {
+    type Shape = fn(&str) -> JsonValue;
+    let shapes: [(&str, Shape); 9] = [
+        ("python", python_0_3_card),
+        ("typescript", typescript_0_3_card),
+        ("typescript compat", typescript_compat_0_3_card),
+        ("version 0.3", |url| {
+            let mut card = python_0_3_card(url);
+            card["protocolVersion"] = json!("0.3");
+            card
+        }),
+        ("version 0.3.1", |url| {
+            let mut card = typescript_0_3_card(url);
+            card["protocolVersion"] = json!("0.3.1");
+            card
+        }),
+        ("no preferredTransport", |url| {
+            let mut card = python_0_3_card(url);
+            card.as_object_mut().unwrap().remove("preferredTransport");
+            card
+        }),
+        ("empty supportedInterfaces", |url| {
+            let mut card = python_0_3_card(url);
+            card["supportedInterfaces"] = json!([]);
+            card
+        }),
+        ("0.3.0 interfaces", |url| {
+            let mut card = typescript_compat_0_3_card(url);
+            card["supportedInterfaces"][0]["protocolVersion"] = json!("0.3.0");
+            card
+        }),
+        ("https url", |_| python_0_3_card("https://agent.example.com/")),
+    ];
+    for (shape, card) in shapes {
+        let remote =
+            card_server(move |base| Reply::ok("application/json", card(&format!("{base}/")).to_string())).await;
+        assert_eq!(card_error(&remote).await, a2a_0_3_error(&remote.url), "{shape}");
+    }
+}
+
+#[tokio::test]
+async fn fails_on_other_bodies_as_not_an_a2a_1_0_card() {
+    const NOT_A_CARD: &str = "the JSON is not an A2A 1.0 Agent Card";
+    const NOT_JSON: &str = "the response is not JSON";
+    type Body = fn(&str) -> (&'static str, String);
+    let cases: Vec<(&str, Body, &str)> = vec![
+        (
+            "pre-0.3",
+            |url| {
+                (
+                    "application/json",
+                    {
+                        let mut card = python_0_3_card(url);
+                        card["protocolVersion"] = json!("0.2.5");
+                        card
+                    }
+                    .to_string(),
+                )
+            },
+            NOT_A_CARD,
+        ),
+        (
+            "no protocolVersion",
+            |url| {
+                (
+                    "application/json",
+                    {
+                        let mut card = python_0_3_card(url);
+                        card.as_object_mut().unwrap().remove("protocolVersion");
+                        card
+                    }
+                    .to_string(),
+                )
+            },
+            NOT_A_CARD,
+        ),
+        (
+            "version alone",
+            |_| {
+                (
+                    "application/json",
+                    json!({"protocolVersion": "0.3.0", "secret": BODY_SENTINEL}).to_string(),
+                )
+            },
+            NOT_A_CARD,
+        ),
+        (
+            "version 0.30",
+            |url| {
+                (
+                    "application/json",
+                    {
+                        let mut card = python_0_3_card(url);
+                        card["protocolVersion"] = json!("0.30");
+                        card
+                    }
+                    .to_string(),
+                )
+            },
+            NOT_A_CARD,
+        ),
+        (
+            "version 0.3.0-rc",
+            |url| {
+                (
+                    "application/json",
+                    {
+                        let mut card = python_0_3_card(url);
+                        card["protocolVersion"] = json!("0.3.0-rc");
+                        card
+                    }
+                    .to_string(),
+                )
+            },
+            NOT_A_CARD,
+        ),
+        (
+            "version 0.3.",
+            |url| {
+                (
+                    "application/json",
+                    {
+                        let mut card = python_0_3_card(url);
+                        card["protocolVersion"] = json!("0.3.");
+                        card
+                    }
+                    .to_string(),
+                )
+            },
+            NOT_A_CARD,
+        ),
+        (
+            "numeric version",
+            |url| {
+                (
+                    "application/json",
+                    {
+                        let mut card = python_0_3_card(url);
+                        card["protocolVersion"] = json!(0.3);
+                        card
+                    }
+                    .to_string(),
+                )
+            },
+            NOT_A_CARD,
+        ),
+        (
+            "missing modes",
+            |url| {
+                (
+                    "application/json",
+                    {
+                        let mut card = python_0_3_card(url);
+                        card.as_object_mut().unwrap().remove("defaultInputModes");
+                        card
+                    }
+                    .to_string(),
+                )
+            },
+            NOT_A_CARD,
+        ),
+        (
+            "missing url",
+            |url| {
+                (
+                    "application/json",
+                    {
+                        let mut card = python_0_3_card(url);
+                        card.as_object_mut().unwrap().remove("url");
+                        card
+                    }
+                    .to_string(),
+                )
+            },
+            NOT_A_CARD,
+        ),
+        (
+            "ftp url",
+            |_| {
+                (
+                    "application/json",
+                    python_0_3_card("ftp://agent.example.com/").to_string(),
+                )
+            },
+            NOT_A_CARD,
+        ),
+        (
+            "capabilities not an object",
+            |url| {
+                (
+                    "application/json",
+                    {
+                        let mut card = python_0_3_card(url);
+                        card["capabilities"] = json!(BODY_SENTINEL);
+                        card
+                    }
+                    .to_string(),
+                )
+            },
+            NOT_A_CARD,
+        ),
+        (
+            "bad additionalInterfaces",
+            |url| {
+                (
+                    "application/json",
+                    {
+                        let mut card = typescript_0_3_card(url);
+                        card["additionalInterfaces"] = json!([{"url": url}]);
+                        card
+                    }
+                    .to_string(),
+                )
+            },
+            NOT_A_CARD,
+        ),
+        (
+            "mixed with a malformed 1.0 interface",
+            |url| {
+                (
+                    "application/json",
+                    {
+                        let mut card = python_0_3_card(url);
+                        card["supportedInterfaces"] =
+                            json!([{"protocolVersion": "1.0", "protocolBinding": BODY_SENTINEL}]);
+                        card
+                    }
+                    .to_string(),
+                )
+            },
+            NOT_A_CARD,
+        ),
+        (
+            "supportedInterfaces not a list",
+            |url| {
+                (
+                    "application/json",
+                    {
+                        let mut card = python_0_3_card(url);
+                        card["supportedInterfaces"] = json!(BODY_SENTINEL);
+                        card
+                    }
+                    .to_string(),
+                )
+            },
+            NOT_A_CARD,
+        ),
+        (
+            "malformed 1.0 card",
+            |url| {
+                (
+                    "application/json",
+                    json!({"name": BODY_SENTINEL, "version": "1", "supportedInterfaces": [interface(url)]}).to_string(),
+                )
+            },
+            NOT_A_CARD,
+        ),
+        (
+            "wrong field type",
+            |url| {
+                (
+                    "application/json",
+                    {
+                        let mut card = card_with(&[interface(url)]);
+                        card["name"] = json!({"x": BODY_SENTINEL});
+                        card
+                    }
+                    .to_string(),
+                )
+            },
+            NOT_A_CARD,
+        ),
+        (
+            "json array",
+            |_| ("application/json", json!([BODY_SENTINEL]).to_string()),
+            NOT_A_CARD,
+        ),
+        (
+            "json string",
+            |_| ("application/json", json!(BODY_SENTINEL).to_string()),
+            NOT_A_CARD,
+        ),
+        (
+            "json-rpc error",
+            |_| {
+                (
+                    "application/json",
+                    json!({"jsonrpc": "2.0", "error": {"code": -1, "message": BODY_SENTINEL}}).to_string(),
+                )
+            },
+            NOT_A_CARD,
+        ),
+        (
+            "truncated json",
+            |url| ("application/json", python_0_3_card(url).to_string()[..80].to_owned()),
+            NOT_JSON,
+        ),
+        (
+            "html",
+            |_| ("application/json", format!("<html>{BODY_SENTINEL}</html>")),
+            NOT_JSON,
+        ),
+        (
+            "html content type",
+            |url| ("text/html", card_with(&[interface(url)]).to_string()),
+            NOT_JSON,
+        ),
+        (
+            "text 0.3 card",
+            |url| ("text/plain", python_0_3_card(url).to_string()),
+            NOT_JSON,
+        ),
+        (
+            "oversized",
+            |url| {
+                (
+                    "application/json",
+                    {
+                        let mut card = python_0_3_card(url);
+                        card["description"] = json!(BODY_SENTINEL.repeat(70_000));
+                        card
+                    }
+                    .to_string(),
+                )
+            },
+            "the response is larger than 1 MiB",
+        ),
+    ];
+    for (case, body, reason) in cases {
+        let remote = card_server(move |base| {
+            let (content_type, body) = body(&format!("{base}/"));
+            Reply::ok(content_type, body)
+        })
+        .await;
+        assert_eq!(
+            card_error(&remote).await,
+            invalid_card_error(&remote.url, reason),
+            "{case}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn stops_reading_a_chunked_card_at_the_size_cap() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let written = sent.clone();
+    let task = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buffer = [0_u8; 4096];
+        let _ = socket.read(&mut buffer).await;
+        let head = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ntransfer-encoding: chunked\r\n\r\n";
+        socket.write_all(head.as_bytes()).await.unwrap();
+        let chunk = format!("{{\"name\": \"{}\", ", BODY_SENTINEL.repeat(4000));
+        // 4 MiB at most, so an uncapped read ends too and the test fails instead of hanging.
+        while written.load(std::sync::atomic::Ordering::Relaxed) < 4 * 1024 * 1024 {
+            let frame = format!("{:x}\r\n{chunk}\r\n", chunk.len());
+            if socket.write_all(frame.as_bytes()).await.is_err() {
+                return;
+            }
+            written.fetch_add(chunk.len(), std::sync::atomic::Ordering::Relaxed);
+        }
+        let _ = socket.write_all(b"0\r\n\r\n").await;
+    });
+    let (logs, guard) = crate::test_support::record_logs();
+    let error = sentinel_agent(&base).invoke("Hi").await.unwrap_err().to_string();
+    drop(guard);
+    task.abort();
+    assert_eq!(error, invalid_card_error(&base, "the response is larger than 1 MiB"));
+    assert!(!logs.text().contains(BODY_SENTINEL));
+    assert!(sent.load(std::sync::atomic::Ordering::Relaxed) < 4 * 1024 * 1024);
+}
+
+#[tokio::test]
+async fn strips_credentials_from_the_card_url_in_errors() {
+    const USER: &str = "user-sentinel-6758";
+    const PASSWORD: &str = "password-sentinel-6758";
+    let with_credentials = |url: &str| url.replacen("http://", &format!("http://{USER}:{PASSWORD}@"), 1);
+    let assert_clean = |error: &str| {
+        assert!(!error.contains(USER) && !error.contains(PASSWORD), "{error}");
+    };
+    let a2a_0_3 =
+        card_server(|base| Reply::ok("application/json", python_0_3_card(&format!("{base}/")).to_string())).await;
+    let error = A2AAgent::new(with_credentials(&a2a_0_3.url))
+        .invoke("Hi")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert_clean(&error);
+    assert_eq!(error, a2a_0_3_error(&a2a_0_3.url));
+
+    let invalid = card_server(|_| Reply::ok("application/json", "{}")).await;
+    let error = A2AAgent::new(with_credentials(&invalid.url))
+        .invoke("Hi")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert_clean(&error);
+    assert_eq!(
+        error,
+        invalid_card_error(&invalid.url, "the JSON is not an A2A 1.0 Agent Card")
+    );
+
+    let missing = card_server(|_| Reply::status("404 Not Found", "text/plain", BODY_SENTINEL)).await;
+    let error = A2AAgent::new(with_credentials(&missing.url))
+        .invoke("Hi")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert_clean(&error);
+    assert_eq!(
+        error,
+        format!(
+            "Failed to fetch Agent Card from {}/.well-known/agent-card.json: 404",
+            missing.url
+        )
+    );
+
+    let other = bystander().await;
+    let target = format!("{}/.well-known/agent-card.json", with_credentials(&other.url));
+    let redirecting = server(move |_, _| redirect("302 Found", target.clone())).await;
+    let error = A2AAgent::new(with_credentials(&redirecting.url))
+        .invoke("Hi")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert_clean(&error);
+    assert!(
+        error.ends_with("error following redirect: redirect to another origin refused"),
+        "{error}"
+    );
+    assert!(other.requests().is_empty());
+
+    let closed = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let closed_url = format!("http://{}", closed.local_addr().unwrap());
+    drop(closed);
+    let error = A2AAgent::new(with_credentials(&closed_url))
+        .invoke("Hi")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert_clean(&error);
+    assert!(
+        error.starts_with(&format!(
+            "Failed to fetch Agent Card from {closed_url}/.well-known/agent-card.json: "
+        )),
+        "{error}"
+    );
+
+    let error = A2AAgent::new(format!("http://{USER}:{PASSWORD}@[::1"))
+        .invoke("Hi")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert_clean(&error);
+    assert!(error.starts_with("Invalid agent URL: "), "{error}");
+}
+
+#[tokio::test]
+async fn connects_to_1_0_cards_with_0_3_fields_or_any_json_content_type() {
+    type Card = fn(&str) -> Reply;
+    let cards: [(&str, Card); 4] = [
+        ("1.0 and 0.3 interfaces with the 0.3 fields", |base| {
+            let mut card = python_0_3_card(&format!("{base}/"));
+            card["name"] = json!("x");
+            card["capabilities"] = json!({});
+            card["supportedInterfaces"] = json!([
+                interface(&format!("{base}/")),
+                {"url": format!("{base}/"), "protocolBinding": "JSONRPC", "protocolVersion": "0.3"},
+            ]);
+            Reply::ok("application/json", card.to_string())
+        }),
+        ("charset", |base| {
+            Reply::ok(
+                "application/json; charset=utf-8",
+                card_with(&[interface(&format!("{base}/"))]).to_string(),
+            )
+        }),
+        ("+json", |base| {
+            Reply::ok(
+                "application/a2a+json",
+                card_with(&[interface(&format!("{base}/"))]).to_string(),
+            )
+        }),
+        ("no content type", |base| Reply::Respond {
+            status: "200 OK",
+            headers: Vec::new(),
+            body: card_with(&[interface(&format!("{base}/"))]).to_string().into_bytes(),
+        }),
+    ];
+    for (case, card) in cards {
+        let remote = card_server(card).await;
+        let result = A2AAgent::new(remote.url.as_str()).invoke("Hi").await.unwrap();
+        assert_eq!(result.to_string(), "Agent response", "{case}");
+        assert_eq!(remote.requests().len(), 2, "{case}");
+    }
+}
+
+#[test]
+fn detects_a2a_0_3_only_from_the_whole_card_shape() {
+    let url = "http://127.0.0.1:9/";
+    assert!(is_a2a_0_3_card(&python_0_3_card(url)));
+    assert!(is_a2a_0_3_card(&typescript_0_3_card(url)));
+    assert!(is_a2a_0_3_card(&typescript_compat_0_3_card(url)));
+    for key in [
+        "protocolVersion",
+        "url",
+        "name",
+        "description",
+        "version",
+        "capabilities",
+        "defaultInputModes",
+        "defaultOutputModes",
+        "skills",
+    ] {
+        let mut card = python_0_3_card(url);
+        card.as_object_mut().unwrap().remove(key);
+        assert!(!is_a2a_0_3_card(&card), "without {key}");
+    }
+    for (key, value) in [
+        ("preferredTransport", json!(1)),
+        ("defaultOutputModes", json!([1])),
+        ("skills", json!({})),
+        ("additionalInterfaces", json!({})),
+        ("supportedInterfaces", json!([interface(url)])),
+        (
+            "supportedInterfaces",
+            json!([{"protocolVersion": "1.0"}, {"protocolVersion": "0.3"}]),
+        ),
+        ("supportedInterfaces", json!([{}])),
+    ] {
+        let mut card = python_0_3_card(url);
+        card[key] = value.clone();
+        assert!(!is_a2a_0_3_card(&card), "{key}: {value}");
+    }
+    assert!(!is_a2a_0_3_card(&json!([python_0_3_card(url)])));
+}
+
+#[test]
+fn displays_urls_without_credentials_and_other_ids_unchanged() {
+    for (value, shown) in [
+        ("http://user@127.0.0.1:1", "http://127.0.0.1:1/"),
+        ("http://user:pass@127.0.0.1:1/a2a?x=1", "http://127.0.0.1:1/a2a?x=1"),
+        ("https://us%40er:p%3Ass@agent.example.com", "https://agent.example.com/"),
+        ("http://user:pass@[::1]:8080/", "http://[::1]:8080/"),
+        ("http://user:pass@[::1", "http://[::1"),
+        ("http://a@b@[::1/path@x", "http://[::1/path@x"),
+        ("http://127.0.0.1:1", "http://127.0.0.1:1"),
+        ("HTTP://Agent.Example.com", "HTTP://Agent.Example.com"),
+        ("Billing Agent: v2", "Billing Agent: v2"),
+        ("agent@example", "agent@example"),
+        ("mailto:user@example.com", "mailto:user@example.com"),
+    ] {
+        assert_eq!(display_url(value), shown, "{value}");
+    }
+    let config = A2AAgentConfig::builder()
+        .url("http://user:pass@127.0.0.1:1")
+        .id("http://id-user:id-pass@127.0.0.1:1")
+        .build();
+    let printed = [format!("{config:?}"), format!("{:?}", A2AAgent::new(config.clone()))];
+    for printed in printed {
+        assert!(!printed.contains("pass") && !printed.contains("user"), "{printed}");
+    }
+    assert_eq!(A2AAgent::new(config).id(), "http://id-user:id-pass@127.0.0.1:1");
 }

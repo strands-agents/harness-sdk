@@ -379,3 +379,201 @@ async fn withholds_the_remote_error_body_from_the_model() {
         )
     );
 }
+
+// Rust-only: URL credentials of an endpoint never reach the model, the logs or `Debug`.
+
+const USER_SENTINEL: &str = "user-sentinel-6758";
+const PASSWORD_SENTINEL: &str = "password-sentinel-6758";
+
+/// `base` with `userinfo` (`user`, `user:password`, or percent-encoded) before its host.
+fn with_userinfo(base: &str, userinfo: &str) -> String {
+    base.replacen("http://", &format!("http://{userinfo}@"), 1)
+}
+
+fn assert_no_credentials(text: &str) {
+    for sentinel in [
+        USER_SENTINEL,
+        PASSWORD_SENTINEL,
+        "user%2Dsentinel",
+        "password%3Asentinel",
+        SENTINEL_KEY,
+        BODY_SENTINEL,
+    ] {
+        assert!(!text.contains(sentinel), "{sentinel} in {text}");
+    }
+}
+
+/// A server whose card lists an A2A 0.3 card carrying [`BODY_SENTINEL`].
+async fn a2a_0_3_remote() -> TestServer {
+    let base = Arc::new(OnceLock::<String>::new());
+    let url = base.clone();
+    let server = TestServer::start(move |_| {
+        let card = json!({"name": BODY_SENTINEL, "description": BODY_SENTINEL,
+            "url": format!("{}/", url.get().cloned().unwrap_or_default()), "version": "1",
+            "protocolVersion": "0.3.0", "preferredTransport": "JSONRPC", "capabilities": {},
+            "defaultInputModes": ["text/plain"], "defaultOutputModes": ["text/plain"], "skills": []});
+        Reply::ok("application/json", card.to_string())
+    })
+    .await;
+    let _ = base.set(server.url.clone());
+    server
+}
+
+#[tokio::test]
+async fn strips_endpoint_url_credentials_from_every_model_facing_text() {
+    let userinfos = [
+        USER_SENTINEL.to_owned(),
+        format!("{USER_SENTINEL}:{PASSWORD_SENTINEL}"),
+        "user%2Dsentinel-6758:password%3Asentinel-6758".to_owned(),
+    ];
+    for userinfo in userinfos {
+        let legacy = a2a_0_3_remote().await;
+        let forbidding = TestServer::start(|request| {
+            if request.method == "GET" {
+                return Reply::ok(
+                    "application/json",
+                    card(&format!("http://{}/", request.header("host").unwrap())).to_string(),
+                );
+            }
+            Reply::status("403 Forbidden", "text/plain", BODY_SENTINEL)
+        })
+        .await;
+        let failed = remote(vec![
+            json!({"task": {"id": "t", "contextId": "c", "status": {"state": "TASK_STATE_FAILED"}}}),
+        ])
+        .await;
+        let closed = {
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            format!("http://{}", listener.local_addr().unwrap())
+        };
+        let servers = [&legacy.url, &forbidding.url, &failed.url, &closed];
+        let endpoints: Vec<String> = servers.iter().map(|url| with_userinfo(url, &userinfo)).collect();
+        let configs = endpoints.iter().map(|url| {
+            A2AAgentConfig::builder()
+                .url(url.as_str())
+                .headers([("x-api-key".to_owned(), SENTINEL_KEY.to_owned())].into())
+                .build()
+        });
+        let options = MakeA2AClientOptions::builder()
+            .allowed_endpoint_configs(configs.collect())
+            .build();
+        let mut printed = vec![format!("{options:?}"), format!("{options:#?}")];
+        let tool = make_a2a_client(options).unwrap();
+        printed.extend([tool.description().to_owned(), format!("{tool:?}")]);
+        let (logs, guard) = crate::test_support::record_logs();
+        let mut texts = Vec::new();
+        for (endpoint, server) in endpoints.iter().zip(servers) {
+            // The model names the endpoint as the description shows it, and the config still applies.
+            let shown = format!("{server}/");
+            assert!(tool.description().contains(&shown), "{}", tool.description());
+            for operation in ["discover", "send_message"] {
+                let input = json!({"operation": operation, "endpoint": shown, "message": "Hi"});
+                texts.push(text(&run(&tool, input, &agent()).await));
+            }
+            texts.push(
+                error_text(
+                    &tool,
+                    json!({"operation": "discover", "endpoint": format!("{endpoint}x")}),
+                )
+                .await,
+            );
+        }
+        drop(guard);
+        for text in texts.iter().chain(&printed) {
+            assert_no_credentials(text);
+        }
+        // a2a-rs's own opt-in wire log (`a2a_client::wire` at DEBUG) records raw bodies.
+        for line in logs.text().lines().filter(|line| !line.contains("A2A wire")) {
+            assert_no_credentials(line);
+        }
+        for line in logs.text().lines() {
+            assert!(
+                !line.contains(USER_SENTINEL) && !line.contains(PASSWORD_SENTINEL),
+                "{line}"
+            );
+        }
+        let joined = texts.join("\n");
+        assert!(joined.contains(&format!("Failed to send message to '{}/': Agent Card from {}/.well-known/agent-card.json is an A2A 0.3 card, and Rust A2A requires A2A 1.0", legacy.url, legacy.url)), "{joined}");
+        assert!(
+            joined.contains("HTTP 403 Forbidden (response body withheld)"),
+            "{joined}"
+        );
+        assert!(
+            joined.contains(&format!("Remote agent at '{}/' did not complete", failed.url)),
+            "{joined}"
+        );
+        assert!(joined.contains(&format!("Failed to discover agent card at '{closed}/': Failed to fetch Agent Card from {closed}/.well-known/agent-card.json: ")), "{joined}");
+        assert!(
+            joined.contains("is not in the allowed endpoints list. Permitted endpoints: "),
+            "{joined}"
+        );
+        // The credentials still reach the server, as basic authentication.
+        let authorization = forbidding.requests()[0].header("authorization").map(str::to_owned);
+        assert!(
+            authorization.is_some_and(|value| value.starts_with("Basic ")),
+            "{userinfo}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn shows_ipv6_invalid_and_custom_ids_without_credentials() {
+    let ipv6 = format!("http://{USER_SENTINEL}:{PASSWORD_SENTINEL}@[::1]:1/a2a");
+    let invalid = format!("http://{USER_SENTINEL}:{PASSWORD_SENTINEL}@[::1");
+    let tool = tool_for(vec![ipv6.as_str().into(), invalid.as_str().into()]);
+    assert!(
+        tool.description()
+            .ends_with("Permitted endpoints: http://[::1, http://[::1]:1/a2a."),
+        "{}",
+        tool.description()
+    );
+    let texts = [
+        error_text(
+            &tool,
+            json!({"operation": "discover", "endpoint": "http://[::1]:1/a2a"}),
+        )
+        .await,
+        error_text(&tool, json!({"operation": "discover", "endpoint": "http://[::1"})).await,
+    ];
+    for text in &texts {
+        assert_no_credentials(text);
+    }
+    assert!(texts[0].starts_with("Error: Failed to discover agent card at 'http://[::1]:1/a2a': Failed to fetch Agent Card from http://[::1]:1/.well-known/agent-card.json: "), "{}", texts[0]);
+    assert!(
+        texts[1].starts_with("Error: Failed to discover agent card at 'http://[::1': Invalid agent URL: "),
+        "{}",
+        texts[1]
+    );
+
+    let custom = A2AAgentConfig::builder()
+        .url(ipv6.as_str())
+        .id("Billing Agent: v2")
+        .build();
+    let text = error_text(
+        &tool_for(vec![custom]),
+        json!({"operation": "discover", "endpoint": "http://[::1]:1/a2a"}),
+    )
+    .await;
+    assert!(
+        text.starts_with("Error: Failed to discover agent card at 'Billing Agent: v2': "),
+        "{text}"
+    );
+    assert_no_credentials(&text);
+}
+
+#[test]
+fn matches_a_shown_endpoint_only_when_one_endpoint_shows_that_way() {
+    let tool = tool_for(vec![
+        "http://alice:a@127.0.0.1:1".into(),
+        "http://bob:b@127.0.0.1:1".into(),
+    ]);
+    let endpoints: BTreeMap<String, A2AAgentConfig> = ["http://alice:a@127.0.0.1:1", "http://bob:b@127.0.0.1:1"]
+        .map(|url| (url.to_owned(), url.into()))
+        .into();
+    assert!(find_endpoint(&endpoints, "http://127.0.0.1:1/").is_none());
+    assert_eq!(
+        find_endpoint(&endpoints, "http://bob:b@127.0.0.1:1").unwrap().url,
+        "http://bob:b@127.0.0.1:1"
+    );
+    assert!(!tool.description().contains("alice") && !tool.description().contains("bob"));
+}

@@ -493,6 +493,7 @@ Rust-native differences that the design calls for (string slicing by `char`, `Re
 - Difference: Rust speaks A2A 1.0 only, through the official Rust SDK (a2a-rs: `a2a-lf`, `a2a-client-lf`,
   `a2a-server-lf`). The agent card lists the JSON-RPC interface at `protocolVersion` 1.0 only, where TS lists it at 1.0
   and again at 0.3. `A2AAgent` reads only a 1.0 agent card (`supportedInterfaces`) and sends `A2A-Version: 1.0`;
+  given an A2A 0.3 card it fails before any message with an error that says Rust A2A requires A2A 1.0;
   `A2AServer` refuses a request without that header, which is how a 0.3 peer calls, with `-32009` (version not
   supported). TS and Python keep A2A 0.3 peers working through their SDKs' 0.3 compatibility layers
 - Reason: a2a-rs has no A2A 0.3 compatibility layer, and Rust A2A was never released on 0.3

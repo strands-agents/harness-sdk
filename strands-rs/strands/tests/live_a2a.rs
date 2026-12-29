@@ -574,6 +574,8 @@ async fn live_a2a_cancel_task_stops_the_running_agent_and_ends_the_stream_cancel
 
 const SENTINEL_KEY: &str = "sentinel-api-key-6758";
 const BODY_SENTINEL: &str = "body-sentinel-6758";
+const USER_SENTINEL: &str = "user-sentinel-6758";
+const PASSWORD_SENTINEL: &str = "password-sentinel-6758";
 
 type Recorded = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
 
@@ -753,6 +755,120 @@ async fn live_a2a_client_tool_keeps_headers_and_error_bodies_home() {
             .any(|text| text.contains("HTTP 403 Forbidden (response body withheld)"))
     );
     assert!(results.iter().any(|text| text.contains("Tokyo")));
+}
+
+/// The A2A 0.3 card `a2a-sdk` 0.3 serves, its fields carrying [`BODY_SENTINEL`].
+fn a2a_0_3_card(base: &str) -> String {
+    json!({"name": BODY_SENTINEL, "description": BODY_SENTINEL, "url": format!("{base}/"),
+        "version": "0.0.1", "protocolVersion": "0.3.0", "preferredTransport": "JSONRPC",
+        "capabilities": {"streaming": true}, "defaultInputModes": ["text/plain"],
+        "defaultOutputModes": ["text/plain"],
+        "skills": [{"id": "s", "name": BODY_SENTINEL, "description": BODY_SENTINEL, "tags": ["s"]}]})
+    .to_string()
+}
+
+#[tokio::test]
+#[ignore = "calls Amazon Bedrock"]
+async fn live_a2a_client_tool_names_the_required_a2a_1_0_for_an_a2a_0_3_peer() {
+    require_credentials!();
+    let logs = LogLines::default();
+    let writer = logs.clone();
+    let _logging = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::TRACE)
+            .finish(),
+    );
+    tracing::callsite::rebuild_interest_cache();
+    let (legacy, legacy_seen) = raw_server(|base, head| {
+        if head.starts_with("get") {
+            return http_response("200 OK", "", "application/json", &a2a_0_3_card(base));
+        }
+        unintended(base, head)
+    })
+    .await;
+    let real = serve_bedrock_agent().await;
+    // Both endpoints carry URL credentials, which reach the servers as basic authentication only.
+    let configs = [legacy.as_str(), real.url.as_str()].map(|url| {
+        strands::a2a::A2AAgentConfig::builder()
+            .url(url.replacen("http://", &format!("http://{USER_SENTINEL}:{PASSWORD_SENTINEL}@"), 1))
+            .headers([("x-api-key".to_owned(), SENTINEL_KEY.to_owned())].into())
+            .build()
+    });
+    let tool = make_a2a_client(
+        MakeA2AClientOptions::builder()
+            .allowed_endpoint_configs(configs.into())
+            .build(),
+    )
+    .unwrap();
+    let mut orchestrator = Agent::builder()
+        .model(BedrockModel::new(BedrockModelConfig {
+            model_id: Some(HAIKU.to_owned()),
+            max_tokens: Some(1024),
+            ..BedrockModelConfig::default()
+        }))
+        .system_prompt("You delegate questions to remote agents with the a2a_client tool.")
+        .tools([tool])
+        .printer(false)
+        .build()
+        .unwrap();
+    let prompt = format!(
+        "Use the a2a_client tool with operation send_message to ask each of these two agents 'What is the capital of Japan? One word.': {legacy}, {}. Call each one exactly once, even if one fails, then report every answer or error verbatim.",
+        real.url
+    );
+    let result = orchestrator.invoke(prompt).await.unwrap();
+    let results: Vec<String> = orchestrator
+        .messages()
+        .iter()
+        .flat_map(|message| message.content.iter())
+        .filter_map(|block| match block {
+            ContentBlock::ToolResult(result) => Some(serde_json::to_string(&result.content).unwrap()),
+            _ => None,
+        })
+        .collect();
+    for text in &results {
+        println!("tool result: {text}");
+    }
+    let legacy_requests = legacy_seen.lock().unwrap().clone();
+    let methods: Vec<&str> = legacy_requests
+        .iter()
+        .map(|head| head.split(' ').next().unwrap_or_default())
+        .collect();
+    let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    let leaked = |text: &str| {
+        [BODY_SENTINEL, SENTINEL_KEY, USER_SENTINEL, PASSWORD_SENTINEL]
+            .iter()
+            .any(|sentinel| text.contains(sentinel))
+    };
+    let leaked_results = results.iter().filter(|text| leaked(text)).count();
+    let leaked_logs = logs.lines().filter(|line| leaked(line)).count();
+    println!("0.3 peer requests: {methods:?}");
+    let description_leaked = leaked(orchestrator.tool_registry().get("a2a_client").unwrap().description());
+    let authorized = legacy_requests
+        .iter()
+        .all(|head| head.contains("authorization: basic "));
+    println!("results with a body, header or URL credential sentinel: {leaked_results}");
+    println!("log lines with a body, header or URL credential sentinel: {leaked_logs}");
+    println!("tool description with a URL credential sentinel: {description_leaked}");
+    println!("0.3 peer requests carrying basic authentication: {authorized}");
+    println!("orchestrator: {result}");
+    let expected = format!(
+        "Failed to send message to '{legacy}/': Agent Card from {legacy}/.well-known/agent-card.json is an A2A 0.3 card, and Rust A2A requires A2A 1.0"
+    );
+    assert!(results.iter().any(|text| text.contains(&expected)), "{results:?}");
+    assert_eq!(methods, ["get"], "the 0.3 peer got more than its card request");
+    assert_eq!(
+        (
+            leaked_results,
+            leaked_logs,
+            leaked(&result.to_string()),
+            description_leaked
+        ),
+        (0, 0, false, false)
+    );
+    assert!(authorized, "the 0.3 peer got no basic authentication");
+    assert!(results.iter().any(|text| text.contains("Tokyo")), "{results:?}");
 }
 
 const DEBUG_SENTINEL: &str = "debug-sentinel-live-6758";
