@@ -76,8 +76,8 @@ the session length to the adapter's timeout; see
 ElevenLabs always transcribes user speech and has no transcription model to choose,
 so pass `None` for `transcription_model_id`. User transcripts still arrive, each
 once its turn ends. Assistant transcripts can include expressive tags such as
-`[cheerful]`. ElevenLabs uses its default voice unless you set `voice`. Audio uses
-mono PCM at 24 kHz for both input and output, and ElevenLabs doesn't accept images.
+`[cheerful]`. Audio uses mono PCM at 24 kHz for both input and output, and
+ElevenLabs doesn't accept images.
 
 See the [`OpenAIRealtimeModel` API reference][model-api] for all constructor options.
 
