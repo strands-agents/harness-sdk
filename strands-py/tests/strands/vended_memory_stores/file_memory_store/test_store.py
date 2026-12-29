@@ -376,10 +376,24 @@ class TestCrud:
         assert fetched.content == "# Deploys\nDeploys on Tuesdays"
         assert await store.get("missing.md") is None
 
-        await store.update(key_a, "# Deploys\nDeploys on Thursdays")
+        assert await store.update(key_a, "# Deploys\nDeploys on Thursdays") is None
         updated = await store.get(key_a)
         assert updated is not None
         assert updated.content == "# Deploys\nDeploys on Thursdays"
 
+        with pytest.raises(KeyError):
+            await store.update("missing.md", "nope")
+        with pytest.raises(ValueError, match="must not be empty"):
+            await store.update(key_a, "   ")
+
         await store.delete(key_b)
+        await store.delete("missing.md")
         assert [entry.id for entry in await store.list()] == [key_a]
+
+    @pytest.mark.asyncio
+    async def test_read_only_store_rejects_update_and_delete(self, storage):
+        store = FileMemoryStore(name="readonly", storage=storage, writable=False)
+        with pytest.raises(ValueError, match="not writable"):
+            await store.update("a.md", "updated")
+        with pytest.raises(ValueError, match="not writable"):
+            await store.delete("a.md")

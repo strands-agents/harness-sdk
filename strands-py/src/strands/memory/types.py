@@ -343,12 +343,21 @@ class MemoryStore(Protocol):
         """Retrieve a single entry by ``entry_id``, or ``None`` if it does not exist."""
         return _default_not_implemented(self, "get")
 
-    async def update(self, entry_id: str, content: str, metadata: Metadata | None = None) -> Any:
-        """Replace the content (and optionally metadata) of an existing entry."""
-        return _default_not_implemented(self, "update")
+    async def update(self, entry_id: str, content: str, metadata: Metadata | None = None) -> None:
+        """Replace the content (and optionally metadata) of an existing entry.
+
+        Raises:
+            KeyError: If no entry with ``entry_id`` exists.
+            ValueError: If the store is not writable or ``content`` is empty/whitespace.
+        """
+        _default_not_implemented(self, "update")
 
     async def delete(self, entry_id: str) -> None:
-        """Delete the entry identified by ``entry_id``. A no-op if it does not exist."""
+        """Delete the entry identified by ``entry_id``. A no-op if it does not exist.
+
+        Raises:
+            ValueError: If the store is not writable.
+        """
         _default_not_implemented(self, "delete")
 
 

@@ -255,7 +255,7 @@ class TestMemoryStore(MemoryStore):
                 return MemoryEntry(content=record["content"], metadata=record.get("metadata"), id=record["id"])
         return None
 
-    async def update(self, entry_id: str, content: str, metadata: Metadata | None = None) -> TestMemoryAddResult:
+    async def update(self, entry_id: str, content: str, metadata: Metadata | None = None) -> None:
         """Replace the content (and optionally metadata) of an existing record.
 
         Raises:
@@ -274,7 +274,7 @@ class TestMemoryStore(MemoryStore):
                     if metadata is not None:
                         record["metadata"] = metadata
                     await self._write(records)
-                    return TestMemoryAddResult(id=entry_id)
+                    return
         raise KeyError(f"TestMemoryStore: record '{entry_id}' not found.")
 
     async def delete(self, entry_id: str) -> None:

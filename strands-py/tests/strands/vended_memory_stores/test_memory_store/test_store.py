@@ -491,7 +491,7 @@ class TestCrud:
         assert fetched.content == "prefers dark mode"
         assert await store.get("missing-id") is None
 
-        await store.update(first.id, "prefers light mode", metadata={"area": "theme"})
+        assert await store.update(first.id, "prefers light mode", metadata={"area": "theme"}) is None
         updated = await store.get(first.id)
         assert updated is not None
         assert updated.content == "prefers light mode"

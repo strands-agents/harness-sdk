@@ -14,7 +14,7 @@ from ..decisions.decision_model import DecisionModel
 from ..decisions.llm_decision_model import LLMDecisionModel
 from ..decisions.types import Question, Uncertain
 from ..models.model import Model
-from .types import MemoryStore, _has_method
+from .types import MemoryEntry, MemoryStore, _has_method
 
 logger = logging.getLogger(__name__)
 
@@ -81,14 +81,25 @@ class MemoryChange:
 
 def _validate_store(store: MemoryStore) -> None:
     """Ensure ``store`` is a MemoryStore implementing at least list() and delete()."""
-    if (
-        not isinstance(getattr(store, "name", None), str)
-        or not isinstance(getattr(store, "writable", None), bool)
-        or not _has_method(store, "search")
-        or not _has_method(store, "list")
-        or not _has_method(store, "delete")
-    ):
-        raise TypeError("store must be a MemoryStore implementing list() and delete()")
+    is_store = (
+        isinstance(getattr(store, "name", None), str)
+        and isinstance(getattr(store, "writable", None), bool)
+        and _has_method(store, "search")
+    )
+    if not is_store:
+        raise TypeError("store must be a MemoryStore")
+    if not (_has_method(store, "list") and _has_method(store, "delete")):
+        raise TypeError("store must implement list() and delete()")
+
+
+def _entries_to_records(entries: Iterable[MemoryEntry]) -> dict[str, str]:
+    """Map an iterable of MemoryEntry objects to ``{entry.id: entry.content}``, rejecting entries without an id."""
+    records: dict[str, str] = {}
+    for entry in entries:
+        if entry.id is None:
+            raise ValueError("MemoryReconciler: every entry must have an id")
+        records[entry.id] = entry.content
+    return records
 
 
 def _to_decision_model(decision_model: DecisionModel | Model | None) -> DecisionModel | None:
@@ -114,7 +125,8 @@ class MemoryReconciler:
             decision_model=decision_model,
             instructions="Facts about a software team.",
         )
-        changes = await reconciler.reconcile()
+        changes = await reconciler.reconcile(await store.list())
+        # When decision_model is configured, filter on change.confident; without it, confident is None.
         await reconciler.apply(change for change in changes if change.confident)
         ```
     """
@@ -132,7 +144,8 @@ class MemoryReconciler:
 
         Args:
             store: A :class:`~strands.memory.MemoryStore` implementing ``list`` and ``delete``, plus optionally
-                ``get`` and ``update``.
+                ``get`` and ``update``. Read-only stores (``writable=False``) are allowed for dry-run
+                :meth:`reconcile` calls, while :meth:`apply` requires ``writable=True``.
             model: Model that reviews the records. Resolution order: ``this model > default Agent model``.
             decision_model: Optional :class:`~strands.decisions.DecisionModel` or :class:`~strands.models.Model`
                 (wrapped in :class:`~strands.decisions.LLMDecisionModel`) used to gate each proposed change and
@@ -153,27 +166,34 @@ class MemoryReconciler:
         self._tools = tools or []
         self._instructions = instructions
 
-    async def reconcile(self, prefix: str = "", *, keys: Iterable[str] | None = None) -> list[MemoryChange]:
-        """Review a group of records in one agent call and propose cleanup changes. Modifies nothing.
+    async def reconcile(
+        self,
+        entries: Iterable[MemoryEntry] | None = None,
+        *,
+        keys: Iterable[str] | None = None,
+    ) -> list[MemoryChange]:
+        """Review an explicit group of records in one agent call and propose cleanup changes. Modifies nothing.
 
-        Pass ``prefix`` to review matching entry IDs, or pass ``keys`` to supply your own group (for example, a
-        similarity cluster or entries grouped by metadata).
+        Supply either ``entries`` (for example, from ``store.list()`` or ``store.search(...)``) or ``keys`` (entry
+        IDs to fetch from the store). Grouping is always explicit so callers control batch size.
 
         Args:
-            prefix: Entry ID prefix of the records to review together.
-            keys: Explicit entry IDs to review together. Mutually exclusive with a non-empty ``prefix``.
+            entries: Entries to review together. Every entry must carry a non-``None`` ``id``.
+            keys: Explicit entry IDs to fetch and review together. Mutually exclusive with ``entries``.
 
         Returns:
             The proposed changes.
 
         Raises:
-            ValueError: If both ``prefix`` and ``keys`` are provided.
+            ValueError: If neither or both of ``entries`` and ``keys`` are provided, or if an entry lacks an ``id``.
             RuntimeError: If the agent returns no review.
         """
-        if prefix and keys is not None:
-            raise ValueError("Pass either prefix or keys, not both")
+        if entries is not None and keys is not None:
+            raise ValueError("Pass either entries or keys, not both")
+        if entries is None and keys is None:
+            raise ValueError("Pass entries or keys to reconcile")
 
-        records = await self._read_records(list(keys)) if keys is not None else await self._list_records(prefix)
+        records = _entries_to_records(entries) if entries is not None else await self._read_records(list(keys or []))
         if not self._needs_review(records):
             return []
 
@@ -188,21 +208,27 @@ class MemoryReconciler:
     async def apply(self, changes: Iterable[MemoryChange]) -> list[MemoryChange]:
         """Apply approved changes by writing any updated ``keep`` content and deleting ``delete`` IDs.
 
-        Writes happen before deletes so an interrupted run never drops content. A change is skipped when any of its
-        records changed since review, its kept record is gone, it requires an update the store does not support, or
-        it would delete a record that another of the given changes keeps.
+        Writes happen before deletes so an interrupted run never drops content. Staleness validation uses optimistic
+        concurrency (non-atomic check-and-mutate): a change is skipped if any of its reviewed records changed or was
+        deleted since review, if it requires an update the store does not support, or if it would delete a record that
+        another of the given changes keeps.
 
         Args:
             changes: Changes from :meth:`reconcile`, usually filtered by the caller.
 
         Returns:
             The changes that were applied.
+
+        Raises:
+            ValueError: If the store is not writable.
         """
+        if not self._store.writable:
+            raise ValueError("MemoryReconciler: store is not writable. Set writable=True to apply changes.")
         changes = list(changes)
         if not changes:
             return []
         kept = {change.keep for change in changes}
-        snapshot = None if self._supports_get else await self._list_records("")
+        snapshot = None if self._supports_get else await self._list_all()
         applied: list[MemoryChange] = []
         for change in changes:
             if not await self._can_apply(change, kept, snapshot):
@@ -211,9 +237,9 @@ class MemoryReconciler:
             applied.append(change)
         return applied
 
-    async def _list_records(self, prefix: str) -> dict[str, str]:
+    async def _list_all(self) -> dict[str, str]:
         entries = await self._store.list()
-        return {entry.id: entry.content for entry in entries if entry.id is not None and entry.id.startswith(prefix)}
+        return {entry.id: entry.content for entry in entries if entry.id is not None}
 
     async def _read_record(self, entry_id: str) -> str | None:
         entry = await self._store.get(entry_id)
@@ -221,7 +247,7 @@ class MemoryReconciler:
 
     async def _read_records(self, entry_ids: list[str]) -> dict[str, str]:
         if not self._supports_get:
-            all_records = await self._list_records("")
+            all_records = await self._list_all()
             return {entry_id: all_records[entry_id] for entry_id in entry_ids if entry_id in all_records}
         values = await asyncio.gather(*(self._read_record(entry_id) for entry_id in entry_ids))
         return {entry_id: text for entry_id, text in zip(entry_ids, values, strict=True) if text is not None}
@@ -346,8 +372,6 @@ class MemoryReconciler:
     async def _unchanged(self, change: MemoryChange, snapshot: dict[str, str] | None) -> bool:
         for entry_id, text in change.reviewed.items():
             current = snapshot.get(entry_id) if snapshot is not None else await self._read_record(entry_id)
-            if current is None and entry_id in change.delete:
-                continue
             if current != text:
                 return False
         return True
