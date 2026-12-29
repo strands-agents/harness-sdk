@@ -2,6 +2,7 @@ import type { LocalFileStorage } from '../local-file-storage.js'
 import type { StorageSearchOptions, StorageSearchResult } from '../storage.js'
 import type { SearchStrategy } from './types.js'
 
+import { normalizePrefix } from '../storage.js'
 import { STOP_WORDS, tokenize } from './keyword.js'
 
 const COLLECTION_NAME = 'storage'
@@ -99,7 +100,7 @@ export class QmdSearchStrategy implements SearchStrategy<LocalFileStorage> {
     await store.update()
     const ftsQuery = buildQuery(query)
     if (!ftsQuery) return []
-    const prefix = options?.prefix ?? ''
+    const prefix = normalizePrefix(options?.prefix ?? '')
     // Scoping asks for every match: filtering QMD's default window of the 20 best matches overall by
     // a narrow prefix would leave most of that prefix's own matches unseen.
     const results = prefix ? await store.searchLex(ftsQuery, { limit: EVERY_MATCH }) : await store.searchLex(ftsQuery)

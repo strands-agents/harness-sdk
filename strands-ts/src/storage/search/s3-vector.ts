@@ -4,6 +4,7 @@ import type { SearchStrategy } from './types.js'
 import type { Embedder } from '../embeddings/embedder.js'
 
 import { logger } from '../../logging/logger.js'
+import { normalizePrefix } from '../storage.js'
 
 /** Configuration for {@link S3VectorSearchStrategy}. */
 export interface S3VectorSearchStrategyConfig {
@@ -141,7 +142,7 @@ export class S3VectorSearchStrategy implements SearchStrategy<S3Storage> {
         returnDistance: true,
       })
     )
-    const scope = storage.prefix + (options?.prefix ?? '')
+    const scope = storage.prefix + normalizePrefix(options?.prefix ?? '')
     const results: StorageSearchResult[] = []
     for (const vector of response.vectors ?? []) {
       if (vector.key == null || !vector.key.startsWith(scope)) continue

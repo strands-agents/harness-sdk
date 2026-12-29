@@ -1,3 +1,5 @@
+import type { SearchStrategy } from './search/types.js'
+
 import { StorageError } from '../errors.js'
 
 /**
@@ -93,6 +95,9 @@ export interface StorageSearchOptions {
    * comes back where it cannot (S3 Vectors and QMD scope by vector or document metadata, which a
    * key prefix is not). A filtering backend has to ask for a wider result set to fill a narrow
    * prefix, so it may still return fewer results than match.
+   *
+   * Normalized as a `/`-separated path, the same as {@link Storage.list} normalizes its prefix, so
+   * that a backend's scan and its filter cannot disagree on which keys the prefix covers.
    */
   prefix?: string
 }
@@ -232,7 +237,7 @@ export function namespace(storage: Storage, prefix: string): Storage {
     // the whole backend, and still filtered because one written against `search(query)` alone
     // ignores the options it is handed.
     view.search = (query: string, options?: StorageSearchOptions): Promise<StorageSearchResult[]> => {
-      const scope = `${p}${options?.prefix ?? ''}`
+      const scope = `${p}${normalizePrefix(options?.prefix ?? '')}`
       return storage.search!(query, { ...options, prefix: scope }).then((results) =>
         results
           .filter((result) => result.key.startsWith(scope))
@@ -241,6 +246,32 @@ export function namespace(storage: Storage, prefix: string): Storage {
     }
   }
   return view
+}
+
+/**
+ * Runs `strategy` over `storage`, scoped to `options.prefix`.
+ *
+ * Normalizes the prefix so a strategy that narrows its own scan or index and the filter below agree
+ * on which keys it covers, and filters the results because a strategy written against
+ * `search(query)` alone ignores the options it is handed.
+ *
+ * @internal
+ * @param storage - The storage to search over, passed through to the strategy
+ * @param strategy - The strategy to run
+ * @param query - Natural-language search query
+ * @param options - Narrows the search to a key prefix
+ * @returns Matched keys, ranked best-first, with any outside the prefix dropped
+ */
+export async function searchWithStrategy<S extends Storage>(
+  storage: S,
+  strategy: SearchStrategy<S>,
+  query: string,
+  options?: StorageSearchOptions
+): Promise<StorageSearchResult[]> {
+  const prefix = normalizePrefix(options?.prefix ?? '')
+  const results = await strategy.search(storage, query, options && { ...options, prefix })
+  if (!prefix) return results
+  return results.filter((result) => result.key.startsWith(prefix))
 }
 
 /**

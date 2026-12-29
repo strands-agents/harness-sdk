@@ -135,6 +135,21 @@ describe('S3Storage', () => {
       expect(results).toEqual([{ key: 'found.md', score: 1 }])
     })
 
+    it('drops results outside the prefix from a strategy that ignores it', async () => {
+      const mockStrategy = {
+        search: vi.fn().mockResolvedValue([
+          { key: 'notes/a.md', score: 1 },
+          { key: 'logs/b.md', score: 1 },
+        ]),
+      }
+      const storage = new S3Storage('my-bucket', { searchStrategy: mockStrategy })
+
+      const results = await storage.search!('hello', { prefix: '/notes//' })
+
+      expect(mockStrategy.search).toHaveBeenCalledWith(storage, 'hello', { prefix: 'notes/' })
+      expect(results).toEqual([{ key: 'notes/a.md', score: 1 }])
+    })
+
     it('calls strategy.index on write when present', async () => {
       mockSend.mockResolvedValue({})
       const mockStrategy = {

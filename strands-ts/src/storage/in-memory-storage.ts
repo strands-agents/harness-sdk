@@ -1,7 +1,7 @@
 import type { SearchStrategy } from './search/types.js'
 import type { Storage, StorageSearchOptions, StorageSearchResult } from './storage.js'
 
-import { EPHEMERAL, NAMESPACED, normalizeKey, normalizePrefix } from './storage.js'
+import { EPHEMERAL, NAMESPACED, normalizeKey, normalizePrefix, searchWithStrategy } from './storage.js'
 import { KeywordSearchStrategy } from './search/keyword.js'
 
 /**
@@ -158,9 +158,9 @@ export class InMemoryStorage implements Storage {
    */
   async search(query: string, options?: StorageSearchOptions): Promise<StorageSearchResult[]> {
     if (this._searchStrategy) {
-      return this._searchStrategy.search(this, query, options)
+      return searchWithStrategy(this, this._searchStrategy, query, options)
     }
-    return KeywordSearchStrategy.search(this, query, options)
+    return searchWithStrategy(this, KeywordSearchStrategy, query, options)
   }
 
   /**

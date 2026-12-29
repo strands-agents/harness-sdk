@@ -168,6 +168,28 @@ describe('InMemoryStorage', () => {
       expect(strategy.search).toHaveBeenCalledWith(configured, 'query', { prefix: 'notes/' })
     })
 
+    it('normalizes the prefix it hands the strategy', async () => {
+      const strategy = fakeStrategy()
+      const configured = new InMemoryStorage({ searchStrategy: strategy })
+
+      await configured.search('query', { prefix: '/notes//' })
+
+      expect(strategy.search).toHaveBeenCalledWith(configured, 'query', { prefix: 'notes/' })
+    })
+
+    it('drops results outside the prefix from a strategy that ignores it', async () => {
+      const strategy = fakeStrategy()
+      strategy.search.mockResolvedValue([
+        { key: 'notes/a', score: 1 },
+        { key: 'logs/b', score: 1 },
+      ])
+      const configured = new InMemoryStorage({ searchStrategy: strategy })
+
+      const results = await configured.search('query', { prefix: 'notes/' })
+
+      expect(results.map((result) => result.key)).toEqual(['notes/a'])
+    })
+
     it('hands search options to the default keyword scan', async () => {
       const configured = new InMemoryStorage({})
       await configured.write('notes/a', new TextEncoder().encode('dark mode'))

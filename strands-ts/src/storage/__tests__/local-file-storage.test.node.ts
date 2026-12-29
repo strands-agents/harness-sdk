@@ -430,6 +430,20 @@ describe('LocalFileStorage', () => {
       expect(strategy.search).toHaveBeenCalledWith(configured, 'query', undefined)
     })
 
+    it('drops results outside the prefix from a strategy that ignores it', async () => {
+      const strategy = fakeStrategy()
+      strategy.search.mockResolvedValue([
+        { key: 'notes/a.txt', score: 1 },
+        { key: 'logs/b.txt', score: 1 },
+      ])
+      const configured = new LocalFileStorage(baseDir, { searchStrategy: strategy })
+
+      const results = await configured.search('query', { prefix: '/notes//' })
+
+      expect(strategy.search).toHaveBeenCalledWith(configured, 'query', { prefix: 'notes/' })
+      expect(results).toEqual([{ key: 'notes/a.txt', score: 1 }])
+    })
+
     it('routes I/O through a sandbox from config', async () => {
       const sandbox = new NotASandboxLocalEnvironment()
       const writeFile = vi.spyOn(sandbox, 'writeFile')

@@ -106,14 +106,14 @@ describe('QmdSearchStrategy', () => {
       expect(mockQmdStore.searchLex).not.toHaveBeenCalled()
     })
 
-    it('narrows results to a key prefix', async () => {
+    it.each(['notes/', '/notes/', 'notes//'])('narrows results to a key prefix (%j)', async (prefix) => {
       mockQmdStore.searchLex.mockResolvedValue([
         { displayPath: 'storage/other/loud.md', score: -10 },
         { displayPath: 'storage/notes/auth.md', score: -2 },
       ])
       const strategy = new QmdSearchStrategy()
 
-      const results = await strategy.search(mockStorage, 'authentication flow', { prefix: 'notes/' })
+      const results = await strategy.search(mockStorage, 'authentication flow', { prefix })
 
       expect(results).toEqual([{ key: 'notes/auth.md', score: 2 / 3 }])
     })

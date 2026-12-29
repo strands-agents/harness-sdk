@@ -114,12 +114,15 @@ describe.each(['prefix', 'prefix/', '/prefix//'])('namespace(%j)', (prefix) => {
       expect(results).toStrictEqual([{ key: 'hit.md', score: 1 }])
     })
 
-    it('appends a caller prefix to the namespace', async () => {
-      const { storage, calls } = recording()
+    // Normalized like `list()` normalizes its own prefix, so the backend's scan and the filter below
+    // cannot disagree on which keys the prefix covers.
+    it.each(['notes/', '/notes/', 'notes//'])('appends a caller prefix (%j) to the namespace', async (caller) => {
+      const { storage, calls } = recording([{ key: 'prefix/notes/a.md', score: 1 }])
 
-      await namespace(storage, prefix).search!('query', { prefix: 'notes/' })
+      const results = await namespace(storage, prefix).search!('query', { prefix: caller })
 
       expect(calls).toStrictEqual([['query', { prefix: 'prefix/notes/' }]])
+      expect(results).toStrictEqual([{ key: 'notes/a.md', score: 1 }])
     })
 
     it('drops results outside the namespace from a backend that ignores the prefix', async () => {

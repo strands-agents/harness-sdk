@@ -5,7 +5,7 @@ import type { Storage, StorageSearchOptions, StorageSearchResult } from './stora
 import { StorageError } from '../errors.js'
 import { logger } from '../logging/logger.js'
 import { warnOnce } from '../logging/warn-once.js'
-import { NAMESPACED, normalizeKey, normalizePrefix } from './storage.js'
+import { NAMESPACED, normalizeKey, normalizePrefix, searchWithStrategy } from './storage.js'
 import { KeywordSearchStrategy } from './search/keyword.js'
 
 /**
@@ -463,9 +463,9 @@ export class LocalFileStorage implements Storage {
    */
   async search(query: string, options?: StorageSearchOptions): Promise<StorageSearchResult[]> {
     if (this._searchStrategy) {
-      return this._searchStrategy.search(this, query, options)
+      return searchWithStrategy(this, this._searchStrategy, query, options)
     }
-    return KeywordSearchStrategy.search(this, query, options)
+    return searchWithStrategy(this, KeywordSearchStrategy, query, options)
   }
 
   /**
