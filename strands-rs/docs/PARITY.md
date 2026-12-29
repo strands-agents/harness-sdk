@@ -8,9 +8,9 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 | TS spec files | 310 (245 unit, 65 integ) |
 | In-scope spec files | 218 |
 | Out-of-scope spec files | 91 |
-| TS cases in in-scope rows | 5607 (5325 unit, 282 integ) |
-| Ported cases | 4642 (4593 unit, 49 integ) |
-| `it(...)`/`test(...)` call sites in in-scope specs | 5655 |
+| TS cases in in-scope rows | 5611 (5329 unit, 282 integ) |
+| Ported cases | 4658 (4608 unit, 50 integ) |
+| `it(...)`/`test(...)` call sites in in-scope specs | 5662 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
 <!-- parity-sweep:end -->
@@ -224,7 +224,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 
 - Rust tests: `strands/src/models/bedrock/tests/` (`config`, `format`, `stream`, `cache`, `guardrail`, `count_tokens`,
   `transport`), `strands/src/models/thinking_binding.rs`
-- Ported / total: 336 / 357
+- Ported / total: 343 / 357
 - Gaps:
   - The TS suite mocks `client.send`; Rust swaps in a crate-internal `BedrockTransport` that records the Converse JSON
     and replays Converse JSON chunks (bytes as base64), and checks the real AWS SDK path against a local HTTP responder
@@ -254,8 +254,6 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
   - The Nova json-as-text, blank-key and non-object json tables loop in one test each (`tool_json` in
     `bedrock/tests/format.rs`), and the "without mutating it" checks are dropped (the formatter borrows the messages).
   - The `requestMetadata` unset and empty rows are one test.
-  - Rust's four non-PDF document cache point tests (`inserts_cache_point_before_a_non_pdf_document_block` and the three
-    after it) check the placement TS replaced in [#6538](https://github.com/strands-agents/harness-sdk/pull/6538).
   - Rust adds the exception name in the error source, Converse `end_turn` to `tool_use` adjustment,
     document/video/S3/URL source shapes, key order of the sent body, in-stream exception chunks and the default
     stall-protection setting, a per-attempt timeout retried by the SDK
@@ -267,13 +265,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
   - Not ported yet: "preserves the Bedrock error as the cause of ContextWindowOverflowError", "sends both blocks with
     their own signatures on the next request", "maps request-level ThrottlingException in non-streaming mode to
     ModelThrottledError", "maps mid-stream connection failure to ModelNetworkError", "does not misclassify $label as
-    ModelThrottledError or ModelNetworkError", "places no fallback cache point after one dropped behind a leading
-    document".
-  - Not ported yet, the non-PDF document cases of [#6538](https://github.com/strands-agents/harness-sdk/pull/6538):
-    "inserts cache point before a trailing non-PDF document", "inserts cache point before the trailing non-PDF
-    documents, after a PDF", "inserts cache point before a trailing run of non-PDF documents", "appends cache point
-    after text that follows a leading non-PDF document", "appends cache point after text that follows a non-PDF
-    document", "skips cache point when the message holds only non-PDF documents"
+    ModelThrottledError or ModelNetworkError".
 
 ### `src/models/__tests__/bedrock-cache.test.ts`
 
@@ -324,7 +316,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/retry/__tests__/default-model-retry-strategy.test.ts`
 
 - Rust tests: `strands/src/retry/default_model_retry_strategy/tests.rs`, `strands/src/retry/plugin.rs`
-- Ported / total: 16 / 17
+- Ported / total: 17 / 18
 - Gaps:
   - "registers an AfterModelCallEvent hook" is in `retry/plugin.rs` with the single-agent attachment guard and the
     duplicate-strategy warning (by strategy `name()`).
@@ -444,7 +436,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
   failed run), `strands/src/agent/printer/tests.rs` (printer configuration), `strands/src/mcp/tests/agent.rs` (MCP
   `toolsChanged`, refreshed tools that are invalid or taken, and the configured client order),
   `strands/src/memory/extraction/tests.rs` (`agent_shutdown_flushes_the_memory_manager`)
-- Ported / total: 154 / 168 (hand count, 167 call sites)
+- Ported / total: 159 / 168 (hand count, 167 call sites)
 - Gaps:
   - `it.each`/`it.for` tables are one Rust test each.
   - Under feature `bedrock` the default and string-id models are checked against a `BedrockModel` of the same id by
@@ -468,9 +460,6 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     `removes_old_tools_and_adds_new_tools_when_on_tools_changed_fires`.
   - Not ported yet: "keeps the tool list a running tool batch started with", "sends the tool list the
     BeforeModelCallEvent hooks saw", "applies each client's latest pending refresh in configured order",
-    "adds the recovered partial message to history and continues on the next invocation", "replaces every tool use,
-    keeps metadata, and leaves partialMessage unmodified", "does not add an empty partial message to history", "does
-    not add the partial message when a hook retries the model call", "does not add a message for other model errors",
     "throws and keeps an agent tool named like the structured output tool"
 
 ### `src/agent/__tests__/agent.hook.test.ts`
@@ -552,8 +541,10 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/agent/__tests__/agent.model-retry.test.ts`
 
 - Rust tests: `strands/tests/agent_model_retry.rs`
-- Ported / total: 12 / 12
-- Gaps: Paused tokio time stands in for fake timers; `getTimerCount` becomes an elapsed-time check. Rust adds
+- Ported / total: 13 / 14
+- Gaps: "fails without retry when a hook strips the tool use from a reply" has no Rust form: `AfterModelCallEvent`
+  hooks read the reply but can't change it. Paused tokio time stands in for fake timers; `getTimerCount` becomes an
+  elapsed-time check. Rust adds
   re-attaching a strategy freed by its dropped agent
 
 ### `src/agent/__tests__/agent.stateful-model.test.ts`
@@ -627,7 +618,8 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
   - Not ported: the 19 `AgentStreamStage` cases and the 2 "stream final turn only" cases that use it (the stage is
     `@internal` in TS and not public in Rust), and "throws on unknown phase" (phases are an enum).
   - `context.agent` is the `ToolAgent` view, compared by id.
-  - Rust adds `AfterModelCallEvent` reporting the middleware-selected model, filtering and injecting stage events (hooks
+  - Rust adds metering each empty tool use reply a short-circuit returns, `AfterModelCallEvent` reporting the
+    middleware-selected model, filtering and injecting stage events (hooks
     fire on what comes out of the chain), and a tool middleware error becoming that tool's error result under the
     concurrent executor; `strands/tests/agent_pipeline_edge_cases.rs` covers the TS failure semantics (no
     `AfterToolCallEvent`, the sequential executor fails the invocation), a model middleware interrupt firing
@@ -2272,7 +2264,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/agent/__tests__/agent.model-routing.test.ts`
 
 - Rust tests: `strands/tests/agent_model_routing.rs`, `strands/src/models/routing/router/tests.rs` (agent metadata)
-- Ported / total: 10 / 10
+- Ported / total: 11 / 11
 - Gaps: The plugin-rejection half of "honors maxSwitches zero and rejects plugin attachment" is a compile error. The
   agent-metadata case sets the metadata directly (no session manager on this branch). Rust adds `aux_model` and
   `set_model` rejecting a router
@@ -2447,12 +2439,10 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 
 ### `test/integ/max-tokens.test.ts`
 
-- Rust tests: none; a port goes in `strands/tests/live_bedrock.rs` (`#[ignore]`, `live_*`)
-- Ported / total: 0 / 1
-- Gaps:
-  - Live-model suite (Bedrock).
-  - The Rust agent does not yet add the recovered partial message to history when the model hits its token limit.
-  - Not ported yet: "adds the recovered partial message to history so the agent can be invoked again"
+- Rust tests: `strands/tests/live_bedrock.rs`
+  (`live_adds_the_recovered_partial_message_to_history_so_the_agent_can_be_invoked_again`, `#[ignore]`)
+- Ported / total: 1 / 1
+- Gaps: Live-model suite (Bedrock)
 
 ### `test/integ/models/classifier-strategy.test.ts`
 

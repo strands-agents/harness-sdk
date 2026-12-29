@@ -31,7 +31,7 @@ import { isValidToolName, type Tool, type ToolContext } from '../tools/tool.js'
 import type { ToolChoice, ToolSpec } from '../tools/types.js'
 import { ToolProvider } from '../tools/tool-provider.js'
 import { cloneSystemPrompt, systemPromptFromData } from '../types/messages.js'
-import { normalizeError, ConcurrentInvocationError } from '../errors.js'
+import { normalizeError, ConcurrentInvocationError, EmptyToolUseError } from '../errors.js'
 import { Model } from '../models/model.js'
 import { countRequestTokens, ModelProxy } from '../models/model-proxy.js'
 import { ModelRouter } from '../models/routing/router.js'
@@ -2882,6 +2882,10 @@ export class Agent implements LocalAgent, InvokableAgent {
 
         this._meter.updateCycle(result.metadata)
         invokedModelRef.finished = undefined
+
+        if (result.stopReason === 'toolUse' && !result.message.content.some((block) => block.type === 'toolUseBlock')) {
+          throw new EmptyToolUseError()
+        }
 
         yield new ModelMessageEvent({
           invocationContext,

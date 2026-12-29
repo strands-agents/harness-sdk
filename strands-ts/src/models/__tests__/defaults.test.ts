@@ -8,6 +8,7 @@ describe('getContextWindowLimit', () => {
     expect(getContextWindowLimit('claude-opus-4-6')).toBe(1_000_000)
     expect(getContextWindowLimit('claude-opus-4-5')).toBe(200_000)
     expect(getContextWindowLimit('claude-haiku-4-5')).toBe(200_000)
+    expect(getContextWindowLimit('claude-sonnet-4-20250514')).toBe(200_000)
     // Bedrock Anthropic
     expect(getContextWindowLimit('anthropic.claude-sonnet-4-6')).toBe(1_000_000)
     // Bedrock Amazon Nova
@@ -66,6 +67,7 @@ describe('getContextWindowLimit', () => {
     expect(getContextWindowLimit('gpt-oss-120b')).toBe(131_072)
     expect(getContextWindowLimit('gpt-oss-20b')).toBe(131_072)
     // Gemini
+    expect(getContextWindowLimit('gemini-helium')).toBe(1_048_576)
     expect(getContextWindowLimit('gemini-4-neon')).toBe(1_048_576)
     expect(getContextWindowLimit('gemini-4-hydrogen')).toBe(1_048_576)
     expect(getContextWindowLimit('gemini-4-carbon')).toBe(1_048_576)
@@ -79,6 +81,8 @@ describe('getContextWindowLimit', () => {
   it('returns 1M for the current-generation Anthropic models', () => {
     // Guards against the 1M-context 5.5 / 5.1 models resolving to undefined (#4692),
     // which silently disables proactive compression and reports a wrong utilization.
+    expect(getContextWindowLimit('claude-opus-5-6')).toBe(1_000_000)
+    expect(getContextWindowLimit('claude-sonnet-5-6')).toBe(1_000_000)
     expect(getContextWindowLimit('claude-sonnet-5-5')).toBe(1_000_000)
     expect(getContextWindowLimit('claude-opus-5-5')).toBe(1_000_000)
     expect(getContextWindowLimit('claude-fable-5-1')).toBe(1_000_000)

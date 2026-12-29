@@ -212,6 +212,10 @@ jobs:
   upload-metrics:
     runs-on: strands-agents_ubuntu-latest_4-core
     needs: check-access-and-checkout
+    # STRANDS_INTEG_TEST_ROLE trusts only jobs that run in an approval environment.
+    environment:
+      name: auto-approve
+      deployment: false
     # Publishes to the team's CloudWatch via STRANDS_INTEG_TEST_ROLE. Only run
     # when the integration-test job actually executed; on fork PRs the auth
     # environment gate skips the test job and no test-results artifact is
