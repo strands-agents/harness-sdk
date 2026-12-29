@@ -12,7 +12,7 @@ from strands.decisions import (
     Question,
     Uncertain,
 )
-from strands.memory import MemoryChange, MemoryEntry, MemoryReconciler, MemoryStore
+from strands.memory import MemoryChange, MemoryEntry, MemoryGateResult, MemoryReconciler, MemoryStore
 from strands.models.model import Model
 from strands.storage import InMemoryStorage
 from strands.vended_memory_stores.file_memory_store import FileMemoryStore
@@ -26,9 +26,11 @@ class _StubDecisionModel(DecisionModel):
     def __init__(self, *answers: bool | Uncertain) -> None:
         self._answers = iter(answers)
         self.states: list[DecisionInput] = []
+        self.questions: list[dict[str, Question]] = []
 
     async def _ask(self, state: DecisionInput, questions: dict[str, Question], **kwargs: Any) -> DecisionResult:
         self.states.append(state)
+        self.questions.append(questions)
         answer = next(self._answers)
         return DecisionResult(answers={"apply": answer}, metadata=DecisionMetadata(latency_ms=1))
 
@@ -169,7 +171,6 @@ async def test_reconcile_maps_labels_to_keys_and_modifies_nothing(file_store):
             delete=["a.md"],
             keep="b.md",
             reason="same fact",
-            confident=None,
             reviewed={
                 "a.md": "Deploys happen on Tuesdays.",
                 "b.md": "The team deploys every Tuesday.",
@@ -319,7 +320,7 @@ async def test_reconcile_and_apply_on_delete_only_memory_store():
     assert [entry.id for entry in await store.list()] == ["id-1"]
 
     # Hand-constructed update against a delete-only store is skipped cleanly.
-    rewrite = MemoryChange("duplicate", [], "id-1", "merge", True, {"id-1": "Deploys on Tuesdays."}, content="Updated")
+    rewrite = MemoryChange("duplicate", [], "id-1", "merge", {"id-1": "Deploys on Tuesdays."}, content="Updated")
     assert await reconciler.apply([rewrite]) == []
 
 
@@ -396,7 +397,6 @@ async def test_apply_list_fallback_tracks_in_batch_updates_and_missing_keep():
         delete=["id-2"],
         keep="id-1",
         reason="merge",
-        confident=True,
         reviewed={"id-1": "Deploys on Tuesdays.", "id-2": "Team deploys Tuesdays."},
         content="Deploys happen every Tuesday.",
     )
@@ -405,7 +405,6 @@ async def test_apply_list_fallback_tracks_in_batch_updates_and_missing_keep():
         delete=["id-3"],
         keep="id-1",
         reason="stale merge against pre-update id-1",
-        confident=True,
         reviewed={"id-1": "Deploys on Tuesdays.", "id-3": "Deploys happen Tuesday mornings."},
     )
 
@@ -426,7 +425,6 @@ async def test_apply_list_fallback_tracks_in_batch_updates_and_missing_keep():
         delete=["id-3"],
         keep="id-1",
         reason="duplicate",
-        confident=True,
         reviewed={"id-1": "Deploys happen every Tuesday.", "id-3": "Deploys happen Tuesday mornings."},
     )
     assert await reconciler.apply([missing_keep]) == []
@@ -434,33 +432,43 @@ async def test_apply_list_fallback_tracks_in_batch_updates_and_missing_keep():
 
 
 @pytest.mark.asyncio
-async def test_reconcile_gates_confidence_with_decision_model(file_store):
+async def test_gate_partitions_approved_uncertain_and_rejected(file_store):
     decision_model = _StubDecisionModel(True, False, Uncertain("cannot verify"))
     reconciler = _reconciler(
         file_store,
         _finding(["R1", "R2"], "R2", kind="duplicate", content="Deploys happen every Tuesday."),
         _finding(["R2", "R3"], "R3", kind="conflict"),
         _finding(["R1", "R3"], "R3", kind="conflict"),
-        decision_model=decision_model,
     )
 
     changes = await reconciler.reconcile(await file_store.list())
+    gated = await reconciler.gate(
+        changes,
+        decision_model,
+        question="Confirm this cleanup?",
+        uncertainty={"min_confidence": 0.9},
+    )
 
-    assert [change.confident for change in changes] == [True, False, False]
+    assert gated == MemoryGateResult(approved=[changes[0]], uncertain=[changes[2]], rejected=[changes[1]])
     assert len(decision_model.states) == 3
     assert "updated content for b.md" in str(decision_model.states[0])
+    assert decision_model.questions[0]["apply"]["question"] == "Confirm this cleanup?"
+    assert decision_model.questions[0]["apply"]["uncertainty"] == {"min_confidence": 0.9}
+
+    # Empty changes returns empty buckets without invoking the decision model.
+    assert await reconciler.gate([], decision_model) == MemoryGateResult(approved=[], uncertain=[], rejected=[])
 
 
 @pytest.mark.asyncio
-async def test_reconcile_accepts_plain_model_as_decision_model(file_store):
-    reconciler = _reconciler(file_store, _finding(["R1", "R2"], "R2"), decision_model=_StructuredOutputModel("true"))
-
+async def test_gate_accepts_plain_model_and_rejects_invalid_decision_model(file_store):
+    reconciler = _reconciler(file_store, _finding(["R1", "R2"], "R2"))
     changes = await reconciler.reconcile(await file_store.list())
 
-    assert [change.confident for change in changes] == [True]
+    gated = await reconciler.gate(changes, _StructuredOutputModel("true"))
+    assert gated == MemoryGateResult(approved=changes, uncertain=[], rejected=[])
 
     with pytest.raises(TypeError, match="decision_model must be a DecisionModel or Model"):
-        MemoryReconciler(file_store, decision_model="not-a-model")  # type: ignore[arg-type]
+        await reconciler.gate([], "not-a-model")  # type: ignore[arg-type]
 
 
 @pytest.mark.asyncio
@@ -526,8 +534,8 @@ async def test_apply_skips_a_change_whose_kept_record_is_gone(file_store):
 
 @pytest.mark.asyncio
 async def test_apply_skips_a_change_that_deletes_a_record_another_change_keeps(file_store):
-    duplicate = MemoryChange("duplicate", ["b.md"], "a.md", "", True, {"a.md": "Deploys happen on Tuesdays."})
-    conflict = MemoryChange("conflict", ["a.md"], "c.md", "", True, {"c.md": "Reviews need two approvals."})
+    duplicate = MemoryChange("duplicate", ["b.md"], "a.md", "", {"a.md": "Deploys happen on Tuesdays."})
+    conflict = MemoryChange("conflict", ["a.md"], "c.md", "", {"c.md": "Reviews need two approvals."})
 
     assert await MemoryReconciler(file_store).apply([duplicate, conflict]) == [duplicate]
     assert [entry.id for entry in await file_store.list()] == ["a.md", "c.md"]

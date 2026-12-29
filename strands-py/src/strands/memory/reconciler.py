@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 
 from ..decisions.decision_model import DecisionModel
 from ..decisions.llm_decision_model import LLMDecisionModel
-from ..decisions.types import Question, Uncertain
+from ..decisions.types import Question, Uncertain, UncertaintyOptions
 from ..models.model import Model
 from .types import MemoryEntry, MemoryStore, _has_method
 
@@ -32,6 +32,8 @@ _NO_UPDATE_INSTRUCTION = (
     "This store does not support updating records in place: always omit content and only report findings where an "
     "existing record can be kept verbatim without losing information."
 )
+
+_DEFAULT_GATE_QUESTION = "Is this change clearly justified without losing valid information?"
 
 
 class _Finding(BaseModel):
@@ -61,9 +63,6 @@ class MemoryChange:
         delete: Entry IDs to delete.
         keep: Entry ID that remains.
         reason: Why the agent proposed the change.
-        confident: Result of ``decision_model`` gating when configured (``True`` only when the decision model
-            confirmed the change, ``False`` when rejected or uncertain), or ``None`` when no ``decision_model`` was
-            provided.
         reviewed: The text each entry ID held when reviewed; :meth:`MemoryReconciler.apply` checks against it before
             applying (using ``get()`` when available, or falling back to a single ``list()``).
         content: Replacement text to write to ``keep`` before deleting ``delete``, or ``None`` to leave ``keep``
@@ -74,9 +73,32 @@ class MemoryChange:
     delete: list[str]
     keep: str
     reason: str
-    confident: bool | None
     reviewed: dict[str, str] = field(repr=False)
     content: str | None = None
+
+
+@dataclass
+class MemoryGateResult:
+    """Outcome of gating proposed changes with :meth:`MemoryReconciler.gate`.
+
+    Attributes:
+        approved: Changes the decision model confirmed (safe to pass to :meth:`MemoryReconciler.apply`).
+        uncertain: Changes the decision model declined to commit on (for human review or escalation).
+        rejected: Changes the decision model rejected.
+    """
+
+    approved: list[MemoryChange]
+    uncertain: list[MemoryChange]
+    rejected: list[MemoryChange]
+
+
+def _to_decision_model(decision_model: DecisionModel | Model) -> DecisionModel:
+    """Wrap a plain model in an LLMDecisionModel; pass a DecisionModel through."""
+    if isinstance(decision_model, DecisionModel):
+        return decision_model
+    if isinstance(decision_model, Model):
+        return LLMDecisionModel(decision_model)
+    raise TypeError("decision_model must be a DecisionModel or Model")
 
 
 def _validate_store(store: MemoryStore) -> None:
@@ -108,15 +130,6 @@ def _entries_to_records(entries: Iterable[MemoryEntry], store_name: str) -> dict
     return records
 
 
-def _to_decision_model(decision_model: DecisionModel | Model | None) -> DecisionModel | None:
-    """Wrap a plain model in an LLMDecisionModel; pass a DecisionModel or None through."""
-    if decision_model is None or isinstance(decision_model, DecisionModel):
-        return decision_model
-    if isinstance(decision_model, Model):
-        return LLMDecisionModel(decision_model)
-    raise TypeError("decision_model must be a DecisionModel or Model")
-
-
 class MemoryReconciler:
     """Finds duplicate and conflicting records in a memory store and applies approved cleanups.
 
@@ -128,13 +141,15 @@ class MemoryReconciler:
         ```python
         reconciler = MemoryReconciler(
             store,
-            decision_model=decision_model,
             instructions="Facts about a software team.",
         )
         deploy_entries = [e for e in await store.list() if (e.metadata or {}).get("area") == "deploy"]
         changes = await reconciler.reconcile(deploy_entries)
-        # When decision_model is configured, filter on change.confident; without it, confident is None.
-        await reconciler.apply(change for change in changes if change.confident)
+        await reconciler.apply(changes)
+
+        # Optional: gate with a DecisionModel (or plain Model) before applying.
+        # gated = await reconciler.gate(changes, decision_model)
+        # await reconciler.apply(gated.approved)
         ```
     """
 
@@ -143,7 +158,6 @@ class MemoryReconciler:
         store: MemoryStore,
         *,
         model: Model | None = None,
-        decision_model: DecisionModel | Model | None = None,
         tools: list[Any] | None = None,
         instructions: str = "",
     ) -> None:
@@ -154,22 +168,17 @@ class MemoryReconciler:
                 ``get`` and ``update``. Read-only stores (``writable=False``) are allowed for dry-run
                 :meth:`reconcile` calls, while :meth:`apply` requires ``writable=True``.
             model: Model that reviews the records. Resolution order: ``this model > default Agent model``.
-            decision_model: Optional :class:`~strands.decisions.DecisionModel` or :class:`~strands.models.Model`
-                (wrapped in :class:`~strands.decisions.LLMDecisionModel`) used to gate each proposed change and
-                populate ``MemoryChange.confident``. When omitted, ``confident`` is ``None``.
             tools: Tools the reviewing agent may call to check a finding, such as a search over source code.
             instructions: What the records are, added to the review prompt.
 
         Raises:
-            TypeError: If ``store`` is not a capable ``MemoryStore``, or if ``decision_model`` is not a
-                ``DecisionModel``, ``Model``, or ``None``.
+            TypeError: If ``store`` is not a capable ``MemoryStore``.
         """
         _validate_store(store)
         self._store = store
         self._supports_get = _has_method(store, "get")
         self._supports_update = _has_method(store, "update")
         self._model = model
-        self._decision_model = _to_decision_model(decision_model)
         self._tools = tools or []
         self._instructions = instructions
 
@@ -217,10 +226,75 @@ class MemoryReconciler:
         labels = {f"R{index}": entry_id for index, entry_id in enumerate(records, start=1)}
         review = await self._review(labels, records)
         changes = [self._change(finding, labels, records) for finding in review.findings]
-        valid = [change for change in changes if change is not None]
+        return [change for change in changes if change is not None]
 
-        await self._gate_confidence(valid)
-        return valid
+    async def gate(
+        self,
+        changes: Iterable[MemoryChange],
+        decision_model: DecisionModel | Model,
+        *,
+        question: str = _DEFAULT_GATE_QUESTION,
+        uncertainty: bool | UncertaintyOptions = True,
+    ) -> MemoryGateResult:
+        """Evaluate proposed changes with a decision model and partition them into approved, uncertain, and rejected.
+
+        Args:
+            changes: Proposed changes from :meth:`reconcile`.
+            decision_model: A :class:`~strands.decisions.DecisionModel` or :class:`~strands.models.Model`
+                (wrapped in :class:`~strands.decisions.LLMDecisionModel`).
+            question: Boolean question posed to the decision model for each change.
+            uncertainty: Passed through to :class:`~strands.decisions.Question` (e.g. ``True``, ``False``, or
+                ``{"min_confidence": 0.9}``).
+
+        Returns:
+            A :class:`MemoryGateResult` partitioning ``changes`` into ``approved``, ``uncertain``, and ``rejected``.
+
+        Raises:
+            TypeError: If ``decision_model`` is not a ``DecisionModel`` or ``Model``.
+        """
+        resolved = _to_decision_model(decision_model)
+        change_list = list(changes)
+        if not change_list:
+            return MemoryGateResult(approved=[], uncertain=[], rejected=[])
+
+        answers = await asyncio.gather(
+            *(self._evaluate_change(resolved, change, question, uncertainty) for change in change_list)
+        )
+        approved: list[MemoryChange] = []
+        uncertain: list[MemoryChange] = []
+        rejected: list[MemoryChange] = []
+        for change, answer in zip(change_list, answers, strict=True):
+            if isinstance(answer, Uncertain):
+                uncertain.append(change)
+            elif answer is True:
+                approved.append(change)
+            else:
+                rejected.append(change)
+        return MemoryGateResult(approved=approved, uncertain=uncertain, rejected=rejected)
+
+    async def _evaluate_change(
+        self,
+        decision_model: DecisionModel,
+        change: MemoryChange,
+        question: str,
+        uncertainty: bool | UncertaintyOptions,
+    ) -> bool | str | Uncertain:
+        record_blocks = [f"{entry_id}:\n{text}" for entry_id, text in change.reviewed.items()]
+        action_lines = [
+            f"Proposed change ({change.kind}):",
+            f"- keep: {change.keep}",
+            f"- delete: {', '.join(change.delete) if change.delete else '(none)'}",
+            f"- reason: {change.reason}",
+        ]
+        if change.content is not None:
+            action_lines.append(f"- updated content for {change.keep}:\n{change.content}")
+        state = "Records:\n" + "\n\n".join(record_blocks) + "\n\n" + "\n".join(action_lines)
+
+        result = await decision_model.ask(
+            state,
+            {"apply": Question(question=question, choices="boolean", uncertainty=uncertainty)},
+        )
+        return result.answers["apply"]
 
     async def apply(self, changes: Iterable[MemoryChange]) -> list[MemoryChange]:
         """Apply approved changes by writing any updated ``keep`` content and deleting ``delete`` IDs.
@@ -348,43 +422,9 @@ class MemoryReconciler:
             delete=delete,
             keep=keep_id,
             reason=finding.reason,
-            confident=None,
             reviewed={entry_id: records[entry_id] for entry_id in entry_ids},
             content=content,
         )
-
-    async def _gate_confidence(self, changes: list[MemoryChange]) -> None:
-        if self._decision_model is None or not changes:
-            return
-        decision_model = self._decision_model
-        confidences = await asyncio.gather(*(self._evaluate_confidence(decision_model, change) for change in changes))
-        for change, confident in zip(changes, confidences, strict=True):
-            change.confident = confident
-
-    async def _evaluate_confidence(self, decision_model: DecisionModel, change: MemoryChange) -> bool:
-        record_blocks = [f"{entry_id}:\n{text}" for entry_id, text in change.reviewed.items()]
-        action_lines = [
-            f"Proposed change ({change.kind}):",
-            f"- keep: {change.keep}",
-            f"- delete: {', '.join(change.delete) if change.delete else '(none)'}",
-            f"- reason: {change.reason}",
-        ]
-        if change.content is not None:
-            action_lines.append(f"- updated content for {change.keep}:\n{change.content}")
-        state = "Records:\n" + "\n\n".join(record_blocks) + "\n\n" + "\n".join(action_lines)
-
-        result = await decision_model.ask(
-            state,
-            {
-                "apply": Question(
-                    question="Is this change clearly justified without losing valid information?",
-                    choices="boolean",
-                    uncertainty=True,
-                )
-            },
-        )
-        answer = result.answers["apply"]
-        return not isinstance(answer, Uncertain) and answer is True
 
     async def _unchanged(self, change: MemoryChange, snapshot: dict[str, str] | None) -> bool:
         for entry_id, text in change.reviewed.items():

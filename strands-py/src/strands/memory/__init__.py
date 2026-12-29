@@ -20,7 +20,7 @@ from .extraction.types import (
     MemoryMessageFilter,
 )
 from .memory_manager import MemoryManager
-from .reconciler import MemoryChange, MemoryReconciler
+from .reconciler import MemoryChange, MemoryGateResult, MemoryReconciler
 from .types import (
     AddMessagesContext,
     InjectionFormatContext,
@@ -58,6 +58,7 @@ __all__ = [
     "MemoryChange",
     "MemoryContentBlockType",
     "MemoryEntry",
+    "MemoryGateResult",
     "MemoryInjectionConfig",
     "MemoryManager",
     "MemoryManagerConfig",
