@@ -486,6 +486,94 @@ Rust-native differences that the design calls for (string slicing by `char`, `Re
 - Reason: Rust runs the engine natively, so a panic is the counterpart of a trap
 - Wire impact: None: message text only
 
+## A2A
+
+### A2A protocol version
+
+- Difference: Rust speaks A2A 1.0 only, through the official Rust SDK (a2a-rs: `a2a-lf`, `a2a-client-lf`,
+  `a2a-server-lf`). The agent card lists the JSON-RPC interface at `protocolVersion` 1.0 only, where TS lists it at 1.0
+  and again at 0.3. `A2AAgent` reads only a 1.0 agent card (`supportedInterfaces`) and sends `A2A-Version: 1.0`;
+  given an A2A 0.3 card it fails before any message with an error that says Rust A2A requires A2A 1.0;
+  `A2AServer` refuses a request without that header, which is how a 0.3 peer calls, with `-32009` (version not
+  supported). TS and Python keep A2A 0.3 peers working through their SDKs' 0.3 compatibility layers
+- Reason: a2a-rs has no A2A 0.3 compatibility layer, and Rust A2A was never released on 0.3
+- Wire impact: Yes: a Rust client or server cannot talk to a peer that speaks only A2A 0.3. Between 1.0 peers the card,
+  method names, parts, task states and error codes are the 1.0 ones
+
+### A2A client configuration
+
+- Difference: `A2AAgentConfig::headers` (and the same field on an `a2a_client` endpoint) sets headers sent with every
+  request, the card fetch included; TS takes an `@a2a-js/sdk` `ClientFactory`. Both keep every request on the agent
+  card's origin (scheme, host and effective port): they skip interfaces on another origin or with credentials in their
+  URL, fail a redirect to another origin, and report a non-A2A HTTP error as `HTTP <status> (response body withheld)`.
+  Rust returns the card as served and uses a filtered copy internally; TS callers see the filtered card. Rust follows
+  same-origin redirects; TS in a browser fails every redirect. A custom TS card resolver or transport makes its own
+  requests
+- Reason: Rust has no `@a2a-js/sdk`; headers cover bearer and API-key authentication without a dependency on a2a-rs.
+  The headers are credentials for the allowlisted endpoint, and reqwest and `fetch` keep every header but
+  `Authorization` on a cross-origin redirect. A browser returns an `opaqueredirect` response, which hides the
+  destination, so TS cannot check it there
+- Wire impact: A card whose only A2A interface is on another origin cannot be called from either SDK. In a browser, a TS
+  client cannot reach an agent whose endpoint redirects
+
+### A2A server transport
+
+- Difference: `A2AExpressServer` is `A2AServer` itself: `host` and `port` (default `127.0.0.1:9000`) configure
+  `serve()`, and `router()` returns the axum routes to mount in your own app, as `createMiddleware()` returns an Express
+  router. There is no `userBuilder`: add authentication as axum middleware around `router()`. `serve()` runs until the
+  server fails; abort its task to stop it, where TS takes an `AbortSignal`
+- Reason: The a2a-rs transport is axum routers, so the Rust server is axum's, as the TS one is Express's
+- Wire impact: None
+
+### A2A executor agents
+
+- Difference: `AgentFactory` returns a Strands `Agent`; TS accepts any `InvokableAgent`
+- Reason: Rust has no `InvokableAgent` trait yet
+- Wire impact: None
+
+### A2A request handling
+
+- Difference: The a2a-rs `DefaultRequestHandler` runs each request. A failed execution reaches the caller as a JSON-RPC
+  error with the agent's message, and the stored task turns `TASK_STATE_FAILED` with the status message
+  `Internal error`; `@a2a-js/sdk` reports a failed task whose status message names the error
+- Reason: a2a-rs keeps server error details out of stored tasks
+- Wire impact: Only the text of a failed task's status message
+
+### A2A interrupted tasks
+
+- Difference: A run that stops on an interrupt (a tool, hook or intervention, such as `handoff_to_user`) ends its task
+  `TASK_STATE_FAILED` with the status message `The agent stopped to ask for input, which this server cannot take over
+  A2A yet. ...`, and the executor drops the context's agent, so the next message on that `contextId`, including one
+  already queued behind the interrupted run, starts a new conversation. TS and Python park the task as
+  `input-required` and take the answer by `interruptId`
+- Reason: The Rust executor has no interrupt round trip yet, so `input-required` would invite an answer it cannot take.
+  `Agent` has no public way to clear a pending interrupt and keep the conversation, and the conversation ends on a tool
+  use with no result, so it is dropped
+- Wire impact: Yes: an interrupted task is `failed`, not `input-required`, and the context's history is lost
+
+### A2A task store
+
+- Difference: A custom store implements the a2a-rs `TaskStore` trait (`create`, `update`, `get`, `list`,
+  `begin_cancel`), re-exported as `strands::a2a::TaskStore`; the `@a2a-js/sdk` store has `save` and `load`
+- Reason: The a2a-rs request handler lists tasks and cancels them atomically through the store
+- Wire impact: None
+
+### A2A file parts
+
+- Difference: A raw part whose media type maps to a format the Rust media enums cannot hold
+  (`application/octet-stream`, `audio/aiff`, `image/tiff`) is skipped with
+  `part_kind=<raw> \| failed to convert A2A part to content block`; TS builds a block with the raw MIME subtype as its
+  format
+- Reason: The format enums hold only the formats the providers accept
+- Wire impact: None
+
+### `a2a_client` error text
+
+- Difference: Failures read `Failed to send message to '<url>': <error>`; TS writes `String(error)`, which prefixes the
+  JS class (`Error: ..`), and keeps the error as `cause`
+- Reason: A tool error carries its message
+- Wire impact: None: model-facing text only
+
 ## Context
 
 ### Context retrieval patterns

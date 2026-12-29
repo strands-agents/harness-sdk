@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { makeA2AClient } from '../a2a-client.js'
-import type { AgentCard } from '@a2a-js/sdk'
+type AgentCard = Record<string, unknown>
 import type { ClientFactory as ClientFactoryType } from '@a2a-js/sdk/client'
 
 const mockGetAgentCard = vi.fn()

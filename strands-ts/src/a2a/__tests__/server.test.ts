@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { A2AServer } from '../server.js'
 import { Agent } from '../../agent/agent.js'
 import { MockMessageModel } from '../../__fixtures__/mock-message-model.js'
+import { major } from '../__fixtures__/protocol.js'
 
 describe('A2AServer', () => {
   describe('constructor', () => {
@@ -15,16 +16,30 @@ describe('A2AServer', () => {
         version: '2.0.0',
       })
 
+      const v1Interface = { url: 'http://example.com', protocolBinding: 'JSONRPC', tenant: '', protocolVersion: '1.0' }
+      const v03Interface = { ...v1Interface, protocolVersion: '0.3' }
       expect(server.agentCard).toStrictEqual({
         name: 'Base Agent',
         description: 'A base agent',
         version: '2.0.0',
-        protocolVersion: '0.2.0',
-        url: 'http://example.com',
+        // The JSON-RPC endpoint is advertised for 1.0 and again for 0.3 peers. With 0.3 installed the card
+        // keeps the 0.3 entry and carries the top-level fields a 0.3 client reads, from construction.
+        ...(major === 'v1'
+          ? { supportedInterfaces: [v1Interface, v03Interface] }
+          : {
+              supportedInterfaces: [v03Interface],
+              url: 'http://example.com',
+              protocolVersion: '0.3.0',
+              preferredTransport: 'JSONRPC',
+            }),
+        provider: undefined,
         defaultInputModes: ['text/plain'],
         defaultOutputModes: ['text/plain'],
         skills: [],
-        capabilities: { streaming: true },
+        capabilities: { streaming: true, extensions: [] },
+        securitySchemes: {},
+        securityRequirements: [],
+        signatures: [],
       })
     })
 
@@ -37,19 +52,42 @@ describe('A2AServer', () => {
 
       expect(server.agentCard.description).toBe('')
       expect(server.agentCard.version).toBe('0.0.1')
-      expect(server.agentCard.url).toBe('')
+      expect(server.agentCard.supportedInterfaces.map((entry) => entry.url)).toStrictEqual(
+        major === 'v1' ? ['', ''] : ['']
+      )
       expect(server.agentCard.skills).toStrictEqual([])
     })
 
     it('accepts custom taskStore', () => {
       const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'Hello' })
-      const taskStore = { save: vi.fn(), load: vi.fn() }
+      const taskStore = { save: vi.fn(), load: vi.fn(), list: vi.fn() }
       const server = new A2AServer({
         agent: new Agent({ model, printer: false }),
         name: 'Agent',
         taskStore,
       })
       expect(server.agentCard).toBeDefined()
+    })
+
+    it('fills the fields of a skill that the caller leaves out', () => {
+      const server = new A2AServer({
+        agent: new Agent({ model: new MockMessageModel(), printer: false }),
+        name: 'Skilled Agent',
+        skills: [{ id: 'skill-1', name: 'Skill 1', description: 'A skill', tags: ['demo'] }],
+      })
+
+      expect(server.agentCard.skills).toStrictEqual([
+        {
+          id: 'skill-1',
+          name: 'Skill 1',
+          description: 'A skill',
+          tags: ['demo'],
+          examples: [],
+          inputModes: [],
+          outputModes: [],
+          securityRequirements: [],
+        },
+      ])
     })
 
     it('builds an agent card from a factory-built representative agent', () => {

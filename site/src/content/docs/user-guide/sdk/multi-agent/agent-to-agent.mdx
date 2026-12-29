@@ -3,7 +3,6 @@ title: Agent-to-Agent (A2A) Protocol
 description: 'Connect Strands agents across platforms with the Agent-to-Agent (A2A) protocol. Serve agents over A2A and call remote agents from your own.'
 sidebar:
   label: 'Agent2Agent (A2A)'
-unsupportedLanguages: Rust
 tags: [multi-agent]
 sourceLinks:
   - path: strands-py/src/strands/agent/a2a_agent.py
@@ -12,9 +11,12 @@ sourceLinks:
   - path: strands-ts/src/a2a/a2a-agent.ts
   - path: strands-ts/src/a2a/server.ts
   - path: strands-ts/src/a2a/executor.ts
+  - path: strands-rs/strands/src/a2a/a2a_agent.rs
+  - path: strands-rs/strands/src/a2a/server.rs
+  - path: strands-rs/strands/src/a2a/executor.rs
 ---
 
-The [Agent-to-Agent (A2A) protocol](https://a2aproject.github.io/A2A/latest/) lets your Strands agents call agents built on other platforms and frameworks, and lets those agents call yours. Strands supports A2A on both sides: consuming a remote agent as a client, and serving one of your own agents over the protocol.
+The [Agent-to-Agent (A2A) protocol](https://a2a-protocol.org/latest/specification/) lets your Strands agents call agents built on other platforms and frameworks, and lets those agents call yours. Strands supports A2A on both sides: consuming a remote agent as a client, and serving one of your own agents over the protocol. All three SDKs speak [A2A 1.0](https://a2a-protocol.org/latest/specification/). The Python and TypeScript SDKs work with either major version of their A2A SDK: a fresh install gets 1.x, which also serves and calls peers that speak A2A 0.3, and a project that keeps its A2A SDK below 1.0 stays on A2A 0.3 (see [Installation](#installation)). The Rust SDK speaks A2A 1.0 only, so it reaches Python and TypeScript agents only when they run the 1.x A2A SDK.
 
 ## What is Agent-to-Agent (A2A)?
 
@@ -31,7 +33,7 @@ A2A support covers several patterns:
 
 Learn more about the A2A protocol:
 
-- [A2A Documentation](https://a2aproject.github.io/A2A/latest/)
+- [A2A Documentation](https://a2a-protocol.org/latest/)
 - [A2A GitHub Organization](https://github.com/a2aproject/A2A)
 
 :::tip[Complete Examples Available]
@@ -49,7 +51,32 @@ To use A2A functionality with Strands, install the package with the A2A dependen
 pip install 'strands-agents[a2a]'
 ```
 
-This installs the core Strands Harness SDK along with the necessary A2A protocol dependencies.
+This installs the core Strands Harness SDK along with [`a2a-sdk`](https://github.com/a2aproject/a2a-python) 1.x. The
+`a2a` extra accepts `a2a-sdk>=0.3.0,!=1.0.*,<2.0.0`, which means 0.3, or 1.1 and later, so a project can stay on
+`a2a-sdk` 0.3 by pinning it:
+
+```bash
+pip install 'strands-agents[a2a]' 'a2a-sdk<1'
+```
+
+The Strands API is the same on both: code that serves an agent with `A2AServer`, calls one with `A2AAgent`, or uses the `a2a_client` tool works unchanged. With `a2a-sdk` 0.3 installed, the server and `A2AAgent` speak A2A 0.3 only. The raw A2A objects that pass through follow the installed `a2a-sdk`, and `a2a-sdk` 1.x models them as protobuf messages, so code that touches them directly changes when it moves to 1.x:
+
+- `A2AAgent.stream_async` yields each protocol event as a `StreamResponse`, not as a `(Task, update)` tuple or a `Message` (see [Streaming Responses](#streaming-responses)).
+- An agent card lists its endpoints in `supported_interfaces`; there is no `url` field to read.
+- Build parts with `Part(text=...)` and `a2a.helpers.new_data_part(...)`, and read them with `part.HasField("data")`. Task states are `TaskState.TASK_STATE_COMPLETED` and so on. `AgentResult.state["a2a_task_state"]` keeps its values, such as `"completed"` and `"input-required"`.
+- `A2AServer(...)` raises `ValueError` for an agent without a name or description when you create it, not when the server starts.
+
+```python
+# Before (a2a-sdk 0.3)
+from a2a.types import Part, TextPart
+part = Part(root=TextPart(text="Hello"))
+
+# After (a2a-sdk 1.x)
+from a2a.types import Part
+part = Part(text="Hello")
+```
+
+[A2A_VERSIONS.md](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/docs/A2A_VERSIONS.md) lists everything that differs between the two `a2a-sdk` lines.
 
 </Tab>
 <Tab label="TypeScript">
@@ -58,7 +85,26 @@ This installs the core Strands Harness SDK along with the necessary A2A protocol
 npm install @strands-agents/sdk @a2a-js/sdk express
 ```
 
-`@a2a-js/sdk` and `express` are optional peer dependencies of `@strands-agents/sdk` and must be installed explicitly.
+`@a2a-js/sdk` and `express` are optional peer dependencies of `@strands-agents/sdk` and must be installed explicitly. Strands works with `@a2a-js/sdk` 0.3 (`^0.3.10`) and 1.x (`^1.1.0`), and a fresh install gets 1.x. To stay on 0.3, install `"@a2a-js/sdk@^0.3.10"`. vite cannot bundle the A2A module with 0.3 installed, so use 1.x with vite; esbuild works on both. Code that only uses the Strands A2A API needs no change on either.
+
+- With 1.x (Node.js 20 or later), Strands speaks A2A 1.0, and peers that still speak A2A 0.3 keep working: the server answers them on the same routes, and `A2AAgent` calls them.
+- With 0.3, Strands speaks A2A 0.3 only, so it cannot reach a peer that speaks A2A 1.0 only, such as a Rust agent.
+
+The raw A2A objects that pass through the Strands API, such as stream events and the agent card, are those of the installed major. In browsers, raw file parts (images, audio, video and documents sent as bytes) need a `Buffer` polyfill with `@a2a-js/sdk` 1.x, because that SDK encodes bytes with the global `Buffer`. Without one, Strands throws an error that names the missing `Buffer`. The [A2A versions guide](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/docs/A2A_VERSIONS.md) lists every difference.
+
+</Tab>
+<Tab label="Rust">
+
+```bash
+cargo add strands --features a2a
+```
+
+The `a2a` feature adds `A2AAgent`, `A2AServer`, `A2AExecutor` and the `a2a_client`
+vended tool. It speaks A2A 1.0 over JSON-RPC through the official Rust SDK,
+[a2a-rs](https://github.com/a2aproject/a2a-rs), and `strands::a2a::types` re-exports its
+protocol types, so you need no other dependency. a2a-rs speaks A2A 1.0 only: a Rust
+client or server cannot talk to a peer that speaks only A2A 0.3. A2A is new in the Rust
+SDK with this release, so there is no earlier Rust A2A code to migrate.
 
 </Tab>
 </Tabs>
@@ -91,6 +137,16 @@ print(result.message)
 import { A2AAgent } from '@strands-agents/sdk/a2a'
 
 --8<-- "user-guide/sdk/multi-agent/agent-to-agent.ts:basic_usage"
+```
+
+</Tab>
+<Tab label="Rust">
+
+`A2AAgent::new` takes the base URL of the remote agent, or an `A2AAgentConfig`.
+`invoke` is async and returns an `AgentResult` whose text is the remote agent's answer.
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/agent-to-agent.rs:basic_usage"
 ```
 
 </Tab>
@@ -129,7 +185,30 @@ The `A2AAgent` constructor accepts a config object with these properties.
 | `description`   | `string`        | From agent card                | Agent description (auto-populated from agent card if not provided)          |
 | `clientFactory` | `ClientFactory` | None                           | Custom A2A client factory for authenticating requests (SigV4, bearer token) |
 
+A custom `clientFactory` reaches A2A 0.3 peers only when its card resolver and transport factories are created with `legacyCompat: { enabled: true }`. The default factory has it on.
+
 The agent card is fetched lazily on the first `invoke()` or `stream()` call.
+
+</Tab>
+<Tab label="Rust">
+
+`A2AAgent::new` accepts a URL or an `A2AAgentConfig`, built with
+`A2AAgentConfig::builder()`.
+
+| Field             | Type                          | Default                       | Description                                                       |
+| ----------------- | ----------------------------- | ----------------------------- | ----------------------------------------------------------------- |
+| `url`             | `String`                      | Required                      | Base URL of the remote A2A agent                                  |
+| `agent_card_path` | `Option<String>`              | `.well-known/agent-card.json` | Path of the agent card, resolved against `url`                    |
+| `id`              | `Option<String>`              | The `url` value               | Unique identifier for the agent instance                          |
+| `name`            | `Option<String>`              | From agent card               | Agent name (read from the agent card if not provided)             |
+| `description`     | `Option<String>`              | From agent card               | Agent description (read from the agent card if not provided)      |
+| `headers`         | `Option<BTreeMap<String, String>>` | None                     | Headers sent with every request, such as `Authorization`         |
+
+Set `headers` to reach an authenticated endpoint with a bearer token or an API key.
+The agent card is fetched on the first call. Each invocation is sent as
+`SendStreamingMessage` when the card advertises streaming, and as `SendMessage`
+otherwise, on the card's JSON-RPC interface (or its HTTP+JSON interface when it has no
+JSON-RPC one).
 
 </Tab>
 </Tabs>
@@ -167,6 +246,13 @@ console.log(result.lastMessage.content)
 ```
 
 </Tab>
+<Tab label="Rust">
+
+`invoke` is always async. `invoke_with` also takes `InvokeOptions`: an
+`invocation_state` you pass comes back on the result, and the remote agent cannot read
+it.
+
+</Tab>
 </Tabs>
 
 ### Streaming Responses
@@ -174,7 +260,7 @@ console.log(result.lastMessage.content)
 <Tabs>
 <Tab label="Python">
 
-For real-time streaming of responses, use `stream_async`:
+For real-time streaming of responses, use `stream_async`. It yields each A2A protocol event as `{"type": "a2a_stream", "event": ...}`, then `{"result": AgentResult}`. The event is a `StreamResponse` with `a2a-sdk` 1.x, and a `(Task, update)` tuple or a `Message` with 0.3. The reply text arrives in artifact updates; this example reads them with `a2a-sdk` 1.x:
 
 ```python
 import asyncio
@@ -184,8 +270,13 @@ async def main():
     a2a_agent = A2AAgent(endpoint="http://localhost:9000")
 
     async for event in a2a_agent.stream_async("Explain quantum computing"):
-        if "data" in event:
-            print(event["data"], end="", flush=True)
+        if event.get("type") == "a2a_stream":
+            update = event["event"]  # an a2a.types.StreamResponse
+            if update.HasField("artifact_update"):
+                for part in update.artifact_update.artifact.parts:
+                    print(part.text, end="", flush=True)
+        elif "result" in event:
+            print()
 
 asyncio.run(main())
 ```
@@ -197,7 +288,20 @@ asyncio.run(main())
 --8<-- "user-guide/sdk/multi-agent/agent-to-agent.ts:streaming"
 ```
 
-`A2AAgent.stream()` uses `sendMessageStream` from the A2A SDK. It yields `A2AStreamUpdateEvent` for each protocol event (messages, task status updates, artifact updates) followed by an `AgentResultEvent` with the final result.
+`A2AAgent.stream()` uses `sendMessageStream` from the A2A SDK. It yields `A2AStreamUpdateEvent` for each protocol event (messages, task status updates, artifact updates) followed by an `AgentResultEvent` with the final result. The `event` property of an `A2AStreamUpdateEvent` is the raw event of the installed `@a2a-js/sdk`. On 1.x it is a `StreamResponse`: read `event.payload?.$case` (`'message'`, `'task'`, `'statusUpdate'` or `'artifactUpdate'`) and `event.payload.value`. On 0.3 read `event.kind` (`'message'`, `'task'`, `'status-update'` or `'artifact-update'`).
+
+</Tab>
+<Tab label="Rust">
+
+`stream` returns a stream of `A2AStreamEvent` items: an `A2AStreamUpdate` for each
+protocol event, then one `A2AResult` carrying the final `AgentResult`. The update's
+`event` is an `A2AEventData`, the A2A 1.0 `StreamResponse`: match its `Task`, `Message`,
+`StatusUpdate` and `ArtifactUpdate` variants. Reading the stream uses `StreamExt`
+from the `futures` crate (`cargo add futures`).
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/agent-to-agent.rs:streaming"
+```
 
 </Tab>
 </Tabs>
@@ -207,7 +311,7 @@ asyncio.run(main())
 <Tabs>
 <Tab label="Python">
 
-You can retrieve the remote agent's metadata using `get_agent_card`:
+You can retrieve the remote agent's metadata using `get_agent_card`. It returns the installed `a2a-sdk`'s `AgentCard`; this example reads a 1.x card, and a 0.3 card has its endpoint in `card.url`:
 
 ```python
 import asyncio
@@ -218,7 +322,8 @@ async def main():
     card = await a2a_agent.get_agent_card()
     print(f"Agent: {card.name}")
     print(f"Description: {card.description}")
-    print(f"Skills: {card.skills}")
+    print(f"URL: {card.supported_interfaces[0].url}")
+    print(f"Skills: {[skill.name for skill in card.skills]}")
 
 asyncio.run(main())
 ```
@@ -226,14 +331,29 @@ asyncio.run(main())
 </Tab>
 <Tab label="TypeScript">
 
-The agent card is fetched and cached internally on the first `invoke()` or `stream()` call. There is no separate public method to retrieve it.
+```typescript
+--8<-- "user-guide/sdk/multi-agent/agent-to-agent.ts:agent_card"
+```
+
+`getAgentCard()` connects on its first call, as `invoke()` and `stream()` do, and caches the card. With `@a2a-js/sdk` 1.x it returns the A2A 1.0 card: the endpoint is in `supportedInterfaces`, and there is no top-level `url`. For a 0.3 agent, the card is converted to this shape. With `@a2a-js/sdk` 0.3 it returns the 0.3 card, with the endpoint in `url`.
+
+</Tab>
+<Tab label="Rust">
+
+`get_agent_card` connects on the first call and returns the cached `AgentCard`. Once
+connected, `name()` and `description()` fall back to the card's values when the
+configuration does not set them.
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/agent-to-agent.rs:agent_card"
+```
 
 </Tab>
 </Tabs>
 
 ## A2AAgent in Multi-Agent Patterns
 
-The `A2AAgent` class integrates with Strands multi-agent patterns that support it. Currently, you can use remote A2A agents in [Graph](graph.md) workflows (Python only) and as [tools in an orchestrator agent](#as-a-tool).
+The `A2AAgent` class integrates with Strands multi-agent patterns that support it. Currently, you can use remote A2A agents in [Graph](graph.md) workflows (Python and TypeScript) and as [tools in an orchestrator agent](#as-a-tool).
 
 ### As a Tool
 
@@ -271,16 +391,47 @@ orchestrator = Agent(
 ```
 
 </Tab>
+<Tab label="Rust">
+
+Give the orchestrator the vended `a2a_client` tool, built with `make_a2a_client`. The
+model calls it with `discover` to read an agent card or `send_message` to send text and
+receive the answer. Only the endpoints listed in `allowed_endpoints` are reachable; a
+call to any other endpoint is refused before a connection is made. Each entry is a URL
+or an `A2AAgentConfig`, so one endpoint can carry its own headers. See
+[A2A Client](../tools/vended-tools/a2a-client.mdx) for the tool's input.
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/agent-to-agent.rs:as_tool"
+```
+
+</Tab>
 </Tabs>
 
 ### In Graph Workflows
 
+<Tabs>
+<Tab label="Python">
+
 The `A2AAgent` works as a node in [Graph](graph.md) workflows. See [Remote Agents with A2AAgent](graph.md#remote-agents-with-a2aagent) for detailed examples of mixing local and remote agents in graph-based pipelines.
+
+</Tab>
+<Tab label="TypeScript">
+
+The `A2AAgent` works as a node in [Graph](graph.md) workflows. See [Remote Agents with A2AAgent](graph.md#remote-agents-with-a2aagent) for detailed examples of mixing local and remote agents in graph-based pipelines.
+
+</Tab>
+<Tab label="Rust">
+
+[Graph](graph.md) workflows are not available yet, so an `A2AAgent` cannot be a graph
+node. Reach remote agents through the `a2a_client` tool instead.
+
+</Tab>
+</Tabs>
 
 ### In Swarm Patterns
 
 :::note[Not yet supported]
-`A2AAgent` is not currently supported in Swarm patterns in either SDK. Swarm coordination relies on tool-based handoffs that require capabilities not yet available in the A2A protocol. Use [Graph](graph.md) workflows for multi-agent patterns with remote A2A agents.
+`A2AAgent` is not currently supported in Swarm patterns in any SDK. Swarm coordination relies on tool-based handoffs that require capabilities not yet available in the A2A protocol. Use [Graph](graph.md) workflows for multi-agent patterns with remote A2A agents.
 :::
 
 ## Creating an A2A Server
@@ -326,10 +477,37 @@ import { A2AExpressServer } from '@strands-agents/sdk/a2a/express'
 --8<-- "user-guide/sdk/multi-agent/agent-to-agent.ts:basic_server"
 ```
 
+With `@a2a-js/sdk` 1.x, the agent card lists the JSON-RPC endpoint for protocol 1.0 and for 0.3. A request without an `A2A-Version` header is read as 0.3, as the A2A specification says, so A2A 0.3 clients get the 0.3 card and the 0.3 wire format on the same routes. With `@a2a-js/sdk` 0.3, the server speaks A2A 0.3 only.
+
+</Tab>
+<Tab label="Rust">
+
+`A2AServer::new` takes an `A2AServerConfig` with a name and an agent factory, built
+with `A2AServerConfig::builder()`. `serve` binds `host` and `port` (default
+`127.0.0.1:9000`) and serves the agent card at `/.well-known/agent-card.json` and every
+A2A method over JSON-RPC at `/`; `router` returns the same routes to mount in your own
+axum app. The card advertises `http://<host>:<port>` unless you set `http_url` to the
+URL clients reach. Keep the host `127.0.0.1` unless other machines must reach the agent,
+and put authentication in front of it when they do.
+
+The agent card lists the JSON-RPC endpoint for protocol 1.0 only: the Rust SDK speaks
+A2A 1.0, so A2A 0.3 clients cannot call it.
+
+```bash
+cargo add strands --features a2a
+cargo add tokio --features macros,rt-multi-thread
+```
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/agent-to-agent.rs:basic_server"
+```
+
 </Tab>
 </Tabs>
 
 The server serves the agent card at `/.well-known/agent-card.json` and handles JSON-RPC requests at the root path. Streaming is supported by default.
+
+In Python with `a2a-sdk` 1.x, the agent card lists the JSON-RPC endpoint for A2A 1.0 and for A2A 0.3, so a client that still speaks 0.3 calls the server without changes, and `A2AAgent` likewise calls a server that speaks either version. With `a2a-sdk` 0.3, the server and `A2AAgent` speak A2A 0.3 only. On both, the card is also served at `/.well-known/agent.json`.
 
 ### Conversation Isolation
 
@@ -368,6 +546,18 @@ import { A2AExpressServer } from '@strands-agents/sdk/a2a/express'
 ```
 
 </Tab>
+<Tab label="Rust">
+
+The agent factory is required, and the single-agent mode is not available. A factory
+is any `Fn(&str) -> strands::Result<Agent>` that takes the context id. The server calls
+it once at construction, with a placeholder context id, to read the card's
+description. Serve the returned server as in [Basic Server Setup](#basic-server-setup).
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/agent-to-agent.rs:factory_server"
+```
+
+</Tab>
 </Tabs>
 
 The server retains at most `max_contexts` contexts at once (default 1000). When that cap is exceeded, the server evicts the least recently used context, and a later request that reuses the evicted `context_id` starts a fresh conversation. Tune this cap to bound memory in long running servers.
@@ -382,28 +572,36 @@ In single-agent mode the server reuses one agent across every context, swapping 
 
 ### Answering Interrupts
 
-When a tool or hook on the served agent raises an [interrupt](../interrupts.md), the task moves to the A2A `input-required` state and waits. The client answers it, and the task resumes the paused tool exactly where it stopped.
+When a tool or hook on the served agent raises an [interrupt](../interrupts.md), the task moves to the A2A `TASK_STATE_INPUT_REQUIRED` state (`input-required` in A2A 0.3) and waits. The client answers it, and the task resumes the paused tool exactly where it stopped.
 
-Answering an interrupt is the one flow on this page that needs the raw A2A client rather than `A2AAgent`. `A2AAgent` speaks in text: it cannot send an answer, and it drops the `DataPart` carrying the interrupt ids when it reads the reply. The examples below build A2A messages directly.
+The Python and TypeScript SDKs support this round trip; the Rust SDK does not yet.
+
+Answering an interrupt is the one flow on this page that needs the raw A2A client rather than `A2AAgent`. `A2AAgent` speaks in text: it cannot send an answer, and it drops the data part carrying the interrupt ids when it reads the reply. The examples below build A2A messages directly.
 
 <Tabs>
 <Tab label="Python">
 
-Use the [`a2a-sdk`](https://github.com/a2aproject/a2a-python) client. `A2AAgent` raises `ValueError` if you pass it interrupt responses. It reports a parked task as `stop_reason="interrupt"`, with the text but no interrupt ids.
+Use the [`a2a-sdk`](https://github.com/a2aproject/a2a-python) client. `A2AAgent` raises `ValueError` if you pass it interrupt responses. It reports a parked task as `stop_reason="interrupt"`, with the text but no interrupt ids. The Python examples below use `a2a-sdk` 1.x; with 0.3, build a data part as `Part(root=DataPart(data=...))` and read it from `part.root.data`.
 
 </Tab>
 <Tab label="TypeScript">
 
-Use the [`@a2a-js/sdk`](https://github.com/a2aproject/a2a-js) client. `A2AAgent` does not raise on interrupt responses: it strips them with a warning and sends an empty text message on a new task, so nothing resumes. It also reports a parked task as a finished turn.
+Use the [`@a2a-js/sdk`](https://github.com/a2aproject/a2a-js) client. A2A 1.0 messages are protobuf objects, so the example builds them with `SendMessageRequest.fromJSON`. `A2AAgent` does not raise on interrupt responses: it strips them with a warning and sends an empty text message on a new task, so nothing resumes. It also reports a parked task as a finished turn.
+
+</Tab>
+<Tab label="Rust">
+
+The interrupt round trip is not available in Rust yet. The Rust `A2AServer` does not park
+a task on an interrupt: the task ends `TASK_STATE_COMPLETED` with the agent's text. Serve
+agents whose tools raise interrupts from Python or TypeScript.
 
 </Tab>
 </Tabs>
 
-Each interrupt has a server-generated id, and an answer is bound to the id of the interrupt that raised it. The server advertises the pending interrupts on the `input-required` status message as a `DataPart`, alongside the human-readable `TextPart`:
+Each interrupt has a server-generated id, and an answer is bound to the id of the interrupt that raised it. The server advertises the pending interrupts on the `input-required` status message as a data part, alongside the human-readable text part:
 
 ```json
 {
-  "kind": "data",
   "data": {
     "interrupts": [
       {
@@ -418,11 +616,13 @@ Each interrupt has a server-generated id, and an answer is bound to the id of th
 
 Treat `interruptId` as opaque: send it back exactly as you received it and never parse or build it, because its format differs between SDKs. `reason` is whatever the tool passed to `interrupt()`, or `null` when it has none. A reason that is not JSON-encodable arrives as its string form instead: a non-finite number like `NaN`, a custom object in Python, or a `BigInt` in TypeScript.
 
-To answer, send a new message with the task's `taskId` and `contextId`, containing a `DataPart` that echoes the `interruptId` back with the response:
+A client that still speaks A2A 0.3 (`message/send`) gets and sends the same data parts with
+`"kind": "data"` added.
+
+To answer, send a new message with the task's `taskId` and `contextId`, containing a data part that echoes the `interruptId` back with the response:
 
 ```json
 {
-  "kind": "data",
   "data": {
     "interruptResponse": {
       "interruptId": "v1:tool_call:tu-1:a71adb48-e65d-55fa-b155-0359c9cd3b66",
@@ -432,7 +632,14 @@ To answer, send a new message with the task's `taskId` and `contextId`, containi
 }
 ```
 
-The `response` becomes the return value of the `interrupt()` call that paused the tool. It is any JSON value except `null`, which the server refuses. `false` and `0` are fine. Answer several interrupts in one message by sending one `DataPart` for each.
+The `response` becomes the return value of the `interrupt()` call that paused the tool. It is any JSON value except `null`, which the server refuses. `false` and `0` are fine. Answer several interrupts in one message by sending one data part for each.
+
+In Python with `a2a-sdk` 1.x, data parts carry numbers as protobuf `Value`, which has no integer
+type: every number is a double on the wire. The server turns a whole number back into an `int`
+before it reaches `response`, so a peer's `3` arrives as `3`. A peer's `3.0` also arrives as `3`;
+a number such as `1.5` stays a `float`. A double holds integers exactly only up to 2^53, so a
+larger integer arrives rounded; send such numbers as strings. With `a2a-sdk` 0.3, a number arrives
+as the JSON gave it.
 
 Reading the ids off the status message and answering them:
 
@@ -440,20 +647,21 @@ Reading the ids off the status message and answering them:
 <Tab label="Python">
 
 ```python
-from a2a.types import DataPart, Part
+from a2a.helpers import new_data_part
+from google.protobuf.json_format import MessageToDict
 
 # The task parked in input-required; read the interrupts it is waiting on.
 pending = next(
-    part.root.data["interrupts"]
+    MessageToDict(part.data)["interrupts"]
     for part in task.status.message.parts
-    if isinstance(part.root, DataPart) and "interrupts" in part.root.data
+    if part.HasField("data") and "interrupts" in MessageToDict(part.data)
 )
 
 # Answer each one on the same taskId.
 answers = [
-    Part(root=DataPart(data={
+    new_data_part({
         "interruptResponse": {"interruptId": item["interruptId"], "response": {"approved": True}}
-    }))
+    })
     for item in pending
 ]
 ```
@@ -466,6 +674,11 @@ answers = [
 
 --8<-- "user-guide/sdk/multi-agent/agent-to-agent.ts:answer_interrupts"
 ```
+
+</Tab>
+<Tab label="Rust">
+
+Not available in Rust yet.
 
 </Tab>
 </Tabs>
@@ -481,7 +694,12 @@ The server rejects an answer it cannot bind, before the agent runs, so a refused
 <Tabs>
 <Tab label="Python">
 
-The refusal comes back as a JSON-RPC error with code `-32602` (invalid params) whose message gives the reason, and the task stays `input-required`. The `a2a-sdk` client raises it as `A2AClientJSONRPCError`. With the default `InMemoryTaskStore`, the refused message moves the `input-required` status message into the task's `history`, so `tasks/get` then returns the task without a `status.message`. Keep the interrupt ids from the reply that parked the task.
+The refusal comes back as a JSON-RPC error with code `-32602` (invalid params) whose message gives the reason, and the task stays `input-required`. With `a2a-sdk` 1.x, the task keeps its status message, so `GetTask` still returns the interrupts it waits on, and the client raises the refusal as `InvalidParamsError` from `a2a.utils.errors`. With 0.3, the client raises `A2AClientJSONRPCError`, and the refused message moves the status message into the task's `history`, so keep the interrupt ids from the reply that parked the task.
+
+A server on `a2a-sdk` 1.1 or 1.2 answers A2A 0.3 clients with code `-32603` (internal error) instead of `-32602`, with
+the same message. Its 0.3 JSON-RPC methods (`message/send`, `message/stream` and the rest) give every A2A error that
+code, so an unknown task also comes back as `-32603` instead of `-32001`. Clients that call the A2A 1.0 methods get the
+right codes, and `a2a-sdk` 1.3.0 and later answer 0.3 clients with them too.
 
 </Tab>
 <Tab label="TypeScript">
@@ -489,20 +707,25 @@ The refusal comes back as a JSON-RPC error with code `-32602` (invalid params) w
 The refusal comes back as the task itself, still `input-required`. Its `TextPart` starts with `Message refused:` and gives the reason, and its `DataPart` repeats the interrupts the task advertised. If the server no longer holds the interrupt, for example after it evicted the context or restarted, the refusal comes back as a plain message instead and the task is left as it was. Send a new message instead of an answer.
 
 </Tab>
+<Tab label="Rust">
+
+Not available in Rust yet.
+
+</Tab>
 </Tabs>
 
 A task with a pending interrupt also rejects an ordinary conversational message, so answer the interrupt to continue. The pending interrupt lives on the agent serving the context: if the server evicts that context and the agent has no session manager, the interrupt is lost, and a later answer is refused as if nothing were pending.
 
-A `DataPart` without an `interruptResponse` key is unaffected and continues to reach the agent as structured data.
+A data part without an `interruptResponse` key is unaffected and continues to reach the agent as structured data.
 
 ### Server Configuration and Deployment
 
-The `A2AServer` (Python) and `A2AExpressServer` (TypeScript) expose the full set of constructor options, custom task stores and request-handler components, and path-based mounting for load-balanced deployments. See [A2A Server Configuration](a2a-server-configuration.md) for the complete reference.
+The <Syntax py="A2AServer" ts="A2AExpressServer" rs="A2AServer" /> exposes the full set of configuration options, custom task stores and request-handler components, and path-based mounting for load-balanced deployments. See [A2A Server Configuration](a2a-server-configuration.md) for the complete reference.
 
 ## Troubleshooting
 
 If you encounter bugs or need to request features for A2A support:
 
-1. Check the [A2A documentation](https://a2aproject.github.io/A2A/latest/) for protocol-specific issues
+1. Check the [A2A documentation](https://a2a-protocol.org/latest/) for protocol-specific issues
 2. Report Strands-specific issues on [GitHub](https://github.com/strands-agents/harness-sdk/issues/new/choose)
 3. Include relevant error messages and code samples in your reports

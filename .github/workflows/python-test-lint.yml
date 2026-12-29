@@ -138,6 +138,55 @@ jobs:
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
 
+  unit-test-a2a-v0-3:
+    name: A2A 0.3 Compat
+    # The `a2a-sdk` range spans 0.3 and 1.x and fresh installs resolve 1.x, so the unit-test matrix only ever exercises
+    # 1.x. This job force-installs a2a-sdk 0.3 and runs the A2A unit suites against it, the `*_v0_3.py` modules that
+    # build 0.3 objects.
+    runs-on: strands-agents_ubuntu-latest_4-core
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: strands-py
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.10'
+
+      - name: Install package, then force a2a-sdk 0.3
+        run: |
+          pip install --no-cache-dir -e ".[a2a]" \
+            "pytest>=9.0.0,<10.0.0" \
+            "pytest-asyncio>=1.0.0,<1.5.0" \
+            "pytest-timeout>=2.0.0,<3.0.0" \
+            "pytest-cov>=6.0.0,<8.0.0" \
+            "moto>=5.1.0,<6.0.0"
+          pip install --no-cache-dir "a2a-sdk[sql]>=0.3.0,<0.4.0"
+
+      - name: Verify import and version flag
+        run: python -c "import strands; from strands.multiagent.a2a import _compat; assert not _compat.A2A_V1"
+
+      # With coverage: the 0.3 branches of `_compat` execute only in this job,
+      # so without this upload they always show as uncovered on the patch.
+      - name: Run A2A tests
+        run: |
+          pytest tests/strands/multiagent/a2a tests/strands/agent/test_a2a_agent_v0_3.py \
+            tests/strands/vended_tools/test_a2a_client_v0_3.py -vv --cov=src/strands --cov-report=xml
+
+      - name: Upload coverage reports to Codecov
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+
   lint:
     name: Lint
     runs-on: strands-agents_ubuntu-latest_4-core

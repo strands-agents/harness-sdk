@@ -11,6 +11,7 @@ This folder contains documentation for contributors and developers working on th
 - [PR.md](../../team/PR.md) - Pull request description guidelines
 - [MCP_CLIENT_ARCHITECTURE.md](./MCP_CLIENT_ARCHITECTURE.md) - MCP client threading architecture and design decisions
 - [MCP_VERSIONS.md](./MCP_VERSIONS.md) - MCP 1.x/2.x support status, install options, and migration notes
+- [A2A_VERSIONS.md](./A2A_VERSIONS.md) - a2a-sdk 0.3/1.x support status, install options, and what differs
 
 ## Related Documentation
 

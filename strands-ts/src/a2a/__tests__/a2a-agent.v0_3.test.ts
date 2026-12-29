@@ -1,13 +1,11 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { A2AAgent } from '../a2a-agent.js'
 import { A2AStreamUpdateEvent, A2AResultEvent } from '../events.js'
-import type {
-  AgentCard,
-  Task,
-  Message as A2AMessage,
-  TaskArtifactUpdateEvent,
-  TaskStatusUpdateEvent,
-} from '@a2a-js/sdk'
+import type { V03Event, V03Message as A2AMessage, V03Task as Task } from '../v0-3.js'
+
+type TaskArtifactUpdateEvent = Extract<V03Event, { kind: 'artifact-update' }>
+type TaskStatusUpdateEvent = Extract<V03Event, { kind: 'status-update' }>
+type AgentCard = Record<string, unknown>
 import { TextBlock, Message } from '../../types/messages.js'
 import type { InvokeArgs } from '../../types/agent.js'
 
@@ -292,7 +290,7 @@ describe('A2AAgent', () => {
 
       expect(events).toHaveLength(2)
       expect(events[0]).toBeInstanceOf(A2AStreamUpdateEvent)
-      expect((events[0] as A2AStreamUpdateEvent).event.kind).toBe('message')
+      expect(((events[0] as A2AStreamUpdateEvent).event as unknown as { kind: string }).kind).toBe('message')
 
       const resultEvent = events[1] as A2AResultEvent
       expect((resultEvent.result.lastMessage.content[0] as TextBlock).text).toBe('Direct response')

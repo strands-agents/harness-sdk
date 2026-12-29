@@ -1,44 +1,50 @@
-import { describe, expect, it } from 'vitest'
-import { A2AError } from '@a2a-js/sdk/server'
-import { extractInterruptResponses, partsToContentBlocks, contentBlocksToParts } from '../adapters.js'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
+import {
+  extractInterruptResponses,
+  partsToContentBlocks,
+  contentBlocksToParts,
+  dataPart,
+  textPart,
+  textFromParts,
+} from '../adapters.js'
+import { major, rawPart, urlPart } from '../__fixtures__/protocol.js'
 import { TextBlock, ToolUseBlock, ReasoningBlock, OffloadedBlock } from '../../types/messages.js'
 import type { ContentBlock } from '../../types/messages.js'
-import { AudioBlock, ImageBlock, VideoBlock, DocumentBlock, encodeBase64 } from '../../types/media.js'
+import { AudioBlock, ImageBlock, VideoBlock, DocumentBlock } from '../../types/media.js'
 import { InterruptResponseContent } from '../../types/interrupt.js'
-import type { Part } from '@a2a-js/sdk'
+import type { JSONValue } from '../../types/json.js'
+
+// A browser has no Node `Buffer` global, which `@a2a-js/sdk` 1.x needs to read and write raw parts.
+const itRaw = it.skipIf(typeof globalThis.Buffer === 'undefined')
+
+const bytes = (text: string): Uint8Array => new TextEncoder().encode(text)
 
 describe('adapters', () => {
   describe('extractInterruptResponses', () => {
     it('returns undefined when no part carries an interrupt response', () => {
-      const parts: Part[] = [
-        { kind: 'text', text: 'Hello' },
-        { kind: 'data', data: { campaign: 'spring', budget: 100 } },
-      ]
+      const parts: unknown[] = [textPart('Hello'), dataPart({ campaign: 'spring', budget: 100 })]
 
       expect(extractInterruptResponses(parts)).toBeUndefined()
     })
 
     it.each([null, 5, 'text', true])('leaves a data part holding %s to the generic content path', (data) => {
-      const parts = [{ kind: 'data', data } as unknown as Part]
+      const parts = [dataPart(data as JSONValue)]
 
       expect(extractInterruptResponses(parts)).toBeUndefined()
     })
 
     it('refuses a non-object data part sent next to an interrupt response', () => {
-      const parts = [
-        { kind: 'data', data: null } as unknown as Part,
-        { kind: 'data', data: { interruptResponse: { interruptId: 'int-1', response: 'yes' } } } as Part,
-      ]
+      const parts = [dataPart(null), dataPart({ interruptResponse: { interruptId: 'int-1', response: 'yes' } })]
 
       expect(() => extractInterruptResponses(parts)).toThrow(
-        A2AError.invalidParams('A message carrying interrupt responses must not contain other content parts')
+        'A message carrying interrupt responses must not contain other content parts'
       )
     })
 
     it('extracts one response per part, in order', () => {
-      const parts: Part[] = [
-        { kind: 'data', data: { interruptResponse: { interruptId: 'int-1', response: { approved: true } } } },
-        { kind: 'data', data: { interruptResponse: { interruptId: 'int-2', response: 'no' } } },
+      const parts: unknown[] = [
+        dataPart({ interruptResponse: { interruptId: 'int-1', response: { approved: true } } }),
+        dataPart({ interruptResponse: { interruptId: 'int-2', response: 'no' } }),
       ]
 
       expect(extractInterruptResponses(parts)).toStrictEqual([
@@ -52,7 +58,7 @@ describe('adapters', () => {
       { desc: 'zero', response: 0 },
       { desc: 'an empty string', response: '' },
     ])('accepts a falsy answer: $desc', ({ response }) => {
-      const parts: Part[] = [{ kind: 'data', data: { interruptResponse: { interruptId: 'int-1', response } } }]
+      const parts: unknown[] = [dataPart({ interruptResponse: { interruptId: 'int-1', response } })]
 
       expect(extractInterruptResponses(parts)).toStrictEqual([
         new InterruptResponseContent({ interruptId: 'int-1', response }),
@@ -96,38 +102,49 @@ describe('adapters', () => {
         message: "Interrupt response for 'int-1' must provide a non-null 'response'",
       },
     ])('rejects $desc', ({ data, message }) => {
-      expect(() => extractInterruptResponses([{ kind: 'data', data }])).toThrow(A2AError.invalidParams(message))
+      expect(() => extractInterruptResponses([dataPart(data as JSONValue)])).toThrow(message)
     })
 
     it('rejects two answers for the same interrupt', () => {
-      const parts: Part[] = [
-        { kind: 'data', data: { interruptResponse: { interruptId: 'int-1', response: { approved: true } } } },
-        { kind: 'data', data: { interruptResponse: { interruptId: 'int-1', response: { approved: false } } } },
+      const parts: unknown[] = [
+        dataPart({ interruptResponse: { interruptId: 'int-1', response: { approved: true } } }),
+        dataPart({ interruptResponse: { interruptId: 'int-1', response: { approved: false } } }),
       ]
 
-      expect(() => extractInterruptResponses(parts)).toThrow(
-        A2AError.invalidParams("Duplicate interrupt response for 'int-1'")
-      )
+      expect(() => extractInterruptResponses(parts)).toThrow("Duplicate interrupt response for 'int-1'")
     })
 
     it('rejects an answer sent together with other content', () => {
-      const parts: Part[] = [
-        { kind: 'data', data: { interruptResponse: { interruptId: 'int-1', response: { approved: true } } } },
-        { kind: 'text', text: 'and also do something else' },
+      const parts: unknown[] = [
+        dataPart({ interruptResponse: { interruptId: 'int-1', response: { approved: true } } }),
+        textPart('and also do something else'),
       ]
 
       expect(() => extractInterruptResponses(parts)).toThrow(
-        A2AError.invalidParams('A message carrying interrupt responses must not contain other content parts')
+        'A message carrying interrupt responses must not contain other content parts'
       )
     })
   })
 
+  describe('textFromParts', () => {
+    it('joins the text parts and ignores every other part', () => {
+      const parts = [textPart('one'), dataPart({ a: 1 }), urlPart('https://example.com/x'), textPart('two')]
+
+      expect(textFromParts(parts)).toBe('one\ntwo')
+    })
+
+    it('returns an empty string when no part has text', () => {
+      expect(textFromParts([dataPart({ a: 1 })])).toBe('')
+    })
+  })
+
   describe('partsToContentBlocks', () => {
+    it('ignores a part with no content', () => {
+      expect(partsToContentBlocks([{}])).toStrictEqual([])
+    })
+
     it('converts text parts to TextBlocks', () => {
-      const parts: Part[] = [
-        { kind: 'text', text: 'Hello' },
-        { kind: 'text', text: 'World' },
-      ]
+      const parts: unknown[] = [textPart('Hello'), textPart('World')]
 
       const blocks = partsToContentBlocks(parts)
 
@@ -137,7 +154,7 @@ describe('adapters', () => {
       expect((blocks[1] as TextBlock).text).toBe('World')
     })
 
-    it.each([
+    itRaw.each([
       { mimeType: 'image/png', BlockClass: ImageBlock, format: 'png' },
       { mimeType: 'image/jpeg', BlockClass: ImageBlock, format: 'jpeg' },
       { mimeType: 'video/mp4', BlockClass: VideoBlock, format: 'mp4' },
@@ -151,7 +168,7 @@ describe('adapters', () => {
     ])(
       'converts file with bytes and MIME $mimeType to correct block with format $format',
       ({ mimeType, BlockClass, format }) => {
-        const parts: Part[] = [{ kind: 'file', file: { bytes: encodeBase64('fake-data'), mimeType, name: 'test' } }]
+        const parts: unknown[] = [rawPart(bytes('fake-data'), mimeType, 'test')]
 
         const blocks = partsToContentBlocks(parts)
 
@@ -161,12 +178,12 @@ describe('adapters', () => {
       }
     )
 
-    it.each([
+    itRaw.each([
       { mimeType: 'text/plain; charset=utf-8', BlockClass: DocumentBlock, format: 'txt' },
       { mimeType: 'application/pdf; name=x', BlockClass: DocumentBlock, format: 'pdf' },
       { mimeType: 'audio/mpeg; charset=binary', BlockClass: AudioBlock, format: 'mp3' },
     ])('ignores MIME parameters in $mimeType', ({ mimeType, BlockClass, format }) => {
-      const parts: Part[] = [{ kind: 'file', file: { bytes: encodeBase64('fake-data'), mimeType } }]
+      const parts: unknown[] = [rawPart(bytes('fake-data'), mimeType)]
 
       const [block] = partsToContentBlocks(parts)
 
@@ -174,48 +191,40 @@ describe('adapters', () => {
       expect((block as AudioBlock | DocumentBlock).format).toBe(format)
     })
 
-    it('treats unsupported audio MIME types as documents', () => {
-      const [block] = partsToContentBlocks([
-        { kind: 'file', file: { bytes: encodeBase64('audio'), mimeType: 'audio/aiff' } },
-      ])
+    itRaw('treats unsupported audio MIME types as documents', () => {
+      const [block] = partsToContentBlocks([rawPart(bytes('audio'), 'audio/aiff')])
 
       expect(block).toBeInstanceOf(DocumentBlock)
       expect(block).not.toBeInstanceOf(AudioBlock)
     })
 
-    it('round trips audio/x-m4a as AudioBlock with audio/mp4', () => {
-      const blocks = partsToContentBlocks([
-        { kind: 'file', file: { bytes: encodeBase64('audio'), mimeType: 'audio/x-m4a' } },
-      ])
+    itRaw('round trips audio/x-m4a as AudioBlock with audio/mp4', () => {
+      const blocks = partsToContentBlocks([rawPart(bytes('audio'), 'audio/x-m4a')])
 
       expect(blocks[0]).toBeInstanceOf(AudioBlock)
       expect((blocks[0] as AudioBlock).format).toBe('m4a')
-      expect(contentBlocksToParts(blocks)).toStrictEqual([
-        { kind: 'file', file: { bytes: encodeBase64('audio'), mimeType: 'audio/mp4' } },
-      ])
+      expect(contentBlocksToParts(blocks)).toStrictEqual([rawPart(bytes('audio'), 'audio/mp4')])
     })
 
-    it.each(['audio/x-wav', 'audio/wave'])('canonicalizes %s to audio/wav on round trip', (mimeType) => {
-      const blocks = partsToContentBlocks([{ kind: 'file', file: { bytes: encodeBase64('audio'), mimeType } }])
+    itRaw.each(['audio/x-wav', 'audio/wave'])('canonicalizes %s to audio/wav on round trip', (mimeType) => {
+      const blocks = partsToContentBlocks([rawPart(bytes('audio'), mimeType)])
 
-      expect(contentBlocksToParts(blocks)).toStrictEqual([
-        { kind: 'file', file: { bytes: encodeBase64('audio'), mimeType: 'audio/wav' } },
-      ])
+      expect(contentBlocksToParts(blocks)).toStrictEqual([rawPart(bytes('audio'), 'audio/wav')])
     })
 
     it.each([
       {
         desc: 'with name',
-        file: { uri: 'https://example.com/file.txt', name: 'readme.txt' },
+        part: urlPart('https://example.com/file.txt', '', 'readme.txt'),
         expected: '[File: readme.txt (https://example.com/file.txt)]',
       },
       {
         desc: 'without name (defaults to "file")',
-        file: { uri: 'https://example.com/file.txt' },
+        part: urlPart('https://example.com/file.txt'),
         expected: '[File: file (https://example.com/file.txt)]',
       },
-    ])('converts file with URI to TextBlock — $desc', ({ file, expected }) => {
-      const blocks = partsToContentBlocks([{ kind: 'file', file }])
+    ])('converts file with URI to TextBlock — $desc', ({ part, expected }) => {
+      const blocks = partsToContentBlocks([part])
 
       expect(blocks).toHaveLength(1)
       expect(blocks[0]).toBeInstanceOf(TextBlock)
@@ -223,7 +232,7 @@ describe('adapters', () => {
     })
 
     it('converts data parts to TextBlock with JSON', () => {
-      const parts: Part[] = [{ kind: 'data', data: { key: 'value', count: 42 } }]
+      const parts: unknown[] = [dataPart({ key: 'value', count: 42 })]
 
       const blocks = partsToContentBlocks(parts)
 
@@ -235,11 +244,7 @@ describe('adapters', () => {
     })
 
     it('handles mixed part types', () => {
-      const parts: Part[] = [
-        { kind: 'text', text: 'Hello' },
-        { kind: 'file', file: { uri: 'file://test.txt' } },
-        { kind: 'data', data: { foo: 'bar' } },
-      ]
+      const parts: unknown[] = [textPart('Hello'), urlPart('file://test.txt'), dataPart({ foo: 'bar' })]
 
       const blocks = partsToContentBlocks(parts)
 
@@ -255,13 +260,20 @@ describe('adapters', () => {
   })
 
   describe('contentBlocksToParts', () => {
+    it.skipIf(major !== 'v1')('names the missing Buffer when a runtime has none', () => {
+      vi.stubGlobal('Buffer', undefined)
+      onTestFinished(() => {
+        vi.unstubAllGlobals()
+      })
+      const block = new ImageBlock({ format: 'png', source: { bytes: new Uint8Array([1]) } })
+
+      expect(() => contentBlocksToParts([block])).toThrow(/need the global `Buffer`.*polyfill/)
+    })
+
     it('converts text blocks to text parts', () => {
       const blocks: ContentBlock[] = [new TextBlock('Hello'), new TextBlock('World')]
 
-      expect(contentBlocksToParts(blocks)).toStrictEqual([
-        { kind: 'text', text: 'Hello' },
-        { kind: 'text', text: 'World' },
-      ])
+      expect(contentBlocksToParts(blocks)).toStrictEqual([textPart('Hello'), textPart('World')])
     })
 
     it('converts an offloaded block to the text the model receives', () => {
@@ -269,51 +281,45 @@ describe('adapters', () => {
         new OffloadedBlock({ text: '[Dropped] [ref: tu-1]', method: 'drop', ref: 'tu-1' }),
       ]
 
-      expect(contentBlocksToParts(blocks)).toStrictEqual([{ kind: 'text', text: '[Dropped] [ref: tu-1]' }])
+      expect(contentBlocksToParts(blocks)).toStrictEqual([textPart('[Dropped] [ref: tu-1]')])
     })
 
-    it.each([
+    itRaw.each([
       {
         desc: 'ImageBlock with bytes',
         block: new ImageBlock({ format: 'png', source: { bytes: new Uint8Array([137, 80, 78, 71]) } }),
-        expected: {
-          kind: 'file',
-          file: { bytes: encodeBase64(new Uint8Array([137, 80, 78, 71])), mimeType: 'image/png' },
-        },
+        expected: () => rawPart(new Uint8Array([137, 80, 78, 71]), 'image/png'),
       },
       {
         desc: 'ImageBlock with URL',
         block: new ImageBlock({ format: 'jpeg', source: { url: 'https://example.com/img.jpg' } }),
-        expected: { kind: 'file', file: { uri: 'https://example.com/img.jpg', mimeType: 'image/jpeg' } },
+        expected: () => urlPart('https://example.com/img.jpg', 'image/jpeg'),
       },
       {
         desc: 'VideoBlock with bytes',
         block: new VideoBlock({ format: 'mp4', source: { bytes: new Uint8Array([0, 0, 0]) } }),
-        expected: { kind: 'file', file: { bytes: encodeBase64(new Uint8Array([0, 0, 0])), mimeType: 'video/mp4' } },
+        expected: () => rawPart(new Uint8Array([0, 0, 0]), 'video/mp4'),
       },
       {
         desc: 'AudioBlock with bytes',
         block: new AudioBlock({ format: 'mp3', source: { bytes: new Uint8Array([0, 0, 0]) } }),
-        expected: { kind: 'file', file: { bytes: encodeBase64(new Uint8Array([0, 0, 0])), mimeType: 'audio/mpeg' } },
+        expected: () => rawPart(new Uint8Array([0, 0, 0]), 'audio/mpeg'),
       },
       {
         desc: 'DocumentBlock with bytes',
         block: new DocumentBlock({ name: 'doc.pdf', format: 'pdf', source: { bytes: new Uint8Array([37, 80]) } }),
-        expected: {
-          kind: 'file',
-          file: { bytes: encodeBase64(new Uint8Array([37, 80])), mimeType: 'application/pdf', name: 'doc.pdf' },
-        },
+        expected: () => rawPart(new Uint8Array([37, 80]), 'application/pdf', 'doc.pdf'),
       },
       {
         desc: 'DocumentBlock with text source',
         block: new DocumentBlock({ name: 'readme', format: 'txt', source: { text: 'Hello doc' } }),
-        expected: { kind: 'text', text: 'Hello doc' },
+        expected: () => textPart('Hello doc'),
       },
     ])('converts $desc to file part', ({ block, expected }) => {
-      expect(contentBlocksToParts([block])).toStrictEqual([expected])
+      expect(contentBlocksToParts([block])).toStrictEqual([expected()])
     })
 
-    it('handles mixed text and media blocks', () => {
+    itRaw('handles mixed text and media blocks', () => {
       const blocks: ContentBlock[] = [
         new TextBlock('Caption'),
         new ImageBlock({ format: 'png', source: { bytes: new Uint8Array([1, 2]) } }),
@@ -323,12 +329,9 @@ describe('adapters', () => {
       const parts = contentBlocksToParts(blocks)
 
       expect(parts).toHaveLength(3)
-      expect(parts[0]).toStrictEqual({ kind: 'text', text: 'Caption' })
-      expect(parts[1]).toStrictEqual({
-        kind: 'file',
-        file: { bytes: encodeBase64(new Uint8Array([1, 2])), mimeType: 'image/png' },
-      })
-      expect(parts[2]).toStrictEqual({ kind: 'text', text: 'End' })
+      expect(parts[0]).toStrictEqual(textPart('Caption'))
+      expect(parts[1]).toStrictEqual(rawPart(new Uint8Array([1, 2]), 'image/png'))
+      expect(parts[2]).toStrictEqual(textPart('End'))
     })
 
     it('skips unsupported block types', () => {
@@ -338,7 +341,7 @@ describe('adapters', () => {
         new ReasoningBlock({ text: 'thinking' }),
       ]
 
-      expect(contentBlocksToParts(blocks)).toStrictEqual([{ kind: 'text', text: 'Hello' }])
+      expect(contentBlocksToParts(blocks)).toStrictEqual([textPart('Hello')])
     })
 
     it.each([

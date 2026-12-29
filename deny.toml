@@ -7,8 +7,8 @@ yanked = "deny"
 ignore = [
   # Unmaintained, not vulnerable: `monty` -> `postcard` (default `heapless-cas`) -> `heapless` 0.7.
   { id = "RUSTSEC-2023-0089", reason = "atomic-polyfill reaches strands-harness only through monty's postcard; no maintained postcard 1.x drops it" },
-  # Unmaintained, not vulnerable: chrono reaches strands only through cedar-policy, rmcp (oauth2), opentelemetry-stdout and monty.
-  { id = "RUSTSEC-2026-0543", reason = "chrono comes only from third-party dependencies (cedar-policy, rmcp's oauth2, opentelemetry-stdout, monty); strands uses jiff" },
+  # Unmaintained, not vulnerable: chrono reaches strands only through cedar-policy, rmcp (oauth2), opentelemetry-stdout, monty and a2a-rs.
+  { id = "RUSTSEC-2026-0543", reason = "chrono comes only from third-party dependencies (cedar-policy, rmcp's oauth2, opentelemetry-stdout, monty, a2a-rs's a2a-lf, a2a-pb and a2a-server-lf); strands uses jiff" },
   # Unmaintained, not vulnerable: `dogwood-ops` -> `dogwood-language` -> `rhai` (feature `dogwood`).
   { id = "RUSTSEC-2026-0249", reason = "smartstring reaches strands only through dogwood-language's rhai; no rhai release drops it" },
 ]

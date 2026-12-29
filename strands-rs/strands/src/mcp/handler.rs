@@ -63,6 +63,10 @@ pub(crate) fn log_message(params: LoggingMessageNotificationParam) -> McpLogMess
 }
 
 /// Routes a server log through `tracing`.
+#[allow(
+    clippy::cognitive_complexity,
+    reason = "a2a-server-lf enables axum's default `tower-log` feature, which enables `tracing/log` and makes every tracing macro expand larger"
+)]
 pub(crate) fn default_log_handler(log: &McpLogMessage) {
     let message = format!(
         "logger=<{}>, data=<{}> | MCP server log",

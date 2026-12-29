@@ -425,6 +425,10 @@ impl Formatter<'_> {
     }
 
     /// One message's formatted content and the count of cache points stripped from it.
+    #[allow(
+        clippy::cognitive_complexity,
+        reason = "a2a-server-lf enables axum's default `tower-log` feature, which enables `tracing/log` and makes every tracing macro expand larger"
+    )]
     fn format_message_content(
         &self,
         index: usize,

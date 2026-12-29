@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import importlib.util
+import json
+import sys
 from typing import Any
 
+import httpx
 import pytest
 from a2a.client import ClientConfig
+from a2a.types import AgentCard
 
 import strands.vended_tools.a2a_client.a2a_client as a2a_client_module
 from strands.vended_tools.a2a_client import make_a2a_client
@@ -14,10 +19,7 @@ from strands.vended_tools.a2a_client.a2a_client import A2AClientError
 _FAKE_CARD = {
     "name": "Test Agent",
     "description": "A test agent",
-    "url": "https://agent.example.com",
     "version": "1.0.0",
-    "skills": [],
-    "capabilities": {},
     "defaultInputModes": ["text"],
     "defaultOutputModes": ["text"],
 }
@@ -28,9 +30,14 @@ _ENDPOINT = "https://agent.example.com"
 _ENDPOINTS: list[str] = [_ENDPOINT]
 
 
-class _FakeAgentCard:
-    def model_dump(self, *, mode: str, exclude_none: bool) -> dict[str, Any]:
-        return dict(_FAKE_CARD)
+def _make_card() -> AgentCard:
+    return AgentCard(
+        name="Test Agent",
+        description="A test agent",
+        version="1.0.0",
+        default_input_modes=["text"],
+        default_output_modes=["text"],
+    )
 
 
 class _FakeAgentResult:
@@ -43,8 +50,8 @@ class _FakeA2AAgent:
         self.endpoint = endpoint
         self.client_config = client_config
 
-    async def get_agent_card(self) -> _FakeAgentCard:
-        return _FakeAgentCard()
+    async def get_agent_card(self) -> AgentCard:
+        return _make_card()
 
     async def invoke_async(self, prompt: str) -> _FakeAgentResult:
         return _FakeAgentResult()
@@ -76,7 +83,7 @@ class TestDiscover:
         original = RuntimeError("connection refused")
 
         class _FailingAgent(_FakeA2AAgent):
-            async def get_agent_card(self) -> _FakeAgentCard:
+            async def get_agent_card(self) -> AgentCard:
                 raise original
 
         monkeypatch.setattr(a2a_client_module, "A2AAgent", _FailingAgent)
@@ -192,3 +199,43 @@ class TestFactory:
         import strands.vended_tools as vt
 
         assert vt.make_a2a_client is make_a2a_client
+
+
+def test_import_without_protobuf_names_the_a2a_extra(monkeypatch):
+    """protobuf is installed by the a2a extra only, so its absence gets the same install hint as a2a itself."""
+    spec = importlib.util.spec_from_file_location(
+        "strands.vended_tools.a2a_client._import_probe", a2a_client_module.__file__
+    )
+    monkeypatch.setitem(sys.modules, "google.protobuf.json_format", None)
+    monkeypatch.delitem(sys.modules, "strands.multiagent.a2a._compat")
+
+    with pytest.raises(ImportError, match="requires the 'a2a' extra"):
+        spec.loader.exec_module(importlib.util.module_from_spec(spec))
+
+
+@pytest.mark.asyncio
+async def test_send_message_reaches_a_server_whose_card_declares_0_2():
+    """The tool calls an agent whose card declares 0.2.0, as a released @strands-agents/sdk agent serves it."""
+    card = {
+        **_FAKE_CARD,
+        "protocolVersion": "0.2.0",
+        "url": _ENDPOINT,
+        "skills": [],
+        "capabilities": {"streaming": False},
+    }
+    seen_methods: list[str] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, json=card)
+        body = json.loads(request.content)
+        seen_methods.append(body["method"])
+        reply = {"kind": "message", "messageId": "r1", "role": "agent", "parts": [{"kind": "text", "text": "Hi"}]}
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": reply})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as httpx_client:
+        tool = make_a2a_client(allowed_endpoints=[(_ENDPOINT, ClientConfig(httpx_client=httpx_client))])
+        tru_result = await tool(operation="send_message", endpoint=_ENDPOINT, message="Hello")
+
+    assert seen_methods == ["message/send"]
+    assert tru_result["message"]["content"] == [{"text": "Hi"}]

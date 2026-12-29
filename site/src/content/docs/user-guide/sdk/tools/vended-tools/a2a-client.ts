@@ -16,6 +16,9 @@ async function a2aClientExample() {
     shouldRetryWithHeaders: async () => undefined,
   })
 
+  // Also talk to agents that still speak A2A 0.3
+  const legacyCompat = { enabled: true }
+
   const a2aClient = makeA2AClient({
     allowedEndpoints: [
       // No auth needed
@@ -25,10 +28,13 @@ async function a2aClientExample() {
         'https://researcher.example.com',
         new ClientFactory({
           transports: [
-            new JsonRpcTransportFactory({ fetchImpl: authFetch }),
-            new RestTransportFactory({ fetchImpl: authFetch }),
+            new JsonRpcTransportFactory({ fetchImpl: authFetch, legacyCompat }),
+            new RestTransportFactory({ fetchImpl: authFetch, legacyCompat }),
           ],
-          cardResolver: new DefaultAgentCardResolver({ fetchImpl: authFetch }),
+          cardResolver: new DefaultAgentCardResolver({
+            fetchImpl: authFetch,
+            legacyCompat,
+          }),
         }),
       ],
     ],

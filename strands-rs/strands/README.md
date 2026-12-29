@@ -103,6 +103,7 @@ model, and a region (`AWS_REGION`, `us-west-2` when unset). Profiles signed in w
 | `openai`    |         | `OpenAIModel` (Responses and Chat Completions); it does not need `bedrock`                                                       |
 | `mantle`    |         | `OpenAIModel::bedrock_mantle`, Amazon Bedrock's OpenAI-compatible Mantle endpoint; turns on `openai` and does not need `bedrock` |
 | `mcp`       |         | `McpClient` over stdio, streamable HTTP and SSE, and the `mcp_router` tool                                                       |
+| `a2a`       |         | Agent-to-Agent (A2A 1.0, on a2a-rs): `A2AAgent`, `A2AServer` and the `a2a_client` tool                                           |
 | `otel`      |         | OpenTelemetry export of spans and metrics (OTLP and console)                                                                     |
 | `cedar`     |         | `CedarAuthorization`, Cedar policy authorization of tool calls                                                                   |
 | `dogwood`   |         | `DogwoodAuthorization`, Dogwood policy authorization of tool calls, with temporal rules over earlier calls                       |
@@ -410,22 +411,23 @@ agent.invoke("Fetch https://strandsagents.com and save a one-paragraph summary t
 # }
 ```
 
-| Tool            | Functions                                                                   | Description                                                            |
-| --------------- | --------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| Shell           | `shell::make_shell`                                                         | Run shell commands                                                     |
-| Bash            | `bash::bash`                                                                | Run commands in a persistent bash process on the host                  |
-| Read            | `read::read`, `read::make_read`                                             | Read a file as numbered text, or an image or document as a media block |
-| Write           | `write::write`, `write::make_write`                                         | Create or overwrite a text file with the full provided content         |
-| Edit            | `edit::edit`, `edit::make_edit`                                             | Replace an exact, unique string in a text file                         |
-| HTTP request    | `http_request::http_request`                                                | Make HTTP requests to external APIs                                    |
-| Web fetch       | `web_fetch::web_fetch`, `web_fetch::make_web_fetch`                         | Fetch a web page for the model to read                                 |
-| Notebook        | `notebook::notebook`, `notebook::make_notebook`                             | Keep persistent text notes                                             |
-| Python REPL     | `python_repl::python_repl`, `python_repl::make_python_repl`                 | Run Python code                                                        |
-| Sleep           | `sleep::sleep`, `sleep::make_sleep`                                         | Pause for a bounded, cancellable duration                              |
-| Handoff to user | `handoff_to_user::handoff_to_user`, `handoff_to_user::make_handoff_to_user` | Pause the agent loop and ask the user for input                        |
-| Stop            | `stop::stop`, `stop::make_stop`                                             | End the agent loop when the task is done                               |
-| Subagent        | `subagent::subagent`, `subagent::make_subagent`                             | Delegate a self-contained task to a child agent                        |
-| MCP router      | `mcp_router::make_mcp_router`                                               | Connect to MCP servers on an allowlist you set (feature `mcp`)         |
+| Tool            | Functions                                                                   | Description                                                             |
+| --------------- | --------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| Shell           | `shell::make_shell`                                                         | Run shell commands                                                      |
+| Bash            | `bash::bash`                                                                | Run commands in a persistent bash process on the host                   |
+| Read            | `read::read`, `read::make_read`                                             | Read a file as numbered text, or an image or document as a media block  |
+| Write           | `write::write`, `write::make_write`                                         | Create or overwrite a text file with the full provided content          |
+| Edit            | `edit::edit`, `edit::make_edit`                                             | Replace an exact, unique string in a text file                          |
+| HTTP request    | `http_request::http_request`                                                | Make HTTP requests to external APIs                                     |
+| Web fetch       | `web_fetch::web_fetch`, `web_fetch::make_web_fetch`                         | Fetch a web page for the model to read                                  |
+| Notebook        | `notebook::notebook`, `notebook::make_notebook`                             | Keep persistent text notes                                              |
+| Python REPL     | `python_repl::python_repl`, `python_repl::make_python_repl`                 | Run Python code                                                         |
+| Sleep           | `sleep::sleep`, `sleep::make_sleep`                                         | Pause for a bounded, cancellable duration                               |
+| Handoff to user | `handoff_to_user::handoff_to_user`, `handoff_to_user::make_handoff_to_user` | Pause the agent loop and ask the user for input                         |
+| Stop            | `stop::stop`, `stop::make_stop`                                             | End the agent loop when the task is done                                |
+| Subagent        | `subagent::subagent`, `subagent::make_subagent`                             | Delegate a self-contained task to a child agent                         |
+| MCP router      | `mcp_router::make_mcp_router`                                               | Connect to MCP servers on an allowlist you set (feature `mcp`)          |
+| A2A client      | `a2a_client::make_a2a_client`                                               | Discover and message A2A agents on an allowlist you set (feature `a2a`) |
 
 The `make_*` factories take options, for example to bind a sandbox or change a tool's name. Shell, read, write, edit,
 file editor and Python REPL run through a `Sandbox`; without one on the agent (`.sandbox(..)`) they run on the host with
@@ -706,6 +708,7 @@ runnable program for each area. Run one from the repository root with `cargo run
 | `hooks`             | Sync and async hooks, and a `Hook` implementation                                   | `bedrock`         |
 | `structured_output` | A typed final answer through `serde` and `schemars`                                 | `bedrock`         |
 | `mcp`               | An MCP client over stdio, tool filters and direct calls; needs no model             | `mcp`             |
+| `a2a`               | An agent served over A2A on localhost, invoked and streamed through `A2AAgent`      | `a2a`, `bedrock`  |
 | `sessions`          | `SessionManager` with `LocalFileStorage`, restored by a second agent                | `bedrock`         |
 | `bedrock`           | `BedrockModel` with an explicit model, region and settings                          | `bedrock`         |
 | `anthropic`         | `AnthropicModel`                                                                    | `anthropic`       |
@@ -723,8 +726,9 @@ applications, see the [samples](https://github.com/strands-agents/samples) repos
 
 This is a developer preview. It covers the agent loop; Bedrock, Bedrock Mantle, Anthropic and OpenAI models; tools,
 vended tools, hooks, interventions, plugins, middleware and interrupts; agents as tools and the subagent tool; MCP,
-sessions, memory, conversation and context management, the sandbox seam and telemetry. Multi-agent orchestration (Graph,
-Swarm, A2A), bidirectional streaming, and the Google, Ollama and LiteLLM providers are not included in this version.
+sessions, memory, conversation and context management, the sandbox seam, telemetry and A2A 1.0. Multi-agent
+orchestration (Graph, Swarm), bidirectional streaming, and the Google, Ollama and LiteLLM providers are not included in
+this version.
 
 **Versions.** `strands` follows semver for 0.x crates: a minor release (0.1 to 0.2) may break the API, and a patch
 release does not.

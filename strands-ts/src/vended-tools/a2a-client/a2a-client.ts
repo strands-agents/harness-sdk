@@ -1,10 +1,11 @@
 import type { ClientFactory as ClientFactoryType } from '@a2a-js/sdk/client'
-import type { AgentCard, TextPart } from '@a2a-js/sdk'
 import { tool } from '../../tools/tool-factory.js'
 import type { JSONValue } from '../../types/json.js'
 import type { MessageData } from '../../types/messages.js'
 import { A2AAgent } from '../../a2a/a2a-agent.js'
 import { A2AStreamUpdateEvent } from '../../a2a/events.js'
+import { protocol } from '../../a2a/compat.js'
+import type { A2AStateName } from '../../a2a/compat.js'
 import { z } from 'zod'
 
 /**
@@ -104,7 +105,7 @@ export function makeA2AClient(options: MakeA2AClientOptions): ReturnType<typeof 
       })
 
       if (operation === 'discover') {
-        return handleDiscover(agent) as unknown as Promise<JSONValue>
+        return handleDiscover(agent)
       }
 
       if (operation === 'send_message') {
@@ -133,19 +134,18 @@ function normalizeEndpoints(entries: EndpointEntry[]): Record<string, ClientFact
   return result
 }
 
-async function handleDiscover(agent: A2AAgent): Promise<AgentCard> {
-  let agentCard: AgentCard
+async function handleDiscover(agent: A2AAgent): Promise<JSONValue> {
   try {
-    agentCard = await agent.getAgentCard()
+    // The card of the installed major as plain JSON, which is what the model should read.
+    const card = await agent.getAgentCard()
+    return protocol().cardToJSON(card)
   } catch (error) {
     throw new Error(`Failed to discover agent card at '${agent.id}': ${String(error)}`, { cause: error })
   }
-
-  return agentCard
 }
 
 async function handleSendMessage(agent: A2AAgent, message: string): Promise<{ message: MessageData }> {
-  let taskState: string | undefined
+  let taskState: A2AStateName | undefined
   let statusText = ''
   let resultMessage: MessageData
 
@@ -154,12 +154,10 @@ async function handleSendMessage(agent: A2AAgent, message: string): Promise<{ me
     let next = await gen.next()
     while (!next.done) {
       const event = next.value instanceof A2AStreamUpdateEvent ? next.value.event : undefined
-      if (event?.kind === 'task' || event?.kind === 'status-update') {
-        taskState = event.status.state
-        statusText = (event.status.message?.parts ?? [])
-          .filter((p): p is TextPart => p.kind === 'text')
-          .map((p) => p.text)
-          .join(' ')
+      const view = event === undefined ? undefined : protocol().eventView(event)
+      if (view?.kind === 'task' || view?.kind === 'statusUpdate') {
+        taskState = view.state
+        statusText = view.statusText.replaceAll('\n', ' ')
       }
       next = await gen.next()
     }

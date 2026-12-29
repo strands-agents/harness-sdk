@@ -64,6 +64,7 @@
 //! | `openai` | | `models::openai::OpenAIModel` (Responses and Chat Completions); it does not need `bedrock` |
 //! | `mantle` | | `models::openai::OpenAIModel::bedrock_mantle`, Amazon Bedrock's OpenAI-compatible Mantle endpoint, and `BedrockMantleConfig`; turns on `openai`, adds the AWS signing and credential crates and does not need `bedrock` |
 //! | `mcp` | | `mcp::McpClient`, Model Context Protocol clients over stdio, streamable HTTP and SSE, and the `mcp_router` tool |
+//! | `a2a` | | `a2a::A2AAgent`, `a2a::A2AServer` and `a2a::A2AExecutor`, the Agent-to-Agent protocol (A2A 1.0 over JSON-RPC, on a2a-rs), and the `a2a_client` tool |
 //! | `otel` | | OpenTelemetry export of the agent's spans and metrics (`telemetry::setup_tracer`, `telemetry::setup_meter`) |
 //! | `cedar` | | `CedarAuthorization`, Cedar policy authorization of tool calls |
 //! | `dogwood` | | `DogwoodAuthorization`, Dogwood policy authorization of tool calls, with temporal rules over earlier calls |
@@ -95,7 +96,7 @@
 //! | [`memory`] | The [`MemoryManager`] plugin, the [`MemoryStore`] trait and extraction |
 //! | [`vended_memory_stores`] | `FileMemoryStore` and `TestMemoryStore` |
 //! | [`sandbox`] | The [`Sandbox`] trait, where tools run commands and touch files, and `NotASandboxLocalEnvironment` |
-//! | [`vended_tools`] | Shell, file, HTTP, notebook, agent-loop and subagent tools, and `mcp_router` (feature `mcp`) |
+//! | [`vended_tools`] | Shell, file, HTTP, notebook, agent-loop and subagent tools, `mcp_router` (feature `mcp`) and `a2a_client` (feature `a2a`) |
 //! | [`vended_plugins`] | The context injector and [`AgentSkills`](vended_plugins::skills::AgentSkills) |
 //! | [`multiagent`] | The authority-mode policies child agents are specified with |
 //! | [`background_tasks`] | Running tool calls detached from the turn that requested them |
@@ -106,6 +107,7 @@
 //! | [`error`] | [`Error`], with one variant per error type |
 //! | [`testing`] | Fixtures such as [`testing::MockModel`] for testing code built on strands |
 //! | `mcp` | Model Context Protocol clients (feature `mcp`) |
+//! | `a2a` | Agent-to-Agent protocol clients and servers (feature `a2a`) |
 //!
 //! The crate root re-exports the main public types of these modules.
 //!
@@ -144,7 +146,14 @@
 //! | `async-trait` | re-exported as [`async_trait`](macro@async_trait) for extension traits | always |
 //! | `aws-credential-types`, `aws-types` | credentials and `SdkConfig` escape hatches on the Bedrock and Mantle configs | `bedrock`, `mantle` |
 //! | `regex`, `rmcp` | MCP tool matchers and the raw MCP types of the `McpClient` escape hatches | `mcp` |
+//! | `a2a-lf` | re-exported as `a2a::types`: the A2A protocol types of the `a2a` module's cards, messages, tasks and events, `a2a::A2AError` in `Error::A2A`, and `a2a::A2AEventData` | `a2a` |
+//! | `a2a-server-lf` | `a2a::TaskStore` and `a2a::InMemoryTaskStore` on `A2AServerConfig`, and the a2a-rs `AgentExecutor` impl of `a2a::A2AExecutor` | `a2a` |
+//! | `axum` | re-exported as `a2a::axum`: the `Router` that `a2a::A2AServer::router` returns | `a2a` |
 //! | `opentelemetry`, `opentelemetry_sdk`, `tracing-opentelemetry`, `tracing-subscriber` | telemetry setup | `otel` |
+//!
+//! `a2a-client-lf` stays internal to `a2a::A2AAgent`. Driving `a2a::A2AExecutor` from your own
+//! a2a-rs request handler takes a direct `a2a-server-lf` dependency of the same version;
+//! `a2a::A2AServer` needs none.
 //!
 //! `strands` and `strands-macros` release in lockstep: `strands` depends on an exact
 //! `strands-macros` version.
@@ -158,6 +167,8 @@ struct ReadmeDoctests;
 
 #[doc(hidden)]
 pub mod __private;
+#[cfg(feature = "a2a")]
+pub mod a2a;
 pub mod agent;
 pub mod background_tasks;
 mod callback;

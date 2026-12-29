@@ -255,7 +255,9 @@ async function getA2AServerContext(
       const url = `http://127.0.0.1:${addr.port}`
       // Update the agent card URL to reflect the actual bound port.
       // createMiddleware() doesn't do this automatically (unlike serve()).
-      a2aServer.agentCard.url = url
+      for (const supportedInterface of a2aServer.agentCard.supportedInterfaces) {
+        supportedInterface.url = url
+      }
       console.log(`⏭️  A2A server started on ${url}`)
       resolve({
         shouldSkip: false,

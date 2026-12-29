@@ -991,6 +991,10 @@ impl Inner {
         })
     }
 
+    #[allow(
+        clippy::cognitive_complexity,
+        reason = "a2a-server-lf enables axum's default `tower-log` feature, which enables `tracing/log` and makes every tracing macro expand larger"
+    )]
     async fn count_tokens(&self, messages: &[Message], options: CountTokensOptions) -> Result<u64> {
         let config = self.config();
         let formatter = self.formatter(&config);

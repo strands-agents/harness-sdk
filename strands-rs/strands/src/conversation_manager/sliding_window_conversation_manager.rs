@@ -148,6 +148,10 @@ impl Inner {
         self.reduce_context(messages, false);
     }
 
+    #[allow(
+        clippy::cognitive_complexity,
+        reason = "a2a-server-lf enables axum's default `tower-log` feature, which enables `tracing/log` and makes every tracing macro expand larger"
+    )]
     fn reduce_context(&self, messages: &mut Vec<Message>, overflow: bool) -> bool {
         // Keep pinning on later reductions until the history holds `pin_first` messages.
         if let Some(count) = self.pin_first.filter(|count| *count > 0)

@@ -210,6 +210,17 @@ jobs:
           SELECTIVE_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: npm run test:integ:selective
 
+      # The `@a2a-js/sdk` peer accepts 0.3 and 1.x. The steps above run on 1.x; this one swaps in the
+      # 0.3 copy the lockfile pins under the alias `@a2a-js/sdk-v0` and runs the A2A tests again.
+      - name: Run A2A integration tests on @a2a-js/sdk 0.3
+        if: steps.fresh.outputs.skip != 'true'
+        env:
+          STRANDS_TEST_A2A_V0: '1'
+        run: |
+          rm -rf node_modules/@a2a-js/sdk
+          cp -R node_modules/@a2a-js/sdk-v0 node_modules/@a2a-js/sdk
+          cd strands-ts && npx vitest run --project integ-node test/integ/a2a
+
       - name: Upload test artifacts
         if: always() && steps.fresh.outputs.skip != 'true'
         uses: actions/upload-artifact@v7.0.2

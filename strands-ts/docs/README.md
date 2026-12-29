@@ -4,6 +4,7 @@ This folder contains documentation for contributors and developers working on th
 
 ## Contents
 
+- [A2A_VERSIONS.md](./A2A_VERSIONS.md) - Support for `@a2a-js/sdk` 0.3 and 1.x
 - [DEPENDENCIES.md](./DEPENDENCIES.md) - Dependency guidelines (dependencies vs. peer dependencies vs. devDependencies)
 - [TESTING.md](./TESTING.md) - Testing guidelines and test fixture reference
 
