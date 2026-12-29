@@ -629,6 +629,24 @@ async def test_start_failure_is_cleaned_up_by_stop(model, client):
 
 
 @pytest.mark.asyncio
+async def test_start_raises_when_bedrock_does_not_accept_the_stream(model, client):
+    """start() returns only once Bedrock accepted the stream, so a connection it never accepts fails there."""
+
+    async def invoke(_operation):
+        stream = new_stream()
+        stream.await_output = AsyncMock(side_effect=ConnectionError("connect timed out"))
+        client.streams.append(stream)
+        return stream
+
+    client.invoke_model_with_bidirectional_stream.side_effect = invoke
+    with pytest.raises(ConnectionError, match="connect timed out"):
+        await model.start()
+
+    await model.stop()
+    client.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("method", ["send", "receive"])
 async def test_methods_require_start(model, method):
     with pytest.raises(RuntimeError, match="not started"):
