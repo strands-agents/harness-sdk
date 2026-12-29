@@ -145,11 +145,10 @@ class MemoryReconciler:
         )
         deploy_entries = [e for e in await store.list() if (e.metadata or {}).get("area") == "deploy"]
         changes = await reconciler.reconcile(deploy_entries)
-        await reconciler.apply(changes)
 
-        # Optional: gate with a DecisionModel (or plain Model) before applying.
-        # gated = await reconciler.gate(changes, decision_model)
-        # await reconciler.apply(gated.approved)
+        # Gate proposals before applying (or inspect/filter `changes` directly).
+        gated = await reconciler.gate(changes, decision_model)
+        await reconciler.apply(gated.approved)
         ```
     """
 
@@ -238,6 +237,9 @@ class MemoryReconciler:
     ) -> MemoryGateResult:
         """Evaluate proposed changes with a decision model and partition them into approved, uncertain, and rejected.
 
+        If a single decision-model call raises an exception (for example due to throttling), it is logged and that
+        change is routed to ``uncertain`` rather than failing the rest of the batch.
+
         Args:
             changes: Proposed changes from :meth:`reconcile`.
             decision_model: A :class:`~strands.decisions.DecisionModel` or :class:`~strands.models.Model`
@@ -290,10 +292,18 @@ class MemoryReconciler:
             action_lines.append(f"- updated content for {change.keep}:\n{change.content}")
         state = "Records:\n" + "\n\n".join(record_blocks) + "\n\n" + "\n".join(action_lines)
 
-        result = await decision_model.ask(
-            state,
-            {"apply": Question(question=question, choices="boolean", uncertainty=uncertainty)},
-        )
+        try:
+            result = await decision_model.ask(
+                state,
+                {"apply": Question(question=question, choices="boolean", uncertainty=uncertainty)},
+            )
+        except Exception as error:
+            logger.warning(
+                "keep=<%s>, error=<%s> | memory reconciler gate failed, routing change to uncertain",
+                change.keep,
+                error,
+            )
+            return Uncertain(str(error))
         return result.answers["apply"]
 
     async def apply(self, changes: Iterable[MemoryChange]) -> list[MemoryChange]:
@@ -427,6 +437,9 @@ class MemoryReconciler:
         )
 
     async def _unchanged(self, change: MemoryChange, snapshot: dict[str, str] | None) -> bool:
+        affected = {change.keep, *change.delete}
+        if not affected <= change.reviewed.keys():
+            return False
         for entry_id, text in change.reviewed.items():
             current = snapshot.get(entry_id) if snapshot is not None else await self._read_record(entry_id)
             if current != text:

@@ -21,9 +21,9 @@ from tests.fixtures.mocked_model_provider import MockedModelProvider
 
 
 class _StubDecisionModel(DecisionModel):
-    """Decision model that returns a pre-configured sequence of answers."""
+    """Decision model that returns a pre-configured sequence of answers or raises exceptions."""
 
-    def __init__(self, *answers: bool | Uncertain) -> None:
+    def __init__(self, *answers: bool | Uncertain | Exception) -> None:
         self._answers = iter(answers)
         self.states: list[DecisionInput] = []
         self.questions: list[dict[str, Question]] = []
@@ -32,6 +32,8 @@ class _StubDecisionModel(DecisionModel):
         self.states.append(state)
         self.questions.append(questions)
         answer = next(self._answers)
+        if isinstance(answer, Exception):
+            raise answer
         return DecisionResult(answers={"apply": answer}, metadata=DecisionMetadata(latency_ms=1))
 
 
@@ -472,6 +474,20 @@ async def test_gate_accepts_plain_model_and_rejects_invalid_decision_model(file_
 
 
 @pytest.mark.asyncio
+async def test_gate_routes_failed_decision_call_to_uncertain_without_failing_batch(file_store):
+    decision_model = _StubDecisionModel(True, RuntimeError("throttled"))
+    reconciler = _reconciler(
+        file_store,
+        _finding(["R1", "R2"], "R2"),
+        _finding(["R2", "R3"], "R3", kind="conflict"),
+    )
+    changes = await reconciler.reconcile(await file_store.list())
+
+    gated = await reconciler.gate(changes, decision_model)
+    assert gated == MemoryGateResult(approved=[changes[0]], uncertain=[changes[1]], rejected=[])
+
+
+@pytest.mark.asyncio
 async def test_apply_writes_merged_content_before_deleting(file_store):
     merged = "Deploys happen on Tuesdays and require two approvals."
     changes = await _reconciler(file_store, _finding(["R1", "R2"], "R2", content=merged)).reconcile(
@@ -533,9 +549,35 @@ async def test_apply_skips_a_change_whose_kept_record_is_gone(file_store):
 
 
 @pytest.mark.asyncio
+async def test_apply_skips_a_change_with_incomplete_reviewed_snapshot(file_store):
+    incomplete = MemoryChange(
+        "duplicate",
+        ["b.md"],
+        "a.md",
+        "missing b.md in reviewed",
+        {"a.md": "Deploys happen on Tuesdays."},
+    )
+
+    assert await MemoryReconciler(file_store).apply([incomplete]) == []
+    assert [entry.id for entry in await file_store.list()] == ["a.md", "b.md", "c.md"]
+
+
+@pytest.mark.asyncio
 async def test_apply_skips_a_change_that_deletes_a_record_another_change_keeps(file_store):
-    duplicate = MemoryChange("duplicate", ["b.md"], "a.md", "", {"a.md": "Deploys happen on Tuesdays."})
-    conflict = MemoryChange("conflict", ["a.md"], "c.md", "", {"c.md": "Reviews need two approvals."})
+    duplicate = MemoryChange(
+        "duplicate",
+        ["b.md"],
+        "a.md",
+        "",
+        {"a.md": "Deploys happen on Tuesdays.", "b.md": "The team deploys every Tuesday."},
+    )
+    conflict = MemoryChange(
+        "conflict",
+        ["a.md"],
+        "c.md",
+        "",
+        {"a.md": "Deploys happen on Tuesdays.", "c.md": "Reviews need two approvals."},
+    )
 
     assert await MemoryReconciler(file_store).apply([duplicate, conflict]) == [duplicate]
     assert [entry.id for entry in await file_store.list()] == ["a.md", "c.md"]
