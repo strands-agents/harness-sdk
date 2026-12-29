@@ -277,6 +277,35 @@ describe('Team', () => {
       await expect(team.waitForMail('lead', 1000)).resolves.toBe('mail')
     })
 
+    it('reads a burst of reports in one wait rather than one wake per teammate', async () => {
+      const stubs = [stubTeammate('one done'), stubTeammate('two done'), stubTeammate('three done')]
+      const { team } = makeTeam(stubs)
+      for (const name of ['one', 'two', 'three']) {
+        await team.spawn({ spec: new AgentSpec({ name }), task: 'look into it' })
+      }
+
+      const wait = team.waitForMail('lead', 1000, 50)
+      stubs[0]!.release()
+      setTimeout(() => stubs[1]!.release(), 5)
+      setTimeout(() => stubs[2]!.release(), 10)
+
+      // Returning on the first report costs the lead a turn apiece for reports it could read together.
+      await expect(wait).resolves.toBe('mail')
+      expect(team.mailbox.drain('lead')).toHaveLength(3)
+    })
+
+    it('returns a pause straight away rather than waiting out the quiet period', async () => {
+      const working = stubTeammate()
+      const { team } = makeTeam([pausingTeammate([approval('ask-1', 'Approve "bash"?')]), working])
+      await team.spawn({ spec: new AgentSpec({ name: 'blocked' }), task: 'clean the build' })
+      await team.spawn({ spec: new AgentSpec({ name: 'busy' }), task: 'keep going' })
+
+      // A paused teammate stays busy, so a quiet period it did not break would run to the deadline.
+      await expect(team.waitForMail('lead', 60_000, 10_000)).resolves.toBe('mail')
+      expect(team.paused.map((member) => member.name)).toEqual(['blocked'])
+      await team.stopAll()
+    })
+
     it('times out while a teammate is still working', async () => {
       const stub = stubTeammate()
       const { team } = makeTeam([stub])

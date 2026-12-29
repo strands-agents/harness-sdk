@@ -325,23 +325,17 @@ export class Team {
   /**
    * Resolves when `name` has mail, every teammate is idle, or the wait times out.
    *
+   * @param name - Member whose inbox to watch
+   * @param timeout - Longest wait, in milliseconds
+   * @param settle - Quiet period the first message waits out, in milliseconds. Teammates that
+   * finish close together then land in one drain instead of waking the reader once each.
    * @returns Why the wait ended.
    */
-  async waitForMail(name: string, timeout: number): Promise<'mail' | 'settled' | 'timeout'> {
-    if (this.mailbox.pending(name) > 0) return 'mail'
-    if (this.settled) return 'settled'
-
-    const timer = new AbortController()
-    const handle = setTimeout(() => timer.abort(), timeout)
-    try {
-      const wake = AbortSignal.any([timer.signal, this._controller.signal])
-      await Promise.race([this.mailbox.wait(name, wake), Promise.allSettled([...this._turns])])
-    } finally {
-      clearTimeout(handle)
-    }
-
-    if (this.mailbox.pending(name) > 0) return 'mail'
-    return timer.signal.aborted ? 'timeout' : 'settled'
+  async waitForMail(name: string, timeout: number, settle = 0): Promise<'mail' | 'settled' | 'timeout'> {
+    const deadline = Date.now() + timeout
+    const reason = await this._waitForWake(name, timeout)
+    if (reason === 'mail' && settle > 0) await this._settle(name, settle, deadline)
+    return reason
   }
 
   /** Aborts every running turn and clears the roster. Idempotent. */
@@ -359,6 +353,59 @@ export class Team {
       throw new Error('team | the lead agent is not registered yet, so the shared state has no owner')
     }
     return this._lead
+  }
+
+  /** One wake: mail, every teammate idle, or the timeout, whichever comes first. */
+  private async _waitForWake(name: string, timeout: number): Promise<'mail' | 'settled' | 'timeout'> {
+    if (this.mailbox.pending(name) > 0) return 'mail'
+    if (this.settled) return 'settled'
+
+    const timer = new AbortController()
+    const handle = setTimeout(() => timer.abort(), timeout)
+    try {
+      const wake = AbortSignal.any([timer.signal, this._controller.signal])
+      await Promise.race([this.mailbox.wait(name, wake), Promise.allSettled([...this._turns])])
+    } finally {
+      clearTimeout(handle)
+    }
+
+    if (this.mailbox.pending(name) > 0) return 'mail'
+    return timer.signal.aborted ? 'timeout' : 'settled'
+  }
+
+  /**
+   * Waits out a burst of reports, so teammates that finished together are read in one drain.
+   *
+   * Each report the reader wakes on costs it a turn, and teammates given parallel work tend to
+   * finish within moments of each other, so waking once per report spends a turn apiece on reports
+   * that could have been read together. Ends as soon as nothing new has arrived for `settle`, every
+   * teammate is idle, or a teammate pauses — a pause is the one report that has to be acted on
+   * before anything else on the team can move.
+   */
+  private async _settle(name: string, settle: number, deadline: number): Promise<void> {
+    let seen = this.mailbox.pending(name)
+    while (!this.settled && this.paused.length === 0) {
+      const remaining = Math.min(settle, deadline - Date.now())
+      if (remaining <= 0) return
+      await Promise.race([this._sleep(remaining), Promise.allSettled([...this._turns])])
+      const pending = this.mailbox.pending(name)
+      if (pending === seen) return
+      seen = pending
+    }
+  }
+
+  /** Sleeps, returning early if the team stops. */
+  private _sleep(ms: number): Promise<void> {
+    return new Promise<void>((resolve) => {
+      let handle: ReturnType<typeof setTimeout>
+      const done = (): void => {
+        clearTimeout(handle)
+        this._controller.signal.removeEventListener('abort', done)
+        resolve()
+      }
+      handle = setTimeout(done, ms)
+      this._controller.signal.addEventListener('abort', done, { once: true })
+    })
   }
 
   /** Starts the turn loop for a teammate that has mail and is not already running. */

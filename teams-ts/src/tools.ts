@@ -40,6 +40,13 @@ export interface TeammateAxes {
 const DEFAULT_AWAIT_TIMEOUT_SECONDS = 300
 
 /**
+ * Quiet period `await_team` waits out after the first report arrives, so teammates that finish
+ * together are reported in one call rather than one call apiece. Short enough that a straggler
+ * still gets its own wake rather than holding the lead to the full timeout.
+ */
+const AWAIT_SETTLE_MS = 1_500
+
+/**
  * Every tool name the team system owns, so a caller can tell what `createTeam` adds to a member.
  * Keep it in step with the factories below.
  */
@@ -148,10 +155,11 @@ function awaitTeamTool(team: Team, awaitTimeout: number): Tool {
   return tool({
     name: 'await_team',
     description:
-      'Block until a teammate sends you something or every teammate goes idle. Call this instead of doing ' +
+      'Block until your teammates send you something or every teammate goes idle. Call this instead of doing ' +
       "a teammate's work yourself — their messages only reach you while you are still running. It is also how " +
       'a paused teammate gets going again: an approval one is waiting on is put to whoever is running you, and ' +
-      'the answer is passed back. Returns whatever has arrived, which you should then act on or synthesize.',
+      'the answer is passed back. Returns everything that has arrived, so teammates that finish together come ' +
+      'back in one call; act on or synthesize the whole batch.',
     inputSchema: z.object({
       timeoutSeconds: z
         .number()
@@ -171,7 +179,7 @@ function awaitTeamTool(team: Team, awaitTimeout: number): Tool {
       // this call had already drained.
       const resumed = relayInterrupts(team, context)
       const timeout = input.timeoutSeconds !== undefined ? input.timeoutSeconds * 1000 : awaitTimeout
-      const reason = await team.waitForMail(team.leadName, timeout)
+      const reason = await team.waitForMail(team.leadName, timeout, AWAIT_SETTLE_MS)
       const mail = team.mailbox.drain(team.leadName)
       const sections = [...resumed, ...(mail.length > 0 ? [renderDelivery(mail)] : [])]
       if (sections.length > 0) {
