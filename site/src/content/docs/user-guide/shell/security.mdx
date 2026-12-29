@@ -1,4 +1,5 @@
 ---
+unsupportedLanguages: Rust
 title: Strands Shell security model
 description: How the Kernel boundary mediates filesystem, network, and credential access, what Strands Shell guarantees, and when to add OS-level isolation.
 sidebar:
@@ -37,15 +38,16 @@ A custom Kernel (for embedding the shell in another runtime) carries its own sec
 
 Out of the box, a shell has no host files or credentials and uses the
 [default network policy](configuration.md#network-access). The TOML config defaults
-bind mode to `copy` (the safe choice), but the Python and Node.js constructors default
-to `direct`; always pass `mode` explicitly in code. The practices that follow from the
-principle of least privilege are:
+bind mode to `copy` (the safe choice), but code constructors default to `direct`;
+always pass `mode` explicitly in code. The practices that follow from the principle of
+least privilege are:
 
 - **Prefer `copy` over `direct` binds for source code.** A `copy` bind snapshots files into the VFS, isolating the agent from your live filesystem. Reserve `direct` for output directories where the agent must persist results.
 - **Scope binds narrowly.** Bind `/my/project/src`, not `/my/project` or `/`. The agent doesn't need your `.git`, your `.env`, or your `node_modules`.
 - **Allowlist URLs explicitly.** Don't allowlist a bare `https://`; that disables the SSRF guard. List the specific endpoints the agent needs.
 - **Keep a timeout set.** The config-driven API defaults to a 30-second per-command timeout, which bounds runaway commands. Raise it for long-running work rather than removing it.
-- **Set `max_output`.** Cap the output an agent can generate so a single command can't fill memory. 1 MiB is a reasonable default.
+- **Set <Syntax py="max_output" ts="maxOutput" />.** Cap the output an agent can
+  generate so a single command can't fill memory. 1 MiB is a reasonable default.
 
 The [configuration guide](configuration.md) shows how to apply each of these.
 

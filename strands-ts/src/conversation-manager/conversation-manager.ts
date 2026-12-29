@@ -17,6 +17,14 @@ import { logger } from '../logging/logger.js'
 const DEFAULT_COMPRESSION_THRESHOLD = 0.7
 
 /**
+ * Migration guide for moving off conversation managers onto `contextManager`.
+ *
+ * @internal
+ */
+export const MIGRATION_GUIDE_URL =
+  'https://strandsagents.com/docs/user-guide/sdk/context-management/#migrating-to-the-strategy-api'
+
+/**
  * Options passed to {@link ConversationManager.reduce}.
  *
  * When `error` is set, this is a reactive overflow recovery call — the implementation
@@ -107,6 +115,10 @@ export type ConversationManagerOptions = {
  *   }
  * }
  * ```
+ *
+ * @deprecated Removed in v2.0.0. Implement a context strategy and pass it to the Agent's
+ * `contextManager` parameter instead. See
+ * {@link https://strandsagents.com/docs/user-guide/sdk/context-management/#migrating-to-the-strategy-api | the migration guide}.
  */
 export abstract class ConversationManager implements Plugin {
   /**

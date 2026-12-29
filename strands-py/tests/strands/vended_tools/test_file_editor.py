@@ -248,6 +248,18 @@ class TestStrReplace:
         assert "Line 10" not in result
 
     @pytest.mark.asyncio
+    async def test_snippet_window_after_shrinking(self, editor, ctx, tmp_path):
+        # guards against a shorter replacement cutting the edit out of the snippet (#4404)
+        old_str = "OLD 1\nOLD 2\nOLD 3\nOLD 4\nOLD 5\nOLD 6"
+        content = f"Line 1\nLine 2\nLine 3\nLine 4\n{old_str}\nLine 5\nLine 6\nLine 7\nLine 8\nLine 9"
+        file_path = _write(tmp_path / "test.txt", content)
+        result = await editor(command="str_replace", path=file_path, tool_context=ctx, old_str=old_str, new_str="NEW")
+        assert "Line 1" in result
+        assert "NEW" in result
+        assert "Line 8" in result
+        assert "Line 9" not in result
+
+    @pytest.mark.asyncio
     async def test_deletion(self, editor, ctx, tmp_path):
         file_path = _write(tmp_path / "test.txt", "Line 1\nLine 2 DELETE_ME\nLine 3")
         result = await editor(command="str_replace", path=file_path, tool_context=ctx, old_str=" DELETE_ME", new_str="")

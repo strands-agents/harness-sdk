@@ -2,26 +2,32 @@
 
 ## Who this is for (and who it's not for)
 
-This CDK stack provisions shared AWS resources (Bedrock knowledge bases, EC2 instances, etc.) that a **small subset** of Strands integration tests run against — specifically, tests that exercise infrastructure-dependent features like RAG knowledge bases and SSH sandboxes. The vast majority of integration tests do not require these resources.
+This CDK stack provisions shared AWS resources (Bedrock knowledge bases, EC2 instances, etc.) that a **small subset** of
+Strands integration tests run against — specifically, tests that exercise infrastructure-dependent features like RAG
+knowledge bases and SSH sandboxes. The vast majority of integration tests do not require these resources.
 
 **Most contributors do not need to deploy this.** If you just want to run integration tests:
 
-- **Open a PR** — the Strands CI GitHub Action runs all integration tests (including the infrastructure-dependent ones) automatically against the team's pre-provisioned resources. No AWS account required on your end.
-- **Run locally without this stack** — most integration tests work with just AWS credentials and model access. Only the tests that explicitly resolve SSM parameters from this stack need it deployed.
+- **Open a PR** — the Strands CI GitHub Action runs all integration tests (including the infrastructure-dependent ones)
+  automatically against the team's pre-provisioned resources. No AWS account required on your end.
+- **Run locally without this stack** — most integration tests work with just AWS credentials and model access. Only the
+  tests that explicitly resolve SSM parameters from this stack need it deployed.
 
 Deploy this stack only if you:
+
 - Are developing or modifying the test infrastructure itself
-- Are working on the specific features (KB ingestion, SSH sandbox) that depend on these resources and want to iterate locally
+- Are working on the specific features (KB ingestion, SSH sandbox) that depend on these resources and want to iterate
+  locally
 - Are setting up a new AWS account to run the full test suite independently
 
 ## Features
 
 The stack provisions independently-toggleable features:
 
-| Feature | What it deploys | SSM parameters |
-|---|---|---|
-| `bedrock-knowledge-base` | Bedrock KB + S3 Vectors index + S3 and CUSTOM data sources + source bucket | `/strands/test-infra/bedrock-knowledge-base/{knowledge-base-id, s3-data-source-id, custom-data-source-id, s3-source-bucket-name}` |
-| `ssh-ec2` | t4g.nano EC2 instance (private, SSM-only access) + VPC + interface endpoints + ED25519 key pair | `/strands/test-infra/ssh-ec2/{instance-id, private-key-parameter-name}` |
+| Feature                  | What it deploys                                                                                 | SSM parameters                                                                                                                    |
+| ------------------------ | ----------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `bedrock-knowledge-base` | Bedrock KB + S3 Vectors index + S3 and CUSTOM data sources + source bucket                      | `/strands/test-infra/bedrock-knowledge-base/{knowledge-base-id, s3-data-source-id, custom-data-source-id, s3-source-bucket-name}` |
+| `ssh-ec2`                | t4g.nano EC2 instance (private, SSM-only access) + VPC + interface endpoints + ED25519 key pair | `/strands/test-infra/ssh-ec2/{instance-id, private-key-parameter-name}`                                                           |
 
 By default all features deploy. Use `-c testFeatures=bedrock-knowledge-base` to deploy a subset.
 
@@ -46,7 +52,8 @@ npm install
 npx cdk deploy
 ```
 
-This deploys all features with a test role your account can assume. Account and region are inferred from your AWS CLI profile.
+This deploys all features with a test role your account can assume. Account and region are inferred from your AWS CLI
+profile.
 
 ### Deploy a single feature
 
@@ -91,16 +98,19 @@ All resources use `DESTROY` removal policies — `cdk destroy` cleans up everyth
 
 ## Configuration reference
 
-| Input | Channel | Purpose | Default |
-|---|---|---|---|
-| `testFeatures` | CDK context (`-c testFeatures=a,b`) | Which features to provision | `all` |
-| `STRANDS_TEST_INFRA_INTERNAL` | Env var (`=true`) | Attach internal legacy policy + GitHub OIDC trust | `false` |
-| `STRANDS_TEST_INFRA_DEPLOYMENT_ACCOUNT` | Env var | Target AWS account | Inferred from CLI profile |
-| `STRANDS_TEST_INFRA_DEPLOYMENT_REGION` | Env var | Target AWS region | Inferred from CLI profile |
+| Input                                   | Channel                             | Purpose                                           | Default                   |
+| --------------------------------------- | ----------------------------------- | ------------------------------------------------- | ------------------------- |
+| `testFeatures`                          | CDK context (`-c testFeatures=a,b`) | Which features to provision                       | `all`                     |
+| `STRANDS_TEST_INFRA_INTERNAL`           | Env var (`=true`)                   | Attach internal legacy policy + GitHub OIDC trust | `false`                   |
+| `STRANDS_TEST_INFRA_DEPLOYMENT_ACCOUNT` | Env var                             | Target AWS account                                | Inferred from CLI profile |
+| `STRANDS_TEST_INFRA_DEPLOYMENT_REGION`  | Env var                             | Target AWS region                                 | Inferred from CLI profile |
 
 ## Internal mode
 
-> **Do not set `STRANDS_TEST_INFRA_INTERNAL=true` unless you are deploying to the Strands team's own test account.** This mode attaches a broad legacy policy (model invocation, KB management, secrets access, AOSS, CloudWatch) and configures the role trust for Strands GitHub Actions OIDC. It is not meaningful outside the internal account and will create a role with permissions to resources that don't exist in your account.
+> **Do not set `STRANDS_TEST_INFRA_INTERNAL=true` unless you are deploying to the Strands team's own test account.**
+> This mode attaches a broad legacy policy (model invocation, KB management, secrets access, AOSS, CloudWatch) and
+> configures the role trust for Strands GitHub Actions OIDC. It is not meaningful outside the internal account and will
+> create a role with permissions to resources that don't exist in your account.
 
 ```sh
 STRANDS_TEST_INFRA_INTERNAL=true npx cdk deploy

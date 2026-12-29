@@ -1,11 +1,14 @@
 """Tests for A2A converter functions."""
 
+import base64
 from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
 from a2a.types import (
     DataPart,
+    FilePart,
+    FileWithBytes,
     Part,
     Role,
     Task,
@@ -17,6 +20,7 @@ from a2a.types import (
 )
 from a2a.types import Message as A2AMessage
 
+from strands._context_manager.placeholder import offload_placeholder
 from strands.agent.agent_result import AgentResult
 from strands.multiagent.a2a._converters import (
     convert_content_blocks_to_parts,
@@ -161,13 +165,162 @@ def test_convert_message_list_finds_last_user_message():
     assert message.parts[0].root.text == "Second"
 
 
-def test_convert_content_blocks_skips_non_text():
-    """Test that non-text content blocks are skipped."""
-    content_blocks = [{"text": "Hello"}, {"image": "data"}, {"text": "World"}]
+@pytest.mark.parametrize(
+    ("block", "expected"),
+    [
+        pytest.param(
+            {"image": {"format": "png", "source": {"bytes": bytes([137, 80, 78, 71])}}},
+            FileWithBytes(bytes=base64.b64encode(bytes([137, 80, 78, 71])).decode(), mime_type="image/png"),
+            id="image with bytes",
+        ),
+        pytest.param(
+            {"video": {"format": "mp4", "source": {"bytes": bytes([0, 0, 0])}}},
+            FileWithBytes(bytes=base64.b64encode(bytes([0, 0, 0])).decode(), mime_type="video/mp4"),
+            id="video with bytes",
+        ),
+        pytest.param(
+            {"video": {"format": "three_gp", "source": {"bytes": bytes([0])}}},
+            FileWithBytes(bytes=base64.b64encode(bytes([0])).decode(), mime_type="video/3gpp"),
+            id="video with three_gp format",
+        ),
+        pytest.param(
+            {"audio": {"format": "mp3", "source": {"bytes": bytes([0, 0, 0])}}},
+            FileWithBytes(bytes=base64.b64encode(bytes([0, 0, 0])).decode(), mime_type="audio/mpeg"),
+            id="audio with bytes",
+        ),
+        pytest.param(
+            {"document": {"name": "doc.pdf", "format": "pdf", "source": {"bytes": bytes([37, 80])}}},
+            FileWithBytes(
+                bytes=base64.b64encode(bytes([37, 80])).decode(), mime_type="application/pdf", name="doc.pdf"
+            ),
+            id="document with bytes",
+        ),
+    ],
+)
+def test_convert_content_blocks_converts_media_with_bytes_to_file_part(block, expected):
+    parts = convert_content_blocks_to_parts([block])
+
+    assert [part.root for part in parts] == [FilePart(kind="file", file=expected)]
+
+
+def test_convert_content_blocks_handles_mixed_text_and_media():
+    content_blocks = [
+        {"text": "Caption"},
+        {"image": {"format": "png", "source": {"bytes": bytes([1, 2])}}},
+        {"text": "End"},
+    ]
 
     parts = convert_content_blocks_to_parts(content_blocks)
 
-    assert len(parts) == 2
+    assert [part.root for part in parts] == [
+        TextPart(kind="text", text="Caption"),
+        FilePart(
+            kind="file",
+            file=FileWithBytes(bytes=base64.b64encode(bytes([1, 2])).decode(), mime_type="image/png"),
+        ),
+        TextPart(kind="text", text="End"),
+    ]
+
+
+def test_convert_content_blocks_skips_media_without_bytes():
+    s3_source = {"location": {"type": "s3", "uri": "s3://bucket/key"}}
+    content_blocks = [
+        {"image": {"format": "png", "source": s3_source}},
+        {"video": {"format": "mp4", "source": s3_source}},
+        {"audio": {"format": "mp3", "source": s3_source}},
+        {"document": {"name": "doc", "format": "pdf", "source": s3_source}},
+    ]
+
+    assert convert_content_blocks_to_parts(content_blocks) == []
+
+
+def test_convert_content_blocks_skips_unsupported_block_types():
+    content_blocks = [
+        {"text": "Hello"},
+        {"toolUse": {"name": "test", "toolUseId": "id-1", "input": {}}},
+        {"reasoningContent": {"reasoningText": {"text": "thinking"}}},
+    ]
+
+    parts = convert_content_blocks_to_parts(content_blocks)
+
+    assert [part.root for part in parts] == [TextPart(kind="text", text="Hello")]
+
+
+@pytest.mark.parametrize(
+    "content_blocks",
+    [
+        pytest.param([], id="empty input"),
+        pytest.param([{"toolUse": {"name": "test", "toolUseId": "id-1", "input": {}}}], id="no convertible blocks"),
+    ],
+)
+def test_convert_content_blocks_returns_empty_list(content_blocks):
+    assert convert_content_blocks_to_parts(content_blocks) == []
+
+
+@pytest.mark.parametrize(
+    ("kind", "media_format", "mime_type"),
+    [
+        ("image", "png", "image/png"),
+        ("image", "jpg", "image/jpeg"),
+        ("image", "jpeg", "image/jpeg"),
+        ("image", "gif", "image/gif"),
+        ("image", "webp", "image/webp"),
+        ("video", "mkv", "video/x-matroska"),
+        ("video", "mov", "video/quicktime"),
+        ("video", "mp4", "video/mp4"),
+        ("video", "webm", "video/webm"),
+        ("video", "flv", "video/x-flv"),
+        ("video", "mpeg", "video/mpeg"),
+        ("video", "mpg", "video/mpeg"),
+        ("video", "wmv", "video/x-ms-wmv"),
+        ("video", "three_gp", "video/3gpp"),
+        ("document", "pdf", "application/pdf"),
+        ("document", "csv", "text/csv"),
+        ("document", "doc", "application/msword"),
+        ("document", "docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+        ("document", "xls", "application/vnd.ms-excel"),
+        ("document", "xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+        ("document", "html", "text/html"),
+        ("document", "txt", "text/plain"),
+        ("document", "md", "text/markdown"),
+        ("audio", "mp3", "audio/mpeg"),
+        ("audio", "opus", "audio/opus"),
+        ("audio", "wav", "audio/wav"),
+        ("audio", "aac", "audio/aac"),
+        ("audio", "flac", "audio/flac"),
+        ("audio", "mp4", "audio/mp4"),
+        ("audio", "ogg", "audio/ogg"),
+        ("audio", "mkv", "audio/x-matroska"),
+        ("audio", "mka", "audio/x-matroska"),
+        ("audio", "x-aac", "audio/x-aac"),
+        ("audio", "m4a", "audio/mp4"),
+        ("audio", "mpeg", "audio/mpeg"),
+        ("audio", "mpga", "audio/mpeg"),
+        ("audio", "pcm", "audio/pcm"),
+        ("audio", "webm", "audio/webm"),
+        ("image", "PNG", "image/png"),
+        ("video", "Mp4", "video/mp4"),
+        ("document", "PDF", "application/pdf"),
+        ("document", "unknown", None),
+        ("document", "bmp", None),
+        ("document", "", None),
+        ("image", "pdf", None),
+    ],
+)
+def test_convert_content_blocks_sets_mime_type_from_format(kind, media_format, mime_type):
+    content_blocks = [{kind: {"name": "f", "format": media_format, "source": {"bytes": b"x"}}}]
+
+    parts = convert_content_blocks_to_parts(content_blocks)
+
+    assert parts[0].root.file.mime_type == mime_type
+
+
+def test_convert_an_offloaded_block_to_the_text_the_model_receives():
+    content_blocks = [offload_placeholder("drop", "[Dropped: ~1,200 tokens]", "tu-1", 1200)]
+
+    parts = convert_content_blocks_to_parts(content_blocks)
+
+    assert [part.root for part in parts] == [TextPart(kind="text", text="[Dropped: ~1,200 tokens] [ref: tu-1]")]
 
 
 def test_convert_task_artifact_update_event():
@@ -442,6 +595,36 @@ def test_extract_task_state_from_message_returns_none():
     message = MagicMock(spec=Message)
     state = _extract_task_state(message)
     assert state is None
+
+
+@pytest.mark.parametrize(
+    ("task_state", "exp_stop_reason"),
+    [
+        (TaskState.input_required, "interrupt"),
+        (TaskState.failed, "end_turn"),
+    ],
+)
+def test_convert_response_task_without_update_event_uses_task_state(task_state, exp_stop_reason):
+    """A (Task, None) response, as returned for non-streaming agents, takes its state from the task."""
+    task = Task(
+        id="t1",
+        context_id="c1",
+        status=TaskStatus(
+            state=task_state,
+            message=A2AMessage(
+                kind="message",
+                role=Role.agent,
+                parts=[Part(TextPart(kind="text", text="status detail"))],
+                message_id="m1",
+            ),
+        ),
+    )
+
+    tru_result = convert_response_to_agent_result((task, None))
+
+    assert tru_result.stop_reason == exp_stop_reason
+    assert tru_result.state == {"a2a_task_state": task_state.value}
+    assert tru_result.message["content"] == [{"text": "status detail"}]
 
 
 # =========================================================================

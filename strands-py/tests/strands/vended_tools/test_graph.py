@@ -248,9 +248,9 @@ async def test_graph_tool_streams_events_and_returns_result():
             request_state={},
         )
 
-    # The parent's request_state is not forwarded to children.
+    # The parent's loop keys are not forwarded to children.
     graph_builder.build.return_value.stream_async.assert_called_once_with(
-        "go", invocation_state={"agent": parent, "user_key": "v"}, invocation_context=None
+        "go", invocation_state={"user_key": "v"}, invocation_context=None
     )
     assert [c.kwargs["node_id"] for c in graph_builder.add_node.call_args_list] == ["a", "b"]
     graph_builder.add_edge.assert_called_once_with("a", "b")
@@ -374,6 +374,20 @@ async def test_graph_tool_builder_failure_on_resume_raises_the_interrupt_again_a
     assert isinstance(tru_events[-1], ToolInterruptEvent)
     assert tru_events[-1].interrupts == [Interrupt(answered.id, "confirm")]
     assert parent._interrupt_state.context["sub_agent_interrupted_turns"] == {"id": turn}
+
+
+@pytest.mark.asyncio
+async def test_graph_tool_awaits_async_builder():
+    specs = []
+
+    async def builder(spec):
+        specs.append(spec)
+        return _builder(spec)
+
+    with _patch():
+        await _events(make_graph(builder=builder), {"task": "t", "nodes": [{"name": "a"}, {"name": "b"}], "edges": []})
+
+    assert [spec.name for spec in specs] == ["a", "b"]
 
 
 @pytest.mark.asyncio

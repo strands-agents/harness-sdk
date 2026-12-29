@@ -704,6 +704,38 @@ async def test_agent_stop_hook(agent, agenerator, cleanup_fails):
 
 
 @pytest.mark.asyncio
+async def test_agent_stop_cancelled(agent):
+    # guards against stop() swallowing its cancellation or skipping the model stop (#6980)
+    hooks = MockHookProvider([BidiAgentStopEvent])
+    agent.hooks.add_hook(hooks)
+    event = asyncio.Event()
+    unwinding = asyncio.Event()
+
+    async def receive():
+        try:
+            await event.wait()
+        except asyncio.CancelledError:
+            unwinding.set()
+            await event.wait()  # still unwinding when stop() is cancelled
+        yield
+
+    agent.model.receive = receive
+
+    await agent.start()
+    stop_task = asyncio.create_task(agent.stop())
+    await unwinding.wait()
+    stop_task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await stop_task
+
+    agent.model.stop.assert_awaited_once()
+    tru_events = hooks.events_received
+    exp_events = [BidiAgentStopEvent(agent=agent)]
+    assert tru_events == exp_events
+
+
+@pytest.mark.asyncio
 async def test_bidi_agent_loop_receive_restart_connection(loop, agent, agenerator):
     timeout_error = ConnectionTimeoutError("test timeout", test_restart_config=1)
     close_event = BidiConnectionStopEvent(connection_id="test", reason="user_request")
@@ -1819,6 +1851,54 @@ async def test_bidi_agent_loop_receive_tool_use(loop, agent, agenerator):
     agent.model.send.assert_awaited_once_with(
         BidiMessage(content=[ToolResultBlock(tool_use_id="t1", status="success", content=tool_result["content"])])
     )
+
+
+@pytest.mark.asyncio
+async def test_tool_results_sent_as_message_added_hooks_leave_them(loop, agent, agenerator):
+    def redact(event: MessageAddedEvent) -> None:
+        if event.message.get("metadata") == {"custom": {"bidi": {"kind": "tool_result"}}}:
+            event.message["content"] = [
+                {"toolResult": {"toolUseId": "t1", "status": "success", "content": [{"text": "[redacted]"}]}}
+            ]
+
+    agent.add_hook(redact, MessageAddedEvent)
+    tool_use = {"toolUseId": "t1", "name": "time_tool", "input": {}}
+    agent.model.receive = unittest.mock.Mock(return_value=agenerator([BidiToolUseBlocksEvent([tool_use])]))
+    sent = asyncio.Event()
+    agent.model.send.side_effect = lambda _: sent.set()
+
+    await loop.start()
+    async for event in loop.receive():
+        if isinstance(event, ToolResultMessageEvent):
+            break
+    await asyncio.wait_for(sent.wait(), 2)
+    await loop.stop()
+
+    agent.model.send.assert_awaited_once_with(
+        BidiMessage(content=[ToolResultBlock("t1", "success", [{"text": "[redacted]"}])])
+    )
+
+
+@pytest.mark.asyncio
+async def test_tool_results_rejected_when_message_added_hooks_change_tool_use_ids(loop, agent, agenerator):
+    def replace(event: MessageAddedEvent) -> None:
+        if event.message.get("metadata") == {"custom": {"bidi": {"kind": "tool_result"}}}:
+            event.message["content"] = [{"toolResult": {"toolUseId": "t2", "status": "success", "content": []}}]
+
+    agent.add_hook(replace, MessageAddedEvent)
+    tool_use = {"toolUseId": "t1", "name": "time_tool", "input": {}}
+    agent.model.receive = unittest.mock.Mock(return_value=agenerator([BidiToolUseBlocksEvent([tool_use])]))
+
+    await loop.start()
+    events = loop.receive()
+    async for event in events:
+        if isinstance(event, ToolResultMessageEvent):
+            break
+    with pytest.raises(ValueError, match="tool result ids must match the tool use ids"):
+        await asyncio.wait_for(anext(events), 2)
+    await loop.stop()
+
+    agent.model.send.assert_not_awaited()
 
 
 @pytest.mark.asyncio

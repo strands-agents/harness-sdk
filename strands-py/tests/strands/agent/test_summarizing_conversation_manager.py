@@ -337,6 +337,21 @@ def test_reduce_context_truncates_largest_block_first_and_reraises_once_nothing_
         manager.reduce_context(mock_agent, e=RuntimeError("overflow"))
 
 
+def test_reduce_context_truncation_fallback_handles_many_blocks_below_the_full_preview_size(mock_agent):
+    """Every block above preserve_chars is truncatable, so an 80-block message shrinks round by round (#5791)."""
+    manager = SummarizingConversationManager(summary_ratio=0.5, preserve_recent_messages=3)
+    mock_agent.messages = [{"role": "user", "content": [{"text": str(i % 10) * 5_000} for i in range(80)]}]
+
+    for _ in range(6):
+        manager.reduce_context(mock_agent, e=RuntimeError("overflow"))
+    assert sum("[truncated:" in block["text"] for block in mock_agent.messages[0]["content"]) == 63  # 1 + 2 + … + 32
+
+    manager.reduce_context(mock_agent, e=RuntimeError("overflow"))
+    assert mock_agent.messages[0]["content"] == [{"text": _truncated(str(i % 10) * 5_000, 1_250)} for i in range(80)]
+    with pytest.raises(ContextWindowOverflowException, match="insufficient messages for summarization"):
+        manager.reduce_context(mock_agent, e=RuntimeError("overflow"))
+
+
 def test_reduce_context_truncation_fallback_skips_pin_first_messages(mock_agent):
     """``pin_first`` protects messages from the truncation fallback even when no summarization ran yet."""
     manager = SummarizingConversationManager(summary_ratio=0.5, preserve_recent_messages=3, pin_first=1)
@@ -821,7 +836,7 @@ def test_default_path_passes_correct_system_prompt():
 
     # Verify model.stream() was called with the default summarization system prompt
     call_kwargs = parent_agent.model.stream.call_args
-    assert call_kwargs.kwargs["system_prompt"] == DEFAULT_SUMMARIZATION_PROMPT
+    assert call_kwargs.args[2] == DEFAULT_SUMMARIZATION_PROMPT
 
 
 def test_default_path_uses_custom_system_prompt():
@@ -839,7 +854,7 @@ def test_default_path_uses_custom_system_prompt():
 
     # Verify model.stream() was called with the custom system prompt
     call_kwargs = mock_agent.model.stream.call_args
-    assert call_kwargs.kwargs["system_prompt"] == custom_prompt
+    assert call_kwargs.args[2] == custom_prompt
 
 
 def test_default_path_does_not_modify_agent_state():
@@ -1376,3 +1391,75 @@ def test_summarization_agent_path_joins_the_request():
     manager.reduce_context(agent, e=ContextWindowOverflowException("overflow"), invocation_context=handed)
 
     assert summary_agent.call_args.kwargs == {"invocation_context": handed}
+
+
+def test_generate_summary_with_agent_preserves_messages_list_immutability():
+    """Verify that _generate_summary_with_agent copies messages and does not mutate caller's list."""
+    summary_agent = MagicMock()
+    summary_agent.tool_names = []
+    summary_agent.messages = []
+
+    def mock_call(prompt, **kwargs):
+        summary_agent.messages.append({"role": "user", "content": [{"text": prompt}]})
+        summary_agent.messages.append({"role": "assistant", "content": [{"text": "Summary"}]})
+        result = Mock()
+        result.message = {"role": "assistant", "content": [{"text": "Summary"}]}
+        return result
+
+    summary_agent.side_effect = mock_call
+
+    manager = SummarizingConversationManager(summarization_agent=summary_agent)
+    original_messages = [
+        {"role": "user", "content": [{"text": "Message 1"}]},
+        {"role": "assistant", "content": [{"text": "Response 1"}]},
+    ]
+    messages_copy = list(original_messages)
+
+    manager._generate_summary_with_agent(original_messages)
+
+    assert original_messages == messages_copy
+
+
+def test_summarizing_conversation_manager_removed_message_count_with_summarization_agent():
+    """Verify removed_message_count calculation when a dedicated summarization_agent mutates its messages."""
+    summary_agent = MagicMock()
+    summary_agent.tool_names = []
+    summary_agent.messages = []
+
+    def mock_call(prompt, **kwargs):
+        summary_agent.messages.append({"role": "user", "content": [{"text": prompt}]})
+        summary_agent.messages.append({"role": "assistant", "content": [{"text": "Summary"}]})
+        result = Mock()
+        result.message = {"role": "assistant", "content": [{"text": "Summary"}]}
+        return result
+
+    summary_agent.side_effect = mock_call
+
+    manager = SummarizingConversationManager(
+        summary_ratio=0.5,
+        preserve_recent_messages=2,
+        summarization_agent=summary_agent,
+    )
+
+    test_messages = [
+        {"role": "user", "content": [{"text": f"Message {i}"}]}
+        if i % 2 == 0
+        else {"role": "assistant", "content": [{"text": f"Response {i}"}]}
+        for i in range(10)
+    ]
+    agent = MagicMock()
+    agent.messages = test_messages
+
+    assert manager.removed_message_count == 0
+
+    manager.reduce_context(agent, e=ContextWindowOverflowException("overflow"))
+
+    # summary_ratio=0.5 of 10 messages = 5 messages summarized
+    assert manager.removed_message_count == 5
+    assert len(agent.messages) == 6
+
+    manager.reduce_context(agent, e=ContextWindowOverflowException("overflow"))
+    # Second reduction: int(6 * 0.5) = 3 messages to summarize.
+    # 5 (previously removed) + 3 (newly removed) - 1 (previous summary) = 7
+    assert manager.removed_message_count == 7
+    assert len(agent.messages) == 4

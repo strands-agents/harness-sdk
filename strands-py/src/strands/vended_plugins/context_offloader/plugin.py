@@ -1,5 +1,10 @@
 """ContextOffloader plugin for managing large tool outputs.
 
+.. deprecated::
+    ``ContextOffloader`` will be removed in v2.0.0. Use the Agent's ``context_manager`` parameter with
+    ``Offload.truncate`` strategies instead. See the
+    [migration guide](https://strandsagents.com/docs/user-guide/sdk/context-management/#migrating-to-the-strategy-api).
+
 This module provides the ContextOffloader plugin that intercepts oversized
 tool results, persists each content block to a storage backend, and replaces
 the in-context result with a truncated preview and per-block references.
@@ -49,7 +54,7 @@ import weakref
 from collections.abc import Awaitable
 from typing import TYPE_CHECKING, Any, Protocol
 
-from typing_extensions import TypedDict
+from typing_extensions import TypedDict, deprecated
 
 from ...agent._agent_as_tool import _AgentAsTool
 from ...hooks.events import AfterToolCallEvent, BeforeModelCallEvent
@@ -169,8 +174,20 @@ class ShouldOffload(Protocol):
         ...
 
 
+@deprecated(
+    "ContextOffloader is deprecated and will be removed in v2.0.0. Pass "
+    'context_manager={"strategies": ["large_tool_offloading"]} to the Agent, or a ContextManager '
+    "built from Offload.truncate strategies. See the migration guide: "
+    "https://strandsagents.com/docs/user-guide/sdk/context-management/#migrating-to-the-strategy-api"
+)
 class ContextOffloader(Plugin):
     """Plugin that offloads oversized tool results to reduce context consumption.
+
+    Deprecated: This plugin will be removed in v2.0.0. Pass
+    ``context_manager={"strategies": ["large_tool_offloading"]}`` to the Agent, or build a
+    ``ContextManager`` from ``Offload.truncate`` strategies. See the
+    [migration guide](https://strandsagents.com/docs/user-guide/sdk/context-management/#migrating-to-the-strategy-api)
+    for migration steps.
 
     When a tool result exceeds the configured token threshold, this plugin
     stores each content block individually to a storage backend and replaces
@@ -187,6 +204,7 @@ class ContextOffloader(Plugin):
       placeholder showing format and size
     - **Document**: stored in its native format (e.g., ``application/pdf``), replaced
       with a placeholder showing format, name, and size
+    - **Search result**: the whole tool result is left in context, so the model can cite it
     - **Unknown types**: passed through unchanged
 
     This operates proactively at tool execution time via ``AfterToolCallEvent``,
@@ -417,10 +435,16 @@ class ContextOffloader(Plugin):
                 were supplied, or line_range falls outside the content.
         """
         storage = self._storage_for_agent(tool_context.agent)
+        reference = reference.strip()
         try:
             content_bytes, content_type = await _retrieve_content(storage, reference)
         except KeyError as error:
-            raise ValueError(f"reference not found: {reference}") from error
+            # The placeholder lists each reference with a description, so a model can copy the decoration with it.
+            # Terminal only once it has passed the reference as listed.
+            raise ValueError(
+                f"reference not found: {reference}. Pass the reference exactly as the placeholder lists it. "
+                "If that is what you passed, the content is unavailable — do not retry."
+            ) from error
 
         # Refresh the eviction cycle so actively-retrieved content survives
         # eviction for unified Storage backends, matching InMemoryStorage.retrieve.
@@ -489,6 +513,11 @@ class ContextOffloader(Plugin):
         result = event.result
         content = result["content"]
         tool_use_id = event.tool_use["toolUseId"]
+
+        # Bedrock rejects a tool result that mixes search results with the preview's text block,
+        # and the model can only cite search results it sees.
+        if any("searchResult" in block for block in content):
+            return
 
         # Estimate token count by wrapping the tool result as a message for count_tokens
         tool_result_message: Message = {"role": "user", "content": [{"toolResult": result}]}

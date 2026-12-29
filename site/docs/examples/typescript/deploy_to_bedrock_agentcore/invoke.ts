@@ -14,7 +14,7 @@ const input = {
   runtimeSessionId: 'test-session-' + Date.now() + '-' + crypto.randomUUID().slice(0, 7),
   // Replace with your actual runtime ARN
   agentRuntimeArn:
-    'arn:aws:bedrock-agentcore:ap-southeast-2:YOUR_ACCOUNT_ID:runtime/my-agent-service-XXXXXXXXXX',
+    'arn:aws:bedrock-agentcore:ap-southeast-2:YOUR_ACCOUNT_ID:runtime/my_agent_service-XXXXXXXXXX',
   qualifier: 'DEFAULT',
   payload: new TextEncoder().encode(input_text),
 }

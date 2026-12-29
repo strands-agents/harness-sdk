@@ -63,6 +63,25 @@ describe('buildStaticRedirects', () => {
     expect(redirects).toEqual({ '/docs/user-guide/python-tools': '/docs/user-guide/custom_tools/' })
   })
 
+  it('accepts a generated page mounted through a content symlink as a redirect target', () => {
+    const generatedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'redirect-static-generated-'))
+    writeDoc(generatedDir, 'quickstart.md', 'title: Quickstart')
+    fs.mkdirSync(path.join(contentDir, 'docs/user-guide'), { recursive: true })
+    fs.symlinkSync(generatedDir, path.join(contentDir, 'docs/user-guide/product'), 'dir')
+
+    try {
+      expect(
+        buildStaticRedirects(contentDir, '/', {
+          'docs/user-guide/product': 'docs/user-guide/product/quickstart',
+        })
+      ).toEqual({
+        '/docs/user-guide/product': '/docs/user-guide/product/quickstart/',
+      })
+    } finally {
+      fs.rmSync(generatedDir, { recursive: true, force: true })
+    }
+  })
+
   it('passes external targets through unchanged', () => {
     const redirects = buildStaticRedirects(contentDir, '/', { discord: 'https://discord.gg/strands' })
 
@@ -93,6 +112,14 @@ describe('buildStaticRedirects', () => {
 
   it('throws when an internal redirect target has no content file', () => {
     expect(() => buildStaticRedirects(contentDir, '/', { 'docs/old/page': 'docs/new/missing' })).toThrow(/has no page/)
+  })
+
+  it('registers a redirect to a generated SDK reference before its content exists', () => {
+    const redirects = buildStaticRedirects(contentDir, '/', {
+      'docs/old/hooks': 'docs/api/python/strands.hooks.events',
+    })
+
+    expect(redirects).toEqual({ '/docs/old/hooks': '/docs/api/python/strands.hooks.events/' })
   })
 
   it('accepts a custom Astro page as a redirect target', () => {
@@ -171,6 +198,24 @@ describe('buildStaticRedirects', () => {
     // specific entry.
     const redirects = buildPublishedRedirects(path.resolve(__dirname, '../src/content'), legacyRoutes)
 
+    expect(redirects).toMatchObject({
+      '/docs/user-guide/box': '/docs/user-guide/box/quickstart/',
+      '/docs/user-guide/box/getting-started': '/docs/user-guide/box/quickstart/',
+      '/docs/user-guide/box/guides/add-a-tool': '/docs/user-guide/box/guides/add-an-mcp-server/',
+      '/docs/user-guide/box/guides/grant-files': '/docs/user-guide/box/reference/configuration/',
+      '/docs/user-guide/box/guides/run-claude-code': '/docs/user-guide/box/quickstart/',
+      '/docs/user-guide/box/guides/run-codex-cli': '/docs/user-guide/box/profiles/',
+      '/docs/user-guide/box/guides/run-pi': '/docs/user-guide/box/profiles/',
+      '/docs/user-guide/box/security/agent-and-tool-containment': '/docs/user-guide/box/security/',
+      '/docs/labs/strands-decider': '/decider/',
+      '/docs/labs/strands-decider/architecture':
+        'https://github.com/strands-labs/strands-decider/blob/main/designs/architecture.md',
+      '/docs/labs/strands-decider/images':
+        'https://github.com/strands-labs/strands-decider/blob/main/designs/images.md',
+      '/docs/labs/strands-decider/model-names':
+        'https://github.com/strands-labs/strands-decider/blob/main/designs/naming.md',
+      '/docs/labs/strands-decider/overview': '/decider/',
+    })
     expect(Object.keys(redirects).length).toBeGreaterThan(0)
   })
 })

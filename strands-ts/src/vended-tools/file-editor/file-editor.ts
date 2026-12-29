@@ -204,12 +204,10 @@ function buildStrReplaceResult(
 
   const replacementLine = originalContent.substring(0, matchIndex).split('\n').length - 1
   const insertedLines = replacement.split('\n').length
-  const originalLines = oldStr.split('\n').length
-  const lineDifference = insertedLines - originalLines
 
   const newLines = newContent.split('\n')
   const startLine = Math.max(0, replacementLine - SNIPPET_LINES)
-  const endLine = Math.min(newLines.length, replacementLine + SNIPPET_LINES + lineDifference + 1)
+  const endLine = Math.min(newLines.length, replacementLine + insertedLines + SNIPPET_LINES)
   const snippet = newLines.slice(startLine, endLine).join('\n')
 
   return { newContent, snippet, startLine }

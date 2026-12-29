@@ -2,7 +2,7 @@
 
 from typing import Any, Union
 
-from pydantic import BaseModel
+from pydantic import BaseModel, RootModel
 
 from ...types.tools import ToolSpec
 
@@ -54,8 +54,8 @@ def _flatten_schema(schema: dict[str, Any]) -> dict[str, Any]:
 
                 # Process each nested property
                 for nested_prop_name, nested_prop_value in prop_value["properties"].items():
-                    is_required = "required" in prop_value and nested_prop_name in prop_value["required"]
-                    sub_property = _process_property(nested_prop_value, schema.get("$defs", {}), is_required)
+                    nested_is_required = "required" in prop_value and nested_prop_name in prop_value["required"]
+                    sub_property = _process_property(nested_prop_value, schema.get("$defs", {}), nested_is_required)
                     processed_prop["properties"][nested_prop_name] = sub_property
 
                 # Copy required fields if present
@@ -98,6 +98,9 @@ def _process_property(
     """
     result = {}
     is_nullable = False
+
+    if _has_multiple_non_null_branches(prop):
+        return _process_union(prop, defs, fully_expand)
 
     # Handle anyOf for optional fields (like Optional[Type])
     if "anyOf" in prop:
@@ -180,6 +183,39 @@ def _process_property(
                 result[key] = value
 
     return result
+
+
+def _has_multiple_non_null_branches(prop: dict[str, Any]) -> bool:
+    """Whether a property is an anyOf union of several types, rather than Optional[T].
+
+    Args:
+        prop: The property to inspect
+
+    Returns:
+        True if the property's anyOf has more than one non-null branch
+    """
+    non_null_branches = [option for option in prop.get("anyOf", []) if option.get("type") != "null"]
+    return len(non_null_branches) > 1
+
+
+def _process_union(prop: dict[str, Any], defs: dict[str, Any], fully_expand: bool = True) -> dict[str, Any]:
+    """Process an anyOf union, keeping every branch and resolving references inside each one.
+
+    Branches are processed as required so nullability comes only from an explicit null branch.
+
+    Args:
+        prop: The anyOf property to process
+        defs: The definitions dictionary for resolving references
+        fully_expand: Whether to fully expand nested properties
+
+    Returns:
+        Processed property with the resolved anyOf branches and the original metadata
+    """
+    branches = [
+        _process_property(option, defs, is_required=True, fully_expand=fully_expand) for option in prop["anyOf"]
+    ]
+    metadata = {key: value for key, value in prop.items() if key != "anyOf"}
+    return {"anyOf": branches, **metadata}
 
 
 def _process_schema_object(
@@ -284,7 +320,7 @@ def convert_pydantic_to_tool_spec(
     name = model.__name__
 
     # Get the JSON schema
-    input_schema = model.model_json_schema()
+    input_schema = _output_json_schema(model)
 
     # Get model docstring for description if not provided
     model_description = description
@@ -309,6 +345,28 @@ def convert_pydantic_to_tool_spec(
         description=model_description or f"{name} structured output tool",
         inputSchema={"json": final_schema},
     )
+
+
+def _output_json_schema(model: type[BaseModel]) -> dict[str, Any]:
+    """Get the JSON schema that a structured output reply must match.
+
+    Replies are JSON objects, while a RootModel's schema is the schema of its root type, such as an array. That schema
+    is nested under a required `root` property, so a `{"root": ...}` reply validates with `model(**reply)`.
+
+    Args:
+        model: The structured output model
+
+    Returns:
+        The model's JSON schema as an object schema
+    """
+    schema = model.model_json_schema()
+    if not issubclass(model, RootModel):
+        return schema
+
+    wrapper_keys = ("title", "description", "$defs")
+    wrapper = {key: value for key, value in schema.items() if key in wrapper_keys}
+    root = {key: value for key, value in schema.items() if key not in wrapper_keys}
+    return {**wrapper, "type": "object", "properties": {"root": root}, "required": ["root"]}
 
 
 def _expand_nested_properties(schema: dict[str, Any], model: type[BaseModel]) -> None:

@@ -60,6 +60,34 @@ describe('MCP Reconnection Integration Tests', () => {
     await client.disconnect()
   }, 30000)
 
+  it('autoReconnect backs off until a stopped server is back and resends the call', async () => {
+    const port = await reserveFreePort()
+    httpServerInfo = await startHTTPServer(port)
+    const client = new McpClient({
+      applicationName: 'test-mcp-auto-reconnect',
+      url: `http://localhost:${port}/mcp`,
+      autoReconnect: true,
+    })
+    const echoTool = (await client.listTools()).find((tool) => tool.name === 'echo')!
+
+    await httpServerInfo.close()
+    httpServerInfo = undefined
+    const restarted = new Promise<void>((resolve) => {
+      setTimeout(() => {
+        void startHTTPServer(port).then((info) => {
+          httpServerInfo = info
+          resolve()
+        })
+      }, 700)
+    })
+
+    const result = await client.callTool(echoTool, { message: 'after restart' })
+    await restarted
+    expect(JSON.stringify(result)).toContain('after restart')
+
+    await client.disconnect()
+  })
+
   it('connects again after disconnect', async () => {
     httpServerInfo = await startHTTPServer()
     const client = new McpClient({

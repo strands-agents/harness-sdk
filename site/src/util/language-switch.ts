@@ -19,13 +19,9 @@
  *   4. Otherwise don't navigate at all.
  */
 import { normalizePathToSlug } from './links'
+import { isSdkLanguage, type SdkLanguage } from '../config/languages'
 
-const LANGUAGE_SLUGS = ['python', 'typescript'] as const
-export type LanguageSlug = (typeof LANGUAGE_SLUGS)[number]
-
-function isLanguageSlug(segment: string): segment is LanguageSlug {
-  return (LANGUAGE_SLUGS as readonly string[]).includes(segment)
-}
+export type LanguageSlug = SdkLanguage
 
 /**
  * Resolve the URL the language toggle should navigate to from the current
@@ -50,9 +46,10 @@ export function getLanguageSwitchTarget(
 
   // First language segment wins: assumes no page nests a language-named
   // segment under a tree of the other language (true of today's structure).
-  const langIndex = segments.findIndex(isLanguageSlug)
+  const langIndex = segments.findIndex(isSdkLanguage)
   if (langIndex === -1) return null
-  if (segments[langIndex] === targetLang) return null
+  const currentLang = segments[langIndex]
+  if (currentLang === targetLang) return null
 
   const swapped = [...segments]
   swapped[langIndex] = targetLang
@@ -62,7 +59,8 @@ export function getLanguageSwitchTarget(
   if (docIds.has(counterpart)) return `/${counterpart}/`
 
   // Symbol-level API counterpart (e.g. strands.models.bedrock -> BedrockModel)
-  const apiTarget = apiCounterparts?.get(slug)
+  const supportsApiCounterpart = currentLang !== 'rust' && targetLang !== 'rust'
+  const apiTarget = supportsApiCounterpart ? apiCounterparts?.get(slug) : undefined
   if (apiTarget) return apiTarget
 
   // Section index for the target language (e.g. docs/api/typescript)

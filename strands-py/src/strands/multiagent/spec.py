@@ -12,8 +12,9 @@ the parameters the model sees and govern what values it can supply:
 
 from __future__ import annotations
 
+import inspect
 import logging
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -22,8 +23,8 @@ from ..models import Model, ModelRouter
 
 logger = logging.getLogger(__name__)
 
-# The builder turns a resolved spec into a child agent, built the way the parent was.
-AgentBuilder = Callable[["AgentSpec"], "Agent"]
+# The builder turns a resolved spec into a child agent, built the way the parent was; it may be async.
+AgentBuilder = Callable[["AgentSpec"], "Agent | Awaitable[Agent]"]
 
 _UNSET: Any = object()
 """Sentinel for :attr:`Option.value` so ``None`` can be a legitimate value."""
@@ -323,6 +324,12 @@ def _resolve_specs(
     return specs
 
 
+async def _build_agent(build: AgentBuilder, spec: AgentSpec) -> Agent:
+    """Call ``build`` and await its result when the builder is async."""
+    child = build(spec)
+    return await child if inspect.isawaitable(child) else child
+
+
 def _default_builder(parent: Agent) -> AgentBuilder:
     """A builder that creates an Agent inheriting the parent's model, tools, and interventions.
 
@@ -332,12 +339,19 @@ def _default_builder(parent: Agent) -> AgentBuilder:
     the tools axis. The child shares the parent's intervention handler instances, so tool
     calls made by the child are subject to the same approval and authorization checks as
     the parent's.
+
+    The parent's hooks and plugins are not passed to the child; a child that needs them
+    requires a custom builder.
     """
 
     def build(spec: AgentSpec) -> Agent:
         parent_tools: dict[str, Any] = {}
         # The child's own context manager registers its tools; skip the parent's.
-        managed_tools = {id(t) for t in parent.context_manager.tools} if parent and parent.context_manager else set()
+        managed_tools = (
+            {id(tool) for tool in parent.context_manager._tools_for(parent)}
+            if parent and parent.context_manager
+            else set()
+        )
         for tool in parent.tool_registry.registry.values() if parent else []:
             if id(tool) not in managed_tools:
                 parent_tools[tool.tool_name] = tool

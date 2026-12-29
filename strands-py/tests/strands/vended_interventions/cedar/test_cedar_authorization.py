@@ -7,6 +7,13 @@ import pytest
 
 from strands.vended_interventions.cedar import CedarAuthorization
 
+try:
+    from cedar_mcp_schema_generator import generate_schema_or_raise  # noqa: F401
+
+    HAS_SCHEMA_GENERATOR = True
+except ImportError:
+    HAS_SCHEMA_GENERATOR = False
+
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
@@ -25,14 +32,21 @@ class _MockState:
         self._data[key] = value
 
 
-def _make_event(tool_name: str = "search", tool_input: dict | None = None, invocation_state: dict | None = None):
-    """Create a mock BeforeToolCallEvent."""
+def _make_agent():
+    agent = MagicMock()
+    agent.state = _MockState()
+    return agent
+
+
+def _make_event(
+    tool_name: str = "search", tool_input: dict | None = None, invocation_state: dict | None = None, agent=None
+):
+    """Create a mock BeforeToolCallEvent, for a new agent unless one is given."""
     event = MagicMock()
     event.tool_use = {"toolUseId": "test-123", "name": tool_name, "input": tool_input or {}}
     event.invocation_state = invocation_state or {}
     event.selected_tool = None
-    event.agent = MagicMock()
-    event.agent.state = _MockState()
+    event.agent = agent or _make_agent()
     return event
 
 
@@ -152,9 +166,10 @@ class TestRateLimiting:
             permit(principal, action == Action::"search", resource);
             """
         )
-        assert cedar.before_tool_call(_make_event("send_email")).type == "proceed"
-        assert cedar.before_tool_call(_make_event("search")).type == "proceed"
-        assert cedar.before_tool_call(_make_event("send_email")).type == "deny"
+        agent = _make_agent()
+        assert cedar.before_tool_call(_make_event("send_email", agent=agent)).type == "proceed"
+        assert cedar.before_tool_call(_make_event("search", agent=agent)).type == "proceed"
+        assert cedar.before_tool_call(_make_event("send_email", agent=agent)).type == "deny"
 
     def test_reset_call_counts(self):
         cedar = CedarAuthorization(
@@ -163,11 +178,12 @@ class TestRateLimiting:
             when { context.session.call_count < 2 };
             """
         )
-        assert cedar.before_tool_call(_make_event("send_email")).type == "proceed"
-        assert cedar.before_tool_call(_make_event("send_email")).type == "deny"
+        event = _make_event("send_email")
+        assert cedar.before_tool_call(event).type == "proceed"
+        assert cedar.before_tool_call(event).type == "deny"
 
         cedar.reset_call_counts()
-        assert cedar.before_tool_call(_make_event("send_email")).type == "proceed"
+        assert cedar.before_tool_call(event).type == "proceed"
 
     def test_reset_call_counts_clears_agent_state(self):
         cedar = CedarAuthorization(
@@ -230,9 +246,67 @@ class TestRateLimiting:
             when { context.session.call_count < 2 };
             """
         )
-        assert cedar.before_tool_call(_make_event("send_email")).type == "proceed"  # count=1
-        assert cedar.before_tool_call(_make_event("send_email")).type == "deny"  # count was 2, decremented back to 1
-        assert cedar.before_tool_call(_make_event("send_email")).type == "deny"  # still count=2, decremented
+        event = _make_event("send_email")
+        assert cedar.before_tool_call(event).type == "proceed"  # count=1
+        assert cedar.before_tool_call(event).type == "deny"  # count was 2, decremented back to 1
+        assert cedar.before_tool_call(event).type == "deny"  # still count=2, decremented
+
+
+class TestSharedAcrossAgents:
+    """One handler instance shared by a parent and a child agent keeps a separate budget for each (#6278)."""
+
+    POLICIES = """
+    permit(principal, action == Action::"send_email", resource)
+    when { context.session.call_count < 3 };
+    """
+
+    def test_each_agent_has_its_own_counts(self):
+        cedar = CedarAuthorization(policies=self.POLICIES)
+        parent, child = _make_event("send_email"), _make_event("send_email")
+
+        assert cedar.before_tool_call(parent).type == "proceed"
+        assert cedar.before_tool_call(child).type == "proceed"
+        assert cedar.before_tool_call(child).type == "proceed"
+        assert cedar.before_tool_call(child).type == "deny"
+        assert parent.agent.state.get("cedar-authorization") == {"send_email": 1}
+        assert child.agent.state.get("cedar-authorization") == {"send_email": 2}
+
+        assert cedar.before_tool_call(parent).type == "proceed"
+        assert parent.agent.state.get("cedar-authorization") == {"send_email": 2}
+
+    def test_each_agent_restores_counts_from_its_own_state(self):
+        cedar = CedarAuthorization(policies=self.POLICIES)
+        parent, child = _make_event("send_email"), _make_event("send_email")
+        child.agent.state.set("cedar-authorization", {"send_email": 2})
+
+        assert cedar.before_tool_call(parent).type == "proceed"
+        assert cedar.before_tool_call(child).type == "deny"
+
+    def test_reset_call_counts_for_one_agent_keeps_the_others(self):
+        cedar = CedarAuthorization(policies=self.POLICIES)
+        parent, child = _make_event("send_email"), _make_event("send_email")
+        for event in (parent, parent, child, child):
+            assert cedar.before_tool_call(event).type == "proceed"
+
+        cedar.reset_call_counts(child.agent)
+
+        assert child.agent.state.get("cedar-authorization") == {}
+        assert parent.agent.state.get("cedar-authorization") == {"send_email": 2}
+        assert cedar.before_tool_call(child).type == "proceed"
+        assert cedar.before_tool_call(parent).type == "deny"
+
+    def test_reset_call_counts_without_agent_clears_every_agent(self):
+        cedar = CedarAuthorization(policies=self.POLICIES)
+        parent, child = _make_event("send_email"), _make_event("send_email")
+        for event in (parent, parent, child, child):
+            assert cedar.before_tool_call(event).type == "proceed"
+
+        cedar.reset_call_counts()
+
+        assert parent.agent.state.get("cedar-authorization") == {}
+        assert child.agent.state.get("cedar-authorization") == {}
+        assert cedar.before_tool_call(parent).type == "proceed"
+        assert cedar.before_tool_call(child).type == "proceed"
 
 
 class TestContextEnricher:
@@ -354,9 +428,10 @@ class TestFileLoading:
         """Load rate-limited policies from file."""
         cedar = CedarAuthorization(policies=str(FIXTURES / "rate-limited.cedar"))
         # send_email: call_count < 3
-        assert cedar.before_tool_call(_make_event("send_email")).type == "proceed"
-        assert cedar.before_tool_call(_make_event("send_email")).type == "proceed"
-        assert cedar.before_tool_call(_make_event("send_email")).type == "deny"
+        event = _make_event("send_email")
+        assert cedar.before_tool_call(event).type == "proceed"
+        assert cedar.before_tool_call(event).type == "proceed"
+        assert cedar.before_tool_call(event).type == "deny"
 
         # search: always permitted
         assert cedar.before_tool_call(_make_event("search")).type == "proceed"
@@ -598,3 +673,116 @@ class TestEntities:
                 policies="permit(principal, action, resource);",
                 entities=[{"uid": {"type": "", "id": "test"}}],
             )
+
+
+class TestNamespace:
+    def test_namespaced_action_and_resource_types(self):
+        entities = [
+            {"uid": {"type": "Agent::Role", "id": "admin"}, "attrs": {}, "parents": []},
+            {
+                "uid": {"type": "Agent::User", "id": "alice"},
+                "attrs": {},
+                "parents": [{"type": "Agent::Role", "id": "admin"}],
+            },
+            {"uid": {"type": "Agent::Resource", "id": "default"}, "attrs": {}, "parents": []},
+        ]
+        cedar = CedarAuthorization(
+            namespace="Agent",
+            policies='permit(principal in Agent::Role::"admin", action == Agent::Action::"search", resource);',
+            entities=entities,
+            principal_resolver=lambda state: (
+                {"type": "Agent::User", "id": state["user_id"]} if state.get("user_id") else None
+            ),
+        )
+        result = cedar.before_tool_call(_make_event("search", invocation_state={"user_id": "alice"}))
+        assert result.type == "proceed"
+
+    def test_namespaced_deny_when_principal_not_in_role(self):
+        entities = [
+            {"uid": {"type": "Agent::Role", "id": "admin"}, "attrs": {}, "parents": []},
+            {"uid": {"type": "Agent::User", "id": "bob"}, "attrs": {}, "parents": []},
+            {"uid": {"type": "Agent::Resource", "id": "default"}, "attrs": {}, "parents": []},
+        ]
+        cedar = CedarAuthorization(
+            namespace="Agent",
+            policies='permit(principal in Agent::Role::"admin", action == Agent::Action::"search", resource);',
+            entities=entities,
+            principal_resolver=lambda state: (
+                {"type": "Agent::User", "id": state["user_id"]} if state.get("user_id") else None
+            ),
+        )
+        result = cedar.before_tool_call(_make_event("search", invocation_state={"user_id": "bob"}))
+        assert result.type == "deny"
+
+    def test_default_principal_is_namespaced(self):
+        cedar = CedarAuthorization(
+            namespace="Agent",
+            policies='permit(principal == Agent::User::"anonymous", action, resource);',
+        )
+        result = cedar.before_tool_call(_make_event("search"))
+        assert result.type == "proceed"
+
+    def test_empty_namespace_is_same_as_unset(self):
+        cedar = CedarAuthorization(
+            namespace="",
+            policies='permit(principal, action == Action::"search", resource);',
+        )
+        result = cedar.before_tool_call(_make_event("search"))
+        assert result.type == "proceed"
+
+    @pytest.mark.parametrize(
+        "bad_namespace",
+        ['Evil"Namespace', "My App", "Agent::", "A{", "MyApp::Agent", "1Agent", "Agent-X"],
+    )
+    def test_invalid_namespace_rejected(self, bad_namespace):
+        with pytest.raises(ValueError, match="single identifier"):
+            CedarAuthorization(
+                namespace=bad_namespace,
+                policies="permit(principal, action, resource);",
+            )
+
+    @pytest.mark.skipif(not HAS_SCHEMA_GENERATOR, reason="cedar-policy-mcp-schema-generator not installed")
+    def test_namespaced_tools_autogen_schema_validates(self):
+        tools = [
+            {
+                "name": "search",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"query": {"type": "string"}},
+                    "required": ["query"],
+                },
+            }
+        ]
+        cedar = CedarAuthorization(
+            namespace="MyApp",
+            policies='permit(principal, action == MyApp::Action::"search", resource);',
+            tools=tools,
+            entities=[{"uid": {"type": "MyApp::Resource", "id": "default"}, "attrs": {}, "parents": []}],
+        )
+        result = cedar.before_tool_call(_make_event("search", tool_input={"query": "test"}))
+        assert result.type == "proceed"
+
+    @pytest.mark.skipif(not HAS_SCHEMA_GENERATOR, reason="cedar-policy-mcp-schema-generator not installed")
+    def test_reload_threads_namespace_through_tools_schema(self, tmp_path):
+        policy_file = tmp_path / "policies.cedar"
+        policy_file.write_text('permit(principal, action == MyApp::Action::"search", resource);')
+
+        tools = [
+            {
+                "name": "search",
+                "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}},
+            }
+        ]
+        cedar = CedarAuthorization(
+            namespace="MyApp",
+            policies=str(policy_file),
+            tools=tools,
+            entities=[{"uid": {"type": "MyApp::Resource", "id": "default"}, "attrs": {}, "parents": []}],
+        )
+
+        # A namespaced policy references MyApp::Action; validation would reject it against a
+        # flat (non-namespaced) auto-generated schema as an unrecognized action. Passing
+        # reload() proves `_tools` is re-validated against a namespaced schema.
+        policy_file.write_text('permit(principal, action == MyApp::Action::"search", resource);')
+        cedar.reload()
+        assert cedar.before_tool_call(_make_event("search", tool_input={"query": "x"})).type == "proceed"

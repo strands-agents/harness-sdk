@@ -1579,6 +1579,28 @@ describe('SlidingWindowConversationManager', () => {
       expect(texts).toEqual(['first', 'second', 'fifth', 'sixth'])
     })
 
+    it('keeps pinning until the history holds pinFirst messages', async () => {
+      const manager = new SlidingWindowConversationManager({ windowSize: 2, shouldTruncateResults: false, pinFirst: 2 })
+      const mockAgent = createMockAgent({
+        messages: [new Message({ role: 'user', content: [new TextBlock('first')] })],
+      })
+
+      // Proactive compression can reduce before the history holds pinFirst messages.
+      manager.reduce({ agent: mockAgent, model: {} as any })
+
+      mockAgent.messages.push(
+        new Message({ role: 'assistant', content: [new TextBlock('second')] }),
+        new Message({ role: 'user', content: [new TextBlock('third')] }),
+        new Message({ role: 'assistant', content: [new TextBlock('fourth')] }),
+        new Message({ role: 'user', content: [new TextBlock('fifth')] }),
+        new Message({ role: 'assistant', content: [new TextBlock('sixth')] })
+      )
+      await triggerSlidingWindow(manager, mockAgent)
+
+      const texts = mockAgent.messages.map((m) => (m.content[0] as TextBlock).text)
+      expect(texts).toEqual(['first', 'second', 'fifth', 'sixth'])
+    })
+
     it('returns false when all messages in trim range are protected', () => {
       const manager = new SlidingWindowConversationManager({ windowSize: 2, pinFirst: 4 })
       const mockAgent = createMockAgent({

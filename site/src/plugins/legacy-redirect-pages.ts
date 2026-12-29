@@ -1,6 +1,8 @@
+import { constants } from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { LEGACY_MARKDOWN_ROUTES } from '../util/redirect'
 import type { AstroIntegration } from 'astro'
 
 function stripBase(urlPath: string, base: string): string {
@@ -45,6 +47,19 @@ function injectRedirect(html: string, target: string): string {
   return html.replace(head, `${head}${redirectHead}`)
 }
 
+async function writeLegacyMarkdownPage(outputDir: string, source: string, target: string, base: string): Promise<void> {
+  const sourceFile = path.join(outputDir, source, 'index.md')
+  await fs.mkdir(path.dirname(sourceFile), { recursive: true })
+
+  if (target.startsWith('/')) {
+    const targetFile = path.join(outputDir, stripBase(target, base), 'index.md')
+    await fs.copyFile(targetFile, sourceFile, constants.COPYFILE_EXCL)
+    return
+  }
+
+  await fs.writeFile(sourceFile, `This page has moved to <${target}>.\n`, { flag: 'wx' })
+}
+
 /**
  * Replace Astro's internal redirect stubs with the destination page HTML.
  *
@@ -52,11 +67,13 @@ function injectRedirect(html: string, target: string): string {
  * and meta refresh receive the same rendered guide content at the legacy URL.
  * The base element keeps relative links anchored to the destination route.
  * Destination files are located assuming `build.format: 'directory'`.
+ * Published Markdown aliases serve the destination Markdown or link to the external page.
  */
 export async function writeLegacyRedirectPages(
   outputDir: string,
   redirects: Record<string, string>,
-  base = '/'
+  base = '/',
+  markdownRoutes: string[] = []
 ): Promise<number> {
   const internalRedirects = Object.entries(redirects).filter(([, target]) => target.startsWith('/'))
 
@@ -73,6 +90,14 @@ export async function writeLegacyRedirectPages(
     })
   )
 
+  await Promise.all(
+    markdownRoutes.map((source) => {
+      const target = redirects[source]
+      if (!target) throw new Error(`[legacy-redirect-pages] Markdown source "${source}" has no redirect`)
+      return writeLegacyMarkdownPage(outputDir, source, target, base)
+    })
+  )
+
   return internalRedirects.length
 }
 
@@ -81,7 +106,7 @@ export default function legacyRedirectPages(redirects: Record<string, string>, b
     name: 'legacy-redirect-pages',
     hooks: {
       'astro:build:done': async ({ dir, logger }) => {
-        const count = await writeLegacyRedirectPages(fileURLToPath(dir), redirects, base)
+        const count = await writeLegacyRedirectPages(fileURLToPath(dir), redirects, base, LEGACY_MARKDOWN_ROUTES)
         logger.info(`wrote readable content for ${count} internal legacy routes`)
       },
     },

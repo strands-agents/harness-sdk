@@ -25,7 +25,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: strands-agents/samples
-          ref: 6226307ed8f6de1face333d3daec638593aeedf3
+          ref: main
           path: samples-source
           persist-credentials: false
 
@@ -34,8 +34,17 @@ jobs:
         with:
           node-version-file: .node-version
 
+      - name: Setup Python
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.12'
+
       - name: Install dependencies
         run: npm ci
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+        working-directory: .
 
       - name: Check formatting
         run: npm run format:check
@@ -59,8 +68,24 @@ jobs:
       - name: Re-link SDK types
         run: npm install
 
+      - name: Build TypeScript harness against local SDK
+        run: |
+          npm ci
+          npm install --no-save ../strands-ts
+          # Resolve the linked SDK's peer dependencies from the harness's dependency tree.
+          npm run build -- --preserveSymlinks
+        working-directory: harness-ts
+
       - name: Typecheck snippets
         run: npm run typecheck:snippets
+
+      - name: Check homepage Python example syntax
+        run: python -m py_compile src/content/docs/user-guide/harness/homepage-*.py
+
+      - name: Run the Evals landing example
+        run: |
+          python -m pip install strands-agents-evals==1.13.2
+          python src/content/docs/user-guide/evals-sdk/landing-example.py
 
       - name: Test
         run: npm test

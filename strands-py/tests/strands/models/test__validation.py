@@ -75,6 +75,11 @@ class TestHasLocationSource:
         content = {"video": {"source": {"bytes": b"data"}}}
         assert not _has_location_source(content)
 
+    def test_audio_with_location_source(self):
+        """Test detection of location source in audio content."""
+        content = {"audio": {"source": {"location": {"type": "s3", "uri": "s3://bucket/key"}}}}
+        assert _has_location_source(content)
+
     def test_text_content(self):
         """Test that text content is not detected as location source."""
         content = {"text": "hello"}

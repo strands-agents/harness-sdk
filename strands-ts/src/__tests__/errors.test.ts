@@ -44,6 +44,16 @@ describe('ModelError', () => {
 })
 
 describe('ContextWindowOverflowError', () => {
+  describe('when instantiated with a cause', () => {
+    it('preserves the original failure', () => {
+      const cause = new Error('provider context limit')
+      const error = new ContextWindowOverflowError('context overflow', { cause })
+
+      expect(error.cause).toBe(cause)
+      expect(error).toBeInstanceOf(ModelError)
+    })
+  })
+
   describe('when instantiated with a message', () => {
     it('creates an error with the correct message', () => {
       const message = 'Context window overflow occurred'
@@ -68,6 +78,21 @@ describe('ContextWindowOverflowError', () => {
       const error = new ContextWindowOverflowError('test')
 
       expect(error).toBeInstanceOf(ModelError)
+    })
+  })
+
+  describe('when instantiated with a cause', () => {
+    it('preserves the original error as cause', () => {
+      const cause = new Error('original error')
+      const error = new ContextWindowOverflowError('wrapped error', { cause })
+
+      expect(error.cause).toBe(cause)
+    })
+
+    it('has undefined cause when not provided', () => {
+      const error = new ContextWindowOverflowError('test')
+
+      expect(error.cause).toBeUndefined()
     })
   })
 })

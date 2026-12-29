@@ -74,6 +74,26 @@ describe('MCP legacy era (2025-11-25) through the 2.0 client transports', () => 
     await client.disconnect()
   })
 
+  // Guards https://github.com/strands-agents/harness-sdk/pull/7166: on stdio a probe timeout
+  // is the legacy fallback path, so the probe's share of startupTimeout must leave budget for
+  // the fallback's second launch and initialize handshake.
+  it('falls back to legacy within startupTimeout when the server ignores the version probe', async () => {
+    const client = new McpClient({
+      applicationName: 'test-mcp-silent-probe',
+      transport: new StdioClientTransport({
+        command: process.execPath,
+        args: [resolve(process.cwd(), 'test/integ/__fixtures__/silent-probe-server.mjs')],
+      }),
+      startupTimeout: 8000,
+    })
+
+    const tools = await client.listTools()
+
+    expect(tools).toEqual([])
+    expect(client.connectionState).toBe('connected')
+    await client.disconnect()
+  }, 15000)
+
   it('calls tools on a legacy server over the 2.0 stdio transport', async () => {
     const client = new McpClient({
       applicationName: 'test-mcp-legacy-fallback-stdio',
