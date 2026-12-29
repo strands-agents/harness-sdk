@@ -277,6 +277,19 @@ class TestBm25SearchStrategy:
 
         assert len(results) > 0
 
+    def test_overlapping_calls_work_on_each_new_event_loop(self, storage, strategy):
+        # A synchronous agent call runs on a new event loop.
+        async def index_and_search(turn):
+            await asyncio.gather(*(strategy.index(storage, f"{turn}-{n}.md", b"likes tea") for n in range(2)))
+            return await asyncio.gather(*(strategy.search(storage, "likes tea") for _ in range(2)))
+
+        asyncio.run(index_and_search(1))
+        results = asyncio.run(index_and_search(2))
+        asyncio.run(strategy.close())
+
+        expected = {"1-0.md", "1-1.md", "2-0.md", "2-1.md"}
+        assert [{result.key for result in found} for found in results] == [expected, expected]
+
     @pytest.mark.asyncio
     async def test_empty_data(self, storage, strategy):
         await strategy.index(storage, "empty.md", b"")

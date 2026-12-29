@@ -1,5 +1,6 @@
 """Tests for FileMemoryStore."""
 
+import asyncio
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -164,6 +165,25 @@ class TestAdd:
         key = await store.add(content)
         assert not key.startswith("-")
         assert "-." not in key
+
+    def test_overlapping_adds_work_on_each_new_event_loop(self):
+        # A synchronous agent call runs on a new event loop. The storage has to suspend, as S3Storage does,
+        # for one add to wait on another.
+        class SuspendingStorage(InMemoryStorage):
+            async def read(self, key):
+                await asyncio.sleep(0)
+                return await super().read(key)
+
+        store = FileMemoryStore(name="test-store", storage=SuspendingStorage())
+
+        async def add_all(*facts):
+            await asyncio.gather(*(store.add(f"# Profile\n{fact}") for fact in facts))
+
+        asyncio.run(add_all("Name is Ana", "Lives in Rosario"))
+        asyncio.run(add_all("Likes tea", "Has two cats"))
+
+        [entry] = asyncio.run(store.search("profile"))
+        assert entry.content == "# Profile\nName is Ana\nLives in Rosario\nLikes tea\nHas two cats"
 
 
 class TestSearch:
