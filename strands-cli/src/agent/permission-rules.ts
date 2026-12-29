@@ -1,9 +1,9 @@
 import type { JSONValue } from '@strands-agents/sdk'
-import { realpathSync } from 'node:fs'
-import { basename, dirname, join, relative, resolve, sep } from 'node:path'
+import { readlinkSync, realpathSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { URL } from 'node:url'
 
-import { containsPath } from '../paths.js'
+import { containsPath, isMissingPathError } from '../paths.js'
 import { isControlCharacter } from '../terminal/text.js'
 import { isRecord } from '../values.js'
 
@@ -40,6 +40,8 @@ interface ShellState extends ShellParse {
 
 const WILDCARD = '*'
 const MAX_PREFIX_LEVELS = 3
+// Linux's limit on links in one lookup.
+const MAX_SYMLINKS = 40
 export const FILE_TOOLS: ReadonlySet<string> = new Set(['read', 'write', 'edit'])
 const SHELL_SEPARATORS = ['&&', '||', ';', '|', '&', '\n']
 const SHELL_OPAQUE = new Set(['`', '<', '>', '(', ')', '{', '}'])
@@ -101,19 +103,42 @@ export function permissionScopes(toolName: string, input: JSONValue, workspace: 
   return [...specific.filter((scope) => ![...scope.rule].some(isControlCharacter)), whole]
 }
 
-/** Resolves symlinks through the nearest existing ancestor, so a new file maps to its real directory. */
+/**
+ * Resolves symlinks as the OS will when the path is opened: a new file maps to its real directory, and a dangling
+ * link to the file a write through it would create. Throws when that can't be worked out.
+ */
 export function canonicalPath(path: string): string {
   const missing: string[] = []
   let current = resolve(path)
+  let links = 0
   for (;;) {
     try {
-      return join(realpathSync(current), ...missing.reverse())
-    } catch {
+      // The JS realpathSync collapses `..` in a link target before following the links ahead of it; the OS doesn't.
+      return join(realpathSync.native(current), ...missing.reverse())
+    } catch (error) {
+      const target = linkTarget(current)
+      if (target !== undefined) {
+        if (++links > MAX_SYMLINKS) throw new Error(`Too many symbolic links: ${path}`, { cause: error })
+        // Windows applies `..` in a target as text, so start from the link's real directory; join as text so the OS,
+        // not path.join, resolves `..`.
+        current = isAbsolute(target) ? target : `${realpathSync.native(dirname(current))}${sep}${target}`
+        continue
+      }
+      // Only a name that doesn't exist can be stepped over; after any other failure the OS's answer is unknown.
+      if (!isMissingPathError(error)) throw error
       const parent = dirname(current)
       if (parent === current) return resolve(path)
       missing.push(basename(current))
       current = parent
     }
+  }
+}
+
+function linkTarget(path: string): string | undefined {
+  try {
+    return readlinkSync(path)
+  } catch {
+    return undefined
   }
 }
 
