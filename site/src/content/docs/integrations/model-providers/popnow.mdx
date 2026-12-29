@@ -1,6 +1,8 @@
 ---
 title: PopNow
-description: 'Run Strands agents on Claude, GPT, Gemini, DeepSeek and Kimi through PopNow, using the SDK''s built-in OpenAI provider against the OpenAI-compatible endpoint.'
+description: >-
+  Run Strands agents through PopNow's OpenAI-compatible endpoint. Configure the
+  built-in OpenAI provider in Python or TypeScript and select a chat model.
 integrationType: model-provider
 ---
 
@@ -38,8 +40,10 @@ npm install @strands-agents/sdk openai
 
 ## Usage
 
-Create an [API key](https://popnow.ai/api/console/keys), export it as
-`POPNOW_API_KEY`, and point the provider at PopNow's endpoint:
+Create an [API key](https://popnow.ai/api/console/keys) and export it as
+`POPNOW_API_KEY`. New accounts start at $0.
+[Add funds](https://popnow.ai/api/console/billing)
+before running the example.
 
 <Tabs>
 <Tab label="Python">
@@ -77,14 +81,15 @@ print(response)
 
 Two client settings connect the provider to PopNow:
 
-* **API key**: from your [PopNow API console](https://popnow.ai/api/console/keys) (keys start with `sk-popnow-`)
+* **API key**: from your [PopNow API console](https://popnow.ai/api/console/keys)
 * **Base URL**: `https://api.popnow.ai/v1`
 
 Model IDs follow the `<lab>/<model>/chat` format, for example
-`anthropic/claude-sonnet-5.5/chat`, `openai/gpt-6.1-terra/chat` or
+`anthropic/claude-sonnet-5.5/chat`, `openai/gpt-6.1-sol/chat` or
 `deepseek/v4-flash/chat`. The full list with prices is in the
 [PopNow chat API docs](https://popnow.ai/docs/chat). For model parameters and other
-provider options, see the [OpenAI provider](../../user-guide/sdk/model-providers/openai.mdx) guide.
+provider options, see the
+[OpenAI provider guide](../../user-guide/sdk/model-providers/openai.mdx).
 
 ## References
 
