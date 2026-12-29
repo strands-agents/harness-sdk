@@ -63,7 +63,7 @@ from ...types.content import (
 from ...types.exceptions import SnapshotException
 from ...types.media import AudioContent, ImageBlock, ImageContent
 from ...types.tools import AgentTool
-from .._async import _Lock, _TaskGroup, stop_all, stop_on_failure
+from .._async import _Lock, _TaskGroup, stop_all
 from ..models.model import BidiModel
 from ..types.agent import BidiAgentInput
 from ..types.content import BidiMessage
@@ -392,8 +392,7 @@ class BidiAgent(LocalAgent):
         try:
             # A live session keeps the tools it started with; refreshes apply once it stops.
             self.tool_registry._hold_provider_refreshes()
-            async with stop_on_failure(self.stop):
-                await self._loop.start(invocation_state)
+            await self._loop.start(invocation_state)
         except BaseException:
             self.tool_registry._release_provider_refreshes()
             raise

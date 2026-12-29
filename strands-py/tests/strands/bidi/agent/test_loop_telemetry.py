@@ -132,11 +132,12 @@ async def test_session_span_closed_on_stop(loop, agent, agenerator):
 
 
 @pytest.mark.asyncio
-async def test_session_span_records_error_on_start_failure(loop, agent, otel_setup):
+@pytest.mark.parametrize("error_type", [ConnectionError, asyncio.CancelledError], ids=["error", "cancellation"])
+async def test_session_span_records_error_on_start_failure(loop, agent, otel_setup, error_type):
     """Session and connection spans record error when model.start() fails."""
-    agent.model.start = unittest.mock.AsyncMock(side_effect=ConnectionError("bad credentials"))
+    agent.model.start = unittest.mock.AsyncMock(side_effect=error_type("bad credentials"))
 
-    with pytest.raises(ConnectionError, match="bad credentials"):
+    with pytest.raises(error_type, match="bad credentials"):
         await loop.start()
 
     assert loop._session_span is None

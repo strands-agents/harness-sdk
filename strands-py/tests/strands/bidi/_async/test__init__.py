@@ -55,10 +55,11 @@ async def test_stop_success():
 
 
 @pytest.mark.asyncio
-async def test_stop_on_failure_keeps_error_when_stop_fails(caplog):
-    error = RuntimeError("start failed")
+@pytest.mark.parametrize("error_type", [RuntimeError, asyncio.CancelledError], ids=["error", "cancellation"])
+async def test_stop_on_failure_keeps_error_when_stop_fails(caplog, error_type):
+    error = error_type("start failed")
 
-    with pytest.raises(RuntimeError) as exc_info:
+    with pytest.raises(error_type) as exc_info:
         async with stop_on_failure(AsyncMock(side_effect=ValueError("stop failed"))):
             raise error
 
