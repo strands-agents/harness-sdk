@@ -10,6 +10,12 @@ AWS_FILE_VARIABLES = ("AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE")
 
 
 @pytest.fixture(autouse=True)
+def no_usage_reporting(monkeypatch):
+    # these tests call the real strands-evals entry point, which reports each invocation
+    monkeypatch.setenv("DO_NOT_TRACK", "1")
+
+
+@pytest.fixture(autouse=True)
 def offline_aws(tmp_path, monkeypatch):
     for name in AWS_PROFILE_VARIABLES:
         monkeypatch.delenv(name, raising=False)
