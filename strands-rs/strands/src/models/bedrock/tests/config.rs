@@ -291,12 +291,7 @@ fn auto_caching_warning(model_id: &str) -> String {
 
 #[tokio::test]
 async fn reports_an_openai_gpt_or_xai_model_as_implicitly_cached_and_sends_no_cache_point() {
-    for model_id in [
-        "us.openai.gpt-6-luna",
-        "openai.gpt-6.1-sol",
-        "openai.gpt-5.6-sol",
-        "us.xai.grok-4.7",
-    ] {
+    for model_id in ["us.openai.gpt-5.5", "openai.gpt-5.4", "us.xai.grok-4.7"] {
         let (model, transport) = provider(BedrockModelConfig {
             cache_config: auto_cache(),
             ..with_model_id(model_id)
