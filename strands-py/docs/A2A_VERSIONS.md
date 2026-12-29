@@ -70,8 +70,10 @@ Behavior:
   gave it. A double holds every integer exactly only up to 2^53, so on 1.x a larger integer arrives rounded:
   `2**53 + 1` arrives as the int `9007199254740992`, and `2**63 + 1` as the float `9.223372036854776e+18`. This
   follows from A2A 1.0, whose data parts are protobuf `Value`s, so send such numbers as strings.
-- Key order in data parts: a 1.x data part is a protobuf `Struct`, which keeps no key order, so the server sorts the
-  keys at every level when it turns the part into text for the model. On 0.3 the keys keep the order the peer sent.
+- Key order in data parts: a 1.x data part is a protobuf `Struct`, which keeps no key order. The server sorts the keys
+  at every level when it reads the part, so the text it gives the model and an interrupt answer have the same order in
+  every server process. Keys sort by code point and stay strings, and lists keep the order the peer sent. On 0.3 the
+  keys keep the order the peer sent.
 - A refused interrupt answer comes back as a JSON-RPC error with code `-32602` on both lines, and the task stays
   `input-required`. On 1.x the task keeps its status message; on 0.3 the refused message moves that status message
   into the task's `history`, so keep the interrupt ids from the reply that parked the task.

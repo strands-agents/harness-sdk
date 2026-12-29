@@ -101,15 +101,20 @@ if A2A_V1:
     _MAX_EXACT_INT = 2**53
 
     def _restore_ints(value: Any) -> Any:
-        """Turn the whole-number floats of a decoded protobuf ``Value`` back into ints, at any depth.
+        """Rebuild a decoded protobuf ``Value`` with whole-number floats as ints and sorted keys, at any depth.
 
         A ``Value`` holds every number as a double, so the ``3`` a peer sent decodes as ``3.0`` and breaks code that
         indexes or counts with it. JSON does not tell ``3`` from ``3.0`` either, so the int is the faithful reading.
+
+        A ``Struct`` is a protobuf map, which keeps no key order: the same part decodes in a different order in each
+        process. Its keys are always strings, so sorting them by code point is one total order, the one
+        ``json.dumps(sort_keys=True)`` uses. Keys are kept as sent, and list order is the peer's, so only map order
+        changes.
         """
         if isinstance(value, float) and value.is_integer() and abs(value) <= _MAX_EXACT_INT:
             return int(value)
         if isinstance(value, dict):
-            return {key: _restore_ints(item) for key, item in value.items()}
+            return {key: _restore_ints(value[key]) for key in sorted(value)}
         if isinstance(value, list):
             return [_restore_ints(item) for item in value]
         return value

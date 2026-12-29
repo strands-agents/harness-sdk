@@ -1,6 +1,9 @@
 """Tests for the StrandsA2AExecutor class."""
 
 import json
+import os
+import subprocess
+import sys
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -2278,6 +2281,116 @@ async def test_execute_interrupt_response_whole_numbers_arrive_as_int(
     tru_response = tru_input[0]["interruptResponse"]["response"]
     # 3 == 3.0 in Python, so compare the JSON text, which tells an int from a float.
     assert json.dumps(tru_response, sort_keys=True) == json.dumps(response, sort_keys=True)
+
+
+def _tangled_answer():
+    """Build an interrupt answer whose key order a protobuf Struct scrambles: lookalike, Unicode and nested keys."""
+    deep: Any = {"leaf": [3, {"b": 2, "a": 1}]}
+    for level in range(27):  # as deep as the 1.x protobuf decoder accepts inside an interrupt response
+        deep = {"z": deep, "a": level, "m": [level, -level]}
+    monsters = ["kraken", "griffin", "wyvern", "basilisk", "drowner", "leshen", "noonwraith", "striga"]
+    return {
+        # Keys that look like numbers stay strings and sort by code point, not by value.
+        "10": "ten",
+        "9": "nine",
+        "-1": "minus one",
+        "01": "zero one",
+        "1": "one",
+        "1.0": "one point zero",
+        "1e3": "a thousand",
+        # Case and Unicode normalization forms are different keys, so both survive.
+        "Zeta": "upper",
+        "zeta": "lower",
+        "\u00e9": "e acute, composed",
+        "e\u0301": "e acute, decomposed",
+        "": "empty key",
+        "monsters": {name: {inner: index for index, inner in enumerate(reversed(monsters))} for name in monsters},
+        # List order is the peer's, so the out-of-order list must stay out of order.
+        "values": [{"b": 1, "a": 2}, 3, -4, 2**53, -(2**53), 1.5, -0.25, 1e300, True, False, None, "", [], {}],
+        "empty": {"map": {}, "list": [], "text": ""},
+        "deep": deep,
+    }
+
+
+def _keys_are_strings(value):
+    """Return whether every key at every depth is still a string."""
+    if isinstance(value, dict):
+        return all(isinstance(key, str) and _keys_are_strings(item) for key, item in value.items())
+    if isinstance(value, list):
+        return all(_keys_are_strings(item) for item in value)
+    return True
+
+
+@pytest.mark.asyncio
+async def test_execute_interrupt_response_keys_arrive_sorted_at_every_level(
+    mock_strands_agent, mock_request_context, mock_event_queue
+):
+    """A protobuf Struct keeps no key order, so an answer's keys are sorted at every level and lists keep theirs."""
+    _park_interrupt(mock_strands_agent, "int-1")
+
+    mock_result = MagicMock(spec=SAAgentResult)
+    mock_result.stop_reason = "end_turn"
+    mock_result.interrupts = None
+    mock_result.__str__ = MagicMock(return_value="done")
+
+    async def mock_stream(agent_input, **kwargs):
+        yield {"result": mock_result}
+
+    mock_strands_agent.stream_async = MagicMock(side_effect=mock_stream)
+    executor = StrandsA2AExecutor(mock_strands_agent)
+
+    response = _tangled_answer()
+    _request_with_parts(mock_request_context, [_interrupt_response_part("int-1", response)])
+    await executor.execute(mock_request_context, mock_event_queue)
+
+    tru_response = mock_strands_agent.stream_async.call_args[0][0][0]["interruptResponse"]["response"]
+    # Without sort_keys, json.dumps writes the dict's own order, so equal text means the same order everywhere.
+    assert json.dumps(tru_response) == json.dumps(response, sort_keys=True)
+    assert _keys_are_strings(tru_response)
+    assert tru_response["values"][0] == {"a": 2, "b": 1}
+    assert [type(item) for item in tru_response["values"][1:4]] == [int, int, int]
+
+
+_ORDER_PROBE = """
+import json, sys
+from unittest.mock import MagicMock
+from a2a.helpers import new_data_part
+from strands.multiagent.a2a.executor import StrandsA2AExecutor
+
+answer = json.load(sys.stdin)
+executor = StrandsA2AExecutor(MagicMock())
+part = new_data_part({"interruptResponse": {"interruptId": "int-1", "response": answer}})
+restored = executor._extract_interrupt_responses([part])[0]["interruptResponse"]["response"]
+prompt = executor._convert_a2a_parts_to_content_blocks([new_data_part(answer)])[0]["text"]
+print(json.dumps({"answer": json.dumps(restored), "prompt": prompt}))
+"""
+
+
+def test_interrupt_answer_and_prompt_keep_one_order_across_processes():
+    """Each process decodes a Struct in its own order, so only sorting at reconstruction gives the same bytes."""
+    answer = _tangled_answer()
+    payload = json.dumps(answer)
+
+    outputs = set()
+    for seed in ("0", "1", "42", "4242", "random"):
+        run = subprocess.run(
+            [sys.executable, "-c", _ORDER_PROBE],
+            input=payload,
+            capture_output=True,
+            text=True,
+            env={**os.environ, "PYTHONHASHSEED": seed},
+            timeout=120,
+            check=True,
+        )
+        outputs.add(run.stdout)
+
+    assert len(outputs) == 1
+    tru_output = json.loads(outputs.pop())
+    exp_answer = json.dumps(answer, sort_keys=True)
+    assert tru_output == {
+        "answer": exp_answer,
+        "prompt": "[Structured Data]\n" + json.dumps(answer, indent=2, sort_keys=True),
+    }
 
 
 @pytest.mark.asyncio
