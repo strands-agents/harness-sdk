@@ -5,7 +5,7 @@ import asyncio
 import pytest
 
 from strands.storage.in_memory_storage import InMemoryStorage
-from strands.storage.search.keyword import KeywordSearchStrategy, token_overlap_score, tokenize
+from strands.storage.search.keyword import KeywordSearchStrategy, stem, token_overlap_score, tokenize
 from strands.types.exceptions import StorageError
 
 
@@ -53,6 +53,33 @@ class TestTokenOverlapScore:
         query_tokens = {"dark", "mode"}
         score = token_overlap_score(query_tokens, "Dark Mode Toggle")
         assert score == 2
+
+
+class TestStem:
+    @pytest.mark.parametrize(
+        ("token", "expected"),
+        [
+            ("models", "model"),
+            ("prefers", "prefer"),
+            ("preferred", "prefer"),
+            ("preferring", "prefer"),
+            ("cities", "city"),
+            ("tried", "try"),
+            ("processes", "process"),
+            ("watches", "watch"),
+            ("running", "run"),
+            ("deployed", "deploy"),
+        ],
+    )
+    def test_stems_common_english_inflections(self, token, expected):
+        assert stem(token) == expected
+
+    @pytest.mark.parametrize("token", ["class", "status", "this", "speed", "string", "world_1", "café"])
+    def test_leaves_short_or_special_tokens_unchanged(self, token):
+        assert stem(token) == token
+
+    def test_counts_singular_and_plural_in_content_once(self):
+        assert token_overlap_score(tokenize("model"), "model models") == 1
 
 
 class TestKeywordSearch:
@@ -191,3 +218,14 @@ class TestKeywordSearch:
         results = await KeywordSearchStrategy().search(storage, "dark mode")
         assert len(results) == 20
         assert max_in_flight == 8
+
+    @pytest.mark.asyncio
+    async def test_matches_inflected_word_forms_in_queries_and_entries(self, storage):
+        await storage.write("prefs.md", b"User prefers Amazon Nova models.")
+        strategy = KeywordSearchStrategy()
+
+        results = await strategy.search(storage, "What model family do I prefer?")
+
+        assert [(result.key, result.score) for result in results] == [("prefs.md", 2)]
+        for query in ["model family prefer", "preferred models", "preferring model"]:
+            assert [result.key for result in await strategy.search(storage, query)] == ["prefs.md"]

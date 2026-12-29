@@ -1,10 +1,12 @@
+import contextlib
 import gc
+import threading
 import unittest.mock
 import weakref
 
 import pytest
 
-from strands import Agent, tool
+from strands import Agent, ToolContext, tool
 from strands.bidi.agent import BidiAgent
 from strands.bidi.models import BidiModel
 from strands.tools.tool_provider import ToolProvider
@@ -473,8 +475,8 @@ def test_tool_caller_raises_reference_error_after_agent_collected():
 
 @pytest.mark.asyncio
 async def test_direct_tool_stop_does_not_cancel_next_invocation():
-    """A direct agent.tool.stop(...) call leaves deferred-cancel state behind, but the next
-    invocation clears it at start so the stop does not bleed in."""
+    """Cancel state a direct agent.tool.stop(...) call sets is cleared when the call ends,
+    so the next invocation runs to completion."""
     from strands.vended_tools import stop as stop_tool
     from tests.fixtures.mocked_model_provider import MockedModelProvider
 
@@ -483,10 +485,135 @@ async def test_direct_tool_stop_does_not_cancel_next_invocation():
 
     agent.tool.stop(message="done", record_direct_tool_call=False)
 
-    # The direct call leaves state behind (expected).
-    assert agent._deferred_cancel is True
-    assert agent._cancel_message == "done"
+    assert agent._deferred_cancel is False
+    assert agent._cancel_message is None
 
-    # The next invocation clears tool-authored state at the start.
     result = await agent.invoke_async("hi")
     assert result.stop_reason == "end_turn"
+
+
+def test_cancel_reaches_a_running_direct_tool_call():
+    """agent.cancel() from another thread sets the cancel_signal a direct tool call observes."""
+    started = threading.Event()
+
+    @tool(context=True)
+    def wait_for_cancel(tool_context: ToolContext) -> str:
+        """Block until cancelled."""
+        started.set()
+        return "cancelled" if tool_context.cancel_signal.wait(timeout=5) else "timed out"
+
+    agent = Agent(tools=[wait_for_cancel])
+    canceller = threading.Thread(target=lambda: started.wait(5) and agent.cancel())
+    canceller.start()
+
+    tru_result = agent.tool.wait_for_cancel(record_direct_tool_call=False)
+    canceller.join()
+
+    assert tru_result["content"] == [{"text": "cancelled"}]
+    assert not agent.cancel_signal.is_set()
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_overlapping_direct_tool_call_does_not_reach_next_invocation():
+    """Regression test for issue #2156: a cancel of an invocation that overlaps a running
+    direct tool call is cleared when the invocation ends, so the next invocation runs."""
+    from strands.hooks import BeforeModelCallEvent
+    from tests.fixtures.mocked_model_provider import MockedModelProvider
+
+    started = threading.Event()
+    release = threading.Event()
+
+    @tool
+    def slow() -> str:
+        """Block until released."""
+        started.set()
+        release.wait(5)
+        return "ok"
+
+    response = {"role": "assistant", "content": [{"text": "done"}]}
+    agent = Agent(model=MockedModelProvider([response, response]), tools=[slow])
+    direct_call = threading.Thread(target=lambda: agent.tool.slow(record_direct_tool_call=False))
+    direct_call.start()
+    started.wait(5)
+
+    cancelled = []
+
+    def cancel_first_invocation(event: BeforeModelCallEvent) -> None:
+        if not cancelled:
+            cancelled.append(True)
+            agent.cancel()
+
+    agent.add_hook(cancel_first_invocation, BeforeModelCallEvent)
+    try:
+        tru_first = await agent.invoke_async("first")
+        tru_next = await agent.invoke_async("next")
+    finally:
+        release.set()
+        direct_call.join()
+
+    assert tru_first.stop_reason == "cancelled"
+    assert tru_next.stop_reason == "end_turn"
+
+
+@pytest.mark.parametrize(
+    "cancel_during_direct_call",
+    [
+        pytest.param(lambda agent: agent.cancel(), id="plain"),
+        pytest.param(lambda agent: agent.cancel(message="m", after_current_tools=True), id="deferred"),
+        pytest.param(lambda agent: agent.cancel(cancel_background_tasks=True), id="background_tasks"),
+        pytest.param(lambda agent: agent.tool.stop(message="bye", record_direct_tool_call=False), id="stop_tool"),
+    ],
+)
+def test_cancel_during_direct_tool_call_does_not_reach_an_invocation_started_later(cancel_during_direct_call):
+    """Regression test for issue #2156: a cancel issued while only a direct tool call runs is
+    dropped when an agent invocation starts, so that invocation runs to completion."""
+    from strands.vended_tools import stop as stop_tool
+    from tests.fixtures.mocked_model_provider import MockedModelProvider
+
+    started = threading.Event()
+    release = threading.Event()
+
+    @tool
+    def slow() -> str:
+        """Block until released."""
+        started.set()
+        release.wait(5)
+        return "ok"
+
+    @tool
+    def work() -> str:
+        """Return immediately."""
+        return "ok"
+
+    tool_use = {"role": "assistant", "content": [{"toolUse": {"toolUseId": "t1", "name": "work", "input": {}}}]}
+    response = {"role": "assistant", "content": [{"text": "done"}]}
+    agent = Agent(model=MockedModelProvider([tool_use, response]), tools=[slow, work, stop_tool], callback_handler=None)
+    direct_call = threading.Thread(target=lambda: agent.tool.slow(record_direct_tool_call=False))
+    direct_call.start()
+    started.wait(5)
+
+    try:
+        cancel_during_direct_call(agent)
+        tru_result = agent("next")
+    finally:
+        release.set()
+        direct_call.join()
+
+    assert tru_result.stop_reason == "end_turn"
+
+
+@pytest.mark.parametrize("tool_name", ["failing", "missing"])
+def test_direct_tool_call_that_fails_leaves_the_agent_idle(tool_name):
+    @tool
+    def failing() -> str:
+        """Raise."""
+        raise RuntimeError("boom")
+
+    agent = Agent(tools=[failing])
+
+    with pytest.raises(AttributeError) if tool_name == "missing" else contextlib.nullcontext():
+        getattr(agent.tool, tool_name)(record_direct_tool_call=False)
+
+    assert (agent._invoking_depth, agent._direct_tool_calls) == (0, 0)
+    agent.cancel()
+    assert not agent.cancel_signal.is_set()

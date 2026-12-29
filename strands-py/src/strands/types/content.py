@@ -6,17 +6,21 @@ SDK. These types are modeled after the Bedrock API.
 - Bedrock docs: https://docs.aws.amazon.com/bedrock/latest/APIReference/API_Types_Amazon_Bedrock_Runtime.html
 """
 
+import logging
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
 from typing_extensions import NotRequired, TypedDict
 
-from .citations import CitationsContentBlock
+from .citations import CitationsContentBlock, SearchResultBlock
 from .event_loop import Metrics, Usage
 from .media import AudioContent, DocumentContent, ImageContent, VideoContent
 from .offload import OffloadedBlock
-from .tools import ToolResult, ToolUse
+from .tools import ToolResult, ToolResultContent, ToolUse
+
+logger = logging.getLogger(__name__)
 
 
 class GuardContentText(TypedDict):
@@ -53,16 +57,37 @@ class ReasoningTextBlock(TypedDict, total=False):
     text: str
 
 
+class ReasoningProviderData(TypedDict):
+    """Provider-native reasoning that only a model whose model info names its ``provider`` tag can replay.
+
+    Written by an SDK model provider; every other model receives only the block's text. For a signature that is
+    every model of the signing vendor.
+
+    Attributes:
+        provider: The format tag of the provider that wrote it: ``"openai_responses"``, or the vendor that signed it
+            (``"anthropic"``, ``"google"``).
+        modelId: The model that produced the reasoning.
+        data: The provider's own JSON payload; private to that provider and not a stable shape. Empty when the
+            block's own fields already hold everything, as for a signature.
+    """
+
+    provider: str
+    modelId: str
+    data: dict[str, Any]
+
+
 class ReasoningContentBlock(TypedDict, total=False):
     """Contains content regarding the reasoning that is carried out by the model.
 
     Attributes:
         reasoningText: The reasoning that the model used to return the output.
         redactedContent: The content in the reasoning that was encrypted by the model provider for safety reasons.
+        providerData: Provider-native reasoning, sent only to models that take it back.
     """
 
     reasoningText: ReasoningTextBlock
     redactedContent: bytes
+    providerData: ReasoningProviderData
 
 
 class CachePoint(TypedDict):
@@ -124,6 +149,7 @@ class ContentBlock(TypedDict, total=False):
         injected: Text the app adds to a user turn, kept apart from the user's own words.
         offloaded: Where a placeholder's text came from, when a context manager's strategy offloaded the content.
         reasoningContent: Contains content regarding the reasoning that is carried out by the model.
+        searchResult: A search result that the model can cite. Only ``BedrockModel`` sends it.
         summary: A summary of earlier conversation history.
         text: Text to include in the message.
         toolResult: The result for a tool request that a model makes.
@@ -140,12 +166,36 @@ class ContentBlock(TypedDict, total=False):
     injected: InjectedBlock
     offloaded: OffloadedBlock
     reasoningContent: ReasoningContentBlock
+    searchResult: SearchResultBlock
     summary: SummaryBlock
     text: str
     toolResult: ToolResult
     toolUse: ToolUse
     video: VideoContent
     citationsContent: CitationsContentBlock
+
+
+_KNOWN_CONTENT_BLOCK_KEYS: frozenset[str] = frozenset(ContentBlock.__annotations__)
+"""The keys of every content block type this version has."""
+
+_KNOWN_TOOL_RESULT_CONTENT_KEYS: frozenset[str] = frozenset(ToolResultContent.__annotations__) | (
+    _KNOWN_CONTENT_BLOCK_KEYS
+)
+"""The keys a tool result's item may carry. An item keyed only as a content block is left to the provider."""
+
+
+def _is_unknown_block(block: Mapping[str, Any], *, in_tool_result: bool = False) -> bool:
+    """Whether a block carries no key this version's content block types declare, so a newer version wrote it.
+
+    Args:
+        block: The content block, or an item of a tool result's content.
+        in_tool_result: Whether the block is an item of a tool result's content.
+
+    Returns:
+        True when no key of the block is known.
+    """
+    known = _KNOWN_TOOL_RESULT_CONTENT_KEYS if in_tool_result else _KNOWN_CONTENT_BLOCK_KEYS
+    return not block.keys() & known
 
 
 class _TextBlockData(TypedDict):
@@ -336,6 +386,31 @@ def _ensure_tracking_id(message: Message) -> str:
     if not message.get("tracking_id"):
         message["tracking_id"] = _generate_tracking_id()
     return message["tracking_id"]
+
+
+def _warn_unknown_blocks(messages: Messages) -> None:
+    """Warn once when restored messages hold a content block type this version does not recognize.
+
+    The block stays in history and is saved back unchanged; a model request leaves it out.
+
+    Args:
+        messages: The messages just restored from saved data.
+    """
+    keys: set[str] = set()
+    for message in messages:
+        for block in message.get("content") or []:
+            if _is_unknown_block(block):
+                keys.update(block)
+            # A tool result's content is optional on the wire, so None stands in for no items.
+            items = block.get("toolResult", {}).get("content") or []
+            keys.update(key for item in items if _is_unknown_block(item, in_tool_result=True) for key in item)
+
+    if keys:
+        logger.warning(
+            "block_keys=<%s> | unrecognized content block type | keeping it in history and leaving it out of model "
+            "requests | if a newer sdk version saved it, upgrade to use it",
+            ",".join(sorted(keys)),
+        )
 
 
 def get_message_metadata(message: Message) -> MessageMetadata:

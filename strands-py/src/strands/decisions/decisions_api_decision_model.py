@@ -4,7 +4,7 @@ from typing import Any
 
 import httpx
 
-from ..types.exceptions import StructuredOutputException
+from ..types.exceptions import DecisionProviderResponseException
 from ._system_one_http_adapter import (
     _ask_system_one,
     _http_transport,
@@ -25,13 +25,12 @@ class DecisionsAPIDecisionModel(DecisionModel):
 
     ``ask`` raises ``ModelThrottledException`` on provider throttling (HTTP 429/503/529, with the
     ``httpx.HTTPStatusError`` as ``__cause__``), ``ContextWindowOverflowException`` when the request
-    exceeds the provider's size limit (HTTP 413), ``ValueError`` for
-    request-level violations (more than eight questions, too many choices, binary content, state
-    that is not JSON-serializable or contains NaN/infinity), ``httpx.HTTPStatusError`` for any other
-    non-2xx response, and ``StructuredOutputException`` for a malformed provider response
-    or an HTTP 200 body that carries a non-zero error ``code``.
-    Transport errors from the HTTP client (e.g. ``httpx.TimeoutException``, ``httpx.ConnectError``)
-    propagate unchanged.
+    exceeds the provider's size limit (HTTP 413), ``ValueError`` for request-level violations
+    (more than eight questions, too many choices, binary content, state that is not
+    JSON-serializable or contains NaN/infinity), ``DecisionProviderResponseException`` for a
+    malformed provider response or an HTTP 200 body that carries a non-zero error ``code``, and
+    ``httpx.HTTPStatusError`` for any other non-2xx response. Transport errors from the HTTP client
+    (e.g. ``httpx.TimeoutException``, ``httpx.ConnectError``) propagate unchanged.
 
     Example:
         ```python
@@ -100,7 +99,7 @@ class DecisionsAPIDecisionModel(DecisionModel):
         if isinstance(code, bool) or code != 0:
             message = payload.get("message")
             detail = f": {message}" if isinstance(message, str) else ""
-            raise StructuredOutputException(f"decision provider returned error code {code}{detail}")
+            raise DecisionProviderResponseException(f"decision provider returned error code {code}{detail}")
 
         data = _require_record(payload.get("data"), "decision provider data")
         result = _require_record(data.get("result"), "decision provider result")

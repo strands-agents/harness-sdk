@@ -4,12 +4,15 @@ import errno
 import json
 import logging
 import os
+import re
 import shutil
 import stat
 import tempfile
 import warnings
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
+
+from typing_extensions import deprecated
 
 from .. import _identifier
 from ..types.exceptions import SessionException
@@ -25,6 +28,7 @@ logger = logging.getLogger(__name__)
 SESSION_PREFIX = "session_"
 AGENT_PREFIX = "agent_"
 MESSAGE_PREFIX = "message_"
+MESSAGE_FILENAME_PATTERN = re.compile(rf"{MESSAGE_PREFIX}(0|[1-9][0-9]*)\.json")
 MULTI_AGENT_PREFIX = "multi_agent_"
 
 
@@ -33,8 +37,19 @@ def _open_nofollow(path: str, flags: int) -> int:
     return os.open(path, flags | getattr(os, "O_NOFOLLOW", 0))
 
 
+@deprecated(
+    "FileSessionManager is deprecated and will be removed in v2.0.0. "
+    "Use SnapshotSessionManager with a LocalFileStorage backend instead. See the migration guide: "
+    "https://strandsagents.com/docs/user-guide/sdk/agents/migrate-repository-sessions/"
+)
 class FileSessionManager(RepositorySessionManager, SessionRepository):
     """File-based session manager for local filesystem storage.
+
+    Deprecated: This class will be removed in v2.0.0. Use
+    :class:`~strands.session.snapshot_session_manager.SnapshotSessionManager` with a
+    ``LocalFileStorage`` backend instead. See the
+    [migration guide](https://strandsagents.com/docs/user-guide/sdk/agents/migrate-repository-sessions/)
+    for migration steps.
 
     Creates the following filesystem structure for the session storage:
     ```bash
@@ -292,9 +307,10 @@ class FileSessionManager(RepositorySessionManager, SessionRepository):
         message_index_files: list[tuple[int, str]] = []
         for filename in os.listdir(messages_dir):
             if filename.startswith(MESSAGE_PREFIX) and filename.endswith(".json"):
-                # Extract index from message_<index>.json format
-                index = int(filename[len(MESSAGE_PREFIX) : -5])  # Remove prefix and .json suffix
-                message_index_files.append((index, filename))
+                if match := MESSAGE_FILENAME_PATTERN.fullmatch(filename):
+                    message_index_files.append((int(match.group(1)), filename))
+                else:
+                    logger.warning("filename=<%s> | skipping malformed message file", filename)
 
         # Sort by index and extract just the filenames
         message_files = [f for _, f in sorted(message_index_files)]

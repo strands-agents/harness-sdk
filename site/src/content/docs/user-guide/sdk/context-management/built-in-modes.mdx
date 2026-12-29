@@ -1,13 +1,35 @@
 ---
 title: Built-in Modes
-description: "Auto and agentic context management modes with tuned defaults for most agents."
+description: 'Auto and agentic context management modes with tuned defaults for most agents.'
 tags: [conversation-management, token-management]
 sourceLinks:
   - path: strands-ts/src/agent/agent.ts
   - path: strands-ts/src/context-manager/context-manager.ts
   - path: strands-py/src/strands/_context_manager/modes/agentic/agentic_context.py
+  - path: strands-rs/strands/src/context_manager/context_manager.rs
+  - path: strands-rs/strands/src/context_manager/modes/agentic.rs
 addedDate: 2026-09-04
 ---
+
+<Tabs>
+<Tab label="Python">
+
+The context management strategy API is stable and exported from
+`strands.context_manager`.
+
+</Tab>
+<Tab label="TypeScript">
+
+The `ContextManager` strategy API is stable.
+
+</Tab>
+<Tab label="Rust">
+
+Context management types are available from `strands::context_manager` as part
+of the Rust SDK developer preview.
+
+</Tab>
+</Tabs>
 
 The SDK ships two built-in context management modes that work out of the box. Both create a `ContextManager` with tuned `Offload` strategies internally, so you don't have to assemble strategies, thresholds, and storage by hand.
 
@@ -15,7 +37,8 @@ For full control over the strategy pipeline, see [Custom Strategies](./custom-st
 
 ## Automatic context management
 
-Pass <Syntax py='context_manager="auto"' ts='contextManager: "auto"' /> and the SDK manages context in the background with no model involvement:
+Pass <Syntax py='context_manager="auto"' ts='contextManager: "auto"' rs=".context_manager(ContextManagerStrategy::Auto)" />
+and the SDK manages context in the background with no model involvement:
 
 <Tabs>
 <Tab label="Python">
@@ -25,6 +48,7 @@ from strands import Agent
 
 agent = Agent(context_manager="auto")
 ```
+
 </Tab>
 <Tab label="TypeScript">
 
@@ -33,6 +57,14 @@ agent = Agent(context_manager="auto")
 
 --8<-- "user-guide/sdk/context-management/built-in-modes.ts:auto"
 ```
+
+</Tab>
+<Tab label="Rust">
+
+```rust
+--8<-- "user-guide/sdk/context-management/built-in-modes.rs:automatic"
+```
+
 </Tab>
 </Tabs>
 
@@ -40,7 +72,10 @@ agent = Agent(context_manager="auto")
 
 Two strategies whose defaults scored highest across [ContextBench](https://arxiv.org/abs/2602.05892) evaluations:
 
-- **Truncate tool results** (threshold: 1,500 tokens, preview: 750 tokens): intercepts large tool results at execution time, stores them in the archive, and keeps a truncated preview in context. Registers a retrieval tool so the agent can fetch full content on demand.
+- **Truncate tool results** (threshold: 1,500 tokens, preview: 750 tokens):
+  intercepts large tool results at execution time, stores them in the archive,
+  and keeps a truncated preview in context. Registers a retrieval tool so the
+  agent can fetch full content on demand.
 - **Summarize on pressure** (utilization: 85%): when the context window reaches 85% capacity, summarizes the oldest messages to free space, preserving the 4 most recent messages verbatim.
 
 On Claude models that preserve thinking, the truncation keeps thinking blocks valid, and so does the summary when the agent's model supports server-side summary. See [Models that preserve thinking](./custom-strategies#models-that-preserve-thinking).
@@ -48,10 +83,17 @@ On Claude models that preserve thinking, the truncation keeps thinking blocks va
 ## Agentic context management
 
 :::caution[Experimental]
-Agentic context management is experimental in both SDKs and may change in future versions.
+Agentic context management is experimental and may change in future versions.
 :::
 
-Auto mode compresses on a fixed threshold the SDK controls. Agentic mode hands that control to the model. Pass <Syntax py='context_manager="agentic"' ts='contextManager: "agentic"' /> and the model manages its own working memory: it sees how full the context window is and chooses when to compress, what to compress, and what to protect.
+Auto mode compresses on a fixed threshold the SDK controls. Agentic mode hands that
+control to the model. Pass <Syntax
+  py='context_manager="agentic"'
+  ts='contextManager: "agentic"'
+  rs=".context_manager(ContextManagerStrategy::Agentic)"
+/>
+and the model manages its own working memory: it sees how full the context window is and chooses when to compress, what
+to compress, and what to protect.
 
 <Tabs>
 <Tab label="Python">
@@ -61,6 +103,7 @@ from strands import Agent
 
 agent = Agent(context_manager="agentic")
 ```
+
 </Tab>
 <Tab label="TypeScript">
 
@@ -69,6 +112,14 @@ agent = Agent(context_manager="agentic")
 
 --8<-- "user-guide/sdk/context-management/built-in-modes.ts:agentic"
 ```
+
+</Tab>
+<Tab label="Rust">
+
+```rust
+--8<-- "user-guide/sdk/context-management/built-in-modes.rs:agentic"
+```
+
 </Tab>
 </Tabs>
 
@@ -103,11 +154,16 @@ On Claude models that preserve thinking, `summarize_context` and `truncate_conte
 
 ### Choosing between auto and agentic
 
-Use `"auto"` for most agents. It manages context in the background, with no model involvement and no extra tool calls. Reach for `"agentic"` when you want the model itself to decide what stays in context: it judges relevance per message rather than compressing on a fixed threshold. The tradeoff is the tokens the model spends reading telemetry and calling the tools.
+Use automatic mode for most agents. It manages context in the background, with
+no model involvement and no extra tool calls. Reach for agentic mode when you
+want the model itself to decide what stays in context: it judges relevance per
+message rather than compressing on a fixed threshold. The tradeoff is the tokens
+the model spends reading telemetry and calling the tools.
 
 ## Disabling context management
 
-To turn off all context management (no compression, no offloading), pass `false`:
+To turn off all context management (no compression, no offloading), use the
+language's disabled value:
 
 <Tabs>
 <Tab label="Python">
@@ -117,6 +173,7 @@ from strands import Agent
 
 agent = Agent(context_manager=False)
 ```
+
 </Tab>
 <Tab label="TypeScript">
 
@@ -125,6 +182,14 @@ agent = Agent(context_manager=False)
 
 --8<-- "user-guide/sdk/context-management/built-in-modes.ts:disabled"
 ```
+
+</Tab>
+<Tab label="Rust">
+
+```rust
+--8<-- "user-guide/sdk/context-management/built-in-modes.rs:disabled"
+```
+
 </Tab>
 </Tabs>
 

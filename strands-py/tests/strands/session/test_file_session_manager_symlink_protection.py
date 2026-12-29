@@ -79,6 +79,7 @@ class TestDefaultStorageDir:
 
         with warnings.catch_warnings():
             warnings.simplefilter("error")
+            warnings.filterwarnings("ignore", message="FileSessionManager is deprecated", category=DeprecationWarning)
             FileSessionManager(session_id="test", storage_dir=temp_dir)
 
 

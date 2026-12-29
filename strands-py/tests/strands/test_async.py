@@ -1,8 +1,10 @@
 """Tests for _async module."""
 
+import asyncio
+
 import pytest
 
-from strands._async import run_async
+from strands._async import run_async, track_run_async_task
 
 
 def test_run_async_with_return_value():
@@ -23,3 +25,59 @@ def test_run_async_exception_propagation():
 
     with pytest.raises(ValueError, match="test exception"):
         run_async(async_with_exception)
+
+
+def test_run_async_waits_for_tracked_tasks_before_returning():
+    """Tracked tasks finish before the loop closes, including tasks tracked while waiting."""
+    completed = []
+
+    async def write(name):
+        await asyncio.sleep(0.01)
+        completed.append(name)
+
+    async def write_then_track_another():
+        await write("first")
+        track_run_async_task(asyncio.ensure_future(write("second")))
+
+    async def start_writes():
+        track_run_async_task(asyncio.ensure_future(write_then_track_another()))
+        return "returned"
+
+    result = run_async(start_writes)
+
+    assert result == "returned"
+    assert completed == ["first", "second"]
+
+
+def test_run_async_waits_for_tracked_tasks_before_raising():
+    """An error from the async function reaches the caller after tracked tasks finish."""
+    completed = []
+
+    async def write(name):
+        await asyncio.sleep(0.01)
+        completed.append(name)
+
+    async def start_write_then_raise():
+        track_run_async_task(asyncio.ensure_future(write("first")))
+        raise ValueError("test exception")
+
+    with pytest.raises(ValueError, match="test exception"):
+        run_async(start_write_then_raise)
+
+    assert completed == ["first"]
+
+
+@pytest.mark.asyncio
+async def test_run_async_skips_tracked_tasks_on_another_loop():
+    """A tracked task on the caller's loop is left running instead of awaited across loops."""
+    release = asyncio.Event()
+    task = asyncio.ensure_future(release.wait())
+
+    async def track():
+        track_run_async_task(task)
+
+    run_async(track)
+
+    assert task.done() is False
+    release.set()
+    await task

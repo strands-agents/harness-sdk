@@ -1,0 +1,75 @@
+---
+import { Aside } from '@astrojs/starlight/components'
+import {
+  SDK_LANGUAGES,
+  SDK_LANGUAGE_LABELS,
+  type SdkLanguage,
+} from '../config/languages'
+
+interface Props {
+  pageLanguage: SdkLanguage
+}
+
+const { pageLanguage } = Astro.props
+const pageLabel = SDK_LANGUAGE_LABELS[pageLanguage]
+const alternatives = SDK_LANGUAGES.filter((language) => language !== pageLanguage)
+---
+
+{
+  alternatives.map((language) => {
+    const label = SDK_LANGUAGE_LABELS[language]
+    return (
+      <div class="route-language-support" data-route-language-support-for={language}>
+        <Aside type="note" title={`${label} version`}>
+          This page contains {pageLabel} documentation.{' '}
+          <a data-route-language-target={label} hidden>
+            View the {label} version.
+          </a>
+          <span data-route-language-fallback={label}>
+            No {label} version is available. Choose {pageLabel} in the language selector
+            to view this page.
+          </span>
+        </Aside>
+      </div>
+    )
+  })
+}
+
+<style>
+  .route-language-support {
+    display: none;
+  }
+
+  :global(
+      html[data-sdk-language-availability='mismatch'][data-sdk-language='python']
+    )
+    .route-language-support[data-route-language-support-for='python'],
+  :global(
+      html[data-sdk-language-availability='mismatch'][data-sdk-language='typescript']
+    )
+    .route-language-support[data-route-language-support-for='typescript'],
+  :global(
+      html[data-sdk-language-availability='mismatch'][data-sdk-language='rust']
+    )
+    .route-language-support[data-route-language-support-for='rust'] {
+    display: block;
+  }
+</style>
+
+<script>
+  document.querySelectorAll<HTMLAnchorElement>('[data-route-language-target]').forEach((link) => {
+    const language = link.dataset.routeLanguageTarget
+    const option = language
+      ? document.querySelector<HTMLElement>(`language-toggle [data-lang="${language}"]`)
+      : null
+    const target = option?.dataset.switchHref
+    if (!target) return
+
+    link.href = target
+    link.hidden = false
+    const fallback = link.parentElement?.querySelector<HTMLElement>(
+      `[data-route-language-fallback="${language}"]`
+    )
+    if (fallback) fallback.hidden = true
+  })
+</script>

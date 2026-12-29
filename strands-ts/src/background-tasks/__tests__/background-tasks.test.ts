@@ -3,6 +3,7 @@ import { z } from 'zod'
 
 import { MockMessageModel } from '../../__fixtures__/mock-message-model.js'
 import { Agent } from '../../agent/agent.js'
+import { ToolValidationError } from '../../errors.js'
 import type { InvocationContext } from '../../agent/invocation-context.js'
 import {
   AfterInvocationEvent,
@@ -19,7 +20,7 @@ import { ImageBlock } from '../../types/media.js'
 import { TextBlock } from '../../types/messages.js'
 import type { ToolUseBlock } from '../../types/messages.js'
 import type { ToolSpec } from '../../tools/types.js'
-import type { BackgroundTask } from '../types.js'
+import type { BackgroundTask, BackgroundTasksConfig } from '../types.js'
 
 const BACKGROUND_TASKS_STATE_KEY = 'strands.backgroundTasks'
 
@@ -265,6 +266,23 @@ describe('BackgroundTasks', () => {
     }
   })
 
+  it.each([
+    { backgroundTasks: true, toolName: 'strands_manage_background_task' },
+    { backgroundTasks: { manageToolName: 'lookup' }, toolName: 'lookup' },
+  ])('rejects the management tool name $toolName when another tool has it', async ({ backgroundTasks, toolName }) => {
+    const existing = tool({
+      name: toolName,
+      description: 'Already registered.',
+      inputSchema: z.object({}),
+      callback: () => 'original',
+    })
+    const agent = new Agent({ model: new MockMessageModel(), tools: [existing], backgroundTasks, printer: false })
+
+    await expect(agent.initialize()).rejects.toThrow(
+      new ToolValidationError(`manageToolName=<${toolName}> | tool already registered`)
+    )
+  })
+
   it('lets a user tool named load_tools run in the background', async () => {
     const loadTools = tool({
       name: 'load_tools',
@@ -350,6 +368,17 @@ describe('BackgroundTasks', () => {
     await expect.poll(() => probeRan).toBe(true)
     expect(submittingInvocationContext).toBeDefined()
     expect(probeInvocationContext).toBe(submittingInvocationContext)
+  })
+
+  // https://github.com/strands-agents/harness-sdk/issues/5083
+  it('rejects a bare string where a selector array is expected', () => {
+    expect(
+      () =>
+        new Agent({
+          model: new MockMessageModel(),
+          backgroundTasks: { never: 'shell' } as unknown as BackgroundTasksConfig,
+        })
+    ).toThrow("'never' must be an array of tools or tool names, got the string 'shell'")
   })
 
   it('delivers work that finishes between invocations', async () => {

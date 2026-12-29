@@ -1,4 +1,4 @@
-import { type ReactElement, type ReactNode } from 'react'
+import { useRef, type ReactElement, type ReactNode } from 'react'
 import { type DOMElement } from 'ink'
 import stringWidth from 'string-width'
 import { type CommandAssistance, type LocalCommandSpec } from './commands.js'
@@ -14,7 +14,7 @@ import {
   type PromptViewportRow,
 } from '../../terminal/composer.js'
 import { mixHexColors } from '../animation.js'
-import { Cursor } from '../text-input.js'
+import { Cursor, InputCursor } from '../text-input.js'
 import { AttachmentPreview, attachmentPreviewRows } from '../media.js'
 import { type ChatAttachmentSummary } from '../../agent/types.js'
 
@@ -151,6 +151,7 @@ export function PromptEditor({
   children?: ReactNode
 }): ReactElement {
   const theme = useTheme()
+  const cursorRow = useRef<DOMElement>(null)
   const status = busyStatus ?? panelStatus
   const attachmentRows = children || status ? 0 : attachmentPreviewRows(attachments)
   const height =
@@ -205,7 +206,7 @@ export function PromptEditor({
                 ? { token: actionableCommandToken, color: theme.accent }
                 : undefined
           return (
-            <Box key={index} height={1} flexShrink={0}>
+            <Box key={index} ref={row.current === undefined ? undefined : cursorRow} height={1} flexShrink={0}>
               <EditorRow
                 row={row}
                 {...(highlight ? { highlight } : {})}
@@ -215,13 +216,17 @@ export function PromptEditor({
           )
         })
       ) : (
-        <Box height={1} flexShrink={0}>
+        <Box ref={cursorRow} height={1} flexShrink={0}>
           <Text wrap="truncate-end">
             <Cursor />
             <Text dimColor>{placeholder ?? promptPlaceholder(width - PROMPT_PADDING_WIDTH - 1 - frameSize)}</Text>
           </Text>
         </Box>
       )}
+      <InputCursor
+        row={cursorRow}
+        column={stringWidth(rows.find(({ current }) => current !== undefined)?.before ?? '')}
+      />
     </PromptSurface>
   )
 }

@@ -73,6 +73,10 @@ export type SummarizingConversationManagerConfig = {
  * When a {@link ContextWindowOverflowError} occurs, this manager summarizes
  * the oldest messages using a model call and replaces them with a single
  * summary message, preserving context that would otherwise be lost.
+ *
+ * @deprecated Removed in v2.0.0. Pass `contextManager: 'auto'` to the Agent, or a `ContextManager`
+ * built from `Offload.summarize` strategies. See
+ * {@link https://strandsagents.com/docs/user-guide/sdk/context-management/#migrating-to-the-strategy-api | the migration guide}.
  */
 export class SummarizingConversationManager extends ConversationManager {
   readonly name = 'strands:summarizing-conversation-manager'
@@ -158,10 +162,10 @@ export class SummarizingConversationManager extends ConversationManager {
     // Adjust split point to avoid breaking tool use/result pairs
     messagesToSummarizeCount = adjustSplitPointForToolPairs(messages, messagesToSummarizeCount)
 
-    // Pin first N messages permanently (only on first reduction)
+    // Pin first N messages permanently; keep pinning on later reductions until the history holds N messages.
     if (this._pinFirst && !this._pinFirstApplied) {
       applyPinFirst(messages, this._pinFirst)
-      this._pinFirstApplied = true
+      this._pinFirstApplied = messages.length >= this._pinFirst
     }
 
     // Partition [0, messagesToSummarizeCount) into pinned (preserve) and non-pinned (summarize)

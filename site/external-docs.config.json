@@ -18,6 +18,15 @@
       "routePrefix": "docs/labs/strands-decider",
       "navLabel": "Strands Decider",
       "publicationStatus": "stable"
+    },
+    {
+      "id": "strands-stash",
+      "repository": "https://github.com/strands-agents/stash",
+      "ref": "main",
+      "manifest": "docs/site-manifest.json",
+      "routePrefix": "docs/user-guide/stash",
+      "navLabel": "Stash",
+      "publicationStatus": "stable"
     }
   ]
 }

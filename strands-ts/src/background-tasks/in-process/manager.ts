@@ -265,7 +265,7 @@ function interruptTool<T>(state: InterruptState, taskId: string, params: Interru
     `tool:${taskId}:${params.name}`,
     params.name,
     params.reason,
-    params.response,
+    Object.hasOwn(params, 'response') ? params.response : undefined,
     'tool'
   )
   if (interrupt.response !== undefined) return interrupt.response as T

@@ -308,6 +308,44 @@ def test_document_citations_streaming(streaming_agent, letter_pdf):
     streaming_agent("What is your favorite part?")
 
 
+_RETURNS_SOURCE = "https://example.com/kb/returns"
+
+
+@strands.tool
+def search_knowledge_base(query: str) -> dict:
+    """Search the company knowledge base.
+
+    Args:
+        query: What to search for.
+    """
+    search_result = {
+        "source": _RETURNS_SOURCE,
+        "title": "Return policy",
+        "content": [{"text": "Opened items can be returned within 14 days for store credit."}],
+        "citations": {"enabled": True},
+    }
+    return {"status": "success", "content": [{"searchResult": search_result}]}
+
+
+@pytest.mark.parametrize("streaming", [True, False], ids=["streaming", "non_streaming"])
+def test_search_result_citations(streaming):
+    agent = Agent(
+        model=BedrockModel(streaming=streaming), tools=[search_knowledge_base], load_tools_from_directory=False
+    )
+
+    agent("Can I return an opened item? Search the knowledge base and cite what you find.")
+
+    tru_sources = {
+        citation.get("source")
+        for content in agent.messages[-1]["content"]
+        for citation in content.get("citationsContent", {}).get("citations", [])
+    }
+    assert _RETURNS_SOURCE in tru_sources
+
+    # Validate message structure is valid in multi-turn
+    agent("Summarize that in one sentence.")
+
+
 def test_structured_output_multi_modal_input(streaming_agent, yellow_img, yellow_color):
     content = [
         {"text": "Is this image red, blue, or yellow?"},

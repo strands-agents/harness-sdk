@@ -1,0 +1,143 @@
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  class="dg"
+  viewBox="0 0 920 1300"
+  role="img"
+  aria-labelledby="flow-title flow-desc"
+>
+  <title id="flow-title">How to host your Strands Decider Model — a decision flowchart</title>
+  <desc id="flow-desc">Start at: what is your traffic pattern? Bursty and can wait seconds per decision picks a CPU instance; steady or needs fast decisions picks a GPU instance. Both paths rejoin at: pick an instance that fits your budget and largest input. Then every path continues through the same model checks: does the model fit in memory? No leads to try a quantized version, which rejoins the yes path at: does it meet your quality bar? No leads to fine-tune it on your own decisions, then re-evaluate against the quality bar. Yes leads to the final question: how do you want to run it? One click gives SageMaker JumpStart; managed endpoint as code gives SageMaker via CDK; event triggers and scale to zero gives Lambda with GPUs; already on EKS gives EKS pod; none of the above gives EC2 with Terraform.</desc>
+  <style>
+    .dg {
+      --dg-paper: #ffffff;
+      --dg-input-fill: #f6f5f1;
+      --dg-ink: #12130f;
+      --dg-line: #5c5e55;
+      --dg-muted: #6d6f66;
+      --dg-accent: #007a42;
+      --dg-accent-tint: #e4f4ea;
+    }
+    @media (prefers-color-scheme: dark) {
+      .dg {
+        --dg-paper: #000000;
+        --dg-input-fill: #0d0d0d;
+        --dg-ink: #ffffff;
+        --dg-line: #b6b6b6;
+        --dg-muted: #999696;
+        --dg-accent: #00cc60;
+        --dg-accent-tint: #00120a;
+      }
+    }
+    .dg text { font-variant-ligatures: none; }
+    .dg-node { fill: var(--dg-paper); stroke: var(--dg-line); stroke-width: 1; }
+    .dg-node.is-focal { fill: var(--dg-accent-tint); stroke: var(--dg-accent); }
+    .dg-node.is-terminal { fill: var(--dg-input-fill); stroke: var(--dg-muted); }
+    .dg-edge { fill: none; stroke: var(--dg-muted); stroke-width: 1.25; }
+    .dg-edge.is-accent { stroke: var(--dg-accent); stroke-width: 1.5; }
+    .dg-edge.is-dashed { stroke-width: 1; stroke-dasharray: 4 3; }
+    .dg-head { fill: var(--dg-muted); }
+    .dg-head.is-accent { fill: var(--dg-accent); }
+    .dg-name { fill: var(--dg-ink); font-size: 14px; font-weight: 600; }
+    .dg-sub { fill: var(--dg-muted); font-size: 12px; }
+    .dg-label {
+      fill: var(--dg-muted);
+      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 10.5px;
+      letter-spacing: .04em;
+    }
+    .dg-label.is-accent { fill: var(--dg-accent); }
+    .is-focal-text { fill: var(--dg-accent); }
+  </style>
+  <defs>
+    <marker id="arw" viewBox="0 0 8 6" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+      <path class="dg-head" d="M0,0 L8,3 L0,6 Z"/>
+    </marker>
+    <marker id="arw-accent" viewBox="0 0 8 6" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+      <path class="dg-head is-accent" d="M0,0 L8,3 L0,6 Z"/>
+    </marker>
+  </defs>
+
+  <!-- ===== EDGES (drawn first, behind nodes) ===== -->
+  <path class="dg-edge" d="M340,112 L150,112 Q120,112 120,142 L120,232" marker-end="url(#arw)"/>
+  <path class="dg-edge is-accent" d="M580,112 L770,112 Q800,112 800,142 L800,232" marker-end="url(#arw-accent)"/>
+  <path class="dg-edge" d="M120,286 L120,330 Q120,360 150,360 L350,360" marker-end="url(#arw)"/>
+  <path class="dg-edge is-accent" d="M800,286 L800,330 Q800,360 770,360 L570,360" marker-end="url(#arw-accent)"/>
+  <path class="dg-edge" d="M460,410 L460,470" marker-end="url(#arw)"/>
+  <path class="dg-edge" d="M460,660 L460,727" marker-end="url(#arw)"/>
+  <path class="dg-edge" d="M555,565 L690,565 Q720,565 720,595 L720,636" marker-end="url(#arw)"/>
+  <path class="dg-edge" d="M720,690 L720,760 Q720,790 690,790 L560,790" marker-end="url(#arw)"/>
+  <path class="dg-edge" d="M365,790 L230,790 Q200,790 200,820 L200,861" marker-end="url(#arw)"/>
+  <path class="dg-edge is-dashed" d="M200,861 L200,840 Q200,815 230,815 L360,815" marker-end="url(#arw)"/>
+  <path class="dg-edge is-accent" d="M460,860 L460,944" marker-end="url(#arw-accent)"/>
+  <path class="dg-edge" d="M397,1049 Q103,1110 103,1174" marker-end="url(#arw)"/>
+  <path class="dg-edge" d="M423,1063 Q313,1120 313,1174" marker-end="url(#arw)"/>
+  <path class="dg-edge" d="M460,1084 L523,1174" marker-end="url(#arw)"/>
+  <path class="dg-edge" d="M497,1063 Q673,1120 673,1174" marker-end="url(#arw)"/>
+  <path class="dg-edge" d="M523,1049 Q841,1110 841,1174" marker-end="url(#arw)"/>
+
+  <!-- ===== EDGE LABELS ===== -->
+  <text class="dg-label" x="235" y="100" text-anchor="middle">BURSTY · WAITS SECONDS</text>
+  <text class="dg-label is-accent" x="690" y="100" text-anchor="middle">STEADY · FAST</text>
+  <text class="dg-label" x="476" y="700" text-anchor="middle">YES</text>
+  <text class="dg-label" x="600" y="552" text-anchor="middle">NO</text>
+  <text class="dg-label" x="290" y="778" text-anchor="middle">NO</text>
+  <text class="dg-label" x="135" y="832" text-anchor="start">RE-EVALUATE</text>
+  <text class="dg-label is-accent" x="478" y="925" text-anchor="middle">YES</text>
+  <text class="dg-label" x="150" y="1150" text-anchor="middle">ONE CLICK</text>
+  <text class="dg-label" x="322" y="1150" text-anchor="middle">ENDPOINT AS CODE</text>
+  <text class="dg-label" x="523" y="1150" text-anchor="middle">SCALE TO ZERO</text>
+  <text class="dg-label" x="690" y="1150" text-anchor="middle">ON EKS</text>
+  <text class="dg-label" x="838" y="1150" text-anchor="middle">NONE OF ABOVE</text>
+
+  <!-- ===== NODES ===== -->
+  <polygon class="dg-node is-focal" points="460,40 580,112 460,184 340,112"/>
+  <text class="dg-name is-focal-text" x="460" y="107" text-anchor="middle">1 · Traffic pattern?</text>
+  <text class="dg-sub" x="460" y="126" text-anchor="middle">how it's called</text>
+
+  <rect class="dg-node" x="34" y="234" width="172" height="52" rx="6"/>
+  <text class="dg-name" x="120" y="258" text-anchor="middle">Pick a CPU instance</text>
+  <text class="dg-sub" x="120" y="276" text-anchor="middle">Lambda / Fargate class</text>
+
+  <rect class="dg-node is-focal" x="714" y="234" width="172" height="52" rx="6"/>
+  <text class="dg-name is-focal-text" x="800" y="258" text-anchor="middle">Pick a GPU instance</text>
+  <text class="dg-sub" x="800" y="276" text-anchor="middle">g5 / p4 / inf2 class</text>
+
+  <rect class="dg-node" x="350" y="330" width="220" height="80" rx="6"/>
+  <text class="dg-name" x="460" y="362" text-anchor="middle">2 · Size it to fit</text>
+  <text class="dg-sub" x="460" y="382" text-anchor="middle">your budget and</text>
+  <text class="dg-sub" x="460" y="398" text-anchor="middle">largest input</text>
+
+  <polygon class="dg-node" points="460,470 585,565 460,660 335,565"/>
+  <text class="dg-name" x="460" y="559" text-anchor="middle">3 · Fit in memory?</text>
+  <text class="dg-sub" x="460" y="578" text-anchor="middle">the model you want</text>
+
+  <rect class="dg-node" x="622" y="636" width="196" height="54" rx="6"/>
+  <text class="dg-name" x="720" y="668" text-anchor="middle">Try a quantized version</text>
+
+  <polygon class="dg-node" points="460,720 560,790 460,860 360,790"/>
+  <text class="dg-name" x="460" y="786" text-anchor="middle">Meets your</text>
+  <text class="dg-name" x="460" y="804" text-anchor="middle">quality bar?</text>
+
+  <rect class="dg-node" x="106" y="861" width="188" height="68" rx="6"/>
+  <text class="dg-name" x="200" y="891" text-anchor="middle">4 · Fine-tune it on</text>
+  <text class="dg-sub" x="200" y="910" text-anchor="middle">your own decisions</text>
+
+  <polygon class="dg-node is-focal" points="460,944 586,1014 460,1084 334,1014"/>
+  <text class="dg-name is-focal-text" x="460" y="1009" text-anchor="middle">5 · How do you</text>
+  <text class="dg-name is-focal-text" x="460" y="1027" text-anchor="middle">want to run it?</text>
+
+  <rect class="dg-node is-terminal" x="18" y="1176" width="170" height="48" rx="24"/>
+  <text class="dg-name" x="103" y="1205" text-anchor="middle">SageMaker JumpStart</text>
+
+  <rect class="dg-node is-terminal" x="228" y="1176" width="170" height="48" rx="24"/>
+  <text class="dg-name" x="313" y="1205" text-anchor="middle">SageMaker via CDK</text>
+
+  <rect class="dg-node is-terminal" x="438" y="1176" width="170" height="48" rx="24"/>
+  <text class="dg-name" x="523" y="1205" text-anchor="middle">Lambda with GPUs</text>
+
+  <rect class="dg-node is-terminal" x="623" y="1176" width="100" height="48" rx="24"/>
+  <text class="dg-name" x="673" y="1205" text-anchor="middle">EKS pod</text>
+
+  <rect class="dg-node is-terminal" x="762" y="1176" width="158" height="48" rx="24"/>
+  <text class="dg-name" x="841" y="1205" text-anchor="middle">EC2 with Terraform</text>
+</svg>

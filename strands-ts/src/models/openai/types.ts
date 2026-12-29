@@ -125,12 +125,12 @@ interface OpenAIClientOptions {
 
   /**
    * Pre-configured OpenAI client instance. If provided, this client will be used
-   * instead of creating a new one.
+   * instead of creating a new one. Cannot be combined with `apiKey` or `clientConfig`.
    */
   client?: OpenAI
 
   /**
-   * Additional OpenAI client configuration. Only used if `client` is not provided.
+   * Additional OpenAI client configuration. Cannot be combined with a pre-built `client`.
    */
   clientConfig?: ClientOptions
 
@@ -160,6 +160,19 @@ export type OpenAIModelOptions =
   | ({ api: 'chat' } & OpenAIChatConfig & OpenAIClientOptions)
 
 /**
+ * A Chat Completions tool call buffered across `tool_calls` deltas, keyed by
+ * the delta's `index`. Parallel calls interleave their deltas, so every call
+ * except the one streaming inline is flushed as its own block once the stream finishes.
+ *
+ * @internal
+ */
+export interface ChatToolCall {
+  name: string
+  toolUseId: string
+  inputDeltas: string[]
+}
+
+/**
  * Internal stream state for the Chat Completions adapter.
  *
  * @internal
@@ -167,4 +180,11 @@ export type OpenAIModelOptions =
 export interface ChatStreamState {
   messageStarted: boolean
   textContentBlockStarted: boolean
+  toolCalls: Map<number, ChatToolCall>
+  /** Index of the tool call streaming its fragments inline; its block stays open until the turn ends. */
+  inlineToolIndex: number | undefined
+  /** Set when the first tool fragment carries no id or name; every call is then buffered for the turn. */
+  inlineToolBlocked: boolean
+  /** Text held back while the inline tool block is open, flushed after it closes. */
+  deferredText: string[]
 }

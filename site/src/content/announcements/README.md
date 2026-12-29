@@ -1,7 +1,7 @@
-# Homepage banner
+# Announcement banner
 
-The homepage banner uses the newest published blog post by default. New blog posts replace older banner content
-automatically the next time the site builds.
+The announcement banner appears on every page and uses the newest published blog post by default. New blog posts
+replace older banner content automatically the next time the site builds.
 
 Add one YAML file per announcement when the banner should link to something other than the latest blog post. Unless it
 sets `expires`, the newest item wins. A manual announcement with the same date as a blog post takes precedence as an
@@ -20,7 +20,12 @@ expires: 2026-10-19 # optional, pins the announcement through this day
 ```
 
 To link several posts at once (for example, two launches on the same day), add `links` instead of `href`. The banner
-then shows each link side by side instead of `title` and `linkText`, and screen readers announce `title` for the group.
+then rotates through the links one at a time instead of showing `title` and `linkText`, and screen readers announce
+`title` for the group. Rotation holds while the banner is hovered or focused, stops after a press, and is off for
+visitors who prefer reduced motion.
+
+A newer blog post does not replace a `links` announcement. It is added as the first link until the announcement's
+window ends. Announcements with `expires` are pinned as written and do not get the newer post.
 
 ```yaml
 links:

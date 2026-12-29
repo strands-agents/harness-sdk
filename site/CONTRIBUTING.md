@@ -14,6 +14,8 @@ The documentation site is built with [Astro](https://astro.build/) and the [Star
 
 - Python 3.10+
 - Node.js 22+, npm
+- Rust 1.96+ when validating Rust documentation snippets or generating the
+  embedded API reference
 
 ### Install and Run
 
@@ -28,11 +30,17 @@ npm run build      # generates static site
 
 ### Writing Docs
 
-- Content lives in `docs/` as standard Markdown files
+- Content lives in `src/content/docs/` as Markdown and MDX files
 - Navigation structure is defined in `src/config/navigation.yml`
-- Use `<Tabs>` / `<Tab label="...">` for Python/TypeScript code tabs (auto-imported)
-- Use `<Syntax py="python_name" ts="tsName" />` for inline language-specific identifiers in prose (auto-imported). Renders as `<code>` by default; pass `plain` for plain text. Reacts live to the global language toggle.
-- Use `--8<-- "path/to/file.ts:snippet_name"` to pull in code snippets from external files
+- Use `<Tabs>` / `<Tab label="...">` for Python, TypeScript, and Rust code tabs (auto-imported)
+- Use `<Syntax py="python_name" ts="tsName" rs="rust_name" />` for inline language-specific identifiers in prose (auto-imported). Include every documented language variant. The component renders as `<code>` by default; pass `plain` for plain text. It reacts live to the global language toggle.
+- Use `--8<-- "path/to/file.ts:snippet_name"` or a sibling `.rs` file to pull in code snippets from external files
+- In each Rust tab, list every direct crate and optional Cargo feature used by
+  its rendered snippets; the site-owned snippet crate intentionally has a
+  broader dependency set
+- Omit `languages` frontmatter when a page covers Python, TypeScript, and Rust. Use an explicit subset for a documentation gap and `unsupportedLanguages` when the feature is unavailable in an SDK.
+- Spot-check unavailable selections: the state message should replace the page
+  body and table of contents, never expose another SDK's examples.
 - Relative file links (e.g. `../tools/index.md`) resolve automatically: no need to use slugs
 - Link to API reference pages with the `@api` shorthand: `[@api/python/strands.agent.agent](#Class)`
 
@@ -45,9 +53,20 @@ Before committing, run from `site/`:
 ```bash
 npm run format        # apply formatting fixes
 npm run check         # check formatting, build, check types, and run tests
+npm run typecheck:snippets # validate TypeScript and Rust documentation snippets
 ```
 
 Run `npm test`, `npm run typecheck`, or `npm run format:check` individually as needed; CI also runs these checks.
+
+When a Rust workspace dependency or a dependency in `rust-snippets/Cargo.toml`
+changes, refresh and commit `rust-snippets/Cargo.lock`:
+
+```bash
+cargo update --manifest-path rust-snippets/Cargo.toml
+```
+
+`npm run build` can continue without the embedded Rust reference when `cargo`
+is unavailable. Use `npm run build:all` when you need all three SDK references.
 
 ### Sync Docs with Source Code Updates
 

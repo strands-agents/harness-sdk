@@ -4,6 +4,9 @@ Ordinary tests are grouped by feature in `cli`, `agent`, `config`, `model`, `pro
 Shared support and executable child processes live in `fixtures`. Tests cover pure functions, mounted UI,
 filesystem operations, local transports, SDK loops, and authored-agent processes.
 
+The integration, live and package-install tests (`test/*.test.ts`, `voice.test.py`, `scripts/test-*.mjs`) may only
+import shared code from `src/`, `dist/` and `fixtures/`. CI skips them when a change touches only the other folders.
+
 Run commands from `strands-cli/`:
 
 | Command                             | Coverage                                                                                          | Requirements                                                                 |
@@ -17,6 +20,13 @@ Run commands from `strands-cli/`:
 
 `npm run check` runs lint, formatting, source/test types, and default test coverage. It does not run the five
 dedicated commands below `npm test` in the table.
+
+## Usage reporting
+
+No test sends a usage event. Every Vitest config sets `DO_NOT_TRACK=1`, which `strands` and `strands-evals` both honor
+and child processes inherit, and `dev/evals/python/conftest.py` sets it for pytest runs outside Vitest. A new test
+entry point, or a helper that builds a child environment without the parent's, must set it too. To test the reporting
+itself, pass an environment and a `fetch` to the functions in `src/cli/telemetry.ts`, as `cli/telemetry.test.ts` does.
 
 ## Terminal and platform checks
 

@@ -30,10 +30,19 @@ from pydoc_markdown.contrib.source_linkers.git import GitSourceLinker
 BIDI_PACKAGE = "strands.bidi"
 BIDI_PUBLIC_MODULES = ("agent", "hooks", "io", "models", "types")
 DEPRECATED_BIDI_PACKAGE = "strands.experimental.bidi"
+CONTEXT_MANAGER_PACKAGE = "strands.context_manager"
+
+# Facade modules that re-export their surface; each gets one page assembled from the defining modules.
+PUBLIC_API_MODULES = (*(f"{BIDI_PACKAGE}.{name}" for name in BIDI_PUBLIC_MODULES), CONTEXT_MANAGER_PACKAGE)
+
+# Exported names whose documentation lives on a differently named object: a singleton's class.
+DOCUMENTED_DEFINITIONS = {"Offload": "_OffloadNamespace"}
 
 
 def _read_module_tree(source_root: Path, module_name: str) -> ast.Module:
-    module_path = source_root.joinpath(*module_name.split("."), "__init__.py")
+    *parent_parts, module_stem = module_name.split(".")
+    package_path = source_root.joinpath(*parent_parts, module_stem, "__init__.py")
+    module_path = package_path if package_path.exists() else source_root.joinpath(*parent_parts, f"{module_stem}.py")
     return ast.parse(module_path.read_text(encoding="utf-8"), filename=str(module_path))
 
 
@@ -87,11 +96,8 @@ def _resolve_import(module_name: str, imported_module: ast.ImportFrom) -> str:
     raise ValueError(f"{module_name} contains an unsupported import")
 
 
-def _read_public_sources(source_root: Path, module_name: str) -> dict[str, set[str]]:
-    module_tree = _read_module_tree(source_root, module_name)
-    public_names = set(_read_all_exports(module_tree, module_name)) | _read_lazy_exports(module_tree)
+def _read_imports(module_tree: ast.Module, module_name: str) -> dict[str, tuple[str, str]]:
     imports = {}
-
     for node in ast.walk(module_tree):
         if not isinstance(node, ast.ImportFrom):
             continue
@@ -99,26 +105,98 @@ def _read_public_sources(source_root: Path, module_name: str) -> dict[str, set[s
         for imported_name in node.names:
             if imported_name.name == "*":
                 continue
-            public_name = imported_name.asname or imported_name.name
-            imports[public_name] = (source_module, imported_name.name)
+            imports[imported_name.asname or imported_name.name] = (source_module, imported_name.name)
+    return imports
+
+
+def _resolve_definition(source_root: Path, module_name: str, symbol_name: str) -> tuple[str, str]:
+    """Follow a chain of re-exports to the module that defines the symbol."""
+    visited = set()
+    while (module_name, symbol_name) not in visited:
+        visited.add((module_name, symbol_name))
+        imports = _read_imports(_read_module_tree(source_root, module_name), module_name)
+        if symbol_name not in imports:
+            return module_name, DOCUMENTED_DEFINITIONS.get(symbol_name, symbol_name)
+        module_name, symbol_name = imports[symbol_name]
+    raise ValueError(f"{module_name} re-exports {symbol_name} in a cycle")
+
+
+def _read_public_sources(source_root: Path, module_name: str) -> dict[str, dict[str, str]]:
+    """Map each defining module to the names it defines, keyed by definition name and valued by exported name."""
+    module_tree = _read_module_tree(source_root, module_name)
+    public_names = set(_read_all_exports(module_tree, module_name)) | _read_lazy_exports(module_tree)
+    imports = _read_imports(module_tree, module_name)
 
     missing_names = public_names - imports.keys()
     if missing_names:
         missing = ", ".join(sorted(missing_names))
         raise ValueError(f"{module_name} exports symbols without source imports: {missing}")
 
-    public_sources: dict[str, set[str]] = {}
+    public_sources: dict[str, dict[str, str]] = {}
     for public_name in public_names:
-        source_module, source_name = imports[public_name]
-        public_sources.setdefault(source_module, set()).add(source_name)
+        source_module, definition_name = _resolve_definition(source_root, *imports[public_name])
+        public_sources.setdefault(source_module, {})[definition_name] = public_name
     return public_sources
 
 
-def _read_bidi_public_api(source_root: Path) -> dict[str, dict[str, set[str]]]:
-    return {
-        f"{BIDI_PACKAGE}.{owner_name}": _read_public_sources(source_root, f"{BIDI_PACKAGE}.{owner_name}")
-        for owner_name in BIDI_PUBLIC_MODULES
-    }
+def _read_public_api(source_root: Path) -> dict[str, dict[str, dict[str, str]]]:
+    return {module_name: _read_public_sources(source_root, module_name) for module_name in PUBLIC_API_MODULES}
+
+
+def _invert_public_api(public_api: dict[str, dict[str, dict[str, str]]]) -> dict[str, tuple[str, dict[str, str]]]:
+    """Key the public API by defining module, so the render loop can look each one up."""
+    public_sources: dict[str, tuple[str, dict[str, str]]] = {}
+    for public_module, source_modules in public_api.items():
+        for source_module, symbols in source_modules.items():
+            if source_module in public_sources:
+                owner, _ = public_sources[source_module]
+                raise ValueError(f"{source_module} defines public API for both {owner} and {public_module}")
+            public_sources[source_module] = (public_module, symbols)
+    return public_sources
+
+
+def _collect_facade_modules(modules: list[docspec.Module]) -> dict[str, docspec.Module]:
+    """Hold on to the facade modules, which the processors drop for holding nothing but re-exports."""
+    facade_modules = {module.name: module for module in modules if module.name in PUBLIC_API_MODULES}
+    unloaded_facades = set(PUBLIC_API_MODULES) - facade_modules.keys()
+    if unloaded_facades:
+        unloaded = ", ".join(sorted(unloaded_facades))
+        raise ValueError(f"facade modules were not loaded: {unloaded}")
+    return facade_modules
+
+
+def _select_public_members(module: docspec.Module, symbols: dict[str, str]) -> None:
+    """Keep only the mapped members of a defining module, under the names the facade exports."""
+    available_symbols = {member.name for member in module.members}
+    missing_symbols = symbols.keys() - available_symbols
+    if missing_symbols:
+        missing = ", ".join(sorted(missing_symbols))
+        raise ValueError(f"{module.name} does not define mapped symbols: {missing}")
+
+    # The facade's docstring introduces the page; a private module's would describe internals.
+    module.docstring = None
+    module.members = [member for member in module.members if member.name in symbols]
+    for member in module.members:
+        member.name = symbols[member.name]
+
+
+def _render_facade_intro(renderer: MarkdownRenderer, module: docspec.Module) -> list[str]:
+    """Render the facade's own docstring, which opens its page with the public overview and example."""
+    if not module.docstring:
+        return []
+    intro = docspec.Module(name=module.name, location=module.location, docstring=module.docstring, members=[])
+    return [renderer.render_to_string([intro])]
+
+
+def _render_public_section(renderer: MarkdownRenderer, module: docspec.Module, public_module: str) -> str:
+    """Render a defining module as one section of its facade's page, under the facade's module path."""
+    # A renamed definition is a namespace instance, so a `class X()` signature would invite calling it. The
+    # toggle covers the whole module, so a module holding a renamed definition should define nothing else public.
+    renderer.classdef_code_block = not any(member.name in DOCUMENTED_DEFINITIONS for member in module.members)
+    try:
+        return renderer.render_to_string([module]).replace(module.name, public_module)
+    finally:
+        renderer.classdef_code_block = True
 
 
 class CustomGitSourceLinker(GitSourceLinker):
@@ -164,10 +242,11 @@ def generate_docs():
     session.loaders = [loader]
 
     # Configure processors (filter, crossref, smart)
+    smart_processor = SmartProcessor()
     session.processors = [
         FilterProcessor(skip_empty_modules=True),
         CrossrefProcessor(),
-        SmartProcessor(),
+        smart_processor,
     ]
 
     # Configure the renderer
@@ -187,13 +266,19 @@ def generate_docs():
 
     # Load and process modules
     modules = session.load_modules()
+    facade_modules = _collect_facade_modules(modules)
     session.process(modules)
-    bidi_public_api = _read_bidi_public_api(input_path)
-    bidi_public_sources = {
-        source_module: (public_module, symbols)
-        for public_module, source_modules in bidi_public_api.items()
-        for source_module, symbols in source_modules.items()
-    }
+    # The filter drops the facades before the smart processor reaches them, so format their docstrings here.
+    smart_processor.process(list(facade_modules.values()), None)
+
+    public_api = _read_public_api(input_path)
+    public_sources = _invert_public_api(public_api)
+
+    # A defining module the processors dropped would silently take its facade's symbols off the page.
+    undocumented_sources = public_sources.keys() - {module.name for module in modules}
+    if undocumented_sources:
+        undocumented = ", ".join(sorted(undocumented_sources))
+        raise ValueError(f"public API is defined by modules that are not documented: {undocumented}")
 
     # Modules to exclude from documentation
     excluded_modules = {
@@ -203,7 +288,9 @@ def generate_docs():
 
     # Generate index file
     module_files = []
-    bidi_public_sections = {module_name: [] for module_name in bidi_public_api}
+    public_sections = {
+        module_name: _render_facade_intro(renderer, facade_modules[module_name]) for module_name in public_api
+    }
 
     # Write each module to a separate file
     for module in modules:
@@ -212,23 +299,16 @@ def generate_docs():
         if module_name == DEPRECATED_BIDI_PACKAGE or module_name.startswith(f"{DEPRECATED_BIDI_PACKAGE}."):
             continue
 
-        if module_name in bidi_public_api:
+        # Facade modules hold only re-exports; their page is assembled from the defining modules below.
+        if module_name in public_api or module_name == BIDI_PACKAGE:
             continue
 
-        if module_name == BIDI_PACKAGE:
-            continue
-
-        if module_name in bidi_public_sources:
-            public_module, public_symbols = bidi_public_sources[module_name]
-            available_symbols = {member.name for member in module.members}
-            missing_symbols = public_symbols - available_symbols
-            if missing_symbols:
-                missing = ", ".join(sorted(missing_symbols))
-                raise ValueError(f"{module_name} does not define mapped symbols: {missing}")
-            module.members = [member for member in module.members if member.name in public_symbols]
-            rendered = renderer.render_to_string([module]).replace(module_name, public_module)
+        if module_name in public_sources:
+            public_module, public_symbols = public_sources[module_name]
+            _select_public_members(module, public_symbols)
+            rendered = _render_public_section(renderer, module, public_module)
             if rendered.strip():
-                bidi_public_sections[public_module].append(rendered)
+                public_sections[public_module].append(rendered)
             continue
 
         if module_name.startswith(f"{BIDI_PACKAGE}."):
@@ -269,7 +349,7 @@ editUrl: false
             module_files.append((module_name, str(filepath.relative_to(output_dir))))
             print(f"Generated: {filepath}")
 
-    for module_name, sections in bidi_public_sections.items():
+    for module_name, sections in public_sections.items():
         if not sections:
             continue
 

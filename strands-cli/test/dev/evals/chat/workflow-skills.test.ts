@@ -52,7 +52,7 @@ describe('skill command workflows', () => {
     expect(optimize).toContain('strands_dev_apply_optimization')
     expect(optimize).toContain('pass --tune KEY for each one picked, such as --tune tools')
     expect(optimize).toContain('applying its edit writes the option into the call')
-    expect(optimize).toContain('Ask the budget in one strands_dev_number_input')
+    expect(optimize).toContain('Ask the budget in one strands_dev_number_input, one field per setting (max rollouts,')
     expect(optimize).toContain('Any whole number from the min works')
   })
 })

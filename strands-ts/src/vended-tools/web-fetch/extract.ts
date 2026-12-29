@@ -90,8 +90,10 @@ async function loadTurndown(): Promise<typeof TurndownService> {
   }
 }
 
-async function _createTurndownService(): Promise<TurndownService> {
+async function _createConverter(): Promise<(html: string) => string> {
   const Turndown = await loadTurndown()
+  // The first title of the page being converted.
+  let firstTitle = ''
 
   const td = new Turndown({
     headingStyle: 'atx',
@@ -109,16 +111,24 @@ async function _createTurndownService(): Promise<TurndownService> {
   const escape = td.escape.bind(td)
   td.escape = (text: string): string => escape(text).replace(/^(\d+)\) /, '$1\\) ')
 
-  // Render the <title> as a top-level heading so it appears in the document
-  // body rather than being silently dropped (turndown ignores <head> elements).
+  // Without this rule turndown writes the title as bare text.
   td.addRule('title', {
     filter: 'title',
     replacement: (_content, node) => {
+      const element = node as HTMLElement
+      // turndown converts the content of a dropped element before it drops the element.
+      if (element.closest(DROPPED_ELEMENTS.join(','))) return ''
       // The title is one line of plain text. "*" and "_" are escaped as they are in body text.
-      const text = _escapeText((node as HTMLElement).textContent ?? '')
+      const text = _escapeText(element.textContent ?? '')
         .replace(/[*_]/g, '\\$&')
         .trim()
-      return text ? `\n\n# ${text}\n\n` : ''
+      if (!text) return ''
+      // A later title, as in a feed, is a heading where it stands.
+      if (firstTitle) return `\n\n# ${text}\n\n`
+      firstTitle = text
+      // A code block reads textContent, so the moved title must not stay in it.
+      element.textContent = ''
+      return ''
     },
   })
 
@@ -157,27 +167,31 @@ async function _createTurndownService(): Promise<TurndownService> {
     },
   })
 
-  return td
+  return (html) => {
+    firstTitle = ''
+    const body = td.turndown(html).trim()
+    return firstTitle ? `# ${firstTitle}\n\n${body}`.trim() : body
+  }
 }
 
-// Cache the configured service so rules are registered once across all calls.
-let _turndownServicePromise: Promise<TurndownService> | null = null
+// Cache the converter so rules are registered once across all calls.
+let _converterPromise: Promise<(html: string) => string> | null = null
 
 /**
  * Convert HTML to markdown suitable for a model to read.
  *
- * The page title, if present, is rendered as a top-level ATX heading so the
- * model sees it as part of the document. Returns the original HTML string if
- * conversion fails.
+ * The page title, if present, starts the output as a top-level ATX heading so
+ * the model sees it as part of the document. Returns the original HTML string
+ * if conversion fails.
  *
  * @param html - Raw HTML string to convert.
  * @returns The converted markdown string, or the original HTML if conversion failed.
  */
 export async function htmlToMarkdown(html: string): Promise<string> {
-  _turndownServicePromise ??= _createTurndownService()
-  const td = await _turndownServicePromise
+  _converterPromise ??= _createConverter()
+  const convert = await _converterPromise
   try {
-    const markdown = td.turndown(html).trim()
+    const markdown = convert(html)
     return markdown ? markdown + '\n' : ''
   } catch (error) {
     logger.warn(`error=<${error}> | html_to_markdown failed, returning raw html`)

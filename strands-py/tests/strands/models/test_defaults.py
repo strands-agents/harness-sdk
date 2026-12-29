@@ -11,6 +11,7 @@ class TestGetContextWindowLimit:
         assert get_context_window_limit("claude-opus-4-6") == 1_000_000
         assert get_context_window_limit("claude-opus-4-5") == 200_000
         assert get_context_window_limit("claude-haiku-4-5") == 200_000
+        assert get_context_window_limit("claude-sonnet-4-20250514") == 200_000
 
     def test_known_bedrock_anthropic(self):
         assert get_context_window_limit("anthropic.claude-sonnet-4-6") == 1_000_000
@@ -19,6 +20,8 @@ class TestGetContextWindowLimit:
     def test_known_anthropic_current_generation(self):
         # Guards against the 1M-context 5.5 / 5.1 models resolving to None (#4692),
         # which silently disables proactive compression and reports a wrong utilization.
+        assert get_context_window_limit("claude-opus-5-6") == 1_000_000
+        assert get_context_window_limit("claude-sonnet-5-6") == 1_000_000
         assert get_context_window_limit("claude-sonnet-5-5") == 1_000_000
         assert get_context_window_limit("claude-opus-5-5") == 1_000_000
         assert get_context_window_limit("claude-fable-5-1") == 1_000_000
@@ -41,6 +44,8 @@ class TestGetContextWindowLimit:
     def test_known_bedrock_nova(self):
         assert get_context_window_limit("amazon.nova-pro-v1:0") == 300_000
         assert get_context_window_limit("amazon.nova-micro-v1:0") == 128_000
+        assert get_context_window_limit("amazon.ergo-1.0") == 1_048_568
+        assert get_context_window_limit("us.amazon.ergo-1.0") == 1_048_568
 
     def test_known_bedrock_zai(self):
         # GLM-5.3 resolves to its 1M window, not the 200K default (#5300).
@@ -50,6 +55,9 @@ class TestGetContextWindowLimit:
         assert get_context_window_limit("zai.glm-5.3") == 1_000_000
         assert get_context_window_limit("us.zai.glm-5.3") == 1_000_000
         assert get_context_window_limit("global.zai.glm-5.3") == 1_000_000
+        assert get_context_window_limit("zai.glm-5.4") == 1_000_000
+        assert get_context_window_limit("us.zai.glm-5.4") == 1_000_000
+        assert get_context_window_limit("global.zai.glm-5.4") == 1_000_000
 
     def test_known_bedrock_openai_gpt_oss(self):
         assert get_context_window_limit("openai.gpt-oss-120b") == 128_000
@@ -73,12 +81,15 @@ class TestGetContextWindowLimit:
         assert get_context_window_limit("openai.gpt-5.6-luna") == 1_050_000
         assert get_context_window_limit("openai.gpt-5.6-cyber") == 1_050_000
         assert get_context_window_limit("openai.gpt-daybreak-blue-5.6-sol") == 1_050_000
+        assert get_context_window_limit("openai.gpt-daybreak-blue-6-sol") == 1_050_000
+        assert get_context_window_limit("us.openai.gpt-daybreak-blue-6-luna") == 1_050_000
         assert get_context_window_limit("openai.gpt-5.5") == 1_050_000
         assert get_context_window_limit("openai.gpt-5.4") == 1_050_000
         assert get_context_window_limit("us.openai.gpt-5.5") == 1_050_000
         assert get_context_window_limit("global.openai.gpt-6.1-sol") == 1_000_000
         assert get_context_window_limit("us.openai.gpt-6.1-terra") == 1_050_000
         assert get_context_window_limit("us.openai.gpt-6.2-astra") == 1_050_000
+        assert get_context_window_limit("global.openai.gpt-6.3-astra") == 1_050_000
         assert get_context_window_limit("global.openai.gpt-6.2-sol") == 1_050_000
         assert get_context_window_limit("in.openai.gpt-5.6-luna") == 1_050_000
 
@@ -112,6 +123,7 @@ class TestGetContextWindowLimit:
     def test_known_openai(self):
         assert get_context_window_limit("chat-latest") == 272_000
         assert get_context_window_limit("gpt-6.2-astra") == 1_050_000
+        assert get_context_window_limit("gpt-6.3-astra") == 1_050_000
         assert get_context_window_limit("gpt-6.2-sol") == 1_050_000
         assert get_context_window_limit("gpt-6-astra") == 1_050_000
         assert get_context_window_limit("gpt-6.1-sol") == 1_050_000
@@ -127,8 +139,10 @@ class TestGetContextWindowLimit:
         assert get_context_window_limit("gpt-oss-20b") == 131_072
 
     def test_known_gemini(self):
+        assert get_context_window_limit("gemini-helium") == 1_048_576
         assert get_context_window_limit("gemini-4-neon") == 1_048_576
         assert get_context_window_limit("gemini-4-hydrogen") == 1_048_576
+        assert get_context_window_limit("gemini-4-carbon") == 1_048_576
         assert get_context_window_limit("gemini-4-argon") == 1_048_576
         assert get_context_window_limit("gemini-3.8-flash") == 1_048_576
         assert get_context_window_limit("gemini-3.7-flash") == 1_048_576

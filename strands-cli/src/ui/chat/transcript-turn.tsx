@@ -19,6 +19,8 @@ import { isOnScreenQuestionTool } from './state.js'
 import { useSpinner } from '../animation.js'
 import { Text, useTheme } from '../theme.js'
 
+const SAFETY_STOP_REASONS: ReadonlySet<string> = new Set(['contentFiltered', 'content_filtered', 'refusal'])
+
 type ToolStatus = Extract<ChatEntry, { type: 'tool' }>['status']
 
 /** The still marker that replaces the spinner while activity waits on the user. */
@@ -203,6 +205,11 @@ export function TurnView({
       ) : null}
       {turn.stopReason === 'maxTokens' ? (
         <Text color="yellow">Response reached its output limit.</Text>
+      ) : turn.stopReason && SAFETY_STOP_REASONS.has(turn.stopReason) ? (
+        <Box flexDirection="column">
+          <Text color="yellow">Stopped by the model&apos;s safety filter ({turn.stopReason}).</Text>
+          <Text dimColor>Rephrase the request or switch models.</Text>
+        </Box>
       ) : turn.stopReason && !['endTurn', 'end_turn', 'cancelled'].includes(turn.stopReason) ? (
         <Text dimColor>Stopped: {turn.stopReason}</Text>
       ) : null}

@@ -1,8 +1,9 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { Archive, formatArchiveKey, parseArchiveKey } from '../archive.js'
 import { InMemoryStorage } from '../../storage/in-memory-storage.js'
 import { Message, TextBlock, ToolResultBlock, OffloadedBlock } from '../../types/messages.js'
 import { ImageBlock } from '../../types/media.js'
+import { logger } from '../../logging/logger.js'
 
 describe('Archive', () => {
   describe('store and retrieve', () => {
@@ -131,6 +132,33 @@ describe('Archive', () => {
     })
   })
 
+  describe('storeRemoved', () => {
+    /**
+     * Two removals can begin at the same message, so a reference derived from it would have the second
+     * overwrite the first (https://github.com/strands-agents/harness-sdk/issues/6197).
+     */
+    it('gives every removal its own reference', async () => {
+      const archive = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
+      const opener = new Message({ role: 'user', content: [new TextBlock('start')], trackingId: 'm1' })
+      const run = (text: string): Message[] => [
+        opener,
+        new Message({ role: 'assistant', content: [new TextBlock(text)], trackingId: 'm2' }),
+      ]
+
+      const first = await archive.storeRemoved(run('first'))
+      const second = await archive.storeRemoved(run('second'))
+
+      expect(first).not.toBe(second)
+      expect(first).toMatch(/^removed-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+      expect(await archive.retrieve(`${first}_0`)).toStrictEqual({
+        data: run('first').map((message) => message.toJSON()),
+      })
+      expect(await archive.retrieve(`${second}_0`)).toStrictEqual({
+        data: run('second').map((message) => message.toJSON()),
+      })
+    })
+  })
+
   describe('offload placeholders', () => {
     it('ensureArchived references a tool result by its toolUseId and any other block by its position', async () => {
       const archive = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
@@ -190,6 +218,92 @@ describe('Archive', () => {
       await archive.storeMessage(message)
 
       expect(await archive.takeSnapshot()).toStrictEqual({ 'track-1_2': { text: 'kept' } })
+    })
+  })
+
+  describe('redactMessage', () => {
+    it('replaces multi-block text', async () => {
+      const archive = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
+      const message = new Message({
+        role: 'user',
+        content: [new TextBlock('first'), new TextBlock('second')],
+        trackingId: 'msg',
+      })
+      await archive.storeMessage(message)
+      await archive.storeMessage(
+        new Message({ role: 'user', content: [new TextBlock('keep')], trackingId: 'msg_other' })
+      )
+
+      const ownerIds = archive.ownerIdsOf(message)
+      await archive.redactMessage(
+        new Message({ role: 'user', content: [new TextBlock('redacted')], trackingId: 'msg' }),
+        ownerIds
+      )
+
+      expect(await archive.takeSnapshot()).toStrictEqual({
+        msg_0: { text: 'redacted' },
+        msg_other_0: { text: 'keep' },
+      })
+    })
+
+    it('removes text and stale tool result items', async () => {
+      const archive = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
+      const result = new ToolResultBlock({
+        toolUseId: 'tool-1',
+        status: 'success',
+        content: [new TextBlock('first'), new TextBlock('second')],
+      })
+      const message = new Message({ role: 'user', content: [new TextBlock('prompt'), result], trackingId: 'msg' })
+      await archive.storeMessage(message)
+
+      const ownerIds = archive.ownerIdsOf(message)
+      const redacted = new ToolResultBlock({
+        toolUseId: 'tool-1',
+        status: 'success',
+        content: [new TextBlock('redacted')],
+      })
+      await archive.redactMessage(new Message({ role: 'user', content: [redacted], trackingId: 'msg' }), ownerIds)
+
+      expect(await archive.takeSnapshot()).toStrictEqual({ 'tool-1_0': { text: 'redacted' } })
+    })
+
+    it('removes tool result items dropped from the redacted content', async () => {
+      // The owner ids come from the pre-redaction message, so a redaction may drop the blocks they name.
+      const archive = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
+      const result = new ToolResultBlock({ toolUseId: 'tool-1', status: 'success', content: [new TextBlock('secret')] })
+      const message = new Message({ role: 'user', content: [new TextBlock('prompt'), result], trackingId: 'msg' })
+      await archive.storeMessage(message)
+
+      const ownerIds = archive.ownerIdsOf(message)
+      await archive.redactMessage(
+        new Message({ role: 'user', content: [new TextBlock('redacted')], trackingId: 'msg' }),
+        ownerIds
+      )
+
+      expect(await archive.takeSnapshot()).toStrictEqual({ msg_0: { text: 'redacted' } })
+    })
+
+    it('stores the redacted content when the archive delete fails', async () => {
+      using warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      const storage = new InMemoryStorage()
+      vi.spyOn(storage, 'delete').mockRejectedValue(new Error('storage unavailable'))
+      const archive = new Archive(storage, 'test-session', 'test-agent')
+      const message = new Message({
+        role: 'user',
+        content: [new TextBlock('first'), new TextBlock('second')],
+        trackingId: 'msg',
+      })
+      await archive.storeMessage(message)
+
+      const ownerIds = archive.ownerIdsOf(message)
+      await archive.redactMessage(
+        new Message({ role: 'user', content: [new TextBlock('redacted')], trackingId: 'msg' }),
+        ownerIds
+      )
+
+      // The stale second block survives the failed delete, so the failure stays visible in the logs.
+      expect(await archive.takeSnapshot()).toStrictEqual({ msg_0: { text: 'redacted' }, msg_1: { text: 'second' } })
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('failed to delete archived blocks'))
     })
   })
 })

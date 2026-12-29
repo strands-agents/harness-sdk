@@ -3,7 +3,7 @@
 import logging
 from typing import TYPE_CHECKING, Any, Optional, cast
 
-from typing_extensions import override
+from typing_extensions import deprecated, override
 
 from ..._async import run_async
 from ...hooks.events import AfterModelCallEvent
@@ -22,7 +22,7 @@ from .compression.context_compression import (
 )
 from .compression.pin_message import apply_pin_first, partition_pinned
 from .compression.truncate_text import _text_blocks, _truncate_largest_text_blocks
-from .conversation_manager import ConversationManager, ProactiveCompressionConfig
+from .conversation_manager import ConversationManager, ProactiveCompressionConfig, _deprecation_message
 
 if TYPE_CHECKING:
     from ..agent import Agent
@@ -35,8 +35,21 @@ logger = logging.getLogger(__name__)
 __all__ = ["DEFAULT_SUMMARIZATION_PROMPT", "SummarizingConversationManager"]
 
 
+@deprecated(
+    _deprecation_message(
+        "SummarizingConversationManager",
+        'Pass context_manager="auto" to the Agent, or a ContextManager built from Offload.summarize strategies.',
+    ),
+    # The Agent raises the runtime notice once from its conversation_manager parameter; see ConversationManager.
+    category=None,
+)
 class SummarizingConversationManager(ConversationManager):
     """Implements a summarizing window manager.
+
+    Deprecated: This class will be removed in v2.0.0. Pass ``context_manager="auto"`` to the Agent, or
+    build a ``ContextManager`` from ``Offload.summarize`` strategies. See the
+    [migration guide](https://strandsagents.com/docs/user-guide/sdk/context-management/#migrating-to-the-strategy-api)
+    for migration steps.
 
     This manager provides a configurable option to summarize older context instead of
     simply trimming it, helping preserve important information while staying within
@@ -244,6 +257,7 @@ class SummarizingConversationManager(ConversationManager):
         fingerprint = (len(to_summarize), sum(len(block["text"]) for m in to_summarize for block in _text_blocks(m)))
         if fingerprint == self._overflowed_range_fingerprint:
             raise ContextWindowOverflowException("Cannot summarize: the summary call itself exceeds the context window")
+        count_to_remove = len(to_summarize)
         try:
             summary_message = self._generate_summary(to_summarize, agent, invocation_context)
         except ContextWindowOverflowException:
@@ -256,7 +270,7 @@ class SummarizingConversationManager(ConversationManager):
         _ensure_tracking_id(summary_message)
 
         # Keep track of the number of messages that have been summarized thus far.
-        self.removed_message_count += len(to_summarize)
+        self.removed_message_count += count_to_remove
         # If there is a summary message, don't count it in the removed_message_count.
         if self._summary_message:
             self.removed_message_count -= 1
@@ -331,7 +345,7 @@ class SummarizingConversationManager(ConversationManager):
                 tool_registry.register_tool(cast(AgentTool, noop_tool))
                 summarization_agent.tool_registry = tool_registry
 
-            summarization_agent.messages = messages
+            summarization_agent.messages = messages.copy()
 
             invoke_kwargs: dict[str, Any] = (
                 {"invocation_context": invocation_context} if invocation_context is not None else {}

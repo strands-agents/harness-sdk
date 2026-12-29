@@ -22,7 +22,10 @@ export interface TypeSafeDecisionModelOptions {
   readonly modelId?: string
   /** Default minimum confidence. Defaults to `0.5`. */
   readonly defaultMinConfidence?: number
-  /** Custom fetch implementation, primarily for transport configuration and tests. */
+  /**
+   * Custom fetch implementation, primarily for transport configuration and tests. When omitted, the global
+   * `fetch` is used with a 30-second timeout covering the whole request; a custom `fetch` sets its own.
+   */
   readonly fetch?: typeof globalThis.fetch
 }
 
@@ -44,7 +47,7 @@ export class TypeSafeDecisionModel extends DecisionModel {
 
   /**
    * @param options - Provider, model, and confidence configuration.
-   * @throws Error if the API key, confidence threshold, or fetch implementation is invalid.
+   * @throws Error if the API key, model identifier, confidence threshold, or fetch implementation is invalid.
    */
   constructor(options: TypeSafeDecisionModelOptions = {}) {
     super()

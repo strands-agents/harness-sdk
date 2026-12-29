@@ -59,6 +59,18 @@ class TestRetrievalTool:
         assert "match" in _text(result)
 
     @pytest.mark.asyncio
+    async def test_no_match_keeps_pagination_notice(self, archive):
+        notice = "[Showing lines 1-20 of 4001. Use offset/limit to read more.]"
+        lines = "\n".join(f"line {index + 1}" for index in range(20)) + "\n" + notice
+        reference = await _store(archive, "tool-1", 0, {"text": lines})
+
+        result = await _invoke(archive, {"reference": reference, "pattern": "needle"})
+
+        assert result["status"] == "success"
+        assert _text(result).startswith("No matches found for pattern 'needle' (searched 21 lines).\n\n")
+        assert "only a window of the original output" in _text(result)
+
+    @pytest.mark.asyncio
     async def test_searches_with_no_surrounding_context(self, archive):
         lines = "\n".join(f"line {index + 1}: {'ERROR' if index % 3 == 0 else 'ok'}" for index in range(20))
         reference = await _store(archive, "tool-1", 0, {"text": lines})
@@ -87,7 +99,8 @@ class TestRetrievalTool:
 
         assert result["status"] == "error"
         assert _text(result) == (
-            'Error: reference not found: [ref: nonexistent]. Pass only the <id> from the placeholder\'s "[ref: <id>]".'
+            'Error: reference not found: [ref: nonexistent]. Pass only the <id> from the placeholder\'s "[ref: <id>]". '
+            "If that is what you passed, the content is unavailable — do not retry."
         )
 
     @pytest.mark.asyncio
@@ -140,6 +153,18 @@ class TestRetrievalTool:
 
         assert result["status"] == "error"
         assert "cannot search non-text content" in _text(result)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("extra_input", [{}, {"pattern": "A"}])
+    @pytest.mark.parametrize(("kind", "media_format"), [("video", "mp4"), ("audio", "mp3")])
+    async def test_refuses_stored_media_a_tool_result_cannot_carry(self, archive, kind, media_format, extra_input):
+        """Stored video or audio is refused rather than returned as base64 text (#6319)."""
+        reference = await _store(archive, "msg-1", 1, {kind: {"format": media_format, "source": {"bytes": "AAAA"}}})
+
+        result = await _invoke(archive, {"reference": reference, **extra_input})
+
+        assert result["status"] == "error"
+        assert _text(result) == f"Error: content for reference {reference} is {kind}, which a tool result cannot carry"
 
     @pytest.mark.asyncio
     async def test_truncates_text_longer_than_the_result_budget(self, archive):
@@ -226,7 +251,7 @@ class TestToolResultReferencedByItsToolUseId:
         result = await _invoke(archive, {"reference": "tool-1", **extra_input})
 
         assert result["status"] == "error"
-        assert _text(result) == "Error: original content for reference tool-1 is no longer available"
+        assert _text(result) == "Error: original content for reference tool-1 is no longer available — do not retry."
 
 
 class TestRemovedMessages:
@@ -279,6 +304,16 @@ class TestRemovedMessages:
         assert "> 2| beta ERROR" in _text(result)
 
     @pytest.mark.asyncio
+    async def test_a_span_ending_in_a_window_notice_gets_no_note(self, archive):
+        notice = "[Showing lines 91-120 of 901. Use offset/limit to read more.]"
+        messages = [{"role": "user", "content": [{"text": "alpha"}]}, {"role": "user", "content": [{"text": notice}]}]
+        await _store(archive, "removed-m1", 0, messages)
+
+        result = await _invoke(archive, {"reference": "removed-m1", "pattern": "needle"})
+
+        assert _text(result) == "No matches found for pattern 'needle' (searched 2 lines)."
+
+    @pytest.mark.asyncio
     async def test_returns_media_in_the_stored_messages_as_media_and_cuts_only_their_text(self, archive):
         messages = [{"role": "user", "content": [_IMAGE, {"text": "x" * 100}]}]
         await _store(archive, "removed-m1", 0, messages)
@@ -289,6 +324,15 @@ class TestRemovedMessages:
         assert result["content"][0] == {"text": marker}
         assert result["content"][1] == {"image": {"format": "png", "source": {"bytes": b"PNG_DATA"}}}
         assert result["content"][2] == {"text": f"{'x' * (40 - len(marker))}\n\n[truncated]"}
+
+    @pytest.mark.asyncio
+    async def test_names_video_in_the_stored_messages_with_a_placeholder(self, archive):
+        video = {"video": {"format": "mp4", "source": {"bytes": "AAAA"}}}
+        await _store(archive, "removed-m1", 0, [{"role": "user", "content": [{"text": "watch"}, video]}])
+
+        result = await _invoke(archive, {"reference": "removed-m1"})
+
+        assert result["content"] == [{"text": "\n---\n[user]"}, {"text": "watch"}, {"text": "[video omitted]"}]
 
 
 class TestInvalidLineRange:

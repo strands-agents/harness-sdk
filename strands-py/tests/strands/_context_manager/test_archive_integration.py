@@ -1,10 +1,12 @@
 """Integration tests for the archive: what an offload strategy leaves behind, and what it retrieves."""
 
 import asyncio
+import json
 import unittest.mock
 
 import pytest
 
+from strands import Agent, tool
 from strands._context_manager.archive import Archive
 from strands._context_manager.content_rendering import flatten_messages_to_content
 from strands._context_manager.context_manager import ContextManager
@@ -15,9 +17,12 @@ from strands._context_manager.strategies.offload import Offload
 from strands.hooks.events import MessageAddedEvent
 from strands.hooks.registry import HookRegistry
 from strands.models._summarize import SummarizeResult
+from strands.session.snapshot_session_manager import SnapshotSessionManager
+from strands.storage import LocalFileStorage
 from strands.types.content import ContentBlock, Message, Messages
 from strands.types.tools import ToolResult, ToolUse
 from tests.fixtures.context_manager_helpers import heuristic_model, make_agent, make_context, make_tool_result_message
+from tests.fixtures.mocked_model_provider import MockedModelProvider
 
 
 async def _archive_all(archive, messages: Messages) -> None:
@@ -50,6 +55,70 @@ def _reference_of(messages: Messages) -> str:
     return reference
 
 
+@pytest.mark.parametrize("durable", [False, True], ids=["inline", "durable"])
+def test_guardrail_redacts_archived_prompt_before_snapshot(tmp_path, durable):
+    """The guardrail flush removes the original prompt from session and archive files (issue #6735)."""
+    session_root = tmp_path / "sessions"
+    archive_root = tmp_path / "archive"
+    manager = SnapshotSessionManager("s1", storage=LocalFileStorage(str(session_root)), save_latest_on="trigger")
+    agent = Agent(
+        model=MockedModelProvider([{"redactedUserContent": "REDACTED", "redactedAssistantContent": "Blocked."}]),
+        session_manager=manager,
+        context_manager={"archive": {"storage": LocalFileStorage(str(archive_root))}} if durable else "auto",
+        agent_id="a1",
+    )
+
+    prompt = "sensitive test prompt"
+    agent(prompt)
+
+    for path in tmp_path.rglob("*"):
+        if path.is_file():
+            assert prompt.encode() not in path.read_bytes(), path
+
+    latest = next(session_root.rglob("snapshot_latest.json"))
+    data = json.loads(latest.read_bytes())["data"]
+    message = data["messages"][0]
+    assert message["content"] == [{"text": "REDACTED"}]
+    key = f"{message['tracking_id']}_0"
+    if durable:
+        assert data["archive"]["location"] == "external"
+        assert json.loads(next(archive_root.rglob(key)).read_bytes()) == {"text": "REDACTED"}
+    else:
+        assert data["archive"]["entries"][key] == {"text": "REDACTED"}
+
+
+def test_guardrail_redacts_archived_tool_results(tmp_path):
+    """A tool result is archived under its tool use id, so redacting its turn clears that key too (issue #6735)."""
+
+    @tool
+    def echo(value: str) -> str:
+        return value
+
+    tool_output = "sensitive tool output"
+    agent = Agent(
+        model=MockedModelProvider(
+            [
+                {
+                    "role": "assistant",
+                    "content": [{"toolUse": {"toolUseId": "tu-1", "name": "echo", "input": {"value": tool_output}}}],
+                },
+                {"redactedUserContent": "REDACTED", "redactedAssistantContent": "Blocked."},
+            ]
+        ),
+        tools=[echo],
+        context_manager={"archive": {"storage": LocalFileStorage(str(tmp_path))}},
+        agent_id="a1",
+    )
+
+    agent("hello")
+
+    for path in tmp_path.rglob("*"):
+        if path.is_file():
+            assert tool_output.encode() not in path.read_bytes(), path
+
+    assert json.loads(next(tmp_path.rglob("tu-1_0")).read_bytes()) == {"text": "REDACTED"}
+
+
 class TestContextManagerToolRegistration:
     def test_provides_retrieve_context_once_the_agent_is_initialized(self, storage):
         manager = ContextManager()
@@ -58,7 +127,7 @@ class TestContextManagerToolRegistration:
 
         manager.init_agent(agent)
 
-        assert [tool.tool_name for tool in manager.tools] == [RETRIEVAL_TOOL_NAME]
+        assert [tool.tool_name for tool in manager._tools_for(agent)] == [RETRIEVAL_TOOL_NAME]
 
     def test_provides_no_retrieval_tool_when_the_archive_is_disabled(self, storage):
         manager = ContextManager(archive=False)
@@ -68,7 +137,26 @@ class TestContextManagerToolRegistration:
         manager.init_agent(agent)
 
         assert manager.archive is None
-        assert manager.tools == []
+        assert manager._tools_for(agent) == []
+
+    def test_gives_each_agent_of_a_shared_manager_a_tool_bound_to_its_own_archive(self, storage):
+        """One retrieval tool per agent, each reading that agent's archive (issue #6431)."""
+        manager = ContextManager()
+        first, second = make_agent(), make_agent()
+        first.agent_id, second.agent_id = "a1", "a2"
+        first.storage = second.storage = storage
+
+        manager.init_agent(first)
+        manager.init_agent(second)
+
+        first_tools, second_tools = manager._tools_for(first), manager._tools_for(second)
+        assert [tool.tool_name for tool in first_tools] == [RETRIEVAL_TOOL_NAME]
+        assert [tool.tool_name for tool in second_tools] == [RETRIEVAL_TOOL_NAME]
+
+        asyncio.run(manager._archive_for(first).store_message(_text_message("user", "first secret", "t1")))
+        use = {"toolUseId": "t1", "input": {"reference": "t1_0"}}
+        assert asyncio.run(first_tools[0]._tool_func(use))["content"] == [{"text": "first secret"}]
+        assert "first secret" not in json.dumps(asyncio.run(second_tools[0]._tool_func(use))["content"])
 
 
 class TestTruncateWithArchive:
@@ -125,7 +213,10 @@ class TestTruncateWithArchive:
             offload_placeholder("drop", "[Dropped: ~15 tokens]", "tool-123", 15)
         ]
         assert await archive.list() == []
-        unresolvable = 'Error: reference not found: tool-123. Pass only the <id> from the placeholder\'s "[ref: <id>]".'
+        unresolvable = (
+            'Error: reference not found: tool-123. Pass only the <id> from the placeholder\'s "[ref: <id>]". '
+            "If that is what you passed, the content is unavailable — do not retry."
+        )
         assert (await _retrieve(archive, "tool-123"))["content"] == [{"text": unresolvable}]
 
     @pytest.mark.asyncio
@@ -182,7 +273,7 @@ class TestDropWithArchive:
     @pytest.mark.asyncio
     async def test_marks_removed_messages_with_a_placeholder_that_retrieves_them(self, archive):
         first = _text_message("assistant", "first answer", "m1")
-        second = _text_message("user", "second question", "m2")
+        second = make_tool_result_message("second question", "t1")
         messages = [_text_message("user", "start", "m0"), first, second, _text_message("assistant", "final", "m3")]
         await _archive_all(archive, messages)
         strategy = Offload.drop("*").when(context_utilization="50%")
@@ -200,6 +291,7 @@ class TestDropWithArchive:
             {"text": "\n---\n[assistant]"},
             {"text": "first answer"},
             {"text": "\n---\n[user]"},
+            {"text": "[tool result]"},
             {"text": "second question"},
         ]
         searched = await _retrieve(archive, reference, pattern="second")
@@ -210,7 +302,7 @@ class TestDropWithArchive:
         messages = [
             make_tool_result_message("a", "t0"),
             Message(role="assistant", content=[ContentBlock(text="mid")]),
-            Message(role="user", content=[ContentBlock(text="next")]),
+            make_tool_result_message("next", "t1"),
             Message(role="assistant", content=[ContentBlock(text="final")]),
         ]
 
@@ -349,7 +441,8 @@ class TestOneReferencePerPlaceholder:
             .apply(make_context(messages, archive=archive, utilization=0.9))
         )
 
-        assert _marker_of(messages) == offload_placeholder("drop", "[Dropped: earlier messages, ~6 tokens]", None, 6)
+        # q4 opens the current turn, so it stays.
+        assert _marker_of(messages) == offload_placeholder("drop", "[Dropped: earlier messages, ~5 tokens]", None, 5)
 
 
 class TestBinaryContentArchiving:

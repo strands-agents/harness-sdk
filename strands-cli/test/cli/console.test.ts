@@ -1,4 +1,4 @@
-import type { Agent, AgentStreamEvent } from '@strands-agents/sdk'
+import { ToolReferenceBlock, type Agent, type AgentStreamEvent } from '@strands-agents/sdk'
 import { describe, expect, it, vi } from 'vitest'
 
 import { TurnRenderer } from '../../src/cli/console.js'
@@ -16,7 +16,7 @@ function toolCall(name: string, input: unknown): AgentStreamEvent {
 
 function toolResult(
   status: 'success' | 'error',
-  content: Array<{ type: 'textBlock'; text: string }> = []
+  content: Array<{ type: 'textBlock'; text: string } | ToolReferenceBlock> = []
 ): AgentStreamEvent {
   return { type: 'toolResultEvent', result: { status, content } } as AgentStreamEvent
 }
@@ -52,6 +52,12 @@ describe('TurnRenderer', () => {
     expect(out).toContain('⚙ bash')
     expect(out).toContain('printf TOOL_OK')
     expect(out).toContain('↳ TOOL_OK')
+  })
+
+  it('renders loaded tool names without terminal controls', () => {
+    const out = render([toolResult('success', [new ToolReferenceBlock({ name: 'we\u001b[2Jather' })])])
+    expect(out).toContain('↳ [tool: weather]')
+    expect(out).not.toContain('\u001b')
   })
 
   it.each(['😀', 'e\u0301', '👨‍👩‍👧‍👦'])('truncates tool inputs without splitting %s', (character) => {

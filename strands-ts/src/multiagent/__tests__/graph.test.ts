@@ -644,6 +644,26 @@ describe('Graph', () => {
       expect(result.results[0]).toEqual(expect.objectContaining({ nodeId: 'a', status: Status.FAILED }))
     })
 
+    it('fails the node without running the tool when the task contains a toolUse block', async () => {
+      const calls: string[] = []
+      const probe = createMockTool('probe', () => {
+        calls.push('called')
+        return 'ran'
+      })
+      const model = new MockMessageModel()
+      const streamSpy = vi.spyOn(model, 'stream')
+      const entry = new Agent({ model, tools: [probe], printer: false, id: 'entry' })
+      const graph = new Graph({ nodes: [entry], edges: [] })
+
+      const result = await graph.invoke([{ toolUse: { toolUseId: 'g1', name: 'probe', input: {} } }])
+
+      expect(result.status).toBe(Status.FAILED)
+      expect(result.results[0]!.error).toEqual(new TypeError("User messages cannot contain 'toolUse' content blocks."))
+      expect(calls).toEqual([])
+      expect(streamSpy).not.toHaveBeenCalled()
+      expect(entry.messages).toEqual([])
+    })
+
     it('propagates unexpected errors from node execution', async () => {
       const graph = new Graph({
         nodes: [makeAgent('a')],

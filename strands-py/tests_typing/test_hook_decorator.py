@@ -1,4 +1,5 @@
 from strands import Agent
+from strands.bidi import BidiAgent
 from strands.hooks import AfterInvocationEvent, BeforeInvocationEvent, BeforeModelCallEvent
 from strands.plugins import Plugin, hook
 
@@ -30,3 +31,4 @@ async def call_hooks(
 
 def register_hooks() -> None:
     Agent(hooks=[on_after_invocation])
+    BidiAgent(hooks=[on_after_invocation])

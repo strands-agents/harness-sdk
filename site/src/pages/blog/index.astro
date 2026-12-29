@@ -1,31 +1,177 @@
 ---
+import { Icon } from '@astrojs/starlight/components'
 import BlogLayout from '../../layouts/BlogLayout.astro'
-import BlogFeaturedPost from '../../components/blog/BlogFeaturedPost.astro'
-import BlogPostGrid from '../../components/blog/BlogPostGrid.astro'
-import { getPublishedPosts, resolveAuthors } from '../../util/blog'
+import BlogCard from '../../components/blog/BlogCard.astro'
+import BlogFeaturedPanel from '../../components/blog/BlogFeaturedPanel.astro'
+import BlogProductSlugs from '../../components/blog/BlogProductSlugs.astro'
+import { products } from '../../config/navbar'
+import {
+  CUSTOMER_STORY_TAG,
+  formatDate,
+  getPostsByTag,
+  getPublishedPosts,
+  postProducts,
+  resolveAuthors,
+  tagToSlug,
+} from '../../util/blog'
+import {
+  blogProductMeta,
+  headingsBefore,
+  monthKey,
+  orderProductKeys,
+  recentMonthsFrom,
+  splitFeatured,
+  summarizeNames,
+} from '../../util/blog-index'
+import { pathWithBase } from '../../util/links'
+import '../../styles/blog.css'
 
 const posts = await getPublishedPosts()
+const { featured, alsoNew } = splitFeatured(posts, (post) => post.data.date)
+const inFeatured = new Set([featured, ...alsoNew])
+const alsoNewSet = new Set(alsoNew)
+const featuredAuthors = featured ? await resolveAuthors(featured.data.authors) : []
+const recentFrom = featured ? recentMonthsFrom(monthKey(featured.data.date)) : ''
 
-const [featuredPost, ...remainingPosts] = posts
-const featuredAuthors = featuredPost ? await resolveAuthors(featuredPost.data.authors) : []
+const pills = orderProductKeys(
+  posts.flatMap((post) => post.data.product),
+  products
+).map((key) => blogProductMeta(key, products))
+
+const entries = await Promise.all(
+  posts.map(async (post) => {
+    const authors = await resolveAuthors(post.data.authors)
+    const productMeta = postProducts(post)
+    return {
+      post,
+      authors,
+      month: monthKey(post.data.date),
+      inFeatured: inFeatured.has(post),
+      productKeys: productMeta.map((product) => product.key).join(' '),
+      search: [
+        post.data.title,
+        post.data.description,
+        ...authors.map((author) => author.data.name),
+        ...productMeta.flatMap((product) => [product.label, product.slug]),
+        ...post.data.tags,
+      ]
+        .join(' ')
+        .toLowerCase(),
+    }
+  })
+)
+
+const headings = headingsBefore(
+  entries.map((entry) => ({ month: entry.month, listed: !entry.inFeatured })),
+  recentFrom
+)
+const rows = entries.map((entry, index) => ({ ...entry, headings: headings[index] ?? [] }))
+
+const stories = await Promise.all(
+  (await getPostsByTag(CUSTOMER_STORY_TAG)).slice(0, 3).map(async (post) => ({
+    post,
+    authors: await resolveAuthors(post.data.authors),
+    products: postProducts(post),
+  }))
+)
+
+// The search box and pills need the page script, so hide them when scripts are off.
+const noScriptStyle = { tag: 'noscript' as const, content: '<style>[data-blog-js-only]{display:none}</style>' }
 ---
 
-<BlogLayout title="Blog" description="News and updates from the Strands Agents team.">
-  <div class="blog-index">
+<BlogLayout title="Blog" description="News and updates from the Strands Agents team." extraHead={[noScriptStyle]}>
+  <div class="blog-index not-content" data-blog-index data-blog-mode="default" data-recent-from={recentFrom}>
     <header class="blog-index-header">
       <h1>Blog</h1>
-      <p>News and updates from the Strands Agents team.</p>
+      <div class="blog-tools">
+        <label class="blog-search" data-blog-js-only>
+          <span class="blog-visually-hidden">Search posts</span>
+          <Icon name="magnifier" />
+          <input type="search" placeholder="Search posts" autocomplete="off" data-blog-search />
+        </label>
+        <a href={pathWithBase('/blog/feed.xml')} class="blog-rss">
+          <Icon name="rss" />
+          RSS
+        </a>
+      </div>
     </header>
+
+    <div class="blog-pills" role="group" aria-label="Filter by product" data-blog-js-only>
+      <button type="button" class="blog-pill blog-pill--all" data-blog-product="" aria-pressed="true">All posts</button>
+      {pills.map((pill) => (
+        <button type="button" class="blog-pill" data-blog-product={pill.key} data-accent={pill.accent} aria-pressed="false">
+          <span class="blog-pill-dot" aria-hidden="true" />
+          {pill.label}
+        </button>
+      ))}
+    </div>
 
     {/* Each post has its own indexed page; keep the listing out of the index so
         search results point at the post, not this aggregate page. */}
     <div data-pagefind-ignore>
-      {featuredPost && (
-        <BlogFeaturedPost post={featuredPost} authors={featuredAuthors} />
+      {featured && (
+        <BlogFeaturedPanel
+          featured={featured}
+          featuredAuthors={featuredAuthors}
+          alsoNew={entries.filter((entry) => alsoNewSet.has(entry.post))}
+        />
       )}
 
-      {remainingPosts.length > 0 && (
-        <BlogPostGrid posts={remainingPosts} />
+      <h2 class="blog-results" data-blog-results aria-live="polite" hidden></h2>
+
+      <div class="blog-list">
+        {rows.map((row) => (
+          <>
+            {row.headings.map((heading) => (
+              <h2
+                class="blog-group-heading blog-section-heading"
+                data-blog-heading={heading.kind}
+                data-group={heading.group}
+                hidden={heading.kind !== 'year' && heading.count === 0}
+              >
+                {heading.label}
+              </h2>
+            ))}
+            <div
+              data-blog-card
+              data-products={row.productKeys}
+              data-month={row.month}
+              data-search={row.search}
+              data-in-featured={row.inFeatured || undefined}
+            >
+              <BlogCard post={row.post} authors={row.authors} />
+            </div>
+          </>
+        ))}
+      </div>
+
+      <p class="blog-empty" data-blog-empty hidden={posts.length > 0}>
+        No posts match. Try a different search or product.
+      </p>
+
+      <button type="button" class="blog-more" data-blog-more hidden>Show more posts</button>
+      <p class="blog-count" data-blog-count></p>
+
+      {stories.length > 0 && (
+        <section class="blog-shelf" data-blog-shelf aria-labelledby="blog-shelf-title">
+          <div class="blog-shelf-header">
+            <h2 id="blog-shelf-title" class="blog-section-heading">Built with Strands</h2>
+            <a href={pathWithBase(`/blog/tags/${tagToSlug(CUSTOMER_STORY_TAG)}/`)}>
+              All customer stories <span aria-hidden="true">&rarr;</span>
+            </a>
+          </div>
+          <div class="blog-shelf-grid">
+            {stories.map(({ post, authors, products }) => (
+              <a href={pathWithBase(`/blog/${post.id}/`)} class="blog-shelf-item" data-accent={products[0]?.accent}>
+                <BlogProductSlugs products={products} />
+                <h3>{post.data.title}</h3>
+                <p>
+                  <time datetime={post.data.date.toISOString()}>{formatDate(post.data.date)}</time> · {summarizeNames(authors.map((author) => author.data.name))}
+                </p>
+              </a>
+            ))}
+          </div>
+        </section>
       )}
     </div>
   </div>
@@ -33,35 +179,453 @@ const featuredAuthors = featuredPost ? await resolveAuthors(featuredPost.data.au
 
 <style>
   .blog-index {
-    max-width: 1200px;
+    max-width: 1080px;
     margin: 0 auto;
     padding: 2rem 1.5rem 4rem;
   }
 
-  /* The content panel already pads the page on phones. */
-  @media (max-width: 49.9375rem) {
-    .blog-index {
-      padding-inline: 0;
-    }
-  }
-
   .blog-index-header {
-    margin-bottom: 2rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-bottom: 1.5rem;
   }
 
   .blog-index-header h1 {
-    font-family: 'JetBrains Mono', ui-monospace, monospace;
+    font-family: var(--sl-font-mono);
     font-size: clamp(2rem, 5vw, 3rem);
     font-weight: 700;
+    line-height: 1.1;
     color: var(--sl-color-white);
-    margin: 0 0 0.5rem;
-  }
-
-  .blog-index-header p {
-    font-family: var(--sl-font);
-    font-size: 1.125rem;
-    color: var(--sl-color-gray-2);
     margin: 0;
   }
 
+  .blog-tools {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+  }
+
+  .blog-search {
+    position: relative;
+    display: flex;
+    align-items: center;
+    color: var(--sl-color-gray-3);
+  }
+
+  .blog-search :global(svg) {
+    position: absolute;
+    inset-inline-start: 0.9rem;
+    pointer-events: none;
+  }
+
+  .blog-search input {
+    width: 280px;
+    padding: 0.55rem 1rem 0.55rem 2.5rem;
+    font-family: var(--sl-font);
+    font-size: 0.95rem;
+    color: var(--sl-color-white);
+    background: var(--bg);
+    border: 1px solid var(--sl-color-gray-3);
+    border-radius: 9999px;
+  }
+
+  .blog-search input:focus-visible {
+    border-color: var(--sl-color-white);
+    outline: 2px solid var(--accent-green);
+    outline-offset: 2px;
+  }
+
+  .blog-visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .blog-rss {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.5rem 0.25rem;
+    font-family: var(--sl-font-mono);
+    font-size: 0.8rem;
+    color: var(--sl-color-gray-3);
+    text-decoration: none;
+  }
+
+  .blog-rss:hover {
+    color: var(--sl-color-white);
+  }
+
+  .blog-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    margin-bottom: 2.25rem;
+  }
+
+  .blog-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.4rem 0.8rem;
+    font-family: var(--sl-font);
+    font-size: 0.9rem;
+    font-weight: 500;
+    white-space: nowrap;
+    color: var(--sl-color-white);
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 9999px;
+    cursor: pointer;
+  }
+
+  .blog-pill:hover {
+    border-color: var(--post-accent, var(--accent-green));
+  }
+
+  .blog-pill[aria-pressed='true'] {
+    font-weight: 700;
+    border-color: var(--post-accent, var(--accent-green));
+    background: color-mix(in srgb, var(--post-accent, var(--accent-green)) 14%, var(--bg));
+  }
+
+  .blog-pill--all:hover {
+    border-color: var(--sl-color-white);
+  }
+
+  .blog-pill--all[aria-pressed='true'] {
+    color: var(--bg);
+    background: var(--sl-color-white);
+    border-color: var(--sl-color-white);
+  }
+
+  .blog-pill-dot {
+    width: 9px;
+    height: 9px;
+    flex: none;
+    border-radius: 50%;
+    background: var(--post-accent, var(--accent-green));
+  }
+
+  .blog-results {
+    font-family: var(--sl-font-mono);
+    font-size: 0.9rem;
+    font-weight: 400;
+    color: var(--sl-color-white);
+    margin: 0 0 1.5rem;
+  }
+
+  .blog-list {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 2.5rem;
+  }
+
+  .blog-group-heading {
+    grid-column: 1 / -1;
+    margin: 0.5rem 0 -1.25rem;
+  }
+
+  .blog-more[hidden] {
+    display: none;
+  }
+
+  /* Year headings belong to filtered views; the default view uses month and older headings. */
+  [data-blog-mode='default'] [data-blog-heading='year'],
+  [data-blog-mode='default'] [data-in-featured] {
+    display: none;
+  }
+
+  .blog-empty {
+    font-family: var(--sl-font);
+    color: var(--sl-color-gray-3);
+    margin: 0;
+    padding: 2rem 0;
+  }
+
+  .blog-more {
+    display: block;
+    margin: 3rem auto 0;
+    padding: 0.7rem 1.6rem;
+    font-family: var(--sl-font-mono);
+    font-size: 0.9rem;
+    font-weight: 600;
+    color: var(--sl-color-white);
+    background: var(--bg);
+    border: 1px solid var(--card-border);
+    border-radius: 9999px;
+    cursor: pointer;
+  }
+
+  .blog-more:hover {
+    background: var(--sl-color-gray-6);
+  }
+
+  .blog-count {
+    font-family: var(--sl-font);
+    font-size: 0.85rem;
+    text-align: center;
+    color: var(--sl-color-gray-3);
+    margin: 0.8rem 0 0;
+  }
+
+  .blog-shelf {
+    margin-top: 4.5rem;
+  }
+
+  .blog-shelf-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.25rem 1rem;
+    margin-bottom: 1.25rem;
+  }
+
+  .blog-shelf-header h2 {
+    margin: 0;
+  }
+
+  .blog-shelf-header a {
+    font-family: var(--sl-font-mono);
+    font-size: 0.85rem;
+    font-weight: 600;
+    white-space: nowrap;
+    color: var(--sl-color-white);
+    text-decoration: none;
+  }
+
+  .blog-shelf-header a:hover,
+  .blog-shelf-item:hover h3 {
+    text-decoration: underline;
+    text-underline-offset: 4px;
+  }
+
+  .blog-shelf-item:hover h3 {
+    text-decoration-color: var(--post-accent, var(--accent-green));
+  }
+
+  .blog-shelf-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 2.5rem;
+  }
+
+  .blog-shelf-item {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--border);
+    text-decoration: none;
+    color: inherit;
+  }
+
+  .blog-shelf-item h3 {
+    font-family: var(--sl-font-mono);
+    font-size: 1.02rem;
+    font-weight: 600;
+    line-height: 1.35;
+    color: var(--sl-color-white);
+    margin: 0;
+  }
+
+  .blog-shelf-item p {
+    font-family: var(--sl-font);
+    font-size: 0.85rem;
+    color: var(--sl-color-gray-3);
+    margin: 0;
+  }
+
+  @media (max-width: 49.9375rem) {
+    /* The content panel already pads the page on phones. */
+    .blog-index {
+      padding-inline: 0;
+    }
+
+    .blog-index-header {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 0.9rem;
+      margin-bottom: 1rem;
+    }
+
+    .blog-search {
+      flex: 1;
+    }
+
+    .blog-search input {
+      width: 100%;
+    }
+
+    .blog-pills {
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scrollbar-width: none;
+      margin-bottom: 1.5rem;
+    }
+
+    .blog-list {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 1.4rem;
+    }
+
+    .blog-group-heading {
+      margin: 1rem 0 -0.4rem;
+    }
+
+    .blog-more {
+      width: 100%;
+      margin-top: 2rem;
+    }
+
+    .blog-shelf {
+      margin-top: 3rem;
+    }
+
+    .blog-shelf-grid {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 1.25rem;
+    }
+  }
 </style>
+
+<script>
+  // Filters and pages the statically rendered cards. Matching, grouping and URL
+  // state live in util/blog-index; this script only toggles visibility.
+  import {
+    PAGE_SIZE,
+    SEARCH_PAGE_SIZE,
+    headingCovers,
+    matchesPost,
+    queryToState,
+    stateToQuery,
+    type BlogCardData,
+    type GroupHeading,
+  } from '../../util/blog-index'
+
+  type Mode = 'default' | 'filtered' | 'search'
+
+  const root = document.querySelector<HTMLElement>('[data-blog-index]')
+  const recentFrom = root?.dataset.recentFrom ?? ''
+  const cards = Array.from(document.querySelectorAll<HTMLElement>('[data-blog-card]'))
+  const headings = Array.from(document.querySelectorAll<HTMLElement>('[data-blog-heading]'))
+  const pills = Array.from(document.querySelectorAll<HTMLElement>('[data-blog-product]'))
+  const searchInput = document.querySelector<HTMLInputElement>('[data-blog-search]')
+  const featuredEl = document.querySelector<HTMLElement>('[data-blog-featured]')
+  const shelfEl = document.querySelector<HTMLElement>('[data-blog-shelf]')
+  const resultsEl = document.querySelector<HTMLElement>('[data-blog-results]')
+  const emptyEl = document.querySelector<HTMLElement>('[data-blog-empty]')
+  const moreBtn = document.querySelector<HTMLElement>('[data-blog-more]')
+  const countEl = document.querySelector<HTMLElement>('[data-blog-count]')
+
+  const cardData = new Map<HTMLElement, BlogCardData>(
+    cards.map((card) => [
+      card,
+      { search: card.dataset.search ?? '', products: (card.dataset.products ?? '').split(' ').filter(Boolean) },
+    ])
+  )
+  const pillKey = (pill: HTMLElement) => pill.dataset.blogProduct ?? ''
+
+  const state = queryToState(location.search, new Set(pills.map(pillKey).filter(Boolean)))
+  let target = pageSize()
+  let shown = 0
+
+  function mode(): Mode {
+    if (state.search.trim()) return 'search'
+    return state.product ? 'filtered' : 'default'
+  }
+
+  function pageSize(): number {
+    return mode() === 'search' ? SEARCH_PAGE_SIZE : PAGE_SIZE
+  }
+
+  function matchingCards(current: Mode): HTMLElement[] {
+    const listed = current === 'default' ? cards.filter((card) => !card.hasAttribute('data-in-featured')) : cards
+    return listed.filter((card) => matchesPost(cardData.get(card)!, state))
+  }
+
+  function headingApplies(heading: HTMLElement, current: Mode): boolean {
+    if (current === 'search') return false
+    return (heading.dataset.blogHeading === 'year') === (current === 'filtered')
+  }
+
+  function updateHeadings(current: Mode, matching: HTMLElement[], visible: Set<HTMLElement>) {
+    for (const heading of headings) {
+      const kind = heading.dataset.blogHeading as GroupHeading['kind']
+      const group = heading.dataset.group ?? ''
+      const inGroup = matching.filter((card) => headingCovers(kind, group, card.dataset.month ?? '', recentFrom))
+      heading.hidden = !inGroup.some((card) => visible.has(card)) || !headingApplies(heading, current)
+    }
+  }
+
+  function resultsText(count: number): string {
+    const label = pills.find((pill) => pillKey(pill) === state.product)?.textContent?.trim()
+    const scope = state.product && label ? ` in ${label}` : ''
+    return `${count} result${count === 1 ? '' : 's'} for "${state.search.trim()}"${scope}`
+  }
+
+  function apply(): HTMLElement[] {
+    const current = mode()
+    const matching = matchingCards(current)
+    shown = Math.min(target, matching.length)
+    const visible = new Set(matching.slice(0, shown))
+    const allShown = shown >= matching.length
+    // In the default view the featured panel can hold every post, which is not an empty result.
+    const nothingListed = matching.length === 0 && (current !== 'default' || cards.length === 0)
+
+    if (root) root.dataset.blogMode = current
+    for (const card of cards) card.hidden = !visible.has(card)
+    updateHeadings(current, matching, visible)
+    for (const pill of pills) pill.setAttribute('aria-pressed', String(pillKey(pill) === state.product))
+
+    if (featuredEl) featuredEl.hidden = current !== 'default'
+    if (shelfEl) shelfEl.hidden = current !== 'default'
+    if (resultsEl) {
+      resultsEl.hidden = current !== 'search'
+      resultsEl.textContent = current === 'search' ? resultsText(matching.length) : ''
+    }
+    if (emptyEl) emptyEl.hidden = !nothingListed
+    if (moreBtn) moreBtn.hidden = allShown
+    if (countEl) countEl.textContent = allShown ? '' : `Showing ${shown} of ${matching.length}`
+
+    const query = stateToQuery(state, location.search)
+    if (query !== location.search.slice(1)) {
+      history.replaceState(null, '', `${location.pathname}${query ? `?${query}` : ''}${location.hash}`)
+    }
+    return matching
+  }
+
+  for (const pill of pills) {
+    pill.addEventListener('click', () => {
+      const key = pillKey(pill)
+      state.product = state.product === key ? '' : key
+      target = pageSize()
+      apply()
+    })
+  }
+
+  searchInput?.addEventListener('input', () => {
+    state.search = searchInput.value
+    target = pageSize()
+    apply()
+  })
+
+  moreBtn?.addEventListener('click', () => {
+    const firstNew = shown
+    target = shown + PAGE_SIZE
+    apply()[firstNew]?.querySelector('a')?.focus()
+  })
+
+  if (searchInput) searchInput.value = state.search
+  apply()
+  // On phones the pill row scrolls sideways; bring a URL-selected pill into view.
+  if (state.product) {
+    pills.find((pill) => pillKey(pill) === state.product)?.scrollIntoView({ block: 'nearest', inline: 'center' })
+  }
+</script>

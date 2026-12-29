@@ -165,6 +165,24 @@ describe('Agent checkpointing', () => {
       expect(result.checkpoint?.cycleIndex).toBe(3)
     })
 
+    it('does not checkpoint an empty tool use reply', async () => {
+      const toolUse = { type: 'toolUseBlock', name: 'noop', toolUseId: 'tool-1', input: {} } as const
+      const model = new MockMessageModel()
+        .addTurn({ type: 'textBlock', text: 'calling a tool' }, { stopReason: 'toolUse' })
+        .addTurn(toolUse)
+      const agent = new Agent({
+        model,
+        tools: [createMockTool('noop', () => 'ok')],
+        checkpointing: true,
+        printer: false,
+      })
+
+      const result = await agent.invoke('hi')
+
+      expect(result.checkpoint?.position).toBe('afterModel')
+      expect(result.lastMessage.content).toEqual([new ToolUseBlock(toolUse)])
+    })
+
     it('does not checkpoint a plain end-turn cycle (no tool use)', async () => {
       const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'done' })
       const agent = new Agent({ model, checkpointing: true, printer: false })

@@ -2,6 +2,7 @@
 import Analytics from './Analytics.astro'
 import SiteScripts from './SiteScripts.astro'
 import SocialMeta from './SocialMeta.astro'
+import { PRODUCTION_ORIGIN } from '../config/deployment'
 import { pathWithBase } from '../util/links'
 import { baseSchemas, serializeJsonLd } from '../util/structured-data'
 import type { JsonLdNode } from '../util/structured-data'
@@ -28,12 +29,12 @@ const {
 
 const base = import.meta.env.BASE_URL || '/'
 const faviconHref = base.endsWith('/') ? `${base}favicon.svg` : `${base}/favicon.svg`
-const siteOrigin = Astro.site ?? 'https://strandsagents.com'
+const siteOrigin = Astro.site ?? PRODUCTION_ORIGIN
 const canonicalHref = new URL(pathWithBase(canonicalPath), siteOrigin).href
 const markdownHref = pathWithBase(markdownPath)
 const serviceDescriptionHref = serviceDescriptionPath ? pathWithBase(serviceDescriptionPath) : undefined
 const ogImageHref = new URL('og-image.png', siteOrigin).href
-const siteUrl = Astro.site?.origin || 'https://strandsagents.com'
+const siteUrl = Astro.site?.origin || PRODUCTION_ORIGIN
 const jsonLd = {
   '@context': 'https://schema.org',
   '@graph': [...baseSchemas(siteUrl), ...structuredData],
@@ -56,7 +57,7 @@ const jsonLd = {
   imageType="image/png"
   imageAlt={ogImageAlt}
 />
-{Astro.site?.origin !== 'https://strandsagents.com' && <meta name="robots" content="noindex, nofollow" />}
+{Astro.site?.origin !== PRODUCTION_ORIGIN && <meta name="robots" content="noindex, nofollow" />}
 <script type="application/ld+json" set:html={serializeJsonLd(jsonLd)} />
 <script is:inline>
   ;(function () {

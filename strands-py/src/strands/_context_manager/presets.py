@@ -29,6 +29,7 @@ STRATEGY_PRESET_NAMES: tuple[str, ...] = (
     "overflow_protection",
     "stale_tool_cleanup",
 )
+"""Every preset name accepted in the strategies array."""
 
 
 def _resolve_preset(name: str) -> list[ContextStrategy]:

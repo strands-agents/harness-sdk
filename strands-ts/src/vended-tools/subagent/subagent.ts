@@ -56,11 +56,40 @@ const UNAVAILABLE_MESSAGE =
   'Subagent did NOT run and the response was NOT applied: its interrupted turn is not available. ' +
   'Do not report the delegated task as completed; if it is still needed, delegate it again.'
 
+/**
+ * Shuts down the agents a tool built, releasing what they acquired, such as MCP connections.
+ *
+ * A failure is logged and never replaces the tool's result or a thrown {@link InterruptError}.
+ *
+ * @param children - The agents the tool built.
+ * @param toolName - The tool's name, for the log.
+ * @param toolUseId - The tool call's id, for the log.
+ * @param label - What the children are called in the log.
+ *
+ * @internal
+ */
+export async function shutdownChildren(
+  children: readonly Agent[],
+  toolName: string,
+  toolUseId: string,
+  label: string
+): Promise<void> {
+  const results = await Promise.allSettled(children.map((child) => child.shutdown()))
+  for (const result of results) {
+    if (result.status !== 'rejected') continue
+    const message = result.reason instanceof Error ? result.reason.message : String(result.reason)
+    logger.warn(
+      `tool_name=<${toolName}>, tool_use_id=<${toolUseId}>, error=<${message}> | failed to shut down ${label}`
+    )
+  }
+}
+
 /** Options for {@link makeSubagent}. */
 export interface MakeSubagentOptions {
   /**
    * Turns a resolved spec into a child agent. Defaults to a builder that inherits from the parent. Called again
-   * with the same spec when an interrupted child resumes.
+   * with the same spec when an interrupted child resumes. The returned agent is shut down after each call, so
+   * return a fresh agent every time.
    */
   builder?: AgentBuilder
   /** Named roles the model selects via `agent_type`. @defaultValue `{ generalist: GENERALIST }` */
@@ -271,20 +300,25 @@ class SubagentTool extends Tool {
       }
       const { child, prompt } = prepared
 
-      const gen = child.stream(prompt, {
-        invocationState: { ...invocationState },
-        cancelSignal,
-        ...(invocationContext && { invocationContext }),
-      })
-      for await (const event of streamer.stream(this._adapter, child, gen)) {
-        if (event.type === 'toolStreamUpdateEvent') {
-          yield event.event
-        } else {
-          yield new ToolStreamEvent({ data: event })
+      try {
+        const gen = child.stream(prompt, {
+          invocationState: { ...invocationState },
+          cancelSignal,
+          ...(invocationContext && { invocationContext }),
+        })
+        for await (const event of streamer.stream(this._adapter, child, gen)) {
+          if (event.type === 'toolStreamUpdateEvent') {
+            yield event.event
+          } else {
+            yield new ToolStreamEvent({ data: event })
+          }
         }
-      }
 
-      return streamer.terminalResult((result) => [new TextBlock(result.toString())])
+        return streamer.terminalResult((result) => [new TextBlock(result.toString())])
+      } finally {
+        // The streamer has stored an interrupted turn by now, so shutting down cannot lose it.
+        await this._shutdownChild(child, toolUseId)
+      }
     } catch (error) {
       if (error instanceof InterruptError) {
         throw error
@@ -380,12 +414,28 @@ class SubagentTool extends Tool {
         `tool_name=<${this.name}>, tool_use_id=<${toolUseId}>, error=<${message}> | failed to rebuild interrupted subagent`
       )
     }
-    const resumed = await streamer.resume(this._adapter, child, UNAVAILABLE_MESSAGE)
+    let resumed: InvokeArgs | undefined
+    try {
+      resumed = await streamer.resume(this._adapter, child, UNAVAILABLE_MESSAGE)
+    } catch (error) {
+      await this._shutdownChild(child, toolUseId)
+      throw error
+    }
     if (resumed === undefined) {
+      await this._shutdownChild(child, toolUseId)
       return streamer.terminalResult()
     }
     // resume() returns responses only for a child it restored.
     return { child: child!, prompt: resumed }
+  }
+
+  /**
+   * Releases what the child acquired, such as MCP connections it shares with the parent.
+   *
+   * A failure is logged and never replaces the tool's result or a thrown {@link InterruptError}.
+   */
+  private async _shutdownChild(child: Agent | undefined, toolUseId: string): Promise<void> {
+    await shutdownChildren(child ? [child] : [], this.name, toolUseId, 'subagent')
   }
 
   /**

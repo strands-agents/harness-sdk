@@ -16,7 +16,9 @@ import {
   DECIDER_REPOSITORY_URL,
   buildDeciderLandingMarkdown,
 } from '../src/config/decider-landing'
+import { PRODUCTION_ORIGIN } from '../src/config/deployment'
 import { getProductContent } from '../src/config/product-content'
+import { expectedCanonical } from './site-metadata'
 
 function configuredPathWithBase(value: string): string {
   const base = (process.env.ASTRO_BASE_PATH ?? '/').replace(/\/$/, '')
@@ -25,7 +27,7 @@ function configuredPathWithBase(value: string): string {
 }
 
 function configuredCanonical(value: string): string {
-  const origin = (process.env.SITE_DOMAIN ?? 'https://strandsagents.com').replace(/\/$/, '')
+  const origin = (process.env.SITE_DOMAIN ?? PRODUCTION_ORIGIN).replace(/\/$/, '')
   return `${origin}${configuredPathWithBase(value)}`
 }
 
@@ -181,7 +183,9 @@ describe('Decider landing page', () => {
 
     expect(page.querySelector('title')?.text).toBe(DECIDER_LANDING_TITLE)
     expect(page.querySelector('meta[name="description"]')?.getAttribute('content')).toBe(DECIDER_LANDING_DESCRIPTION)
-    expect(page.querySelector('link[rel="canonical"]')?.getAttribute('href')).toBe(canonical)
+    expect(page.querySelector('link[rel="canonical"]')?.getAttribute('href')).toBe(
+      expectedCanonical('/decider/', canonical)
+    )
     expect(page.querySelector('link[rel="alternate"][type="text/markdown"]')?.getAttribute('href')).toBe(
       configuredPathWithBase('/decider/index.md')
     )

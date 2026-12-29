@@ -8,6 +8,7 @@ agent via an :data:`AgentBuilder`, runs it, and streams the result back.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import logging
 import re
@@ -18,6 +19,7 @@ from ...agent.conversation_manager.compression.context_compression import find_v
 from ...multiagent._agent_tool_streamer import (
     _AgentToolStreamer,
     _ChildAgentAdapter,
+    _strip_parent_loop_keys,
 )
 from ...multiagent.spec import (
     AgentBuilder,
@@ -324,12 +326,15 @@ class _SubagentTool(AgentTool):
             )
             # Join the request of the tool call so the child shares its limits and usage.
             invocation_context = tool_context.invocation_context if tool_context is not None else None
-            child_state = {**invocation_state} if isinstance(invocation_state, dict) else invocation_state
             source = child.stream_async(
-                prompt, invocation_state=child_state, cancel_signal=cancel_signal, invocation_context=invocation_context
+                prompt,
+                invocation_state=_strip_parent_loop_keys(invocation_state),
+                cancel_signal=cancel_signal,
+                invocation_context=invocation_context,
             )
-            async for event in tool_streamer.stream(self._adapter, child, source):
-                yield ToolStreamEvent(tool_use, event)
+            async with contextlib.aclosing(tool_streamer.stream(self._adapter, child, source)) as events:
+                async for event in events:
+                    yield ToolStreamEvent(tool_use, event)
             yield tool_streamer.terminal_event(tool_use)
         except Exception as exc:
             logger.warning(

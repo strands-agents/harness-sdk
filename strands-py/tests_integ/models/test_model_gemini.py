@@ -17,7 +17,7 @@ pytestmark = providers.gemini.mark
 def model():
     return GeminiModel(
         client_args={"api_key": os.getenv("GOOGLE_API_KEY")},
-        model_id="gemini-2.5-flash",
+        model_id="gemini-3.8-flash",
         params={"temperature": 0.15},  # Lower temperature for consistent test behavior
     )
 
@@ -26,7 +26,7 @@ def model():
 def gemini_tool_model():
     return GeminiModel(
         client_args={"api_key": os.getenv("GOOGLE_API_KEY")},
-        model_id="gemini-2.5-flash",
+        model_id="gemini-3.8-flash",
         params={"temperature": 0.15},  # Lower temperature for consistent test behavior
         gemini_tools=[genai.types.Tool(code_execution=genai.types.ToolCodeExecution())],
     )
@@ -225,10 +225,10 @@ def test_agent_with_gemini_code_execution_tool(gemini_tool_model):
     )
 
     # NOTE: We don't verify tool history because built-in tools are currently represented in message history
-    assert "5117" in str(result_turn1)
+    assert "5117" in str(result_turn1).replace(",", "")
 
     result_turn2 = agent("Summarize that into a single number")
-    assert "5117" in str(result_turn2)
+    assert "5117" in str(result_turn2).replace(",", "")
 
 
 @pytest.fixture
@@ -282,13 +282,13 @@ def test_agent_with_reasoning_content(model, assistant_agent):
     model.update_config(
         params={
             "thinking_config": {
-                "thinking_budget": 1024,
+                "thinking_level": "high",
                 "include_thoughts": True,
             },
         },
     )
 
-    result = assistant_agent("Think about what 2+2 is")
+    result = assistant_agent("What is 15 * 23? Think step by step.")
     assert "reasoningContent" in result.message["content"][0]
     assert result.message["content"][0]["reasoningContent"]["reasoningText"]["text"]
 

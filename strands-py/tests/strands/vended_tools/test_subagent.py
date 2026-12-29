@@ -7,6 +7,7 @@ import pytest
 
 import strands
 from strands.agent.agent import Agent
+from strands.agent.agent_result import AgentResult
 from strands.agent.invocation_context import _create_invocation_context
 from strands.agent.state import AgentState
 from strands.hooks import BeforeToolCallEvent, HookProvider, HookRegistry
@@ -20,7 +21,7 @@ from strands.vended_tools.subagent.types import GENERALIST
 from tests.fixtures.mocked_model_provider import MockedModelProvider
 
 
-class _FakeResult:
+class _FakeResult(AgentResult):
     def __init__(self, text="done", stop_reason="end_turn", interrupts=None):
         self.text = text
         self.stop_reason = stop_reason
@@ -541,12 +542,11 @@ async def test_depth_tracking():
 async def test_invocation_state_is_copied():
     child = _FakeChild(_FakeResult())
     parent = SimpleNamespace(state=AgentState(), messages=[], cancel_signal=None)
-    invocation_state = {"agent": parent, "scratch": 1}
+    invocation_state = {"agent": parent, "request_state": {}, "scratch": 1}
     tool = make_subagent(builder=lambda spec: child, presets={"generalist": GENERALIST})
     tool_use = {"toolUseId": "t1", "name": "subagent", "input": {"task": "x"}}
     [event async for event in tool.stream(tool_use, invocation_state)]
-    assert child.invocation_states[0] is not invocation_state
-    assert child.invocation_states[0]["scratch"] == 1
+    assert child.invocation_states[0] == {"scratch": 1}
 
 
 @pytest.mark.asyncio
@@ -680,3 +680,30 @@ async def test_run_reports_a_child_stopped_by_a_limit_as_an_error():
 
     assert result["status"] == "error"
     assert result["content"][0]["text"] == _limit_stop_message("subagent", "limit_turns")
+
+
+@pytest.mark.asyncio
+async def test_parent_closed_mid_subagent_closes_the_child_stream(caplog):
+    """Closing the parent's stream mid subagent closes the child's stream, so the child can be invoked again."""
+    import logging
+
+    child = Agent(
+        model=MockedModelProvider([_text_message("first"), _text_message("second")]),
+        callback_handler=None,
+    )
+    parent = Agent(
+        model=MockedModelProvider([_tool_use_message("t1", "subagent", {"task": "go"}), _text_message("done")]),
+        tools=[make_subagent(builder=lambda spec: child)],
+        callback_handler=None,
+    )
+
+    with caplog.at_level(logging.ERROR, logger="opentelemetry.context"):
+        stream = parent.stream_async("hi")
+        async for event in stream:
+            if "tool_stream_event" in event:
+                break
+        await stream.aclose()
+        result = await child.invoke_async("again")
+
+    assert result.stop_reason == "end_turn"
+    assert not any("Failed to detach context" in record.getMessage() for record in caplog.records)

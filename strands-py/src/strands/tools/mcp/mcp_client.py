@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 import uuid
+import warnings
 from asyncio import AbstractEventLoop
 from collections.abc import Callable, Coroutine, Sequence
 from concurrent import futures
@@ -41,7 +42,6 @@ from mcp.types import (
     CancelledNotification,
     CancelledNotificationParams,
     ClientNotification,
-    ElicitationRequiredErrorData,
     GetPromptResult,
     Implementation,
     ListPromptsResult,
@@ -67,6 +67,7 @@ from ._compat import (
     MCP_V2,
     MCPError,
     client_credentials_auth,
+    client_credentials_supports_issuer,
     is_error,
     is_tools_list_changed,
     mime_type,
@@ -216,6 +217,12 @@ MIME_TO_FORMAT: dict[str, ImageFormat] = {
     "image/webp": "webp",
 }
 
+
+def _media_type(mime: str | None) -> str | None:
+    """Return the bare, lowercased media type, dropping parameters such as `; charset=utf-8`."""
+    return mime.split(";", 1)[0].strip().lower() if mime else None
+
+
 CLIENT_SESSION_NOT_RUNNING_ERROR_MESSAGE = (
     "the client session is not running. Ensure the agent is used within "
     "the MCP client context manager. For more information see: "
@@ -233,8 +240,10 @@ _NON_FATAL_ERROR_PATTERNS = [
 # The error the streamable HTTP transports produce when the server no longer knows the session (a 404
 # after a server restart): the connection is alive but every call on it will fail. Matching the code
 # too keeps a tool's own "session not found" failure from tearing the transport down. The mcp 1.x
-# transport emits INVALID_REQUEST with the sign dropped.
-_SESSION_LOST_ERROR_CODES = {-32600, 32600}
+# transport emits INVALID_REQUEST with the sign dropped. On mcp 2.x the transport passes on the error
+# from the 404 body instead: INVALID_REQUEST from Python SDK servers, -32001 from TypeScript SDK servers.
+# -32001 is also mcp's REQUEST_TIMEOUT, but a timeout's message matches none of the patterns below.
+_SESSION_LOST_ERROR_CODES = {-32600, 32600, -32001}
 _SESSION_LOST_ERROR_PATTERNS = [
     "session terminated",
     "session not found",
@@ -309,6 +318,31 @@ class MCPClient(ToolProvider):
                 ``continue_on_error``. A failure building an individual server (e.g. a missing env
                 var) also raises unless ``continue_on_error`` applies to that server, in which case
                 it is skipped.
+            Warning: If a warnings filter turns a warning raised while building a server into an
+                error, regardless of ``continue_on_error``.
+
+        Example:
+            ```python
+            from strands import Agent
+            from strands.tools.mcp import MCPClient
+
+            clients = MCPClient.load_servers(
+                {
+                    "mcpServers": {
+                        "documentation": {
+                            "command": "uvx",
+                            "args": ["awslabs.aws-documentation-mcp-server@latest"],
+                        },
+                        "remote-api": {"url": "https://api.example.com/mcp/"},
+                    }
+                },
+                prefix_with_server_name=True,
+            )
+
+            agent = Agent(tools=clients)
+            ```
+
+            The same config can be read from a JSON file: ``MCPClient.load_servers("mcp.json")``.
         """
         servers = _load_servers_mapping(config)
 
@@ -335,7 +369,8 @@ class MCPClient(ToolProvider):
                     )
                 )
             except Exception as e:
-                if not server.get("continue_on_error", continue_on_error):
+                # A warning raised as an error (python -W error) must fail, not skip the server.
+                if isinstance(e, Warning) or not server.get("continue_on_error", continue_on_error):
                     raise
                 logger.warning("server_name=<%s>, error=<%s> | MCP server config failed, skipping", name, e)
 
@@ -405,7 +440,10 @@ class MCPClient(ToolProvider):
                 it also makes `start()` failable: the client must open the server's
                 `subscriptions/listen` stream to receive the notifications, and a failure to open
                 it (other than the server lacking support) raises `MCPClientInitializationError`
-                from `start()`.
+                from `start()`. Without a callback, passing the client to an `Agent` as a tool
+                provider still turns the refresh on: the agent swaps in the client's refreshed
+                tools at once, or during an invocation before its next model call or when the
+                invocation ends, and a subscription failure is only logged.
             meta: Optional request metadata (the MCP spec's `_meta` field) sent with tool calls made through
                 `call_tool_sync`/`call_tool_async`, including model-driven calls dispatched via `MCPAgentTool`,
                 which routes through `call_tool_async`. Trace context is merged on top. A per-call `meta`
@@ -424,8 +462,9 @@ class MCPClient(ToolProvider):
         Raises:
             ValueError: If neither or both of `transport_callable` and `url` are provided, if
                 `headers`, `auth`, or `auth_provider` is provided without `url`, if both `auth`
-                and `auth_provider` are provided, if `url` is not an http:// or https:// URL, or
-                if `auth` is missing required keys or a value has the wrong type.
+                and `auth_provider` are provided, if `url` is not an http:// or https:// URL, if
+                `auth` is missing required keys or a value has the wrong type, or if `auth` sets
+                an `issuer` that the installed `mcp` cannot enforce.
         """
         self._startup_timeout = startup_timeout
         self._tool_filters = tool_filters
@@ -454,6 +493,9 @@ class MCPClient(ToolProvider):
         self._tools_refresh_pending = False
         # Keep refresh tasks alive until they finish; asyncio only retains weak references.
         self._tools_refresh_tasks: set[asyncio.Task[None]] = set()
+        # Per-consumer refresh listeners registered by agents' tool registries.
+        self._tools_changed_listeners: dict[Any, ToolsChanged] = {}
+        self._startup_deadline = 0.0
 
         mcp_instrumentation()
         self._session_id = uuid.uuid4()
@@ -519,6 +561,7 @@ class MCPClient(ToolProvider):
 
     def _start(self, timeout: float | None = None) -> "MCPClient":
         timeout = self._startup_timeout if timeout is None else timeout
+        self._startup_deadline = time.monotonic() + timeout
         if self._is_session_active():
             raise MCPClientInitializationError("the client session is currently running")
 
@@ -581,11 +624,12 @@ class MCPClient(ToolProvider):
     def on_tools_changed(self, callback: ToolsChanged | None) -> None:
         """Register or remove the tools-changed callback.
 
-        On a connection that negotiated MCP 2026-07-28, the `subscriptions/listen`
-        stream that makes the server publish list-changed notifications is opened
-        at session start only when a callback is registered, so a callback set
-        after `start()` receives nothing from such a server until the client is
-        restarted. Servers on earlier protocol versions push the notification
+        On a connection that negotiated MCP 2026-07-28, the server publishes
+        list-changed notifications only on a `subscriptions/listen` stream, which is
+        opened at session start only if a callback or an agent's listener is registered
+        by then. A callback set after `start()` therefore works at once when an agent
+        started the client, but otherwise receives nothing from such a server until the
+        client is restarted. Servers on earlier protocol versions push the notification
         unprompted, so a late-set callback works there immediately.
         """
         self._on_tools_changed = callback
@@ -677,6 +721,20 @@ class MCPClient(ToolProvider):
         self._consumers.add(consumer_id)
         logger.debug("added provider consumer, count=%d", len(self._consumers))
 
+    def _add_tools_changed_listener(self, consumer_id: Any, listener: ToolsChanged) -> None:
+        """Notify `listener` after each tools refresh until `consumer_id` is removed.
+
+        Registering a listener turns on the refresh like `on_tools_changed` does, but a failure to open the
+        2026-07-28 subscription is logged instead of failing `start()`.
+        """
+        self._tools_changed_listeners[consumer_id] = listener
+
+    def _remove_tools_changed_listener(self, consumer_id: Any) -> None:
+        self._tools_changed_listeners.pop(consumer_id, None)
+
+    def _refresh_enabled(self) -> bool:
+        return self._on_tools_changed is not None or bool(self._tools_changed_listeners)
+
     def remove_consumer(self, consumer_id: Any, **kwargs: Any) -> None:
         """Remove a consumer from this tool provider.
 
@@ -686,6 +744,7 @@ class MCPClient(ToolProvider):
         Synchronous to prevent GC deadlocks when called from Agent finalizers.
         Uses existing synchronous stop() method for safe cleanup.
         """
+        self._remove_tools_changed_listener(consumer_id)
         self._consumers.discard(consumer_id)
         logger.debug("removed provider consumer, count=%d", len(self._consumers))
 
@@ -1653,19 +1712,15 @@ class MCPClient(ToolProvider):
                 original exception message.
         """
         if isinstance(exception, MCPError) and exception.error.code == -32042:
-            try:
-                error_data = ElicitationRequiredErrorData.model_validate(exception.error.data)
-                elicitations = [e.model_dump(exclude_none=True) for e in error_data.elicitations]
-
-                return MCPToolResult(
-                    status="error",
-                    toolUseId=tool_use_id,
-                    content=[
-                        {"text": (f"MCP Elicitation required: [{str(exception)}] with data {json.dumps(elicitations)}")}
-                    ],
-                )
-            except Exception:
-                logger.debug("Failed to parse ElicitationRequiredErrorData from -32042 error", exc_info=True)
+            data = exception.error.data
+            elicitations = data.get("elicitations") if isinstance(data, dict) else None
+            if isinstance(elicitations, list) and elicitations:
+                try:
+                    text = f"MCP Elicitation required: [{str(exception)}] with data {json.dumps(elicitations)}"
+                except (TypeError, ValueError):
+                    logger.debug("Failed to serialize elicitations from -32042 error", exc_info=True)
+                else:
+                    return MCPToolResult(status="error", toolUseId=tool_use_id, content=[{"text": text}])
 
         if isinstance(exception, _MCPCallCancelledError):
             result = MCPToolResult(
@@ -1770,21 +1825,8 @@ class MCPClient(ToolProvider):
                     )
 
                     async with AsyncExitStack() as session_scope:
-                        if self._on_tools_changed is not None:
-                            # Bounded so a server that accepts the listen request but never
-                            # acknowledges it cannot hold start() past its startup timeout.
-                            try:
-                                subscription = await asyncio.wait_for(
-                                    session_scope.enter_async_context(tools_changed_subscription(session)),
-                                    timeout=self._startup_timeout,
-                                )
-                            except asyncio.TimeoutError as timeout_error:
-                                raise MCPClientInitializationError(
-                                    "timed out opening the tools list-changed subscription"
-                                ) from timeout_error
-                            self._log_debug_with_thread(
-                                "subscribed=<%s> | tools list-changed notifications ready", subscription is not None
-                            )
+                        if self._refresh_enabled():
+                            await self._open_tools_changed_subscription(session_scope, session)
 
                         # Signal that the session has been created and is ready for use
                         self._init_future.set_result(None)
@@ -1835,7 +1877,7 @@ class MCPClient(ToolProvider):
                 self._log_debug_with_thread("ignoring non-fatal MCP session error: %s", message)
             else:
                 raise message
-        elif is_tools_list_changed(message) and self._on_tools_changed is not None:
+        elif is_tools_list_changed(message) and self._refresh_enabled():
             self._log_debug_with_thread("received tools list-changed notification")
             refresh_task = asyncio.create_task(self._handle_tools_changed())
             self._tools_refresh_tasks.add(refresh_task)
@@ -1878,15 +1920,47 @@ class MCPClient(ToolProvider):
         refreshed_tools = self._list_all_tools_sync()
         self._loaded_tools = refreshed_tools
         self._log_debug_with_thread("refreshed_tools=<%d> | tools refresh complete", len(refreshed_tools))
-        callback = self._on_tools_changed
-        if callback is None:
-            return
+        callbacks = [self._on_tools_changed, *self._tools_changed_listeners.copy().values()]
+        for callback in callbacks:
+            if callback is None:
+                continue
+            try:
+                callback(previous_names, refreshed_tools)
+            except Exception:
+                # The cache is already refreshed; only the notification to the
+                # consumer failed, so name the callback rather than the refresh.
+                logger.warning("the on_tools_changed callback raised", exc_info=True)
+
+    async def _open_tools_changed_subscription(self, session_scope: AsyncExitStack, session: ClientSession) -> None:
+        """Open the server's tools list-changed subscription, required only with an explicit on_tools_changed."""
+        # Bounded so a server that accepts the listen request but never
+        # acknowledges it cannot hold start() past its startup timeout.
+        subscription_timeout: float = self._startup_timeout
+        if self._on_tools_changed is None:
+            # Optional here, so give up while start() still has time to see the session ready.
+            subscription_timeout = max(self._startup_deadline - time.monotonic(), 0) / 2
         try:
-            callback(previous_names, refreshed_tools)
-        except Exception:
-            # The cache is already refreshed; only the notification to the
-            # consumer failed, so name the callback rather than the refresh.
-            logger.warning("the on_tools_changed callback raised", exc_info=True)
+            subscription = await asyncio.wait_for(
+                session_scope.enter_async_context(tools_changed_subscription(session)),
+                timeout=subscription_timeout,
+            )
+            self._log_debug_with_thread(
+                "subscribed=<%s> | tools list-changed notifications ready",
+                subscription is not None,
+            )
+        except Exception as subscription_error:
+            # Only an explicit on_tools_changed makes the subscription required.
+            if self._on_tools_changed is None:
+                logger.warning(
+                    "error=<%r> | failed to open the tools list-changed subscription, continuing without tool refresh",
+                    subscription_error,
+                )
+            elif isinstance(subscription_error, asyncio.TimeoutError):
+                raise MCPClientInitializationError(
+                    "timed out opening the tools list-changed subscription"
+                ) from subscription_error
+            else:
+                raise
 
     def _background_task(self) -> None:
         """Sets up and runs the event loop in the background thread.
@@ -1937,7 +2011,7 @@ class MCPClient(ToolProvider):
             self._log_debug_with_thread("mapping MCP image content with mime type: %s", image_mime)
             return {
                 "image": {
-                    "format": MIME_TO_FORMAT[image_mime],
+                    "format": MIME_TO_FORMAT[cast(str, _media_type(image_mime))],
                     "source": {"bytes": base64.b64decode(content.data)},
                 }
             }
@@ -1965,9 +2039,11 @@ class MCPClient(ToolProvider):
                     return None
 
                 resource_mime = mime_type(resource)
-                if resource_mime and (
-                    resource_mime.startswith("text/")
-                    or resource_mime
+                # Classify on the bare media type: parameters and case do not change it.
+                resource_media_type = _media_type(resource_mime)
+                if resource_media_type and (
+                    resource_media_type.startswith("text/")
+                    or resource_media_type
                     in (
                         "application/json",
                         "application/xml",
@@ -1975,17 +2051,17 @@ class MCPClient(ToolProvider):
                         "application/yaml",
                         "application/x-yaml",
                     )
-                    or resource_mime.endswith(("+json", "+xml"))
+                    or resource_media_type.endswith(("+json", "+xml"))
                 ):
                     try:
                         return {"text": raw_bytes.decode("utf-8", errors="replace")}
                     except Exception:
                         pass
 
-                if resource_mime in MIME_TO_FORMAT:
+                if resource_media_type in MIME_TO_FORMAT:
                     return {
                         "image": {
-                            "format": MIME_TO_FORMAT[resource_mime],
+                            "format": MIME_TO_FORMAT[resource_media_type],
                             "source": {"bytes": raw_bytes},
                         }
                     }
@@ -2846,11 +2922,11 @@ class _InMemoryTokenStorage:
         self._client_info = client_info
 
 
-def _build_client_credentials_auth(url: str, auth: MCPClientCredentials) -> httpx.Auth:
+def _build_client_credentials_auth(url: str, auth: MCPClientCredentials, *, stacklevel: int) -> httpx.Auth:
     """Build an httpx.Auth performing the OAuth client_credentials grant against the server.
 
     Error messages name only the offending keys, never their values, so credentials cannot
-    leak into logs.
+    leak into logs. `stacklevel` points the missing-issuer warning at the caller's code.
 
     Raises:
         ValueError: If `auth` is missing required keys or a value has the wrong type.
@@ -2864,12 +2940,27 @@ def _build_client_credentials_auth(url: str, auth: MCPClientCredentials) -> http
     scopes = values.get("scopes")
     if scopes is not None and not (isinstance(scopes, list) and all(isinstance(scope, str) for scope in scopes)):
         raise ValueError("MCPClient: 'auth' requires 'scopes' to be a list of strings")
+    issuer = values.get("issuer")
+    if issuer is not None and not (isinstance(issuer, str) and urlparse(issuer).scheme in ("http", "https")):
+        raise ValueError("MCPClient: 'auth' requires 'issuer' to be an http:// or https:// URL")
+    if issuer is None:
+        fix = (
+            "Set 'issuer' to your authorization server's issuer URL to pin it."
+            if client_credentials_supports_issuer()
+            else "Pinning it with 'issuer' requires mcp>=1.30.0 on the 1.x line or mcp>=2.2.0."
+        )
+        warnings.warn(
+            f"MCPClient: 'auth' has no 'issuer', so the MCP server at '{urlparse(url).hostname}' decides "
+            f"which authorization server receives the client credentials. {fix}",
+            stacklevel=stacklevel,
+        )
     return client_credentials_auth(
         server_url=url,
         storage=_InMemoryTokenStorage(),
         client_id=values["client_id"],
         client_secret=values["client_secret"],
         scope=" ".join(scopes) if scopes else None,
+        issuer=issuer,
     )
 
 
@@ -2907,7 +2998,9 @@ def _resolve_transport_callable(
         raise ValueError(f"MCPClient: 'url' must be an http:// or https:// URL, got '{server_url}'")
     if scheme == "http" and (auth is not None or auth_provider is not None):
         logger.warning("url=<%s> | sending oauth credentials over plaintext http", server_url)
-    resolved_auth = _build_client_credentials_auth(server_url, auth) if auth is not None else auth_provider
+    resolved_auth = (
+        _build_client_credentials_auth(server_url, auth, stacklevel=4) if auth is not None else auth_provider
+    )
     return lambda: streamable_http_transport(url=server_url, headers=headers, auth=resolved_auth)
 
 
@@ -3036,7 +3129,9 @@ def _parse_config_auth(name: str, url: str, auth: dict[str, Any] | None) -> http
     credentials = MCPClientCredentials(client_id=auth["client_id"], client_secret=auth["client_secret"])
     if auth.get("scopes") is not None:
         credentials["scopes"] = auth["scopes"]
-    return _build_client_credentials_auth(url, credentials)
+    if auth.get("issuer") is not None:
+        credentials["issuer"] = auth["issuer"]
+    return _build_client_credentials_auth(url, credentials, stacklevel=6)
 
 
 def _parse_config_tool_filters(name: str, config: dict[str, Any] | None) -> ToolFilters | None:

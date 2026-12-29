@@ -173,7 +173,7 @@ Wait about a minute, then check the status:
 
 ```bash
 aws bedrock-agentcore-control get-agent-runtime \
-  --agent-runtime-id my-agent-service-XXXXXXXXXX \
+  --agent-runtime-id my_agent_service-XXXXXXXXXX \
   --region ${AWS_REGION} \
   --query 'status' \
   --output text
@@ -235,7 +235,7 @@ docker push ${ACCOUNTID}.dkr.ecr.${AWS_REGION}.amazonaws.com/${ECR_REPO}:latest
 2. Update the runtime:
 ```bash
 aws bedrock-agentcore-control update-agent-runtime \
-  --agent-runtime-id "my-agent-service-XXXXXXXXXX" \
+  --agent-runtime-id "my_agent_service-XXXXXXXXXX" \
   --agent-runtime-artifact "{\"containerConfiguration\": {\"containerUri\": \"${ACCOUNTID}.dkr.ecr.${AWS_REGION}.amazonaws.com/${ECR_REPO}:latest\"}}" \
   --role-arn "${ROLE_ARN}" \
   --network-configuration "{\"networkMode\": \"PUBLIC\"}" \
@@ -280,7 +280,7 @@ aws ecr get-login-password --region ${AWS_REGION} | \
 ### View CloudWatch Logs
 
 ```bash
-aws logs tail /aws/bedrock-agentcore/runtimes/my-agent-service-XXXXXXXXXX-DEFAULT \
+aws logs tail /aws/bedrock-agentcore/runtimes/my_agent_service-XXXXXXXXXX-DEFAULT \
   --region ${AWS_REGION} \
   --since 1h \
   --follow

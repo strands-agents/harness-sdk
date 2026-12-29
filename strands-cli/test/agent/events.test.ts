@@ -1,4 +1,4 @@
-import type { Agent, AgentResult, AgentStreamEvent } from '@strands-agents/sdk'
+import { ToolReferenceBlock, type Agent, type AgentResult, type AgentStreamEvent } from '@strands-agents/sdk'
 import { describe, expect, it } from 'vitest'
 
 import { projectAgentEvent, projectAgentResult } from '../../src/agent/events.js'
@@ -62,6 +62,26 @@ describe('projectAgentEvent', () => {
         name: 'subagent',
         input: { task: 'Review authentication.' },
         background: true,
+      },
+    ])
+  })
+
+  it('projects loaded tool names without terminal controls', () => {
+    expect(
+      projectAgentEvent({
+        type: 'toolResultEvent',
+        result: {
+          toolUseId: 'tool-1',
+          status: 'success',
+          content: [new ToolReferenceBlock({ name: 'we\u001b[2Jather' })],
+        },
+      } as unknown as AgentStreamEvent)
+    ).toEqual([
+      {
+        type: 'toolResult',
+        toolUseId: 'tool-1',
+        status: 'success',
+        content: [{ type: 'text', text: '[tool: weather]' }],
       },
     ])
   })

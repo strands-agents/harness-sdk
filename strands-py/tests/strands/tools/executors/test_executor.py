@@ -173,6 +173,30 @@ async def test_executor_stream_wraps_stream_events_if_no_result(
 
 
 @pytest.mark.asyncio
+async def test_executor_stream_closes_tool_after_result_and_logs_cleanup_error(
+    executor, agent, tool_results, invocation_state, hook_events, weather_tool, alist, caplog
+):
+    """A tool's generator is closed once it yields its result; a failing cleanup is logged, not raised."""
+    tool_use: ToolUse = {"name": "weather_tool", "toolUseId": "1", "input": {}}
+    result_event = ToolResultEvent({"toolUseId": "1", "status": "success", "content": [{"text": "sunny"}]})
+    closed = []
+
+    async def tool_stream():
+        try:
+            yield result_event
+        finally:
+            closed.append(True)
+            raise RuntimeError("cleanup failed")
+
+    weather_tool.stream = MagicMock(return_value=tool_stream())
+    tru_events = await alist(executor._stream(agent, tool_use, tool_results, invocation_state))
+
+    assert tru_events == [result_event]
+    assert closed == [True]
+    assert "error closing tool stream" in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_executor_stream_yields_tool_error(
     executor, agent, tool_results, invocation_state, hook_events, exception_tool, alist
 ):
@@ -371,7 +395,7 @@ async def test_executor_stream_with_trace_records_metrics_on_interrupt(
 
 @pytest.mark.parametrize(
     ("cancel_tool", "cancel_message"),
-    [(True, "tool cancelled by user"), ("user cancel message", "user cancel message")],
+    [(True, "Tool cancelled by hook"), ("user cancel message", "user cancel message")],
 )
 @pytest.mark.asyncio
 async def test_executor_stream_cancel(
@@ -1120,7 +1144,7 @@ async def test_executor_stream_cancel_duration_is_none(
     ("cancel_tool", "exp_message"),
     [
         (False, "Tool execution cancelled"),
-        (True, "tool cancelled by user"),
+        (True, "Tool cancelled by hook"),
         ("hook cancel message", "hook cancel message"),
     ],
 )

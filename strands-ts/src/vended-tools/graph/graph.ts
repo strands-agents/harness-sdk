@@ -40,6 +40,7 @@ import {
   DEFAULT_GRAPH_TIMEOUT,
 } from './types.js'
 import type { GraphInput } from './types.js'
+import { shutdownChildren } from '../subagent/subagent.js'
 
 /** Every graph tool created, so children lose all of them regardless of name or instance. */
 const GRAPH_TOOLS = new WeakSet<Tool>()
@@ -57,7 +58,8 @@ const UNAVAILABLE_MESSAGE =
 export interface MakeGraphOptions {
   /**
    * Turns a resolved spec into an agent. Defaults to a builder that inherits from the parent. Called again with
-   * the same spec when an interrupted graph resumes.
+   * the same spec when an interrupted graph resumes. Each returned agent is shut down after each call, so return a
+   * fresh agent every time.
    */
   builder?: AgentBuilder
   /** Named roles the model selects via `agent_type`. @defaultValue `{}` */
@@ -155,37 +157,42 @@ export function makeGraph({
       const build = builder ?? _defaultBuilder(toolContext.agent as unknown as Agent)
       const agents: Agent[] = []
       try {
-        for (const spec of specs) {
-          const agent = await build(spec)
-          // Strip every graph tool so graphs do not nest.
-          for (const agentTool of agent.toolRegistry.list()) {
-            if (GRAPH_TOOLS.has(agentTool)) agent.toolRegistry.remove(agentTool.name)
+        try {
+          for (const spec of specs) {
+            const agent = await build(spec)
+            // Strip every graph tool so graphs do not nest.
+            for (const agentTool of agent.toolRegistry.list()) {
+              if (GRAPH_TOOLS.has(agentTool)) agent.toolRegistry.remove(agentTool.name)
+            }
+            agents.push(agent)
           }
-          agents.push(agent)
+        } catch (error) {
+          if (!streamer.isResuming()) throw error
+          const message = error instanceof Error ? error.message : String(error)
+          logger.warn(`tool_use_id=<${toolUseId}>, error=<${message}> | failed to rebuild interrupted graph`)
+          // Always throws: a missing child leaves the streamer unfinished.
+          await streamer.resume(GRAPH_ADAPTER, undefined, UNAVAILABLE_MESSAGE)
+          throw error
         }
-      } catch (error) {
-        if (!streamer.isResuming()) throw error
-        const message = error instanceof Error ? error.message : String(error)
-        logger.warn(`tool_use_id=<${toolUseId}>, error=<${message}> | failed to rebuild interrupted graph`)
-        // Always throws: a missing child leaves the streamer unfinished.
-        await streamer.resume(GRAPH_ADAPTER, undefined, UNAVAILABLE_MESSAGE)
-        throw error
-      }
 
-      // Stable ids let the stored turn be loaded into the graph rebuilt on resume.
-      const graph = new Graph({
-        id: `graph:${encodeURIComponent(toolUseId)}`,
-        // Keyed by the model's node name, since an AgentNode otherwise takes its agent's id.
-        nodes: agents.map((agent, index) => Object.assign(new AgentNode({ agent }), { id: specs[index]!.name! })),
-        edges,
-        maxSteps,
-        timeout,
-        nodeTimeout,
-      })
-      const resumed = await streamer.resume(GRAPH_ADAPTER, graph, UNAVAILABLE_MESSAGE)
-      const graphInput: MultiAgentInput = resumed ?? task
-      logger.debug(`task=<${task.slice(0, 120)}>, nodes=<${agents.length}>, edges=<${edges.length}> | starting graph`)
-      return yield* streamGraph(streamer, graph, graphInput, toolContext)
+        // Stable ids let the stored turn be loaded into the graph rebuilt on resume.
+        const graph = new Graph({
+          id: `graph:${encodeURIComponent(toolUseId)}`,
+          // Keyed by the model's node name, since an AgentNode otherwise takes its agent's id.
+          nodes: agents.map((agent, index) => Object.assign(new AgentNode({ agent }), { id: specs[index]!.name! })),
+          edges,
+          maxSteps,
+          timeout,
+          nodeTimeout,
+        })
+        const resumed = await streamer.resume(GRAPH_ADAPTER, graph, UNAVAILABLE_MESSAGE)
+        const graphInput: MultiAgentInput = resumed ?? task
+        logger.debug(`task=<${task.slice(0, 120)}>, nodes=<${agents.length}>, edges=<${edges.length}> | starting graph`)
+        return yield* streamGraph(streamer, graph, graphInput, toolContext)
+      } finally {
+        // The streamer has stored an interrupted turn by now, so shutting down cannot lose it.
+        await shutdownChildren(agents, name, toolUseId, 'graph agent')
+      }
     },
   })
   GRAPH_TOOLS.add(graphTool)

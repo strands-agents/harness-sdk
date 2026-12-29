@@ -2,7 +2,12 @@ import type { SageMakerRuntimeClient } from '@aws-sdk/client-sagemaker-runtime'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { isNode } from '../../__fixtures__/environment.js'
-import { ContextWindowOverflowError, ModelError, ModelThrottledError } from '../../errors.js'
+import {
+  ContextWindowOverflowError,
+  DecisionProviderResponseError,
+  ModelError,
+  ModelThrottledError,
+} from '../../errors.js'
 
 const mockSend = vi.fn()
 const mockSageMakerRuntimeClient = vi.fn(function (this: { send: typeof mockSend }) {
@@ -166,12 +171,14 @@ describe('SageMakerDecisionModel', () => {
       },
       { OriginalStatusCode: '413' },
       { $metadata: { httpStatusCode: 413 } },
-    ])('maps a container error %o to ContextWindowOverflowError', async (fields) => {
-      mockSend.mockRejectedValue(sageMakerError('ModelError', fields))
+    ])('maps a container error %o to ContextWindowOverflowError with the original cause', async (fields) => {
+      const cause = sageMakerError('ModelError', fields)
+      mockSend.mockRejectedValue(cause)
 
-      await expect(askError(new SageMakerDecisionModel({ endpointName: ENDPOINT_NAME }))).resolves.toBeInstanceOf(
-        ContextWindowOverflowError
-      )
+      const error = await askError(new SageMakerDecisionModel({ endpointName: ENDPOINT_NAME }))
+
+      expect(error).toBeInstanceOf(ContextWindowOverflowError)
+      expect((error as Error).cause).toBe(cause)
     })
 
     it.each([
@@ -207,19 +214,22 @@ describe('SageMakerDecisionModel', () => {
 
       const decision = new SageMakerDecisionModel({ endpointName: ENDPOINT_NAME })
 
-      await expect(decision.ask('state', { q: { question: 'ok?', choices: 'boolean' } })).rejects.toThrow(
-        /non-JSON response/
-      )
+      const pending = decision.ask('state', { q: { question: 'ok?', choices: 'boolean' } })
+      await expect(pending).rejects.toBeInstanceOf(DecisionProviderResponseError)
+      await expect(pending).rejects.toThrow(/non-JSON response/)
     })
 
-    it('rejects an empty response body as a non-object response', async () => {
-      mockSend.mockResolvedValue({ Body: new Uint8Array() })
+    it.each([
+      ['an empty', new Uint8Array()],
+      ['a null', null],
+    ])('rejects %s response body as a non-object response', async (_, body) => {
+      mockSend.mockResolvedValue({ Body: body })
 
       const decision = new SageMakerDecisionModel({ endpointName: ENDPOINT_NAME })
 
-      await expect(decision.ask('state', { q: { question: 'ok?', choices: 'boolean' } })).rejects.toThrow(
-        /decision provider response must be an object/
-      )
+      const pending = decision.ask('state', { q: { question: 'ok?', choices: 'boolean' } })
+      await expect(pending).rejects.toBeInstanceOf(DecisionProviderResponseError)
+      await expect(pending).rejects.toThrow(/decision provider response must be an object/)
     })
   })
 

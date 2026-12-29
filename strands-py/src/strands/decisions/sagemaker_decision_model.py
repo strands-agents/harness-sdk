@@ -12,8 +12,8 @@ from botocore.exceptions import ClientError
 
 from ..types.exceptions import (
     ContextWindowOverflowException,
+    DecisionProviderResponseException,
     ModelThrottledException,
-    StructuredOutputException,
 )
 from ._system_one_http_adapter import (
     _ask_system_one,
@@ -38,9 +38,9 @@ class SageMakerDecisionModel(DecisionModel):
     ``sagemaker:InvokeEndpoint`` on the endpoint.
 
     ``ask`` raises ``ModelThrottledException`` when the endpoint is throttled,
-    ``ContextWindowOverflowException`` when the request is too large, ``ValueError`` for an invalid
-    request, and ``StructuredOutputException`` for a malformed response. Other SageMaker errors
-    propagate unchanged.
+    ``ContextWindowOverflowException`` when the request is too large, ``ValueError`` for an
+    invalid request, and ``DecisionProviderResponseException`` for a malformed response. Other
+    SageMaker errors propagate unchanged.
 
     Example:
         ```python
@@ -131,7 +131,7 @@ class SageMakerDecisionModel(DecisionModel):
         try:
             return json.loads(text, parse_constant=_reject_json_constant)
         except ValueError as error:
-            raise StructuredOutputException("decision provider returned a non-JSON response") from error
+            raise DecisionProviderResponseException("decision provider returned a non-JSON response") from error
 
 
 def _build_client(
@@ -183,7 +183,7 @@ def _is_context_overflow_message(original_message: Any) -> bool:
     if not isinstance(original_message, str):
         return False
     try:
-        parsed = json.loads(original_message)
+        parsed = json.loads(original_message, parse_constant=_reject_json_constant)
     except ValueError:
         return False
     detail = parsed.get("detail") if isinstance(parsed, dict) else None

@@ -1,13 +1,17 @@
 """Unit tests for steering handler base class."""
 
 import inspect
+import logging
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from strands import Agent, tool
 from strands.hooks.events import AfterModelCallEvent, BeforeToolCallEvent
 from strands.hooks.registry import HookRegistry
+from strands.interrupt import InterruptException
 from strands.plugins import Plugin
+from strands.types.exceptions import EventLoopException
 from strands.vended_plugins.steering.core.action import Guide, Interrupt, Proceed
 from strands.vended_plugins.steering.core.context import (
     SteeringContext,
@@ -15,6 +19,7 @@ from strands.vended_plugins.steering.core.context import (
     SteeringContextProvider,
 )
 from strands.vended_plugins.steering.core.handler import SteeringHandler
+from tests.fixtures.mocked_model_provider import MockedModelProvider
 
 
 class TestSteeringHandler(SteeringHandler):
@@ -462,49 +467,157 @@ async def test_model_steering_interrupt_raises_error():
         await handler.provide_model_steering_guidance(event)
 
 
-@pytest.mark.asyncio
-async def test_model_steering_exception_handling():
-    """Test model steering handles exceptions gracefully."""
-
-    class ExceptionModelHandler(SteeringHandler):
-        async def steer_after_model(self, *, agent, message, stop_reason, **kwargs):
-            raise RuntimeError("Test exception")
-
-    handler = ExceptionModelHandler()
-    agent = Mock()
+def _model_event():
     stop_response = Mock()
     stop_response.message = {"role": "assistant", "content": [{"text": "Hello"}]}
     stop_response.stop_reason = "end_turn"
     event = Mock(spec=AfterModelCallEvent)
-    event.agent = agent
+    event.agent = Mock()
     event.stop_response = stop_response
     event.retry = False
+    return event
 
-    # Should not raise, just return early
-    await handler.provide_model_steering_guidance(event)
 
-    # retry should not be set since exception occurred
-    assert event.retry is False
+def _raising_handler(on_error, error=None):
+    class RaisingHandler(SteeringHandler):
+        async def steer_before_tool(self, *, agent, tool_use, **kwargs):
+            raise error or RuntimeError("Test exception")
+
+        async def steer_after_model(self, *, agent, message, stop_reason, **kwargs):
+            raise error or RuntimeError("Test exception")
+
+    RaisingHandler.on_error = on_error
+    return RaisingHandler()
+
+
+def test_on_error_defaults_to_throw():
+    assert TestSteeringHandler().on_error == "throw"
 
 
 @pytest.mark.asyncio
-async def test_tool_steering_exception_handling():
-    """Test tool steering handles exceptions gracefully."""
+async def test_tool_steering_error_throw_raises():
+    event = BeforeToolCallEvent(agent=Mock(), selected_tool=None, tool_use={"name": "t"}, invocation_state={})
 
-    class ExceptionToolHandler(SteeringHandler):
+    with pytest.raises(RuntimeError, match="Test exception"):
+        await _raising_handler("throw").provide_tool_steering_guidance(event)
+
+
+@pytest.mark.asyncio
+async def test_tool_steering_error_deny_cancels_tool(caplog):
+    event = BeforeToolCallEvent(agent=Mock(), selected_tool=None, tool_use={"name": "t"}, invocation_state={})
+
+    with caplog.at_level(logging.WARNING):
+        await _raising_handler("deny").provide_tool_steering_guidance(event)
+
+    assert event.cancel_tool == "DENIED: Handler threw: Test exception"
+    assert "on_error=<deny>" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_tool_steering_error_proceed_runs_tool(caplog):
+    event = BeforeToolCallEvent(agent=Mock(), selected_tool=None, tool_use={"name": "t"}, invocation_state={})
+
+    with caplog.at_level(logging.WARNING):
+        await _raising_handler("proceed").provide_tool_steering_guidance(event)
+
+    assert not event.cancel_tool
+    assert "on_error=<proceed>" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_model_steering_error_throw_raises():
+    with pytest.raises(RuntimeError, match="Test exception"):
+        await _raising_handler("throw").provide_model_steering_guidance(_model_event())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("on_error", ["deny", "proceed"])
+async def test_model_steering_error_deny_or_proceed_accepts_response(on_error, caplog):
+    event = _model_event()
+
+    with caplog.at_level(logging.WARNING):
+        await _raising_handler(on_error).provide_model_steering_guidance(event)
+
+    assert event.retry is False
+    assert f"on_error=<{on_error}>" in caplog.text
+    assert ("deny has no effect" in caplog.text) == (on_error == "deny")
+
+
+@pytest.mark.asyncio
+async def test_on_error_does_not_cover_errors_applying_the_action():
+    """on_error covers the steering decision, not failures while the agent applies it."""
+
+    class GuideHandler(SteeringHandler):
+        on_error = "proceed"
+
+        async def steer_after_model(self, *, agent, message, stop_reason, **kwargs):
+            return Guide(reason="be nicer")
+
+    event = _model_event()
+    event.agent._append_messages = AsyncMock(side_effect=OSError("session store down"))
+
+    with pytest.raises(OSError, match="session store down"):
+        await GuideHandler().provide_model_steering_guidance(event)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("on_error", ["throw", "deny", "proceed"])
+async def test_steering_interrupt_exception_propagates_regardless_of_on_error(on_error):
+    handler = _raising_handler(on_error, error=InterruptException(Mock()))
+    event = BeforeToolCallEvent(agent=Mock(), selected_tool=None, tool_use={"name": "t"}, invocation_state={})
+
+    with pytest.raises(InterruptException):
+        await handler.provide_tool_steering_guidance(event)
+    with pytest.raises(InterruptException):
+        await handler.provide_model_steering_guidance(_model_event())
+
+
+def _agent_with_guarded_tool(on_error):
+    class ToolRaisingHandler(SteeringHandler):
         async def steer_before_tool(self, *, agent, tool_use, **kwargs):
             raise RuntimeError("Test exception")
 
-    handler = ExceptionToolHandler()
-    agent = Mock()
-    tool_use = {"name": "test_tool"}
-    event = BeforeToolCallEvent(agent=agent, selected_tool=None, tool_use=tool_use, invocation_state={})
+    ToolRaisingHandler.on_error = on_error
+    calls = []
 
-    # Should not raise, just return early
-    await handler.provide_tool_steering_guidance(event)
+    @tool
+    def guarded() -> str:
+        """Guarded tool."""
+        calls.append(1)
+        return "ran"
 
-    # cancel_tool should not be set since exception occurred
-    assert not event.cancel_tool
+    model = MockedModelProvider(
+        [
+            {"role": "assistant", "content": [{"toolUse": {"toolUseId": "t1", "name": "guarded", "input": {}}}]},
+            {"role": "assistant", "content": [{"text": "done"}]},
+        ]
+    )
+    return Agent(model=model, tools=[guarded], plugins=[ToolRaisingHandler()], callback_handler=None), calls
+
+
+def test_tool_steering_error_fails_agent_invocation_by_default():
+    agent, calls = _agent_with_guarded_tool("throw")
+
+    with pytest.raises(EventLoopException, match="Test exception"):
+        agent("go")
+    assert calls == []
+
+
+def test_tool_steering_error_deny_returns_denial_to_model():
+    agent, calls = _agent_with_guarded_tool("deny")
+
+    agent("go")
+
+    assert calls == []
+    assert agent.messages[2]["content"] == [
+        {
+            "toolResult": {
+                "toolUseId": "t1",
+                "status": "error",
+                "content": [{"text": "DENIED: Handler threw: Test exception"}],
+            }
+        }
+    ]
 
 
 # Default implementation tests

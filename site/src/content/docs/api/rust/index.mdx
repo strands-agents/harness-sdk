@@ -1,0 +1,38 @@
+---
+title: Rust API Reference
+description: >-
+  Browse Rust API references for the Strands Agents SDK, attribute macros, and
+  preconfigured harness, including models, tools, sessions, and observability.
+languages: Rust
+---
+
+import { CardGrid, LinkCard } from '@astrojs/starlight/components'
+
+The Rust API reference is generated from the SDK source and hosted with this
+site. Use it alongside the task-focused guides.
+
+:::note[Developer preview]
+Before 1.0, breaking API changes land in a `0.MINOR.0` release.
+`0.x.PATCH` releases remain backward compatible within their minor line.
+:::
+
+<CardGrid>
+  <LinkCard
+    title="strands"
+    description="Agent loop, models, tools, hooks, sessions, MCP, and observability."
+    href="./reference/strands/index.html"
+  />
+  <LinkCard
+    title="strands-macros"
+    description="Attribute macros for typed function and method tools."
+    href="./reference/strands_macros/index.html"
+  />
+  <LinkCard
+    title="strands-harness"
+    description="A preconfigured agent with tools, memory, and context management."
+    href="./reference/strands_harness/index.html"
+  />
+</CardGrid>
+
+Start with the [Rust quickstart](../../user-guide/sdk/quickstart/rust/) for a
+complete project using the `strands` crate.

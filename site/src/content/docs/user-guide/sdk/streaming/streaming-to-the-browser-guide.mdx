@@ -1,18 +1,23 @@
 ---
 title: Stream to the browser with SSE
 description: >-
-  Stream a Strands agent to the browser from Express or Next.js with server-sent
-  events, a versioned event schema, and event IDs that survive reconnects.
+  Stream a Strands agent to the browser with server-sent events, a versioned
+  public schema, and event IDs designed for reconnects.
 sidebar:
   label: "Stream to the browser"
 tags: [streaming]
-languages: TypeScript
+languages: [TypeScript, Rust]
 addedDate: 2026-10-23
 sourceLinks:
   - path: strands-ts/src/hooks/events.ts
   - path: strands-ts/src/models/streaming.ts
   - path: strands-ts/src/types/agent.ts
+  - path: strands-rs/strands/src/agent/stream.rs
+  - path: strands-rs/strands/src/hooks/events.rs
 ---
+
+<Tabs>
+<Tab label="TypeScript">
 
 Show your users the agent's answer while the model is still generating it. A model
 produces its response token by token, and each tool call adds a pause before the next
@@ -25,8 +30,8 @@ This guide builds that stream with [server-sent events (SSE)][mdn-sse], from Exp
 the Next.js App Router. Each prompt starts a run, one agent invocation that the server
 tracks by ID. You define a public event schema that never carries reasoning or tool input.
 Every event in a run gets an ID the browser can resume from. Every run ends with one
-authoritative final message. The examples are TypeScript, but the pattern carries over to
-a Python server: a public schema, an allowlist, event IDs, and one final event.
+authoritative final message. The examples use a public schema, an allowlist,
+event IDs, and one final event.
 
 Writing the agent's events straight into the HTTP response breaks in two ways. A dropped
 connection loses the rest of the answer, and the browser receives every Strands event,
@@ -508,6 +513,108 @@ Continue with these pages:
 - [Async Iterators](./async-iterators.md): consume the stream directly in server code.
 - [Session management](../agents/session-management.md): keep a conversation across runs.
 - [Deploy to production](../deploy/index.md): deployment options for the server.
+
+</Tab>
+<Tab label="Rust">
+
+Show users the agent's answer while the model is still generating it. An Axum
+route can turn the agent stream into [server-sent events (SSE)][mdn-sse] that a
+browser consumes with `EventSource`.
+
+The server must define its own public event schema. Do not serialize raw agent
+events to the browser: model updates can include reasoning or tool input that
+belongs on the server.
+
+<h2 id="rust-add-the-server-dependencies">Add the server dependencies</h2>
+
+This example uses the default Amazon Bedrock model:
+
+```bash
+cargo add strands futures async-stream axum serde_json
+cargo add serde --features derive
+cargo add tokio --features macros,rt-multi-thread,net
+```
+
+Configure credentials for the model provider before starting the server.
+
+<h2 id="rust-stream-allowlisted-events">Stream allowlisted events</h2>
+
+Map only text updates, the final result, and a generic failure state. Every
+public event carries a schema version and an increasing ID:
+
+```rust
+--8<-- "user-guide/sdk/streaming/streaming-to-the-browser-guide.rs:axum_sse"
+```
+
+The route accepts `GET /events?prompt=<prompt>`. It keeps provider errors on the
+server and sends a generic failure event to the browser. Add tool status events
+only when the UI needs them, and never include tool input or results by default.
+
+<h2 id="rust-read-the-stream-in-the-browser">Read the stream in the browser</h2>
+
+Serve this page from the same origin as the Axum route:
+
+```html
+<!doctype html>
+<html lang="en">
+  <body>
+    <p id="answer"></p>
+    <script type="module">
+      const answer = document.querySelector("#answer")
+      const query = new URLSearchParams({
+        prompt: "What is agent observability?",
+      })
+      const source = new EventSource(`/events?${query}`)
+
+      source.addEventListener("text", (message) => {
+        answer.textContent += JSON.parse(message.data).text
+      })
+      source.addEventListener("final", (message) => {
+        answer.textContent = JSON.parse(message.data).text
+        source.close()
+      })
+      source.addEventListener("failed", () => {
+        source.close()
+      })
+    </script>
+  </body>
+</html>
+```
+
+`EventSource` reconnects automatically and sends the last SSE ID it received.
+The focused handler above starts a new invocation for every request, so it does
+not resume an interrupted run.
+
+<h2 id="rust-make-reconnects-resume-the-same-run">
+  Make reconnects resume the same run
+</h2>
+
+For resumable streams, separate starting a run from subscribing to it:
+
+1. Accept the prompt through `POST /runs`, start the agent in a background
+   task, and return a run ID.
+2. Store every public event under that run ID with its increasing event ID.
+3. Subscribe through `GET /runs/<id>/events`.
+4. Read the `Last-Event-ID` header and replay newer stored events before
+   forwarding live events.
+5. End every run with exactly one terminal event: `final` on success or
+   `failed` on error.
+
+Use a shared store when more than one server instance can handle a reconnect.
+Authenticate both routes, verify that the caller owns the run, bound the replay
+buffer, and keep `text/event-stream` responses out of compression middleware.
+
+<h2 id="rust-next-steps">Next steps</h2>
+
+- [Stream event types](./events.md): choose which agent events belong in the
+  public schema.
+- [Async Iterators](./async-iterators.md): consume the stream in server code.
+- [Session management](../agents/session-management.md): keep a conversation
+  across runs.
+- [Deploy to production](../deploy/index.md): choose a host for the server.
+
+</Tab>
+</Tabs>
 
 [mdn-sse]: https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events
 [next-after]: https://nextjs.org/docs/app/api-reference/functions/after

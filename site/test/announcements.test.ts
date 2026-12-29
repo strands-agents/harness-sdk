@@ -180,6 +180,52 @@ describe('homepageBanner', () => {
     expect(bannerHrefs(banner)).toEqual(['/blog/first/', '/blog/second/'])
   })
 
+  it('adds a newer blog post in front of a multi-link announcement', () => {
+    const links = [
+      { title: 'First', href: '/blog/first/' },
+      { title: 'Second', href: '/blog/second/' },
+    ]
+    const manual = { ...makeAnnouncement('2026-10-07', 'Campaign'), links }
+    const posts = [makePost('2026-10-07', 'Second'), makePost('2026-10-09', 'New post')]
+
+    expect(homepageBanner([manual], posts, day('2026-10-09'))).toEqual({
+      title: 'Campaign',
+      href: '/blog/new-post/',
+      linkText: 'Learn more',
+      links: [{ title: 'New post', href: '/blog/new-post/' }, ...links],
+      date: new Date('2026-10-07T00:00:00Z'),
+      expires: '2026-10-20',
+    })
+    expect(homepageBanner([manual], posts, day('2026-10-21'))).toEqual(latestPostBanner(posts))
+  })
+
+  it('keeps a pinned multi-link announcement as written', () => {
+    const links = [
+      { title: 'First', href: '/blog/first/' },
+      { title: 'Second', href: '/blog/second/' },
+    ]
+    const manual = {
+      ...makeAnnouncement('2026-10-07', 'Campaign'),
+      links,
+      expires: new Date('2026-10-20T00:00:00Z'),
+    }
+
+    expect(homepageBanner([manual], [makePost('2026-10-09', 'New post')], day('2026-10-09'))?.links).toEqual(links)
+  })
+
+  it('does not repeat a newer blog post the announcement already links to', () => {
+    const links = [
+      { title: 'First', href: '/blog/first/' },
+      { title: 'Second', href: '/blog/second/' },
+    ]
+    const manual = { ...makeAnnouncement('2026-10-07', 'Campaign'), links }
+
+    expect(homepageBanner([manual], [makePost('2026-10-09', 'Second')], day('2026-10-09'))?.links).toEqual([
+      { title: 'Second', href: '/blog/second/' },
+      { title: 'First', href: '/blog/first/' },
+    ])
+  })
+
   it('returns undefined when there are no announcements or posts', () => {
     expect(homepageBanner([], [], day('2026-10-15'))).toBeUndefined()
   })

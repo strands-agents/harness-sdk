@@ -210,6 +210,7 @@ export interface MemoryAddToolConfig extends MemoryToolConfig {
    *   failure to the model if any store write fails.
    * - `false`: fire-and-forget — the tool returns `{ accepted }` once writes are dispatched (so a
    *   slow backend never blocks the agent loop); per-store failures are logged.
+   *   {@link MemoryManager.flush} waits for these writes at shutdown.
    */
   waitForWrites?: boolean
 }

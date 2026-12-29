@@ -10,6 +10,7 @@ import { createRetrievalTool } from '../../context-manager/retrieval-tool.js'
 import { LOAD_TOOLS_TOOL_NAME } from '../../tools/load-tools.js'
 import { tool } from '../../tools/tool-factory.js'
 import { OffloadedBlock, TextBlock, ToolResultBlock } from '../../types/messages.js'
+import { ImageBlock } from '../../types/media.js'
 import type { ConversationManager } from '../../conversation-manager/conversation-manager.js'
 
 function internals(agent: Agent): any {
@@ -141,23 +142,59 @@ describe('Agent contextManager', () => {
       expect(agent.contextManager?.getTools()).toEqual([retrieval, loader])
     })
 
-    it('rejects an agent tool named load_tools when it defers tools', async () => {
-      const loadTools = tool({
-        name: 'load_tools',
+    it.each([
+      ['load_tools', 'Offload.defer without search', Offload.defer('toolSpecs')],
+      ['search_tools', 'the deferredToolLoading preset', 'deferredToolLoading' as const],
+    ])('rejects an agent tool named %s, the loader of %s', async (name, _strategyName, strategy) => {
+      const agentTool = tool({
+        name,
         description: 'Load data.',
         inputSchema: z.object({}),
         callback: () => 'done',
       })
       const agent = new Agent({
         model: new MockMessageModel(),
-        tools: [loadTools],
-        contextManager: { strategies: ['deferredToolLoading'] },
+        tools: [agentTool],
+        contextManager: { strategies: [strategy] },
+      })
+      await expect(agent.initialize()).rejects.toThrow(
+        `contextManager adds a tool named '${name}' for Offload.defer and the 'deferredToolLoading' preset, and the ` +
+          "agent already has one; rename the agent's tool"
+      )
+    })
+
+    it.each([
+      ['search_tools', 'Offload.defer without search', undefined],
+      ['load_tools', 'search', 'client' as const],
+    ])('runs an agent tool named %s, which is not the loader of %s', async (name, _strategyName, search) => {
+      const callback = vi.fn(() => 'done')
+      const agentTool = tool({
+        name,
+        description: 'Look up data.',
+        inputSchema: z.object({ id: z.string() }),
+        callback,
+      })
+      const other = tool({ name: 'other', description: 'Other.', inputSchema: z.object({ id: z.string() }), callback })
+      const model = new MockMessageModel()
+      model.updateConfig({ modelInfo: { capabilities: { deferredToolLoading: 'stubs' } } })
+      vi.spyOn(model, 'stream')
+      model
+        .addTurn({ type: 'toolUseBlock', name, toolUseId: 'call-1', input: { id: 'a' } })
+        .addTurn({ type: 'textBlock', text: 'done' })
+      const strategy = Offload.defer([`!${name}`], search ? { search } : {})
+      const agent = new Agent({
+        model,
+        tools: [agentTool, other],
+        contextManager: { strategies: [strategy] },
+        printer: false,
       })
 
-      await expect(agent.initialize()).rejects.toThrow(
-        "contextManager adds a tool named 'load_tools' for Offload.defer and the 'deferredToolLoading' preset, and " +
-          "the agent already has one; rename the agent's tool"
-      )
+      await agent.invoke('Look it up.')
+
+      const [, options] = vi.mocked(model.stream).mock.calls[0]!
+      expect(options?.deferredTools).toEqual(new Set(['other']))
+      expect(options?.toolSpecs?.find((spec) => spec.name === name)).toEqual(agentTool.toolSpec)
+      expect(callback).toHaveBeenCalledTimes(1)
     })
   })
 
@@ -181,6 +218,37 @@ describe('Agent contextManager', () => {
   })
 
   describe('offloaded tool results', () => {
+    // A size-only threshold keeps unmeasured media until the model receives it (#6195).
+    it.each([
+      { name: 'all tools', target: 'toolResults' as const },
+      { name: 'a named tool', target: ['tool::readFile'] },
+    ])('sends the model a new tool image when targeting $name', async ({ target }) => {
+      const image = new ImageBlock({ format: 'png', source: { bytes: new Uint8Array(4000) } })
+      const readFile = tool({
+        name: 'readFile',
+        description: 'reads an image',
+        inputSchema: z.object({}),
+        callback: () => image,
+      })
+      const model = new MockMessageModel()
+        .addTurn({ type: 'toolUseBlock', name: 'readFile', toolUseId: 'image-1', input: {} })
+        .addTurn({ type: 'textBlock', text: 'done' })
+      const sent = vi.spyOn(model, 'streamAggregated')
+      const agent = new Agent({
+        model,
+        tools: [readFile],
+        printer: false,
+        contextManager: { stash: false, strategies: [Offload.drop(target).when({ blockThreshold: 500 })] },
+      })
+
+      await agent.invoke('describe the image')
+
+      expect(sent).toHaveBeenCalledTimes(2)
+      expect(sent.mock.calls[1]![0][2]!.content).toEqual([
+        new ToolResultBlock({ toolUseId: 'image-1', status: 'success', content: [image] }),
+      ])
+    })
+
     it('stores an sends the model its text, and resolves the toolUseId to the original', async () => {
       const rows = tool({
         name: 'rows',

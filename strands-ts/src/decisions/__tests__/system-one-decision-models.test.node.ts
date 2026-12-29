@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { InvocationContextImpl } from '../../agent/invocation-context.js'
-import { ContextWindowOverflowError, ModelError, ModelThrottledError } from '../../errors.js'
+import {
+  ContextWindowOverflowError,
+  DecisionProviderResponseError,
+  ModelError,
+  ModelThrottledError,
+} from '../../errors.js'
 import { DocumentBlock, ImageBlock, VideoBlock } from '../../types/media.js'
 import { GuardContentBlock, JsonBlock, Message, TextBlock, ToolResultBlock } from '../../types/messages.js'
 import { DecisionModel } from '../decision-model.js'
@@ -116,7 +121,9 @@ describe.each(PROVIDERS)('$name', ({ create, endpoint, defaultModelId, providerN
       const decision = create({ apiKey: 'test-key', fetch: fakeFetch(responseBody({})) })
       const questions = Object.fromEntries([[id, { question: 'ok?', choices: 'boolean' } satisfies Question]])
 
-      await expect(decision.ask('state', questions)).rejects.toThrow(`omitted answer for question id=<${id}>`)
+      const pending = decision.ask('state', questions)
+      await expect(pending).rejects.toBeInstanceOf(DecisionProviderResponseError)
+      await expect(pending).rejects.toThrow(`omitted answer for question id=<${id}>`)
     })
 
     it('maps questions and returns typed answers with confidence metadata', async () => {
@@ -376,6 +383,72 @@ describe.each(PROVIDERS)('$name', ({ create, endpoint, defaultModelId, providerN
       await expect(pending).rejects.toBeInstanceOf(ModelError)
     })
 
+    it('bounds a request through the default fetch with a 30-second timeout', async () => {
+      const timeoutController = new AbortController()
+      const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(timeoutController.signal)
+      const fetch = vi.fn(
+        (_input: string | URL | Request, init?: RequestInit): Promise<Response> =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason))
+          })
+      )
+      vi.stubGlobal('fetch', fetch)
+      const decision = create({ apiKey: 'test-key' })
+
+      const pending = decision.ask('state', { q: { question: 'ok?', choices: 'boolean' } })
+      const timeoutError = new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+      timeoutController.abort(timeoutError)
+      const error = await pending.then(
+        () => undefined,
+        (caught: unknown) => caught
+      )
+
+      expect(timeout).toHaveBeenCalledWith(30_000)
+      expect(error).toBeInstanceOf(ModelError)
+      expect(error).toEqual(
+        new ModelError(`${providerName} decision request failed: The operation was aborted due to timeout`, {
+          cause: timeoutError,
+        })
+      )
+    })
+
+    it('combines the default timeout with the cancel signal', async () => {
+      const timeoutControllers: AbortController[] = []
+      vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => {
+        const controller = new AbortController()
+        timeoutControllers.push(controller)
+        return controller.signal
+      })
+      const fetch = fakeFetch(responseBody({ q: { type: 'noul', noul: 1 } }))
+      vi.stubGlobal('fetch', fetch)
+      const decision = create({ apiKey: 'test-key' })
+      const cancelled = new AbortController()
+      const timedOut = new AbortController()
+
+      await decision.ask('state', { q: { question: 'ok?', choices: 'boolean' } }, { cancelSignal: cancelled.signal })
+      await decision.ask('state', { q: { question: 'ok?', choices: 'boolean' } }, { cancelSignal: timedOut.signal })
+      await decision.ask('state', { q: { question: 'ok?', choices: 'boolean' } })
+
+      const [byCancel, byTimeout, timeoutOnly] = vi.mocked(fetch).mock.calls.map(([, init]) => init?.signal)
+      expect(timeoutOnly).toBe(timeoutControllers[2]!.signal)
+      cancelled.abort(new Error('cancelled'))
+      expect(byCancel?.reason).toEqual(new Error('cancelled'))
+      expect(byTimeout?.aborted).toBe(false)
+      timeoutControllers[1]!.abort(new Error('timed out'))
+      expect(byTimeout?.reason).toEqual(new Error('timed out'))
+    })
+
+    it('leaves the timeout of a caller-supplied fetch to the caller', async () => {
+      const timeout = vi.spyOn(AbortSignal, 'timeout')
+      const fetch = fakeFetch(responseBody({ q: { type: 'noul', noul: 1 } }))
+      const decision = create({ apiKey: 'test-key', fetch })
+
+      await decision.ask('state', { q: { question: 'ok?', choices: 'boolean' } })
+
+      expect(timeout).not.toHaveBeenCalled()
+      expect(vi.mocked(fetch).mock.calls[0]?.[1]).not.toHaveProperty('signal')
+    })
+
     it.each([429, 503, 529])('maps HTTP %s to ModelThrottledError with the HTTP failure as cause', async (status) => {
       const decision = create({
         apiKey: 'test-key',
@@ -598,6 +671,27 @@ describe.each(PROVIDERS)('$name', ({ create, endpoint, defaultModelId, providerN
   })
 })
 
+describe.each(PROVIDERS)('$name explicit model id', ({ create, name }) => {
+  it.each(['', '   '])('rejects an explicit model id that is empty after trimming %j', (modelId) => {
+    expect(() => create({ apiKey: 'test-key', modelId })).toThrow(
+      new Error(`${name} modelId must be a non-empty string`)
+    )
+  })
+
+  it('trims whitespace around an explicit model id', async () => {
+    const captured: CapturedRequest[] = []
+    const decision = create({
+      apiKey: 'test-key',
+      modelId: '  pinned-model  ',
+      fetch: fakeFetch(responseBody({ q: { type: 'noul', noul: 1 } }), { captured }),
+    })
+
+    await decision.ask('state', { q: { question: 'ok?', choices: 'boolean' } })
+
+    expect(captured[0]?.body['model']).toBe('pinned-model')
+  })
+})
+
 describe('TypeSafeDecisionModel construction', () => {
   it('reads TYPESAFE_API_KEY', async () => {
     vi.stubEnv('TYPESAFE_API_KEY', 'typesafe-env-key')
@@ -715,9 +809,9 @@ describe('DecisionsAPIDecisionModel', () => {
         fetch: fakeFetch({ code, message: 'request rejected' }),
       })
 
-      await expect(decision.ask('state', { q: { question: 'ok?', choices: 'boolean' } })).rejects.toThrow(
-        `error code ${String(code)}: request rejected`
-      )
+      const pending = decision.ask('state', { q: { question: 'ok?', choices: 'boolean' } })
+      await expect(pending).rejects.toBeInstanceOf(DecisionProviderResponseError)
+      await expect(pending).rejects.toThrow(`error code ${String(code)}: request rejected`)
     })
 
     it.each([
@@ -726,7 +820,9 @@ describe('DecisionsAPIDecisionModel', () => {
     ])('rejects the malformed envelope $payload', async ({ payload, message }) => {
       const decision = new DecisionsAPIDecisionModel({ apiKey: 'test-key', fetch: fakeFetch(payload) })
 
-      await expect(decision.ask('state', { q: { question: 'ok?', choices: 'boolean' } })).rejects.toThrow(message)
+      const pending = decision.ask('state', { q: { question: 'ok?', choices: 'boolean' } })
+      await expect(pending).rejects.toBeInstanceOf(DecisionProviderResponseError)
+      await expect(pending).rejects.toThrow(message)
     })
 
     it('maps an enveloped HTTP 401 to an HTTP failure rather than an envelope error', async () => {

@@ -1,4 +1,4 @@
-import { ModelError } from '../errors.js'
+import { DecisionProviderResponseError } from '../errors.js'
 import { DecisionModel } from './decision-model.js'
 import {
   askSystemOne,
@@ -24,7 +24,10 @@ export interface DecisionsAPIDecisionModelOptions {
   readonly modelId?: string
   /** Default minimum confidence. Defaults to `0.5`. */
   readonly defaultMinConfidence?: number
-  /** Custom fetch implementation, primarily for transport configuration and tests. */
+  /**
+   * Custom fetch implementation, primarily for transport configuration and tests. When omitted, the global
+   * `fetch` is used with a 30-second timeout covering the whole request; a custom `fetch` sets its own.
+   */
   readonly fetch?: typeof globalThis.fetch
 }
 
@@ -44,7 +47,7 @@ export class DecisionsAPIDecisionModel extends DecisionModel {
 
   /**
    * @param options - Provider, model, and confidence configuration.
-   * @throws Error if the API key, confidence threshold, or fetch implementation is invalid.
+   * @throws Error if the API key, model identifier, confidence threshold, or fetch implementation is invalid.
    */
   constructor(options: DecisionsAPIDecisionModelOptions = {}) {
     super()
@@ -81,7 +84,7 @@ export class DecisionsAPIDecisionModel extends DecisionModel {
     const code = payload['code']
     if (code !== 0) {
       const detail = typeof payload['message'] === 'string' ? `: ${payload['message']}` : ''
-      throw new ModelError(`decision provider returned error code ${String(code)}${detail}`)
+      throw new DecisionProviderResponseError(`decision provider returned error code ${String(code)}${detail}`)
     }
 
     const data = requireRecord(payload['data'], 'decision provider data')
