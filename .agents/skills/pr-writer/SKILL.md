@@ -64,13 +64,15 @@ public API.
 Apply these rules:
 
 - **Human Overview**: This section belongs to the human. Ask them to write it in their own words. If they decline, or
-  say to go ahead without one, fall back to summarizing the prompts the human gave you during this conversation, under
-  a `**Prompt summary (agent-written)**` sub-heading. Rules for the summary:
+  say to go ahead without one, fall back to a `### Human Intent` sub-section inside `Human Overview`. Its first line is
+  `_Summarized by an agent from the human's prompts._`, followed by a summary of the human's intent as expressed in
+  the prompts they gave you during this conversation. You are trying to capture what the human wanted and why, not
+  to retell the conversation. Rules for the summary:
   - It MUST NOT be longer than the human's prompts combined (count words). Shorter is better.
   - It MUST remove private, confidential, or sensitive information: names, internal URLs and hostnames, ticket,
     account or resource IDs, credentials, customer data, and unreleased plans.
-  - It covers what the human asked for and decided (the initial ask, direction-setting corrections, scope or design
-    decisions), in the order they happened. It is NOT a summary of the work you did — that belongs in Description.
+  - It covers the goal behind the change and the decisions the human made along the way (scope, direction-setting
+    corrections, design choices). It is NOT a summary of the work you did — that belongs in Description.
   - Base it only on the human's messages; ignore tool output, system reminders, and your own replies.
 
   If no prompts are available (e.g., the PR was drafted outside a conversation), leave the section with a single line:
