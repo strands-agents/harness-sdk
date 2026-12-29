@@ -275,14 +275,16 @@ A 40-message window, which is what an unset `conversation_manager` used to give 
 --8<-- "user-guide/sdk/context-management.rs:sliding_window"
 ```
 
-This keeps the newest 40 messages, like the window it replaces. It differs in three
+This keeps the newest 40 messages, like the window it replaces. It differs in four
 ways: it runs before each model call rather than after each invocation, it never
-removes the first message, and it leaves a one-line marker in place of what it
-removed instead of removing it silently.
+removes the first message, it leaves a one-line marker in place of what it removed
+instead of removing it silently, and it cannot recover a single tool result larger
+than the window. The manager it replaces truncated tool results on overflow;
+removing whole messages cannot shrink one.
 
-Adding `StrategyPresetName::LargeToolOffloading` to `strategies` caps large tool
-results too, but it is a fourth difference rather than part of the window: it
-previews every tool result over 2,500 tokens as that result arrives, and with
+Adding `StrategyPresetName::LargeToolOffloading` to `strategies` closes that last
+difference, at a cost the window did not have: it previews every tool result over
+2,500 tokens as that result arrives rather than on an overflow, and with
 `archive(false)` the content it cuts is gone rather than retrievable.
 
 </Tab>
