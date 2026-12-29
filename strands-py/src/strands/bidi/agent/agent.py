@@ -372,8 +372,6 @@ class BidiAgent(LocalAgent):
                 including across connection restarts. Tools access it through ToolContext.invocation_state.
                 Defaults to a new empty dictionary.
 
-        Stops the agent before raising if startup fails or is cancelled.
-
         Raises:
             RuntimeError:
                 If agent already started.

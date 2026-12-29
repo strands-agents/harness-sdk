@@ -31,7 +31,7 @@ from typing_extensions import Unpack, override
 from ....types.content import Messages, TextBlock
 from ....types.media import ImageBlock
 from ....types.tools import ToolResultBlock, ToolResultContent, ToolSpec, ToolUse
-from ..._async import stop_all
+from ..._async import stop_all, stop_on_failure
 from ...types.content import BidiContentDelta, BidiMessage
 from ...types.events import (
     BidiAudioDeltaEvent,
@@ -257,8 +257,6 @@ class OpenAIRealtimeModel(BidiModel, AudioCapable, Restartable):
     ) -> None:
         """Open a Realtime session and replay conversation history.
 
-        Call ``stop()`` if startup fails or is cancelled after the connection opens.
-
         Args:
             system_prompt: System instructions for the model.
             tools: Tool specifications available to the model.
@@ -288,10 +286,11 @@ class OpenAIRealtimeModel(BidiModel, AudioCapable, Restartable):
         )
         logger.debug("connection_id=<%s> | openai realtime connection opened", self._connection_id)
 
-        await self._connection.session.update(session=cast(RealtimeSessionCreateRequestParam, session_config))
-        await self._receive_session_update(self._connection, self._state)
-        for item in history:
-            await self._connection.conversation.item.create(item=item)
+        async with stop_on_failure(self.stop):
+            await self._connection.session.update(session=cast(RealtimeSessionCreateRequestParam, session_config))
+            await self._receive_session_update(self._connection, self._state)
+            for item in history:
+                await self._connection.conversation.item.create(item=item)
 
     @override
     async def restart(

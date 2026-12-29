@@ -197,7 +197,6 @@ class OpenAILiveModel(BidiModel, AudioCapable, Restartable):
         """Open a new Live session.
 
         ``receive()`` reports when the session is ready.
-        Closes the connection before raising if startup fails or is cancelled.
 
         Args:
             system_prompt: Instructions for Live and, unless overridden, the Responses model.
@@ -224,7 +223,6 @@ class OpenAILiveModel(BidiModel, AudioCapable, Restartable):
         """Close the current session and fork its saved conversation.
 
         ``receive()`` reports when the session is ready.
-        Closes the fork before raising if startup fails or is cancelled.
 
         Args:
             system_prompt: Unused; the fork inherits instructions.

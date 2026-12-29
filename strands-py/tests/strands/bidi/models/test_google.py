@@ -355,7 +355,7 @@ async def test_start_failure_leaves_model_stopped(model, client):
 
 
 @pytest.mark.asyncio
-async def test_start_failure_after_connect_closes_session(model, client):
+async def test_start_failure_closes_connection(model, client):
     connect = client.aio.live.connect.side_effect
 
     def connect_failing_history(**kwargs):

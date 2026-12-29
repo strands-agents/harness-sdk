@@ -182,8 +182,6 @@ class GoogleGeminiLiveModel(BidiModel, AudioCapable, Restartable):
     ) -> None:
         """Open a Gemini Live session, resuming one when given its handle.
 
-        Closes the connection before raising if startup fails or is cancelled.
-
         Args:
             system_prompt: System instructions for the model.
             tools: Tool specifications available to the model.
@@ -211,8 +209,8 @@ class GoogleGeminiLiveModel(BidiModel, AudioCapable, Restartable):
         self._connection_id = str(uuid4())
         self._state = _GeminiSessionState()
 
-        if history:
-            async with stop_on_failure(self.stop):
+        async with stop_on_failure(self.stop):
+            if history:
                 await self._session.send_client_content(turns=history, turn_complete=True)
 
     @override

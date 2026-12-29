@@ -618,33 +618,25 @@ async def test_start_requires_credentials(model, client, boto_session):
 
 
 @pytest.mark.asyncio
-async def test_start_failure_closes_client(model, client):
-    invoke = client.invoke_model_with_bidirectional_stream.side_effect
-    client.invoke_model_with_bidirectional_stream.side_effect = ConnectionError("refused")
-    with pytest.raises(ConnectionError, match="refused"):
-        await model.start()
-
-    client.close.assert_awaited_once()
-    client.invoke_model_with_bidirectional_stream.side_effect = invoke
-    await model.start()
-    await model.stop()
-
-
-@pytest.mark.asyncio
-async def test_start_failure_after_connect_closes_stream(model, client):
+@pytest.mark.parametrize("failed_step", ["stream", "session"])
+async def test_start_failure_closes_connection(model, client, failed_step):
     invoke = client.invoke_model_with_bidirectional_stream.side_effect
 
-    async def invoke_failing_send(operation):
+    async def failing_invoke(operation):
+        if failed_step == "stream":
+            raise ConnectionError("closed")
         stream = await invoke(operation)
         stream.input_stream.send.side_effect = ConnectionError("closed")
         return stream
 
-    client.invoke_model_with_bidirectional_stream.side_effect = invoke_failing_send
+    client.invoke_model_with_bidirectional_stream.side_effect = failing_invoke
     with pytest.raises(ConnectionError, match="closed"):
         await model.start()
 
-    client.streams[0].close.assert_awaited_once()
     client.close.assert_awaited_once()
+    for stream in client.streams:
+        stream.close.assert_awaited_once()
+
     client.invoke_model_with_bidirectional_stream.side_effect = invoke
     await model.start()
     await model.stop()

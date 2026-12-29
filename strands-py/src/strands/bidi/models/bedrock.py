@@ -298,8 +298,6 @@ class BedrockNovaSonicModel(BidiModel, AudioCapable, Restartable):
     ) -> None:
         """Open a Nova Sonic connection and replay conversation history.
 
-        Closes the connection before raising if startup fails or is cancelled.
-
         Args:
             system_prompt: System instructions for the model.
             tools: Tool specifications available to the model.
