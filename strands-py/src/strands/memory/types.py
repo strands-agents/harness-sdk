@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import builtins
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, NoReturn, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from typing_extensions import Required, TypedDict
 
@@ -27,19 +26,13 @@ class MemoryEntry:
     """A single memory entry retrieved from or stored to a memory store.
 
     Attributes:
-        content: The text content of the entry.
         store_name: Name of the store this entry came from, set by
             ``MemoryManager.search``. Stores need not set this themselves.
-        metadata: Optional store-specific metadata (scores, timestamps, tags, etc.).
-        id: Optional store-local identifier for the entry, used by stores that
-            support :meth:`MemoryStore.get`, :meth:`MemoryStore.update`, or
-            :meth:`MemoryStore.delete`.
     """
 
     content: str
     store_name: str | None = None
     metadata: Metadata | None = None
-    id: str | None = None
 
 
 class SearchOptions(TypedDict, total=False):
@@ -260,7 +253,7 @@ class MemoryStoreConfig(TypedDict, total=False):
     extraction: ExtractionConfig | bool
 
 
-def _default_not_implemented(store: object, method: str) -> NoReturn:
+def _default_not_implemented(store: object, method: str) -> Any:
     """Raise for a write sink invoked on a store that does not implement it.
 
     The manager never routes to an unimplemented sink (``_has_method`` filters
@@ -327,38 +320,9 @@ class MemoryStore(Protocol):
         """
         return None
 
-    def get_tools(self) -> builtins.list[AgentTool]:
+    def get_tools(self) -> list[AgentTool]:
         """Return store-specific tools to register alongside the manager's tools."""
         return []
-
-    async def list(self) -> builtins.list[MemoryEntry]:
-        """List entries stored in this store.
-
-        Each returned entry should carry an ``id`` so callers can address it
-        with :meth:`get`, :meth:`update`, or :meth:`delete`.
-        """
-        return _default_not_implemented(self, "list")
-
-    async def get(self, entry_id: str) -> MemoryEntry | None:
-        """Retrieve a single entry by ``entry_id``, or ``None`` if it does not exist."""
-        return _default_not_implemented(self, "get")
-
-    async def update(self, entry_id: str, content: str, metadata: Metadata | None = None) -> None:
-        """Replace the content (and optionally metadata) of an existing entry.
-
-        Raises:
-            KeyError: If no entry with ``entry_id`` exists.
-            ValueError: If the store is not writable or ``content`` is empty/whitespace.
-        """
-        _default_not_implemented(self, "update")
-
-    async def delete(self, entry_id: str) -> None:
-        """Delete the entry identified by ``entry_id``. A no-op if it does not exist.
-
-        Raises:
-            ValueError: If the store is not writable.
-        """
-        _default_not_implemented(self, "delete")
 
 
 def _has_method(store: object, name: str) -> bool:

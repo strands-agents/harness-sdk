@@ -7,7 +7,6 @@ keyword-based search via ``search_memory`` (registered by MemoryManager).
 from __future__ import annotations
 
 import asyncio
-import builtins
 import logging
 import re
 import time
@@ -44,7 +43,6 @@ _OUTPUT_CONTRACT = (
 _DEFAULT_MAX_SEARCH_RESULTS = 10
 _STORAGE_NAMESPACE = "memory"
 _MAX_SLUG_LENGTH = 50
-_LIST_CONCURRENCY = 32
 
 
 def _basename(key: str) -> str:
@@ -184,7 +182,6 @@ class FileMemoryStore(MemoryStore):
                     MemoryEntry(
                         content=data.decode("utf-8", errors="replace").strip(),
                         metadata={"path": result.key, "score": result.score},
-                        id=result.key,
                     )
                 )
         return entries
@@ -220,58 +217,3 @@ class FileMemoryStore(MemoryStore):
             await self._storage.write(key, merged.encode("utf-8"))
 
         return key
-
-    async def list(self) -> builtins.list[MemoryEntry]:
-        """List every knowledge entry in the store, ordered by key."""
-        keys = await self._storage.list("")
-        semaphore = asyncio.Semaphore(_LIST_CONCURRENCY)
-
-        async def _bounded_get(key: str) -> MemoryEntry | None:
-            async with semaphore:
-                return await self.get(key)
-
-        entries = await asyncio.gather(*(_bounded_get(key) for key in keys))
-        return [entry for entry in entries if entry is not None]
-
-    async def get(self, entry_id: str) -> MemoryEntry | None:
-        """Retrieve a single knowledge entry by its storage key, or ``None`` if missing."""
-        data = await self._storage.read(entry_id)
-        if data is None:
-            return None
-        return MemoryEntry(
-            content=data.decode("utf-8", errors="replace").strip(),
-            metadata={"path": entry_id},
-            id=entry_id,
-        )
-
-    async def update(self, entry_id: str, content: str, metadata: Metadata | None = None) -> None:
-        """Overwrite an existing knowledge entry stored under ``entry_id``.
-
-        Args:
-            entry_id: The storage key of the entry to update.
-            content: Replacement content for the entry.
-            metadata: Unused; accepted for interface compatibility.
-
-        Raises:
-            ValueError: If the store is not writable or ``content`` is empty/whitespace.
-            KeyError: If no entry with ``entry_id`` exists.
-        """
-        if not self.writable:
-            raise ValueError("FileMemoryStore: store is not writable. Set writable=True in config to enable update().")
-        if not content.strip():
-            raise ValueError("FileMemoryStore: content must not be empty.")
-        async with self._write_lock:
-            if await self._storage.read(entry_id) is None:
-                raise KeyError(f"FileMemoryStore: entry '{entry_id}' not found.")
-            await self._storage.write(entry_id, content.encode("utf-8"))
-
-    async def delete(self, entry_id: str) -> None:
-        """Delete the knowledge entry stored under ``entry_id``. A no-op if it does not exist.
-
-        Raises:
-            ValueError: If the store is not writable.
-        """
-        if not self.writable:
-            raise ValueError("FileMemoryStore: store is not writable. Set writable=True in config to enable delete().")
-        async with self._write_lock:
-            await self._storage.delete(entry_id)
