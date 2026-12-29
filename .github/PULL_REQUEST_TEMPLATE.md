@@ -1,6 +1,13 @@
 ## Human Overview
-<!-- If an AI agent drafted this PR, a human must give a short overview here in their own words. An AI agent MUST NOT fill out this section.
-     See team/AI_USAGE_POLICY.md. (50 words) -->
+<!-- If an AI agent drafted this PR, a human must give a short overview here in their own words (50 words).
+
+     Fallback when the human has not written one: the agent MAY add a "### Human Intent" sub-section that summarizes
+     the human's intent from only the prompts behind the changes in this PR, starting with the line "_Summarized by an
+     agent from the human's prompts._" The summary MUST NOT be longer than the human's prompts and MUST remove private,
+     confidential, or sensitive information. It MUST NOT mention anything security related; for security changes,
+     leave "_No human overview provided._" and follow
+     https://github.com/strands-agents/harness-sdk/blob/main/SECURITY.md instead. It captures what the human wanted
+     and why, not the work done — that belongs in Description. See team/AI_USAGE_POLICY.md. -->
 
 ## Description
 <!-- Describe the changes in this PR. Longer background belongs in the Additional Details section below. (150 words) -->
