@@ -47,11 +47,7 @@ DEFAULT_SESSION = {
     "instructions": realtime._DEFAULT_INSTRUCTIONS,
     "output_modalities": ["audio"],
     "audio": {
-        "input": {
-            "format": {"type": "audio/pcm", "rate": 24000},
-            "transcription": {"model": "gpt-transcribe"},
-            "turn_detection": {"type": "server_vad"},
-        },
+        "input": {"format": {"type": "audio/pcm", "rate": 24000}, "transcription": {"model": "gpt-transcribe"}},
         "output": {"format": {"type": "audio/pcm", "rate": 24000}},
     },
 }

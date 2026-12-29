@@ -62,22 +62,16 @@ model = OpenAIRealtimeModel(
     transcription_model_id=None,
     websocket_base_url="wss://api.elevenlabs.io/v1/convai",
     auth_headers={"xi-api-key": os.environ["ELEVENLABS_API_KEY"]},
-    params={
-        "max_duration_seconds": 3000,
-        "audio": {"input": {"turn_detection": {"type": "semantic_vad"}}},
-    },
+    params={"max_duration_seconds": 3000},
 )
 agent = BidiAgent(model=model)
 ```
 
 Choose `eleven_realtime_v1_mini` for fast, low-cost conversation, or
 `eleven_realtime_v1_max` for complex instructions and multi-step tool calls. See
-[Realtime models][models] for details.
-
-ElevenLabs supports semantic voice activity detection only and rejects the
-adapter's `server_vad` default, so set the `semantic_vad` type in `params`. The
-`max_duration_seconds` setting matches the session length to the adapter's timeout;
-see [Connection restarts](#connection-restarts).
+[Realtime models][models] for details. The `max_duration_seconds` setting matches
+the session length to the adapter's timeout; see
+[Connection restarts](#connection-restarts).
 
 ElevenLabs always transcribes user speech and has no transcription model to choose,
 so pass `None` for `transcription_model_id`. User transcripts still arrive, each
@@ -90,8 +84,10 @@ See the [`OpenAIRealtimeModel` API reference][model-api] for all constructor opt
 ### Session settings
 
 ElevenLabs takes OpenAI's [session settings][session-settings] through `params`,
-with its own values. This example sets the conversation language and replies sooner
-when the user pauses:
+with its own values. It uses semantic voice activity detection and rejects
+`server_vad`. When `params` tune turn detection without a `type`, the adapter fills
+in `server_vad`, so name `semantic_vad` whenever you tune it. This example sets the
+conversation language and replies sooner when the user pauses:
 
 ```python
 import os

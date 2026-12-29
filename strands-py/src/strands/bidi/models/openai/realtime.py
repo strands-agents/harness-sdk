@@ -423,18 +423,14 @@ class OpenAIRealtimeModel(BidiModel, AudioCapable, Restartable):
             "output_modalities": ["audio"],
             **({"tools": [self._to_openai_tool(tool) for tool in tools]} if tools else {}),
             "audio": {
-                "input": {
-                    "format": audio_format,
-                    "transcription": transcription,
-                    # Server defaults fill in the rest, so params can switch the type without leftover fields.
-                    "turn_detection": {"type": "server_vad"},
-                },
+                "input": {"format": audio_format, "transcription": transcription},
                 "output": {"format": audio_format, **({"voice": self._voice} if self._voice is not None else {})},
             },
         }
         session_config = _merge_config(defaults, self._config.get("params") or {})
 
-        turn_detection = session_config["audio"]["input"]["turn_detection"]
+        input_config = session_config["audio"]["input"]
+        turn_detection = input_config.get("turn_detection", {})
         if (
             turn_detection is None
             or not turn_detection.get("create_response", True)
@@ -443,6 +439,10 @@ class OpenAIRealtimeModel(BidiModel, AudioCapable, Restartable):
             raise ValueError(
                 "OpenAIRealtimeModel requires turn detection with create_response=True and interrupt_response=True."
             )
+
+        # Omitted turn detection keeps the server's default, but OpenAI requires a type once settings are sent.
+        if "turn_detection" in input_config:
+            input_config["turn_detection"] = {"type": "server_vad", **turn_detection}
 
         return session_config
 
