@@ -1,9 +1,18 @@
+from collections.abc import AsyncGenerator
 from typing import Any
 
 import pytest
 import pytest_asyncio
 
-from strands.decisions import DecisionInput, DecisionMetadata, DecisionModel, DecisionResult, Question, Uncertain
+from strands.decisions import (
+    DecisionInput,
+    DecisionMetadata,
+    DecisionModel,
+    DecisionResult,
+    Question,
+    Uncertain,
+)
+from strands.models.model import Model
 from strands.storage import InMemoryStorage
 from strands.vended_memory_stores.file_memory_store import FileMemoryStore, MemoryChange, MemoryReconciler
 from tests.fixtures.mocked_model_provider import MockedModelProvider
@@ -142,6 +151,40 @@ async def test_reconcile_gates_confidence_with_decision_model(storage):
     assert [change.confident for change in changes] == [True, False, False]
     assert len(decision_model.states) == 3
     assert "updated content for team/b" in str(decision_model.states[0])
+
+
+class _StructuredOutputModel(Model):
+    """Minimal Model stub whose structured_output yields a canned answer."""
+
+    def __init__(self, answer: str) -> None:
+        self._answer = answer
+
+    def get_config(self) -> Any:
+        return {}
+
+    def update_config(self, **model_config: Any) -> None:
+        pass
+
+    async def structured_output(
+        self, output_model: Any, prompt: Any, system_prompt: str | None = None, **kwargs: Any
+    ) -> AsyncGenerator[dict[str, Any], None]:
+        yield {"output": output_model(apply={"answer": self._answer})}
+
+    async def stream(self, *args: Any, **kwargs: Any) -> AsyncGenerator[Any, None]:
+        raise NotImplementedError
+        yield  # pragma: no cover
+
+
+@pytest.mark.asyncio
+async def test_reconcile_accepts_plain_model_as_decision_model(storage):
+    reconciler = _reconciler(storage, _finding(["R1", "R2"], "R2"), decision_model=_StructuredOutputModel("true"))
+
+    changes = await reconciler.reconcile("team/")
+
+    assert [change.confident for change in changes] == [True]
+
+    with pytest.raises(TypeError, match="decision_model must be a DecisionModel or Model"):
+        MemoryReconciler(storage, decision_model="not-a-model")  # type: ignore[arg-type]
 
 
 @pytest.mark.asyncio

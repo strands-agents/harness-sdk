@@ -11,6 +11,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from ...decisions.decision_model import DecisionModel
+from ...decisions.llm_decision_model import LLMDecisionModel
 from ...decisions.types import Question, Uncertain
 from ...models.model import Model
 from ...storage.storage import Storage
@@ -72,6 +73,15 @@ class MemoryChange:
     content: str | None = None
 
 
+def _to_decision_model(decision_model: DecisionModel | Model | None) -> DecisionModel | None:
+    """Wrap a plain model in an LLMDecisionModel; pass a DecisionModel or None through."""
+    if decision_model is None or isinstance(decision_model, DecisionModel):
+        return decision_model
+    if isinstance(decision_model, Model):
+        return LLMDecisionModel(decision_model)
+    raise TypeError("decision_model must be a DecisionModel or Model")
+
+
 class MemoryReconciler:
     """Finds duplicate and conflicting records in a :class:`~strands.storage.Storage` and applies approved cleanups.
 
@@ -95,7 +105,7 @@ class MemoryReconciler:
         storage: Storage,
         *,
         model: Model | None = None,
-        decision_model: DecisionModel | None = None,
+        decision_model: DecisionModel | Model | None = None,
         tools: list[Any] | None = None,
         instructions: str = "",
     ) -> None:
@@ -104,14 +114,18 @@ class MemoryReconciler:
         Args:
             storage: The records to reconcile. Values are read as UTF-8 text.
             model: Model that reviews the records. Defaults to the default :class:`~strands.agent.Agent` model.
-            decision_model: Optional :class:`~strands.decisions.DecisionModel` used to gate each proposed change and
+            decision_model: Optional :class:`~strands.decisions.DecisionModel` or :class:`~strands.models.Model`
+                (wrapped in :class:`~strands.decisions.LLMDecisionModel`) used to gate each proposed change and
                 populate ``MemoryChange.confident``. When omitted, ``confident`` is ``None``.
             tools: Tools the reviewing agent may call to check a finding, such as a search over source code.
             instructions: What the records are, added to the review prompt.
+
+        Raises:
+            TypeError: If ``decision_model`` is not a ``DecisionModel``, ``Model``, or ``None``.
         """
         self._storage = storage
         self._model = model
-        self._decision_model = decision_model
+        self._decision_model = _to_decision_model(decision_model)
         self._tools = tools or []
         self._instructions = instructions
 
