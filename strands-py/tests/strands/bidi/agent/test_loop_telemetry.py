@@ -132,9 +132,13 @@ async def test_session_span_closed_on_stop(loop, agent, agenerator):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("error_type", [ConnectionError, asyncio.CancelledError], ids=["error", "cancellation"])
-async def test_session_span_records_error_on_start_failure(loop, agent, otel_setup, error_type):
-    """Session and connection spans record error when model.start() fails."""
+@pytest.mark.parametrize(
+    ("error_type", "exp_status"),
+    [(ConnectionError, StatusCode.ERROR), (asyncio.CancelledError, StatusCode.UNSET)],
+    ids=["error", "cancellation"],
+)
+async def test_start_failure_ends_session_and_connection_spans(loop, agent, otel_setup, error_type, exp_status):
+    """Session and connection spans end when model.start() fails or is cancelled."""
     agent.model.start = unittest.mock.AsyncMock(side_effect=error_type("bad credentials"))
 
     with pytest.raises(error_type, match="bad credentials"):
@@ -147,10 +151,10 @@ async def test_session_span_records_error_on_start_failure(loop, agent, otel_set
     connect_spans = [s for s in spans if "bidi_connect" in s.name]
 
     assert len(session_spans) == 1
-    assert session_spans[0].status.status_code == StatusCode.ERROR
+    assert session_spans[0].status.status_code == exp_status
 
     assert len(connect_spans) == 1
-    assert connect_spans[0].status.status_code == StatusCode.ERROR
+    assert connect_spans[0].status.status_code == exp_status
 
 
 @pytest.mark.asyncio

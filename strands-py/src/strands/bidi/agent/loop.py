@@ -183,9 +183,14 @@ class _AgentLoop:
                 tools=self._agent.tool_registry.get_all_tool_specs(),
                 messages=self._agent.messages,
             )
-        except BaseException as error:
+        except Exception as error:
             _telemetry.end_connection_span(self._tracer, connection_span, error=error)
             _telemetry.end_session_span(self._tracer, self._session_span, error=error)
+            self._session_span = None
+            raise
+        except BaseException as cancellation:
+            self._tracer.end_span_with_cancellation(connection_span, cancellation)
+            self._tracer.end_span_with_cancellation(self._session_span, cancellation)
             self._session_span = None
             raise
         _telemetry.end_connection_span(self._tracer, connection_span)
