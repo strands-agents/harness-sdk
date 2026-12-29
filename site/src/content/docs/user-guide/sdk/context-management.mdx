@@ -223,8 +223,12 @@ What to do depends on what you had:
   equivalent below.
 - **You passed nothing** and relied on the default 40-message sliding window. Leave
   `context_manager` unset and your history is kept until the model rejects it, then
-  reduced. To keep trimming before the limit, set `context_manager` — the recipe
-  below is the closest equivalent.
+  reduced by removing whole messages. A single prompt or tool result larger than the
+  window is not reduced at all, so the turn ends in `ContextWindowOverflowError`
+  where the window used to truncate the result and carry on. If one `read` or `shell`
+  call can return that much, add `StrategyPresetName::LargeToolOffloading` or
+  `Offload::truncate(OffloadTarget::ToolResults, ..)`. To keep trimming before the
+  limit, set `context_manager` — the recipe below is the closest equivalent.
 - **You wrote your own `impl ConversationManager`.** Write an `impl ContextStrategy`
   and pass it in `strategies`. `reduce` becomes `apply`, taking a `ContextState`
   rather than `ConversationManagerReduceOptions`, and still returns whether it

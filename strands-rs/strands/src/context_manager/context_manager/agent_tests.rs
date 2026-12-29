@@ -218,6 +218,40 @@ async fn the_fallback_leaves_a_large_tool_result_whole_when_nothing_overflows() 
     assert_eq!(tool_result_text(&sent, "t1").as_deref(), Some(text.as_str()));
 }
 
+/// The pass that would remove a just-arrived tool result is the pass that keeps it: every pass
+/// keeps the last message, and a history of three or fewer messages it leaves alone entirely, so a
+/// result larger than the window ends the turn rather than being recovered
+/// (<https://github.com/strands-agents/harness-sdk/pull/7174>). The turn that would have succeeded
+/// is scripted, so a recovery that did make progress passes the retry and returns it.
+#[tokio::test]
+async fn the_fallback_cannot_recover_a_tool_result_the_turn_just_received() {
+    let model = MockModel::from_turns([
+        read_file_turn("t1"),
+        MockTurn::error(|| ContextWindowOverflowError::new("too long").into()),
+        MockTurn::text("recovered"),
+    ]);
+    model
+        .update_config(BaseModelConfig {
+            context_window_limit: Some(3_000),
+            ..BaseModelConfig::default()
+        })
+        .unwrap();
+    let mut agent = Agent::builder()
+        .model(model.clone())
+        .tools([read_file(&"x".repeat(40_000))])
+        .printer(false)
+        .build()
+        .unwrap();
+
+    let error = agent.invoke("read the file").await.unwrap_err();
+
+    assert!(
+        matches!(error, Error::ContextWindowOverflow(_)),
+        "the overflow ended the turn as something other than an overflow: {error:?}"
+    );
+    assert_eq!(model.requests().len(), 2, "the recovery retried the call");
+}
+
 /// The fallback's recovery marks the turn's opener, so the emergency truncation keeps the request
 /// the turn is working on and not an earlier one a resumed session still carries a mark from
 /// (<https://github.com/strands-agents/harness-sdk/pull/7174>). The removal only reaches the
