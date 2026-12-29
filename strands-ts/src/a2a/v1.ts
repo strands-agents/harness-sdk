@@ -274,9 +274,6 @@ export async function createV1Protocol(): Promise<A2AProtocol> {
     publishStoredTask: (sink, task): void => {
       bus(sink).publish(serverSdk.AgentEvent.task(task as Task))
     },
-    adaptCard: (): void => {
-      // The card is built in the 1.x shape, which is what this major serves.
-    },
 
     createDefaultClientFactory: (): Promise<unknown> => {
       const legacyCompat = { enabled: true }

@@ -11,7 +11,6 @@
 
 import type { JSONValue } from '../types/json.js'
 import { decodeBase64, encodeBase64 } from '../types/media.js'
-import { adaptCardForV03 } from './compat.js'
 import type { Fetch } from './origin.js'
 import { cardOrigin, interfacesOnOrigin, isOnOrigin, keepTransportOnOrigin, sameOriginResolver } from './origin.js'
 import type {
@@ -250,7 +249,6 @@ export async function createV03Protocol(): Promise<A2AProtocol> {
     publishStoredTask: (): void => {
       // A 0.3 stream does not need to open with the task.
     },
-    adaptCard: adaptCardForV03,
 
     createDefaultClientFactory: () => Promise.resolve(new clientSdk.ClientFactory()),
     /**

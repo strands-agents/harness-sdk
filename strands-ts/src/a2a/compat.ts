@@ -115,8 +115,6 @@ export interface A2AProtocol {
   publishMessage(bus: EventSink, ids: EventIds, parts: unknown[]): void
   /** Opens a stream with a stored task before its status changes, where the major requires it. */
   publishStoredTask(bus: EventSink, task: unknown): void
-  /** Adapts the card the server built, which has the 1.x shape, to what the major serves. */
-  adaptCard(card: object): void
 
   // Client
   /** A client factory that also reaches the other major's peers. */
@@ -131,8 +129,8 @@ export interface A2AProtocol {
 /**
  * Adds the top-level fields a 0.3 client reads (`url`, `protocolVersion`, `preferredTransport`) to a card
  * built in the 1.x shape. The interface list keeps its 0.3 entry only: a 1.x client prefers that list,
- * and a 0.3 server does not speak 1.0. Safe to call again. It reads no SDK code, so {@link A2AServer} can
- * call it in its constructor, before the protocol is loaded.
+ * and a 0.3 server does not speak 1.0. It reads no SDK code, so {@link A2AServer} can call it in its
+ * constructor, before the protocol is loaded. Call it once: it resets `url` from the interface list.
  *
  * @param card - The card to adapt in place
  */

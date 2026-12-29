@@ -14,7 +14,7 @@ import type { TaskStore, A2ARequestHandler } from '@a2a-js/sdk/server'
 import { DefaultRequestHandler, InMemoryTaskStore } from '@a2a-js/sdk/server'
 import type { InvokableAgent } from '../types/agent.js'
 import { A2AExecutor, type AgentFactory } from './executor.js'
-import { adaptCardForV03, loadProtocol } from './compat.js'
+import { adaptCardForV03 } from './compat.js'
 
 /** Placeholder context id used to build a representative agent for card metadata in factory mode. */
 const AGENT_CARD_CONTEXT_ID = '__agent_card__'
@@ -82,7 +82,6 @@ export interface A2AServerConfig {
 export class A2AServer {
   protected _agentCard: AgentCard
   protected _requestHandler: A2ARequestHandler
-  private _cardReady: Promise<void> | undefined
 
   /**
    * Creates a new A2AServer.
@@ -129,7 +128,9 @@ export class A2AServer {
     }
 
     // The card is read straight from `agentCard` by a subclass that mounts the handlers itself, so a 0.3
-    // card is complete here and not only after `_ensureCard`. The major is the one `compat.ts` detects.
+    // card is complete here and not only once it is served. It is adapted only here, never again at serve
+    // time, so a field the user sets afterwards (`url` for a dynamic port) is served as set. The major is
+    // the one `compat.ts` detects.
     if (!('TaskState' in sdk)) adaptCardForV03(this._agentCard)
 
     const taskStore = config.taskStore ?? new InMemoryTaskStore()
@@ -152,16 +153,6 @@ export class A2AServer {
       undefined,
       { keepBusAliveStates: [] }
     )
-  }
-
-  /**
-   * Adapts the card to the installed `@a2a-js/sdk` major once, before it is served.
-   *
-   * @returns A promise that resolves when the card is ready
-   */
-  protected _ensureCard(): Promise<void> {
-    this._cardReady ??= loadProtocol().then((protocol) => protocol.adaptCard(this._agentCard))
-    return this._cardReady
   }
 
   /**

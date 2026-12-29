@@ -100,11 +100,7 @@ export class A2AExpressServer extends A2AServer {
     // ignores the option and the server speaks 0.3 only.
     const legacyCompat = { enabled: true }
 
-    // The card is adapted to the installed `@a2a-js/sdk` major before its first request.
-    const agentCardProvider = async (): Promise<typeof this._agentCard> => {
-      await this._ensureCard()
-      return this._agentCard
-    }
+    const agentCardProvider = (): Promise<typeof this._agentCard> => Promise.resolve(this._agentCard)
     router.use('/.well-known/agent-card.json', agentCardHandler({ agentCardProvider, legacyCompat }))
 
     // The SDK parses the body before it calls the user builder and reads it afterwards, which makes the
@@ -131,7 +127,7 @@ export class A2AExpressServer extends A2AServer {
    * @param options - Optional server options
    */
   async serve(options?: { signal?: AbortSignal }): Promise<void> {
-    await this._ensureCard()
+    await loadProtocol()
     const app = express()
     app.use(this.createMiddleware())
 
