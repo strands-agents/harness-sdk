@@ -273,10 +273,15 @@ function subjectMatches(
   return prefixMatches(subject.key, pattern, '/')
 }
 
+// A pattern that can't be resolved still matches as written, so it can't block calls it doesn't name.
 function canonicalPattern(pattern: string): string {
-  return pattern.endsWith(`${sep}${WILDCARD}`)
-    ? join(canonicalPath(dirname(pattern)), WILDCARD)
-    : canonicalPath(pattern)
+  try {
+    return pattern.endsWith(`${sep}${WILDCARD}`)
+      ? join(canonicalPath(dirname(pattern)), WILDCARD)
+      : canonicalPath(pattern)
+  } catch {
+    return pattern
+  }
 }
 
 function pathMatches(path: string, pattern: string): boolean {

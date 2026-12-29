@@ -190,6 +190,8 @@ describe('permission rule decisions', () => {
     expect(decideWrite(join(workspace, 'out', 'x.txt'), [join('out', '*')])).toBeUndefined()
     expect(decideWrite(join(outside, 'x.txt'), [], [`${parse(outside).root}*`])).toBe('deny')
     expect(decideWrite(join(workspace, 'src'), [], [join('src', '*')])).toBe('deny')
+    await symlink('loop', join(workspace, 'loop'))
+    expect(decideWrite(file, [], [join('loop', '*')])).toBeUndefined()
     if (process.platform !== 'win32') {
       await symlink(outside, join(workspace, 'src', '*'), 'dir')
       expect(decideWrite(file, [], [join('src', '*')])).toBe('deny')
