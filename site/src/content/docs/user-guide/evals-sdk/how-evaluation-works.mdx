@@ -104,20 +104,18 @@ report you can print, save, and compare against a later run.
 
 ## What evaluation trusts
 
-Some inputs make the machine that runs the evaluation import code or make requests, so
-treat them as trusted input:
+Evaluation imports code, fetches URLs or reads files based on these inputs, so treat them
+as trusted:
 
-- An **experiment file** names Python files and modules that loading or running it
-  imports, such as judge `tools` and the `model_cls` of a `StructuredOutputSimilarity`
-  evaluator.
-- A case's **media source** is fetched if it is a URL, redirects included, and read from
-  disk if it is a file path.
-- An **optimization run folder** names, in its `cli.json`, the agent factory and hooks
-  that `strands-evals optimize resume` imports.
+- **Experiment files**: the Python they name is imported, such as judge `tools` and a
+  `StructuredOutputSimilarity` `model_cls`.
+- **Case media**: URLs are fetched, redirects included, and file paths are read. The bytes
+  go to the judge model.
+- **Optimization run folders**: `strands-evals optimize resume` imports the Python its
+  `cli.json` names and loads its experiment file.
 
-Load only files that you or your own tooling wrote, not ones that came with a cloned
-repository. For a dataset you don't control, build the cases yourself and pass media as
-bytes, or run the evaluation where it can't reach internal services.
+Load only files that you or your own tooling wrote. For a dataset you don't control, build
+the cases yourself and pass media as bytes.
 
 ## Next steps
 
