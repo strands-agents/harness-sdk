@@ -146,7 +146,14 @@
 //! | `async-trait` | re-exported as [`async_trait`](macro@async_trait) for extension traits | always |
 //! | `aws-credential-types`, `aws-types` | credentials and `SdkConfig` escape hatches on the Bedrock and Mantle configs | `bedrock`, `mantle` |
 //! | `regex`, `rmcp` | MCP tool matchers and the raw MCP types of the `McpClient` escape hatches | `mcp` |
+//! | `a2a-lf` | re-exported as `a2a::types`: the A2A protocol types of the `a2a` module's cards, messages, tasks and events, `a2a::A2AError` in `Error::A2A`, and `a2a::A2AEventData` | `a2a` |
+//! | `a2a-server-lf` | `a2a::TaskStore` and `a2a::InMemoryTaskStore` on `A2AServerConfig`, and the a2a-rs `AgentExecutor` impl of `a2a::A2AExecutor` | `a2a` |
+//! | `axum` | re-exported as `a2a::axum`: the `Router` that `a2a::A2AServer::router` returns | `a2a` |
 //! | `opentelemetry`, `opentelemetry_sdk`, `tracing-opentelemetry`, `tracing-subscriber` | telemetry setup | `otel` |
+//!
+//! `a2a-client-lf` stays internal to `a2a::A2AAgent`. Driving `a2a::A2AExecutor` from your own
+//! a2a-rs request handler takes a direct `a2a-server-lf` dependency of the same version;
+//! `a2a::A2AServer` needs none.
 //!
 //! `strands` and `strands-macros` release in lockstep: `strands` depends on an exact
 //! `strands-macros` version.

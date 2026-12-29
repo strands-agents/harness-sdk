@@ -23,7 +23,7 @@ use aws_config::BehaviorVersion;
 use aws_credential_types::provider::ProvideCredentials;
 use futures::StreamExt;
 use serde_json::json;
-use strands::a2a::{A2AAgent, A2AEventData, A2AServer, A2AServerConfig, A2AStreamEvent};
+use strands::a2a::{A2AAgent, A2AEventData, A2AServer, A2AServerConfig, A2AStreamEvent, axum};
 use strands::models::bedrock::{BedrockModel, BedrockModelConfig};
 use strands::vended_tools::a2a_client::{MakeA2AClientOptions, make_a2a_client};
 use strands::vended_tools::handoff_to_user::handoff_to_user;
@@ -874,4 +874,57 @@ async fn live_a2a_client_tool_sends_the_header_that_debug_and_logs_never_print()
     assert_eq!((leaked_debug, leaked_logs), (0, 0));
     assert!(printed[0].contains("headers: Some(1)"));
     assert!(result.to_string().contains("Tokyo"));
+}
+
+/// The downstream path against Bedrock: the router is named, nested and served through
+/// `strands::a2a::axum` on loopback, and the A2A client streams it to a completed task.
+#[tokio::test]
+#[ignore = "calls Amazon Bedrock"]
+async fn live_a2a_router_served_through_the_strands_axum_reexport_completes() {
+    require_credentials!();
+    use strands::a2a::axum::{Router, routing::get};
+    use strands::a2a::types::TaskState;
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    assert!(listener.local_addr().unwrap().ip().is_loopback());
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = A2AServer::new(
+        A2AServerConfig::builder()
+            .name("Live Mounted Agent")
+            .http_url(format!("{base}/agent"))
+            .agent_factory(|_| bedrock_agent("You answer in as few words as possible."))
+            .build(),
+    )
+    .unwrap();
+    let mounted: Router = server.router();
+    let app: Router = Router::new()
+        .route("/health", get(|| async { "ok" }))
+        .nest("/agent", mounted);
+    let task = tokio::spawn(async move { axum::serve(listener, app).await });
+
+    let remote = A2AAgent::new(format!("{base}/agent/"));
+    let events: Vec<_> = remote
+        .stream("What is the capital of Italy? One word.")
+        .map(|event| event.unwrap())
+        .collect()
+        .await;
+    task.abort();
+    let states: Vec<TaskState> = events
+        .iter()
+        .filter_map(|event| match event {
+            A2AStreamEvent::A2AStreamUpdate(update) => match &update.event {
+                A2AEventData::Task(task) => Some(task.status.state.clone()),
+                A2AEventData::StatusUpdate(status) => Some(status.status.state.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    let Some(A2AStreamEvent::A2AResult(result)) = events.last() else {
+        panic!("{events:?}")
+    };
+    println!("mounted router states: {states:?}");
+    println!("mounted router result: {}", result.result);
+    assert_eq!(states.last(), Some(&TaskState::Completed), "{states:?}");
+    assert!(result.result.to_string().contains("Rome"), "{}", result.result);
 }

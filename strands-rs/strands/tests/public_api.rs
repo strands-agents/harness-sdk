@@ -80,3 +80,124 @@ fn skill_load_options_build_lenient_by_default() {
         SkillLoadOptions::strict()
     );
 }
+
+/// Every library crate the public API re-exports by name, from any feature, with the package the
+/// crate docs' "Public dependencies" section records it under: a table row, or for
+/// `strands-macros` the lockstep note. `aws_config` re-exports `SdkConfig` from `aws-types`.
+const REEXPORTED_CRATES: &[(&str, &str)] = &[
+    ("a2a", "a2a-lf"),
+    ("a2a_server", "a2a-server-lf"),
+    ("async_trait", "async-trait"),
+    ("aws_config", "aws-types"),
+    ("aws_credential_types", "aws-credential-types"),
+    ("axum", "axum"),
+    ("opentelemetry", "opentelemetry"),
+    ("opentelemetry_sdk", "opentelemetry_sdk"),
+    ("rmcp", "rmcp"),
+    ("strands_macros", "strands-macros"),
+    ("tracing_opentelemetry", "tracing-opentelemetry"),
+    ("tracing_subscriber", "tracing-subscriber"),
+];
+
+/// The library names of the `[dependencies]` in this crate's manifest.
+fn dependency_crates() -> Vec<String> {
+    let manifest = include_str!("../Cargo.toml");
+    let section = manifest
+        .split("\n[dependencies]\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n[").next())
+        .unwrap();
+    section
+        .lines()
+        .filter_map(|line| line.split(['=', '.', ' ']).next())
+        .filter(|name| !name.is_empty() && !name.starts_with('#'))
+        .map(|name| name.replace('-', "_"))
+        .collect()
+}
+
+/// The first path segment of each `pub use` in `source` that names an external crate: one with
+/// a leading `::`, or a dependency not shadowed by a module of the same file.
+fn reexported_crates(source: &str, dependencies: &[String], found: &mut std::collections::BTreeSet<String>) {
+    for line in source.lines().map(str::trim_start) {
+        let Some(path) = line.strip_prefix("pub use ") else {
+            continue;
+        };
+        let rooted = path.starts_with("::");
+        let first = path
+            .trim_start_matches("::")
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .next()
+            .unwrap();
+        let local = source.contains(&format!("mod {first};")) || source.contains(&format!("mod {first} {{"));
+        if rooted || (dependencies.iter().any(|dependency| dependency == first) && !local) {
+            found.insert(first.to_owned());
+        }
+    }
+}
+
+fn source_files(dir: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            source_files(&path, files);
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            files.push(path);
+        }
+    }
+}
+
+#[test]
+fn every_reexported_crate_is_a_recorded_public_dependency() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    source_files(&src, &mut files);
+    let dependencies = dependency_crates();
+    let mut found = std::collections::BTreeSet::new();
+    for file in files.iter().filter(|file| !file.ends_with("__private.rs")) {
+        reexported_crates(&std::fs::read_to_string(file).unwrap(), &dependencies, &mut found);
+    }
+    let known: std::collections::BTreeSet<String> =
+        REEXPORTED_CRATES.iter().map(|(name, _)| (*name).to_owned()).collect();
+    assert_eq!(
+        found, known,
+        "a crate is re-exported without a REEXPORTED_CRATES entry, or the reverse"
+    );
+
+    let docs = include_str!("../src/lib.rs");
+    let section: Vec<&str> = docs
+        .split("//! # Public dependencies")
+        .nth(1)
+        .unwrap()
+        .lines()
+        .skip(1)
+        .take_while(|line| line.starts_with("//!"))
+        .collect();
+    assert!(
+        section
+            .iter()
+            .any(|line| line.contains("`strands` and `strands-macros` release in lockstep")),
+        "the lockstep note records `strands-macros`"
+    );
+    let table: Vec<&str> = section.into_iter().filter(|line| line.starts_with("//! | `")).collect();
+    for (name, package) in REEXPORTED_CRATES.iter().filter(|(name, _)| *name != "strands_macros") {
+        let cell = format!("`{package}`");
+        assert!(
+            table
+                .iter()
+                .any(|row| row.split(" | ").nth(1).is_some_and(|crates| crates.contains(&cell))),
+            "`{name}` is re-exported but `{package}` has no row in the lib.rs Public dependencies table"
+        );
+    }
+    assert!(
+        table.iter().any(|row| row.contains("`axum`")
+            && row.contains("`a2a::A2AServer::router`")
+            && row.ends_with("| `a2a` |")),
+        "the axum row must name `A2AServer::router` under the `a2a` feature"
+    );
+    assert!(
+        table
+            .iter()
+            .any(|row| row.starts_with("//! | `a2a-lf`") && row.contains("`Error::A2A`")),
+        "the a2a-lf row must name `Error::A2A`"
+    );
+}

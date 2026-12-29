@@ -7,7 +7,7 @@
     reason = "a test fixture shared by the A2A tests"
 )]
 
-use strands::a2a::A2AServer;
+use strands::a2a::{A2AServer, axum};
 use tokio::net::TcpListener;
 
 /// A running server. Dropping it stops the server.

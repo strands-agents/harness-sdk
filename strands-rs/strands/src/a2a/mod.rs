@@ -17,7 +17,9 @@
 //!   you allow.
 //!
 //! [`types`] re-exports the A2A protocol types (`a2a-lf`), so you do not need a dependency on
-//! a2a-rs for agent skills, cards or tasks.
+//! a2a-rs for agent skills, cards or tasks. [`axum`](mod@axum) re-exports the axum crate whose
+//! [`Router`](axum::Router) [`A2AServer::router`] returns, so you can name, extend and serve that
+//! router without a dependency on axum.
 //!
 //! ```no_run
 //! use strands::Agent;
@@ -48,6 +50,11 @@ mod server;
 /// The A2A 1.0 protocol types: agent cards and skills, messages and parts, tasks, events and
 /// errors (the `a2a-lf` crate).
 pub use ::a2a as types;
+
+/// The axum crate whose [`Router`](axum::Router) [`A2AServer::router`] returns. Use it through
+/// this re-export so the versions match; an axum major version bump is a breaking release of
+/// `strands`.
+pub use ::axum;
 
 pub use ::a2a::A2AError;
 /// An A2A event (`A2AEventData`): a message, a task, a status update or an artifact update.

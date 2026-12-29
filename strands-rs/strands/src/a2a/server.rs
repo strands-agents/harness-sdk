@@ -252,11 +252,14 @@ impl A2AServer {
 
     /// The A2A routes, to mount in your own axum app (`createMiddleware`): `GET
     /// /.well-known/agent-card.json` serves the card and `POST /` takes every JSON-RPC method.
-    /// Nest it under a path with [`axum::Router::nest`] and set `http_url` to the public URL of
-    /// that path, without a trailing `/` (axum's nested `/` route answers `/path`).
+    /// Nest it under a path with [`Router::nest`](axum::Router::nest) and set `http_url` to the
+    /// public URL of that path, without a trailing `/` (axum's nested `/` route answers `/path`).
+    /// Name and serve the router through the [`strands::a2a::axum`](mod@super::axum) re-export,
+    /// so the axum version is the one this crate was built with.
     ///
     /// ```no_run
     /// use strands::Agent;
+    /// use strands::a2a::axum::{self, Router};
     /// use strands::a2a::{A2AServer, A2AServerConfig};
     ///
     /// # async fn run() -> strands::Result<()> {
@@ -267,9 +270,10 @@ impl A2AServer {
     ///         .agent_factory(|_context_id| Agent::builder().printer(false).build())
     ///         .build(),
     /// )?;
-    /// let app = axum::Router::new()
+    /// let a2a: Router = server.router();
+    /// let app = Router::new()
     ///     .route("/health", axum::routing::get(|| async { "ok" }))
-    ///     .nest("/greeter", server.router());
+    ///     .nest("/greeter", a2a);
     /// let listener = tokio::net::TcpListener::bind("127.0.0.1:9000").await?;
     /// axum::serve(listener, app).await?;
     /// # Ok(())
