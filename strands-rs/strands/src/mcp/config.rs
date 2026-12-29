@@ -309,6 +309,11 @@ fn build_http(server: &McpServerConfig, env: &LoadEnv<'_>) -> Result<ResolvedTra
                     .map(|scopes| interpolate_all(scopes, env))
                     .transpose()?,
                 allow_private_addresses: auth.allow_private_addresses,
+                issuer: auth
+                    .issuer
+                    .as_ref()
+                    .map(|issuer| interpolate(issuer, env))
+                    .transpose()?,
             })
         })
         .transpose()?;

@@ -27,6 +27,7 @@ mod streamable_http {
             auth: Some(McpClientCredentials {
                 client_id: "<OAUTH_CLIENT_ID>".to_owned(),
                 client_secret: "<OAUTH_CLIENT_SECRET>".to_owned(),
+                issuer: Some("https://auth.example.com".to_owned()),
                 scopes: Some(vec!["mcp:tools".to_owned()]),
                 ..McpClientCredentials::default()
             }),
