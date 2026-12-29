@@ -201,3 +201,51 @@ fn every_reexported_crate_is_a_recorded_public_dependency() {
         "the a2a-lf row must name `Error::A2A`"
     );
 }
+
+/// docs/TESTING.md: a module's unit tests are `#[cfg(test)] mod tests;` in `foo.rs` (or
+/// `foo/mod.rs`) with the body in `foo/tests.rs`, never an inline `mod tests { ... }`.
+#[test]
+fn a2a_unit_tests_live_in_a_tests_rs_file_next_to_their_module() {
+    let a2a = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/a2a");
+    let mut files = Vec::new();
+    source_files(&a2a, &mut files);
+    let mut problems = Vec::new();
+    for file in &files {
+        let source = std::fs::read_to_string(file).unwrap();
+        let name = file.strip_prefix(&a2a).unwrap().display();
+        if file.ends_with("tests.rs") {
+            let dir = file.parent().unwrap();
+            let owner = if dir.join("mod.rs").is_file() {
+                dir.join("mod.rs")
+            } else {
+                dir.with_extension("rs")
+            };
+            let declared =
+                std::fs::read_to_string(owner).is_ok_and(|owner| owner.contains("#[cfg(test)]\nmod tests;\n"));
+            if !declared {
+                problems.push(format!("{name}: its parent has no `#[cfg(test)] mod tests;`"));
+            }
+            continue;
+        }
+        if source.contains("mod tests {") {
+            problems.push(format!("{name}: inline `mod tests {{ ... }}`"));
+        }
+        if source.contains("mod tests;") {
+            let tests = if file.ends_with("mod.rs") {
+                file.with_file_name("tests.rs")
+            } else {
+                file.with_extension("").join("tests.rs")
+            };
+            if !tests.is_file() {
+                problems.push(format!(
+                    "{name}: declares `mod tests;` but {} is missing",
+                    tests.strip_prefix(&a2a).unwrap().display()
+                ));
+            }
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "A2A test layout breaks docs/TESTING.md: {problems:#?}"
+    );
+}
