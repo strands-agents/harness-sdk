@@ -227,7 +227,9 @@ Combine vended tools in one agent to cover a multi-step workflow:
 
 ```python
 from strands import Agent
-from strands.vended_tools import file_editor, notebook, shell
+from strands.vended_tools.file_editor import file_editor
+from strands.vended_tools.notebook import notebook
+from strands.vended_tools.shell import shell
 
 agent = Agent(
     tools=[shell, file_editor, notebook],
