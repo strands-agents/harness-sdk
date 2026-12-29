@@ -102,6 +102,23 @@ case when it fails.
 The experiment repeats this for every case, then aggregates the scores into a
 report you can print, save, and compare against a later run.
 
+## What evaluation trusts
+
+Some inputs make the machine that runs the evaluation import code or make requests, so
+treat them as trusted input:
+
+- An **experiment file** names Python files and modules that loading or running it
+  imports, such as judge `tools` and the `model_cls` of a `StructuredOutputSimilarity`
+  evaluator.
+- A case's **media source** is fetched if it is a URL, redirects included, and read from
+  disk if it is a file path.
+- An **optimization run folder** names, in its `cli.json`, the agent factory and hooks
+  that `strands-evals optimize resume` imports.
+
+Load only files that you or your own tooling wrote, not ones that came with a cloned
+repository. For a dataset you don't control, build the cases yourself and pass media as
+bytes, or run the evaluation where it can't reach internal services.
+
 ## Next steps
 
 - Run the flow end to end in the [quickstart](quickstart.md).
