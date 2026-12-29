@@ -19,9 +19,11 @@ import asyncio
 import hashlib
 import os
 import sqlite3
+import threading
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
+from ..._async import PerLoopLock
 from ..storage import StorageSearchResult
 from .keyword import STOP_WORDS, tokenize
 
@@ -109,7 +111,10 @@ class Bm25SearchStrategy:
         # One FTS5 connection per absolute storage directory, so namespaced storages (e.g. one per
         # FileMemoryStore) share this strategy without closing each other's index.
         self._conns: dict[str, sqlite3.Connection] = {}
-        self._lock = asyncio.Lock()
+        # Keeps overlapping calls on one loop in order.
+        self._lock = PerLoopLock()
+        # Guards the connections, which calls on every loop share.
+        self._conns_lock = threading.Lock()
 
     async def index(self, storage: LocalFileStorage, key: str, data: bytes, **kwargs: Any) -> None:
         """Index a single entry for future searches.
@@ -131,8 +136,7 @@ class Bm25SearchStrategy:
         content_hash = hashlib.md5(data, usedforsecurity=False).hexdigest()
 
         async with self._lock:
-            conn = self._ensure_connection(storage)
-            await asyncio.shield(asyncio.to_thread(self._upsert, conn, key, content, content_hash))
+            await asyncio.shield(asyncio.to_thread(self._upsert, storage, key, content, content_hash))
 
     async def search(self, storage: LocalFileStorage, query: str, **kwargs: Any) -> list[StorageSearchResult]:
         """Search the index using BM25 full-text search.
@@ -153,16 +157,16 @@ class Bm25SearchStrategy:
             return []
 
         async with self._lock:
-            conn = self._ensure_connection(storage)
-            return await asyncio.shield(asyncio.to_thread(self._query, conn, fts_query))
+            return await asyncio.shield(asyncio.to_thread(self._query, storage, fts_query))
 
     async def close(self) -> None:
         """Close every SQLite connection this strategy has opened and release resources."""
         async with self._lock:
-            conns = list(self._conns.values())
-            self._conns.clear()
-            for conn in conns:
-                conn.close()
+            with self._conns_lock:
+                conns = list(self._conns.values())
+                self._conns.clear()
+                for conn in conns:
+                    conn.close()
 
     def _ensure_connection(self, storage: LocalFileStorage) -> sqlite3.Connection:
         """Return the connection for the storage's directory, opening it on first use.
@@ -208,25 +212,28 @@ class Bm25SearchStrategy:
         self._conns[storage_path] = conn
         return conn
 
-    def _upsert(self, conn: sqlite3.Connection, key: str, content: str, content_hash: str) -> None:
+    def _upsert(self, storage: LocalFileStorage, key: str, content: str, content_hash: str) -> None:
         """Insert or replace a single document in the FTS5 index."""
-        row = conn.execute("SELECT hash FROM doc_hashes WHERE key = ?", (key,)).fetchone()
-        if row and row[0] == content_hash:
-            return
-        conn.execute("DELETE FROM documents WHERE key = ?", (key,))
-        conn.execute("INSERT INTO documents (key, content) VALUES (?, ?)", (key, content))
-        conn.execute("INSERT OR REPLACE INTO doc_hashes (key, hash) VALUES (?, ?)", (key, content_hash))
-        conn.commit()
+        with self._conns_lock:
+            conn = self._ensure_connection(storage)
+            row = conn.execute("SELECT hash FROM doc_hashes WHERE key = ?", (key,)).fetchone()
+            if row and row[0] == content_hash:
+                return
+            conn.execute("DELETE FROM documents WHERE key = ?", (key,))
+            conn.execute("INSERT INTO documents (key, content) VALUES (?, ?)", (key, content))
+            conn.execute("INSERT OR REPLACE INTO doc_hashes (key, hash) VALUES (?, ?)", (key, content_hash))
+            conn.commit()
 
-    @staticmethod
-    def _query(conn: sqlite3.Connection, fts_query: str) -> list[StorageSearchResult]:
+    def _query(self, storage: LocalFileStorage, fts_query: str) -> list[StorageSearchResult]:
         """Execute the FTS5 query and return scored results."""
-        cursor = conn.execute(
-            "SELECT key, rank FROM documents WHERE documents MATCH ? ORDER BY rank",
-            (fts_query,),
-        )
+        with self._conns_lock:
+            conn = self._ensure_connection(storage)
+            rows = conn.execute(
+                "SELECT key, rank FROM documents WHERE documents MATCH ? ORDER BY rank",
+                (fts_query,),
+            ).fetchall()
         results: list[StorageSearchResult] = []
-        for row in cursor.fetchall():
+        for row in rows:
             raw_score = abs(row[1])
             score = raw_score / (1.0 + raw_score)
             results.append(StorageSearchResult(key=row[0], score=score))

@@ -5,6 +5,7 @@ import os
 import sqlite3
 import stat
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -289,6 +290,17 @@ class TestBm25SearchStrategy:
 
         expected = {"1-0.md", "1-1.md", "2-0.md", "2-1.md"}
         assert [{result.key for result in found} for found in results] == [expected, expected]
+
+    def test_threads_with_their_own_event_loops_share_one_index(self, storage, strategy):
+        async def index_all(thread):
+            await asyncio.gather(*(strategy.index(storage, f"{thread}-{n}.md", b"likes tea") for n in range(25)))
+
+        with ThreadPoolExecutor(max_workers=8) as executor:
+            list(executor.map(lambda thread: asyncio.run(index_all(thread)), range(8)))
+        found = asyncio.run(strategy.search(storage, "likes tea"))
+        asyncio.run(strategy.close())
+
+        assert len(found) == 200
 
     @pytest.mark.asyncio
     async def test_empty_data(self, storage, strategy):

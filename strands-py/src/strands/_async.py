@@ -72,6 +72,45 @@ def run_async(async_func: Callable[[], Awaitable[T]]) -> T:
         return future.result()
 
 
+class PerLoopLock:
+    """An ``asyncio.Lock`` for an object that is used from more than one event loop.
+
+    An ``asyncio.Lock`` that a task has waited on only works on that task's loop, and every synchronous agent
+    call runs on a new loop. This keeps one lock per loop, so it does not exclude tasks on different loops.
+    """
+
+    def __init__(self) -> None:
+        """Initialize with no locks."""
+        # Each loop's lock and how many tasks hold or wait for it. An entry goes away with its last task, so a
+        # loop is not kept alive. Only a loop's own thread touches its entry.
+        self._locks: dict[asyncio.AbstractEventLoop, tuple[asyncio.Lock, int]] = {}
+
+    async def __aenter__(self) -> None:
+        """Acquire the running loop's lock."""
+        loop = asyncio.get_running_loop()
+        lock, tasks = self._locks.get(loop) or (asyncio.Lock(), 0)
+        self._locks[loop] = (lock, tasks + 1)
+        try:
+            await lock.acquire()
+        except BaseException:
+            self._leave(loop)
+            raise
+
+    async def __aexit__(self, *_: object) -> None:
+        """Release the running loop's lock."""
+        loop = asyncio.get_running_loop()
+        self._locks[loop][0].release()
+        self._leave(loop)
+
+    def _leave(self, loop: asyncio.AbstractEventLoop) -> None:
+        """Count one task less on ``loop``, forgetting the lock after the last one."""
+        lock, tasks = self._locks[loop]
+        if tasks == 1:
+            del self._locks[loop]
+        else:
+            self._locks[loop] = (lock, tasks - 1)
+
+
 def raised_while_closing(error: BaseException) -> bool:
     """Return whether ``error`` was raised while an async generator was being closed.
 

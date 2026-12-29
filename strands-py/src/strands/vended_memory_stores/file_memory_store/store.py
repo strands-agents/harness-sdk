@@ -6,7 +6,6 @@ keyword-based search via ``search_memory`` (registered by MemoryManager).
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import re
 import time
@@ -14,6 +13,7 @@ from typing import TYPE_CHECKING
 
 from typing_extensions import Unpack
 
+from ..._async import PerLoopLock
 from ...memory.extraction.model_extractor import ModelExtractor
 from ...memory.extraction.types import ExtractionConfig, ExtractionResult, Extractor, ExtractorContext
 from ...memory.types import MemoryEntry, MemoryStore, Metadata, SearchOptions
@@ -122,7 +122,7 @@ class FileMemoryStore(MemoryStore):
         raw_storage = config.get("storage") or LocalFileStorage()
         self._storage: Storage = _resolve_namespace(raw_storage, f"{_STORAGE_NAMESPACE}/{self.name}")
         self.extraction: ExtractionConfig | bool | None = self._resolve_extraction(config)
-        self._write_lock = asyncio.Lock()
+        self._write_lock = PerLoopLock()
 
     def _resolve_extraction(self, config: FileMemoryStoreConfig) -> ExtractionConfig | bool | None:
         extraction: ExtractionConfig | bool | None = config.get("extraction")
