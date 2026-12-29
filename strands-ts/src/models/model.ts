@@ -32,6 +32,7 @@ import {
 import { MaxTokensError, ModelError, normalizeError } from '../errors.js'
 import type { Redaction } from '../hooks/events.js'
 import { logger } from '../logging/logger.js'
+import type { JSONValue } from '../types/json.js'
 import { DEFAULT_CONTEXT_WINDOW_LIMIT } from './defaults.js'
 import { lookupModelInfo, ModelInfo } from './model-info.js'
 import { ownsServerTool } from './tool-references.js'
@@ -813,6 +814,9 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
       let metadata: ModelMetadataEvent | undefined = undefined
       let redactionMessage: string | undefined = undefined
       let toolInputParseError: SyntaxError | undefined = undefined
+      // Tool blocks whose input parsed only after appending closers, keyed by their index in contentBlocks.
+      // The stop reason arrives after the block, so they are applied once it is known not to be maxTokens.
+      const repairedToolUses = new Map<number, ToolUseBlock>()
 
       const resetContentBlockState = (): void => {
         accumulatedText = ''
@@ -842,6 +846,7 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
           yield block
         }
 
+        yield* applyRepairedToolUses(event, repairedToolUses, contentBlocks)
         yield event // Pass through immediately
 
         // Aggregation logic based on event type
@@ -890,13 +895,15 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
             let block: ContentBlock
             try {
               if (toolUseId) {
-                block = new ToolUseBlock({
-                  name: toolName,
-                  toolUseId: toolUseId,
-                  input: accumulatedToolInput ? JSON.parse(accumulatedToolInput) : {},
-                  ...(toolReasoningSignature && { reasoningSignature: toolReasoningSignature }),
-                  ...(toolProviderData && { providerData: toolProviderData }),
-                })
+                block = toolUseBlock(
+                  {
+                    name: toolName,
+                    toolUseId,
+                    reasoningSignature: toolReasoningSignature,
+                    providerData: toolProviderData,
+                  },
+                  accumulatedToolInput ? JSON.parse(accumulatedToolInput) : {}
+                )
               } else if (serverTool) {
                 block = new ServerToolBlock(serverTool)
               } else if (Object.keys(accumulatedReasoning).length > 0) {
@@ -921,16 +928,27 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
               yield block
             } catch (e: unknown) {
               if (e instanceof SyntaxError) {
-                logger.error('unable to parse tool input JSON', e)
-                toolInputParseError = e
-                // Kept only for the maxTokens partial message; any other stop reason throws on toolInputParseError.
+                const repairedInput = parseWithMissingClosers(accumulatedToolInput)
+                if (repairedInput === undefined) {
+                  logger.error('unable to parse tool input JSON', e)
+                  toolInputParseError = e
+                } else {
+                  repairedToolUses.set(
+                    contentBlocks.length,
+                    toolUseBlock(
+                      {
+                        name: toolName,
+                        toolUseId,
+                        reasoningSignature: toolReasoningSignature,
+                        providerData: toolProviderData,
+                      },
+                      repairedInput
+                    )
+                  )
+                }
+                // Kept for the maxTokens partial message; any other stop reason swaps in the repaired block or throws on toolInputParseError.
                 contentBlocks.push(
-                  new ToolUseBlock({
-                    name: toolName,
-                    toolUseId,
-                    input: {},
-                    ...(toolReasoningSignature && { reasoningSignature: toolReasoningSignature }),
-                  })
+                  toolUseBlock({ name: toolName, toolUseId, reasoningSignature: toolReasoningSignature }, {})
                 )
                 toolUseId = ''
                 toolName = ''
@@ -1174,5 +1192,81 @@ export function heuristicJson(obj: unknown): number {
   } catch {
     logger.debug('unable to serialize object for token estimation, skipping')
     return 0
+  }
+}
+
+interface ToolUseParts {
+  name: string
+  toolUseId: string
+  reasoningSignature: string
+  providerData?: ProviderData | undefined
+}
+
+function toolUseBlock(parts: ToolUseParts, input: JSONValue): ToolUseBlock {
+  return new ToolUseBlock({
+    name: parts.name,
+    toolUseId: parts.toolUseId,
+    input,
+    ...(parts.reasoningSignature && { reasoningSignature: parts.reasoningSignature }),
+    ...(parts.providerData && { providerData: parts.providerData }),
+  })
+}
+
+/**
+ * Swaps repaired tool use blocks into the message and yields them ahead of a message stop that is not maxTokens.
+ * A maxTokens stop means the input was cut off by the output limit, so it is never repaired.
+ *
+ * @param event - The stream event about to be passed through
+ * @param repaired - Repaired blocks keyed by their index in contentBlocks
+ * @param contentBlocks - The message content being aggregated
+ */
+function* applyRepairedToolUses(
+  event: ModelStreamEvent,
+  repaired: Map<number, ToolUseBlock>,
+  contentBlocks: ContentBlock[]
+): Generator<ToolUseBlock> {
+  if (event.type !== 'modelMessageStopEvent' || event.stopReason === 'maxTokens') return
+  for (const [index, block] of repaired) {
+    logger.warn(
+      `tool_name=<${block.name}>, tool_use_id=<${block.toolUseId}> | appended missing closing brackets to tool input JSON`
+    )
+    contentBlocks[index] = block
+    yield block
+  }
+  repaired.clear()
+}
+
+/**
+ * Parses JSON that is valid except for missing closing `}` / `]` characters at the end.
+ *
+ * Only appends characters, so the model's own input is never altered or dropped.
+ *
+ * @param text - The accumulated JSON text that failed to parse
+ * @returns The parsed value, or undefined when appending closers does not make the text valid
+ */
+function parseWithMissingClosers(text: string): JSONValue | undefined {
+  const closers: string[] = []
+  let inString = false
+  let escaped = false
+  for (const char of text) {
+    if (inString) {
+      if (escaped) escaped = false
+      else if (char === '\\') escaped = true
+      else if (char === '"') inString = false
+    } else if (char === '"') {
+      inString = true
+    } else if (char === '{') {
+      closers.push('}')
+    } else if (char === '[') {
+      closers.push(']')
+    } else if (char === '}' || char === ']') {
+      closers.pop()
+    }
+  }
+  if (closers.length === 0) return undefined
+  try {
+    return JSON.parse(text + closers.reverse().join('')) as JSONValue
+  } catch {
+    return undefined
   }
 }

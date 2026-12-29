@@ -636,6 +636,128 @@ describe('Model', () => {
       })
     })
 
+    describe('when tool input is missing only its closing brackets', () => {
+      afterEach(() => {
+        vi.restoreAllMocks()
+      })
+
+      const streamToolInput = (deltas: string[], stopReason: StopReason): TestModelProvider =>
+        new TestModelProvider(async function* () {
+          yield { type: 'modelMessageStartEvent', role: 'assistant' }
+          yield {
+            type: 'modelContentBlockStartEvent',
+            start: { type: 'toolUseStart', toolUseId: 't', name: 'lookup', reasoningSignature: 'sig' },
+          }
+          for (const input of deltas) {
+            yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'toolUseInputDelta', input } }
+          }
+          yield { type: 'modelContentBlockStopEvent' }
+          yield { type: 'modelMessageStopEvent', stopReason }
+        })
+
+      const messages = [new Message({ role: 'user', content: [new TextBlock('Hi')] })]
+
+      it.each([
+        { name: 'a missing final brace', deltas: ['{', '"reference": "a-1.4"'], input: { reference: 'a-1.4' } },
+        { name: 'a missing ]}', deltas: ['{"ids": [1, 2'], input: { ids: [1, 2] } },
+        { name: 'two missing nested closers', deltas: ['{"a": {"b": 1'], input: { a: { b: 1 } } },
+        {
+          name: 'brackets and escaped quotes inside strings',
+          deltas: ['{"text": "}]\\" {[", "n": 1'],
+          input: { text: '}]" {[', n: 1 },
+        },
+      ])('repairs $name', async ({ deltas, input }) => {
+        const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+        const provider = streamToolInput(deltas, 'toolUse')
+
+        const { items, result } = await collectGenerator(provider.streamAggregated(messages))
+
+        const expected = new ToolUseBlock({ name: 'lookup', toolUseId: 't', input, reasoningSignature: 'sig' })
+        expect(items.filter((item) => item instanceof ToolUseBlock)).toStrictEqual([expected])
+        expect(result.message.content).toStrictEqual([expected])
+        expect(result.stopReason).toBe('toolUse')
+        expect(warnSpy).toHaveBeenCalledOnce()
+        expect(warnSpy).toHaveBeenCalledWith(expect.stringMatching(/^tool_name=<lookup>, tool_use_id=<t> \| /))
+      })
+
+      it.each([
+        { name: 'invalid json', input: '{invalid json' },
+        { name: 'a trailing comma', input: '{"a": 1,' },
+        { name: 'a dangling key', input: '{"a":' },
+        { name: 'an unterminated string', input: '{"a": "val' },
+        { name: 'a stray closer', input: '{"a": 1}}' },
+      ])('still throws for $name', async ({ input }) => {
+        const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+        const provider = streamToolInput([input], 'toolUse')
+
+        const error = await collectGenerator(provider.streamAggregated(messages)).catch((e: unknown) => e)
+
+        expect(error).toBeInstanceOf(ModelError)
+        expect((error as ModelError).message).toBe('unable to parse tool input JSON')
+        expect((error as ModelError).cause).toBeInstanceOf(SyntaxError)
+        expect(warnSpy).not.toHaveBeenCalled()
+      })
+
+      it('does not repair when the stop reason is maxTokens', async () => {
+        const provider = streamToolInput(['{"field": "value"'], 'maxTokens')
+        const yieldedBlocks: ContentBlock[] = []
+
+        try {
+          for await (const item of provider.streamAggregated(messages)) {
+            if (!isModelStreamEvent(item)) yieldedBlocks.push(item)
+          }
+          expect.fail('Expected MaxTokensError to be thrown')
+        } catch (error) {
+          expect(error).toBeInstanceOf(MaxTokensError)
+          expect(yieldedBlocks).toStrictEqual([])
+          expect((error as MaxTokensError).partialMessage.content).toStrictEqual([
+            new ToolUseBlock({ name: 'lookup', toolUseId: 't', input: {}, reasoningSignature: 'sig' }),
+          ])
+        }
+      })
+
+      it('throws when a repaired tool use is accompanied by an unrepairable one', async () => {
+        const provider = new TestModelProvider(async function* () {
+          yield { type: 'modelMessageStartEvent', role: 'assistant' }
+          for (const [id, input] of [
+            ['t1', '{"a": 1'],
+            ['t2', '{invalid json'],
+          ] as const) {
+            yield {
+              type: 'modelContentBlockStartEvent',
+              start: { type: 'toolUseStart', toolUseId: id, name: 'lookup' },
+            }
+            yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'toolUseInputDelta', input } }
+            yield { type: 'modelContentBlockStopEvent' }
+          }
+          yield { type: 'modelMessageStopEvent', stopReason: 'toolUse' }
+        })
+
+        const error = await collectGenerator(provider.streamAggregated(messages)).catch((e: unknown) => e)
+
+        expect(error).toBeInstanceOf(ModelError)
+        expect((error as ModelError).message).toBe('unable to parse tool input JSON')
+        expect((error as ModelError).cause).toBeInstanceOf(SyntaxError)
+      })
+
+      it('yields the repaired block before the message stop event', async () => {
+        vi.spyOn(logger, 'warn').mockImplementation(() => {})
+        const provider = streamToolInput(['{"a": 1'], 'toolUse')
+
+        const { items } = await collectGenerator(provider.streamAggregated(messages))
+
+        const order = items.map((item) => (item instanceof ToolUseBlock ? 'toolUse' : item.type))
+        expect(order).toStrictEqual([
+          'modelMessageStartEvent',
+          'modelContentBlockStartEvent',
+          'modelContentBlockDeltaEvent',
+          'modelContentBlockStopEvent',
+          'toolUse',
+          'modelMessageStopEvent',
+        ])
+      })
+    })
+
     describe('when streaming reasoning content', () => {
       it('yields complete reasoning block', async () => {
         const provider = new TestModelProvider(async function* () {
