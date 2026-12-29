@@ -92,12 +92,18 @@ def _validate_store(store: MemoryStore) -> None:
         raise TypeError("store must implement list() and delete()")
 
 
-def _entries_to_records(entries: Iterable[MemoryEntry]) -> dict[str, str]:
-    """Map an iterable of MemoryEntry objects to ``{entry.id: entry.content}``, rejecting entries without an id."""
+def _entries_to_records(entries: Iterable[MemoryEntry], store_name: str) -> dict[str, str]:
+    """Map MemoryEntry objects to ``{entry.id: entry.content}``, rejecting missing, foreign, or duplicate IDs."""
     records: dict[str, str] = {}
     for entry in entries:
         if entry.id is None:
             raise ValueError("MemoryReconciler: every entry must have an id")
+        if entry.store_name is not None and entry.store_name != store_name:
+            raise ValueError(
+                f"MemoryReconciler: entry '{entry.id}' belongs to store '{entry.store_name}', not '{store_name}'"
+            )
+        if entry.id in records:
+            raise ValueError(f"MemoryReconciler: duplicate entry id '{entry.id}'")
         records[entry.id] = entry.content
     return records
 
@@ -125,7 +131,8 @@ class MemoryReconciler:
             decision_model=decision_model,
             instructions="Facts about a software team.",
         )
-        changes = await reconciler.reconcile(await store.list())
+        deploy_entries = [e for e in await store.list() if (e.metadata or {}).get("area") == "deploy"]
+        changes = await reconciler.reconcile(deploy_entries)
         # When decision_model is configured, filter on change.confident; without it, confident is None.
         await reconciler.apply(change for change in changes if change.confident)
         ```
@@ -174,18 +181,24 @@ class MemoryReconciler:
     ) -> list[MemoryChange]:
         """Review an explicit group of records in one agent call and propose cleanup changes. Modifies nothing.
 
-        Supply either ``entries`` (for example, from ``store.list()`` or ``store.search(...)``) or ``keys`` (entry
-        IDs to fetch from the store). Grouping is always explicit so callers control batch size.
+        Supply either ``entries`` (full record content, e.g. from ``store.list()`` or ``store.get()``) or ``keys``
+        (entry IDs to fetch from the store). Grouping is always explicit so callers control batch size.
+
+        When grouping from ``store.search()`` on a backend whose search results return excerpts or reformatted text
+        rather than full stored records, pass ``keys=[entry.id for entry in results if entry.id]`` instead of
+        ``entries`` so staleness validation in :meth:`apply` compares against the full stored content.
 
         Args:
-            entries: Entries to review together. Every entry must carry a non-``None`` ``id``.
+            entries: Full entries to review together. Every entry must carry a unique non-``None`` ``id`` and belong
+                to this store (when ``store_name`` is set).
             keys: Explicit entry IDs to fetch and review together. Mutually exclusive with ``entries``.
 
         Returns:
             The proposed changes.
 
         Raises:
-            ValueError: If neither or both of ``entries`` and ``keys`` are provided, or if an entry lacks an ``id``.
+            ValueError: If neither or both of ``entries`` and ``keys`` are provided, or if an entry has no ``id``,
+                repeats an ``id``, or belongs to another store.
             RuntimeError: If the agent returns no review.
         """
         if entries is not None and keys is not None:
@@ -193,7 +206,11 @@ class MemoryReconciler:
         if entries is None and keys is None:
             raise ValueError("Pass entries or keys to reconcile")
 
-        records = _entries_to_records(entries) if entries is not None else await self._read_records(list(keys or []))
+        records = (
+            _entries_to_records(entries, self._store.name)
+            if entries is not None
+            else await self._read_records(list(dict.fromkeys(keys or [])))
+        )
         if not self._needs_review(records):
             return []
 

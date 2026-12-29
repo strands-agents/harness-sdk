@@ -197,6 +197,20 @@ async def test_reconcile_validates_entries_and_keys_arguments(file_store):
     with pytest.raises(ValueError, match="every entry must have an id"):
         await reconciler.reconcile([MemoryEntry(content="No id.")])
 
+    with pytest.raises(ValueError, match="belongs to store 'other', not 'team'"):
+        await reconciler.reconcile([MemoryEntry(content="Foreign.", id="a.md", store_name="other")])
+
+    with pytest.raises(ValueError, match="duplicate entry id 'a.md'"):
+        await reconciler.reconcile([MemoryEntry(content="One.", id="a.md"), MemoryEntry(content="Two.", id="a.md")])
+
+    # Entries carrying this store's own store_name are accepted.
+    own_entries = [
+        MemoryEntry(content="Deploys happen on Tuesdays.", id="a.md", store_name="team"),
+        MemoryEntry(content="The team deploys every Tuesday.", id="b.md", store_name="team"),
+    ]
+    own_changes = await _reconciler(file_store, _finding(["R1", "R2"], "R2")).reconcile(own_entries)
+    assert [(change.delete, change.keep) for change in own_changes] == [(["a.md"], "b.md")]
+
 
 @pytest.mark.asyncio
 async def test_reconcile_drops_invalid_blank_and_noop_findings(file_store):

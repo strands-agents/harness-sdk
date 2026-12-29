@@ -44,6 +44,7 @@ _OUTPUT_CONTRACT = (
 _DEFAULT_MAX_SEARCH_RESULTS = 10
 _STORAGE_NAMESPACE = "memory"
 _MAX_SLUG_LENGTH = 50
+_LIST_CONCURRENCY = 32
 
 
 def _basename(key: str) -> str:
@@ -223,7 +224,13 @@ class FileMemoryStore(MemoryStore):
     async def list(self) -> builtins.list[MemoryEntry]:
         """List every knowledge entry in the store, ordered by key."""
         keys = await self._storage.list("")
-        entries = await asyncio.gather(*(self.get(key) for key in keys))
+        semaphore = asyncio.Semaphore(_LIST_CONCURRENCY)
+
+        async def _bounded_get(key: str) -> MemoryEntry | None:
+            async with semaphore:
+                return await self.get(key)
+
+        entries = await asyncio.gather(*(_bounded_get(key) for key in keys))
         return [entry for entry in entries if entry is not None]
 
     async def get(self, entry_id: str) -> MemoryEntry | None:
