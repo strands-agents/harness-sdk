@@ -738,7 +738,8 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
         # key forever and no resume can migrate it forward.
         archive_data = snapshot.data.get("archive") or snapshot.data.get("stash")
         if archive_data is None:
-            return
+            # Empty inline archives are omitted on save.
+            archive_data = {"location": "inline", "entries": {}}
 
         context_manager = agent.context_manager
         archive = context_manager._archive_for(agent) if context_manager is not None else None
