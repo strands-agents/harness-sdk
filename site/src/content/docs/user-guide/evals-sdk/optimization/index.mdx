@@ -155,9 +155,10 @@ optimizer can only be as good as its evaluators. To build one first, see
 ## What you can optimize
 
 Any part of the agent its factory builds from a parameter: prompts and other text, files,
-skills, tool descriptions, which tools or skills load, components such as the model or the
-context strategy, and numbers such as a temperature, across one agent or a multi-agent
-system. [Declaring what can change](tunables.md#the-markers) lists every kind of value.
+skills (rewritten, or added and removed), tool descriptions, which tools or skills load,
+components such as the model or the context strategy, and numbers such as a temperature,
+across one agent or a multi-agent system.
+[Declaring what can change](tunables.md#the-markers) lists every kind of value.
 
 You can run it from Python, from the `strands-evals optimize` command line, or straight
 from a Strands harness config file or an exported `agent.py` or `agent.ts` file.
