@@ -217,7 +217,7 @@ describe('permission rule decisions', () => {
     }
     await symlink('loop-b', join(workspace, 'loop-a'))
     await symlink('loop-a', join(workspace, 'loop-b'))
-    expect(() => exact(join(workspace, 'loop-a'))).toThrow('Too many symbolic links')
+    expect(() => exact(join(workspace, 'loop-a'))).toThrow(expect.objectContaining({ code: 'ELOOP' }))
   })
 
   it('treats a bare tool name as every call of that tool', () => {

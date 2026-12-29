@@ -40,7 +40,7 @@ interface ShellState extends ShellParse {
 
 const WILDCARD = '*'
 const MAX_PREFIX_LEVELS = 3
-// Linux's limit on links in one lookup.
+// The OS stops a link loop first (ELOOP); this only ends canonicalPath's own walk if it ever disagrees with the OS.
 const MAX_SYMLINKS = 40
 export const FILE_TOOLS: ReadonlySet<string> = new Set(['read', 'write', 'edit'])
 const SHELL_SEPARATORS = ['&&', '||', ';', '|', '&', '\n']
@@ -116,16 +116,16 @@ export function canonicalPath(path: string): string {
       // The JS realpathSync collapses `..` in a link target before following the links ahead of it; the OS doesn't.
       return join(realpathSync.native(current), ...missing.reverse())
     } catch (error) {
+      // After any failure but a missing name, such as a link loop (ELOOP), the OS's answer is unknown.
+      if (!isMissingPathError(error)) throw error
       const target = linkTarget(current)
       if (target !== undefined) {
         if (++links > MAX_SYMLINKS) throw new Error(`Too many symbolic links: ${path}`, { cause: error })
-        // Windows applies `..` in a target as text, so start from the link's real directory; join as text so the OS,
-        // not path.join, resolves `..`.
+        // A relative target starts from the directory the link is really in; join as text so the OS, not path.join,
+        // resolves `..`.
         current = isAbsolute(target) ? target : `${realpathSync.native(dirname(current))}${sep}${target}`
         continue
       }
-      // Only a name that doesn't exist can be stepped over; after any other failure the OS's answer is unknown.
-      if (!isMissingPathError(error)) throw error
       const parent = dirname(current)
       if (parent === current) return resolve(path)
       missing.push(basename(current))
