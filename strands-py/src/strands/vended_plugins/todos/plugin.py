@@ -13,7 +13,7 @@ for anything inspecting history, and callers that do not want them can skip any 
 ``"injected" in block``.
 
 The reminder is paced in model calls, not user turns, so a long single invocation gets it
-mid-loop. The model last saw the list on the call after a ``todo_write`` or in a reminder; the
+mid-loop. The model last saw the list on the call after a successful ``todo_write`` or in a reminder; the
 next reminder waits ``reminder_interval`` model calls after that, since repeating a list the model
 has just read only costs tokens.
 """
@@ -92,7 +92,7 @@ class Todos(Plugin):
             Defaults to ``"strands:todos"``.
         state_key: Agent-state key the list is stored under. Defaults to ``"todos"``.
         reminder_interval: Re-render the list every this many model calls, counted from the call
-            that last showed it: the one after a ``todo_write`` call, or a reminder. ``1``
+            that last showed it: the one after a successful ``todo_write``, or a reminder. ``1``
             re-renders it on every call that does not already carry a ``todo_write`` result.
             Defaults to ``10``.
 
@@ -147,17 +147,26 @@ class Todos(Plugin):
         if not context.state.get(self._state_key):
             return False
         calls_since_shown = 0
+        succeeded: set[str] = set()
         for message in reversed(context.messages):
-            if any(self._shows_list(block) for block in message["content"]):
+            # Walking backwards, a tool result is seen before the call it answers.
+            succeeded.update(
+                block["toolResult"]["toolUseId"]
+                for block in message["content"]
+                if "toolResult" in block and block["toolResult"]["status"] == "success"
+            )
+            if any(self._shows_list(block, succeeded) for block in message["content"]):
                 return calls_since_shown >= self._reminder_interval
             if message["role"] == "assistant":
                 calls_since_shown += 1
         return True
 
-    def _shows_list(self, block: ContentBlock) -> bool:
+    def _shows_list(self, block: ContentBlock, succeeded: set[str]) -> bool:
         if "injected" in block:
             return block["injected"]["source"] == self._injector_name
-        return "toolUse" in block and block["toolUse"]["name"] == self.todo_write.tool_name
+        if "toolUse" not in block:
+            return False
+        return block["toolUse"]["name"] == self.todo_write.tool_name and block["toolUse"]["toolUseId"] in succeeded
 
     def _render_reminder(self, context: InjectionContext) -> str | None:
         todos = context.state.get(self._state_key)
