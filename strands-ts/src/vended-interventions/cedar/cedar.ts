@@ -148,10 +148,11 @@ export class CedarAuthorization extends InterventionHandler {
     this._policies = loadPolicies(config.policies)
     this._entities = loadEntities(config.entities)
     this._tools = config.tools
-    this._schemaGenerator = config.tools ? createSchemaGenerator(mcpSchemaGeneratorWasm, config.namespace) : undefined
+    // An empty namespace counts as no namespace.
+    const ns = config.namespace || undefined
+    this._schemaGenerator = config.tools ? createSchemaGenerator(mcpSchemaGeneratorWasm, ns) : undefined
 
     // Precompute namespaced types for use in beforeToolCall
-    const ns = config.namespace
     this._actionType = ns ? `${ns}::Action` : 'Action'
     this._resourceType = ns ? `${ns}::Resource` : 'Resource'
     this._resourceId = ns ? 'default' : 'agent'

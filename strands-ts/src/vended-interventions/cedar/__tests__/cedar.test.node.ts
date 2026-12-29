@@ -985,5 +985,55 @@ describe('CedarAuthorization', () => {
 
       expect(toolExecuted).toBe(true)
     })
+
+    it('treats an empty namespace the same as unset', async () => {
+      const model = new MockMessageModel()
+        .addTurn({ type: 'toolUseBlock', name: 'search', toolUseId: 'tool-1', input: { query: 'test' } })
+        .addTurn({ type: 'textBlock', text: 'Done' })
+
+      let toolExecuted = false
+      const tool = createMockTool('search', () => {
+        toolExecuted = true
+        return 'results'
+      })
+
+      const cedar = new CedarAuthorization({
+        namespace: '',
+        policies: 'permit(principal, action == Action::"search", resource);',
+      })
+
+      const agent = new Agent({ model, tools: [tool], interventions: [cedar], printer: false })
+      await agent.invoke('Search', { invocationState: {} })
+
+      expect(toolExecuted).toBe(true)
+    })
+
+    it('treats an empty namespace the same as unset when generating a schema from tools', async () => {
+      const model = new MockMessageModel()
+        .addTurn({ type: 'toolUseBlock', name: 'search', toolUseId: 'tool-1', input: { query: 'test' } })
+        .addTurn({ type: 'textBlock', text: 'Done' })
+
+      let toolExecuted = false
+      const tool = createMockTool('search', () => {
+        toolExecuted = true
+        return 'results'
+      })
+
+      const cedar = new CedarAuthorization({
+        namespace: '',
+        policies: 'permit(principal, action == Action::"search", resource);',
+        tools: [
+          {
+            name: 'search',
+            inputSchema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
+          },
+        ],
+      })
+
+      const agent = new Agent({ model, tools: [tool], interventions: [cedar], printer: false })
+      await agent.invoke('Search', { invocationState: {} })
+
+      expect(toolExecuted).toBe(true)
+    })
   })
 })
