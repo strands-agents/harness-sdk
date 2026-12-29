@@ -606,3 +606,45 @@ def test_find_unsupported_keywords_reports_a_tuple_prefix_items_after_its_item_c
     }
 
     assert find_unsupported_strict_keywords(ensure_strict_json_schema(schema)) == ["prefixItems"]
+
+
+def test_unique_items_true_moves_to_description_and_false_is_dropped():
+    schema = {
+        "type": "object",
+        "properties": {
+            "tags": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Unique tags",
+                "uniqueItems": True,
+            },
+            "ids": {
+                "type": "array",
+                "items": {"type": "integer"},
+                "minItems": 2,
+                "uniqueItems": True,
+            },
+            "items": {
+                "type": "array",
+                "items": {"type": "string"},
+                "uniqueItems": False,
+            },
+        },
+    }
+    result = ensure_strict_json_schema(schema)
+
+    assert result["properties"] == {
+        "tags": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Unique tags\n\n{uniqueItems: true}",
+        },
+        "ids": {
+            "type": "array",
+            "items": {"type": "integer"},
+            "description": "{minItems: 2, uniqueItems: true}",
+        },
+        "items": {"type": "array", "items": {"type": "string"}},
+    }
+    assert find_unsupported_strict_keywords(result) == []
+    assert schema["properties"]["tags"]["uniqueItems"] is True
