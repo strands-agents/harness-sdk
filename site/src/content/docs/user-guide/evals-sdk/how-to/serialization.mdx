@@ -32,6 +32,8 @@ print(f"Loaded {len(experiment.cases)} cases")
 print(f"Evaluators: {[e.get_type_name() for e in experiment.evaluators]}")
 ```
 
+Experiment files are trusted input. Loading and running one imports the Python files and modules it names, such as judge `tools` and the `model_cls` of a `StructuredOutputSimilarity` evaluator, and fetches or reads the media its cases name (see [`ImageData`](../evaluators/multimodal_output_evaluator.md#imagedata)). Load only experiment files that you or your own tooling wrote, not ones that came with a cloned repository.
+
 ## Custom evaluators
 
 Pass custom evaluator classes when loading:

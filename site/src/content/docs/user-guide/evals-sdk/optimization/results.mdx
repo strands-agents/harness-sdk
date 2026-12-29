@@ -275,6 +275,9 @@ From the CLI, resume needs only the run folder, because the CLI saved its inputs
 strands-evals optimize resume optimization/runs/20261123-200351-8245db
 ```
 
+A run folder is trusted input: resuming from the CLI imports the agent factory and hooks
+named in its `cli.json`, so resume only runs that you started.
+
 A killed run may resume with a larger `--max-rollouts`. A finished run only prints its
 saved result again; to search more, start a new run.
 
