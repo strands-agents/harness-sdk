@@ -1427,6 +1427,25 @@ describe('AnthropicModel', () => {
       expect(captured.request.tool_choice).toEqual({ type: 'auto' })
     })
 
+    it('preserves per-tool eager input streaming without forwarding annotations', async () => {
+      const { captured, mockClient } = setupCapture()
+      const provider = new AnthropicModel({ client: mockClient })
+      const messages = [new Message({ role: 'user', content: [new TextBlock('Hi')] })]
+      const spec = { description: 'test', inputSchema: { type: 'object' as const } }
+      const toolSpecs = [
+        { ...spec, name: 'enabled', eager_input_streaming: true, annotations: { readOnlyHint: true } },
+        { ...spec, name: 'disabled', eager_input_streaming: false },
+        { ...spec, name: 'default' },
+      ]
+
+      await collectIterator(provider.stream(messages, { toolSpecs, deferredTools: new Set(['enabled']) }))
+
+      expect(captured.request.tools[0]).toMatchObject({ eager_input_streaming: true, defer_loading: true })
+      expect(captured.request.tools[0]).not.toHaveProperty('annotations')
+      expect(captured.request.tools[1].eager_input_streaming).toBe(false)
+      expect(captured.request.tools[2]).not.toHaveProperty('eager_input_streaming')
+    })
+
     it('formats a signature-only reasoning block', async () => {
       const { captured, mockClient } = setupCapture()
       const provider = new AnthropicModel({ client: mockClient })

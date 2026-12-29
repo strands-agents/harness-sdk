@@ -183,6 +183,8 @@ function formatFunctionTools(
     name: tool.name,
     description: tool.name === loader && listing ? withToolListing(tool.description, listing) : tool.description,
     input_schema: tool.inputSchema as Anthropic.Tool.InputSchema,
+    ...('eager_input_streaming' in tool &&
+      typeof tool.eager_input_streaming === 'boolean' && { eager_input_streaming: tool.eager_input_streaming }),
     ...(deferredTools.has(tool.name) && { defer_loading: true }),
   }))
 }
