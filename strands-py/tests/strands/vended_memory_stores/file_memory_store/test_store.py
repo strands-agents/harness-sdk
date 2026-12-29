@@ -360,3 +360,27 @@ class TestExtraction:
             assert "user preferences" in system_prompt
             assert "project setup" in system_prompt
             assert "Reuse an existing topic heading" in system_prompt
+
+
+class TestCrud:
+    @pytest.mark.asyncio
+    async def test_list_get_update_delete(self, store):
+        key_a = await store.add("# Deploys\nDeploys on Tuesdays")
+        key_b = await store.add("# Reviews\nTwo approvals required")
+
+        entries = await store.list()
+        assert [entry.id for entry in entries] == [key_a, key_b]
+
+        fetched = await store.get(key_a)
+        assert fetched is not None
+        assert fetched.id == key_a
+        assert fetched.content == "# Deploys\nDeploys on Tuesdays"
+        assert await store.get("missing.md") is None
+
+        await store.update(key_a, "# Deploys\nDeploys on Thursdays")
+        updated = await store.get(key_a)
+        assert updated is not None
+        assert updated.content == "# Deploys\nDeploys on Thursdays"
+
+        await store.delete(key_b)
+        assert [entry.id for entry in await store.list()] == [key_a]

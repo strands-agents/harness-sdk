@@ -355,7 +355,9 @@ class MemoryManager(Plugin):
                 store_failure_count += 1
                 continue
             for entry in outcome:
-                results.append(MemoryEntry(content=entry.content, store_name=store.name, metadata=entry.metadata))
+                results.append(
+                    MemoryEntry(content=entry.content, store_name=store.name, metadata=entry.metadata, id=entry.id)
+                )
 
         tracer.end_memory_search_span(span, entries=results, store_failure_count=store_failure_count)
 

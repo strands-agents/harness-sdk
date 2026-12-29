@@ -7,6 +7,7 @@ across sessions, and can be set to ephemeral for testing.
 from __future__ import annotations
 
 import asyncio
+import builtins
 import json
 import re
 import uuid
@@ -191,7 +192,7 @@ class TestMemoryStore(MemoryStore):
         entries: list[MemoryEntry] = []
         for record, score in scored[:limit]:
             metadata: Metadata = {**(record.get("metadata") or {}), RELEVANCE_SCORE_KEY: score}
-            entries.append(MemoryEntry(content=record["content"], metadata=metadata))
+            entries.append(MemoryEntry(content=record["content"], metadata=metadata, id=record["id"]))
         return entries
 
     async def add(self, content: str, metadata: Metadata | None = None) -> TestMemoryAddResult:
@@ -239,6 +240,57 @@ class TestMemoryStore(MemoryStore):
             await self._write([*records, new_record])
             return TestMemoryAddResult(id=new_record["id"])
 
+    async def list(self) -> builtins.list[MemoryEntry]:
+        """List every entry stored in this store."""
+        records = await self._read()
+        return [
+            MemoryEntry(content=record["content"], metadata=record.get("metadata"), id=record["id"])
+            for record in records
+        ]
+
+    async def get(self, entry_id: str) -> MemoryEntry | None:
+        """Retrieve a single entry by its record id, or ``None`` if not found."""
+        for record in await self._read():
+            if record["id"] == entry_id:
+                return MemoryEntry(content=record["content"], metadata=record.get("metadata"), id=record["id"])
+        return None
+
+    async def update(self, entry_id: str, content: str, metadata: Metadata | None = None) -> TestMemoryAddResult:
+        """Replace the content (and optionally metadata) of an existing record.
+
+        Raises:
+            ValueError: If the store is not writable or ``content`` is empty/whitespace.
+            KeyError: If no record with ``entry_id`` exists.
+        """
+        if not self.writable:
+            raise ValueError("TestMemoryStore: store is not writable. Set writable=True in config to enable update().")
+        if not content.strip():
+            raise ValueError("TestMemoryStore: content must not be empty.")
+        async with self._get_lock():
+            records = await self._read()
+            for record in records:
+                if record["id"] == entry_id:
+                    record["content"] = content
+                    if metadata is not None:
+                        record["metadata"] = metadata
+                    await self._write(records)
+                    return TestMemoryAddResult(id=entry_id)
+        raise KeyError(f"TestMemoryStore: record '{entry_id}' not found.")
+
+    async def delete(self, entry_id: str) -> None:
+        """Delete the record with ``entry_id``. A no-op if no such record exists.
+
+        Raises:
+            ValueError: If the store is not writable.
+        """
+        if not self.writable:
+            raise ValueError("TestMemoryStore: store is not writable. Set writable=True in config to enable delete().")
+        async with self._get_lock():
+            records = await self._read()
+            remaining = [record for record in records if record["id"] != entry_id]
+            if len(remaining) != len(records):
+                await self._write(remaining)
+
     def _get_lock(self) -> asyncio.Lock:
         """Return the write lock for the running event loop, creating a fresh one when the loop changes.
 
@@ -254,7 +306,7 @@ class TestMemoryStore(MemoryStore):
             self._lock_loop = running_loop
         return self._lock
 
-    async def _read(self) -> list[dict[str, Any]]:
+    async def _read(self) -> builtins.list[dict[str, Any]]:
         """Read and parse the record file from storage; a missing key (or empty store) starts empty.
 
         Reads fresh on every call — there is no in-memory cache, so a search always reflects the
@@ -295,7 +347,7 @@ class TestMemoryStore(MemoryStore):
                 )
         return parsed_file
 
-    async def _write(self, records: list[dict[str, Any]]) -> None:
+    async def _write(self, records: builtins.list[dict[str, Any]]) -> None:
         """Persist ``records`` as a single JSON file through the storage backend.
 
         Callers serialize invocations via the instance lock; atomicity is the backend's

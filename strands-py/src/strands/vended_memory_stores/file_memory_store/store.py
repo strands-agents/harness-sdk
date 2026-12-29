@@ -7,6 +7,7 @@ keyword-based search via ``search_memory`` (registered by MemoryManager).
 from __future__ import annotations
 
 import asyncio
+import builtins
 import logging
 import re
 import time
@@ -187,6 +188,7 @@ class FileMemoryStore(MemoryStore):
                     MemoryEntry(
                         content=data.decode("utf-8", errors="replace").strip(),
                         metadata={"path": result.key, "score": result.score},
+                        id=result.key,
                     )
                 )
         return entries
@@ -222,3 +224,35 @@ class FileMemoryStore(MemoryStore):
             await self._storage.write(key, merged.encode("utf-8"))
 
         return key
+
+    async def list(self) -> builtins.list[MemoryEntry]:
+        """List every knowledge entry in the store, ordered by key."""
+        keys = await self._storage.list("")
+        entries: builtins.list[MemoryEntry] = []
+        for key in keys:
+            entry = await self.get(key)
+            if entry is not None:
+                entries.append(entry)
+        return entries
+
+    async def get(self, entry_id: str) -> MemoryEntry | None:
+        """Retrieve a single knowledge entry by its storage key, or ``None`` if missing."""
+        data = await self._storage.read(entry_id)
+        if data is None:
+            return None
+        return MemoryEntry(
+            content=data.decode("utf-8", errors="replace").strip(),
+            metadata={"path": entry_id},
+            id=entry_id,
+        )
+
+    async def update(self, entry_id: str, content: str, metadata: Metadata | None = None) -> str:
+        """Overwrite the knowledge entry stored under ``entry_id``."""
+        async with self._write_lock:
+            await self._storage.write(entry_id, content.encode("utf-8"))
+        return entry_id
+
+    async def delete(self, entry_id: str) -> None:
+        """Delete the knowledge entry stored under ``entry_id``."""
+        async with self._write_lock:
+            await self._storage.delete(entry_id)
