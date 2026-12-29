@@ -136,29 +136,32 @@ def _finding(records, keep, *, kind="duplicate", content=None, reason="same fact
 
 
 @pytest_asyncio.fixture
-async def storage():
-    storage = InMemoryStorage()
-    await storage.write("team/a", b"Deploys happen on Tuesdays.")
-    await storage.write("team/b", b"The team deploys every Tuesday.")
-    await storage.write("team/c", b"Reviews need two approvals.")
-    return storage
+async def file_store():
+    store = FileMemoryStore(name="team", storage=InMemoryStorage())
+    await store.update("team/a", "Deploys happen on Tuesdays.")
+    await store.update("team/b", "The team deploys every Tuesday.")
+    await store.update("team/c", "Reviews need two approvals.")
+    return store
 
 
-def _reconciler(target, *findings, **kwargs):
-    return MemoryReconciler(target, model=MockedModelProvider([_review(*findings)]), **kwargs)
+def _reconciler(store, *findings, **kwargs):
+    return MemoryReconciler(store, model=MockedModelProvider([_review(*findings)]), **kwargs)
 
 
-def test_init_rejects_incapable_targets():
-    with pytest.raises(TypeError, match="target must be a Storage or a MemoryStore"):
+def test_init_rejects_incapable_stores_and_raw_storage():
+    with pytest.raises(TypeError, match="store must be a MemoryStore implementing list\\(\\) and delete\\(\\)"):
         MemoryReconciler(_SearchOnlyStore())
 
-    with pytest.raises(TypeError, match="target must be a Storage or a MemoryStore"):
-        MemoryReconciler("not-a-target")  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="store must be a MemoryStore implementing list\\(\\) and delete\\(\\)"):
+        MemoryReconciler(InMemoryStorage())  # type: ignore[arg-type]
+
+    with pytest.raises(TypeError, match="store must be a MemoryStore implementing list\\(\\) and delete\\(\\)"):
+        MemoryReconciler("not-a-store")  # type: ignore[arg-type]
 
 
 @pytest.mark.asyncio
-async def test_reconcile_maps_labels_to_keys_and_modifies_nothing(storage):
-    tru_changes = await _reconciler(storage, _finding(["R1", "R2"], "R2")).reconcile("team/")
+async def test_reconcile_maps_labels_to_keys_and_modifies_nothing(file_store):
+    tru_changes = await _reconciler(file_store, _finding(["R1", "R2"], "R2")).reconcile("team/")
     exp_changes = [
         MemoryChange(
             kind="duplicate",
@@ -175,23 +178,23 @@ async def test_reconcile_maps_labels_to_keys_and_modifies_nothing(storage):
     ]
 
     assert tru_changes == exp_changes
-    assert await storage.list("team/") == ["team/a", "team/b", "team/c"]
+    assert [entry.id for entry in await file_store.list()] == ["team/a", "team/b", "team/c"]
 
 
 @pytest.mark.asyncio
-async def test_reconcile_accepts_explicit_keys(storage):
-    changes = await _reconciler(storage, _finding(["R1", "R2"], "R2")).reconcile(keys=["team/a", "team/b"])
+async def test_reconcile_accepts_explicit_keys(file_store):
+    changes = await _reconciler(file_store, _finding(["R1", "R2"], "R2")).reconcile(keys=["team/a", "team/b"])
 
     assert [(change.delete, change.keep) for change in changes] == [(["team/a"], "team/b")]
 
     with pytest.raises(ValueError, match="either prefix or keys"):
-        await MemoryReconciler(storage).reconcile("team/", keys=["team/a"])
+        await MemoryReconciler(file_store).reconcile("team/", keys=["team/a"])
 
 
 @pytest.mark.asyncio
-async def test_reconcile_drops_invalid_blank_and_noop_findings(storage):
+async def test_reconcile_drops_invalid_blank_and_noop_findings(file_store):
     tru_changes = await _reconciler(
-        storage,
+        file_store,
         _finding(["R1", "R9"], "R1"),
         _finding(["R3"], "R3"),
         _finding(["R3"], "R3", content="   "),
@@ -203,11 +206,11 @@ async def test_reconcile_drops_invalid_blank_and_noop_findings(storage):
 
 @pytest.mark.asyncio
 async def test_reconcile_skips_model_for_empty_or_single_line_prefix():
-    storage = InMemoryStorage()
-    assert await MemoryReconciler(storage, model=MockedModelProvider([])).reconcile("empty/") == []
+    store = FileMemoryStore(name="solo", storage=InMemoryStorage())
+    assert await MemoryReconciler(store, model=MockedModelProvider([])).reconcile("empty/") == []
 
-    await storage.write("solo/a", b"Only one line.")
-    assert await MemoryReconciler(storage, model=MockedModelProvider([])).reconcile("solo/") == []
+    await store.update("solo/a", "Only one line.")
+    assert await MemoryReconciler(store, model=MockedModelProvider([])).reconcile("solo/") == []
 
 
 @pytest.mark.asyncio
@@ -390,10 +393,10 @@ async def test_apply_list_fallback_tracks_in_batch_updates_and_missing_keep():
 
 
 @pytest.mark.asyncio
-async def test_reconcile_gates_confidence_with_decision_model(storage):
+async def test_reconcile_gates_confidence_with_decision_model(file_store):
     decision_model = _StubDecisionModel(True, False, Uncertain("cannot verify"))
     reconciler = _reconciler(
-        storage,
+        file_store,
         _finding(["R1", "R2"], "R2", kind="duplicate", content="Deploys happen every Tuesday."),
         _finding(["R2", "R3"], "R3", kind="conflict"),
         _finding(["R1", "R3"], "R3", kind="conflict"),
@@ -408,61 +411,65 @@ async def test_reconcile_gates_confidence_with_decision_model(storage):
 
 
 @pytest.mark.asyncio
-async def test_reconcile_accepts_plain_model_as_decision_model(storage):
-    reconciler = _reconciler(storage, _finding(["R1", "R2"], "R2"), decision_model=_StructuredOutputModel("true"))
+async def test_reconcile_accepts_plain_model_as_decision_model(file_store):
+    reconciler = _reconciler(file_store, _finding(["R1", "R2"], "R2"), decision_model=_StructuredOutputModel("true"))
 
     changes = await reconciler.reconcile("team/")
 
     assert [change.confident for change in changes] == [True]
 
     with pytest.raises(TypeError, match="decision_model must be a DecisionModel or Model"):
-        MemoryReconciler(storage, decision_model="not-a-model")  # type: ignore[arg-type]
+        MemoryReconciler(file_store, decision_model="not-a-model")  # type: ignore[arg-type]
 
 
 @pytest.mark.asyncio
-async def test_apply_writes_merged_content_before_deleting(storage):
+async def test_apply_writes_merged_content_before_deleting(file_store):
     merged = "Deploys happen on Tuesdays and require two approvals."
-    changes = await _reconciler(storage, _finding(["R1", "R2"], "R2", content=merged)).reconcile("team/")
+    changes = await _reconciler(file_store, _finding(["R1", "R2"], "R2", content=merged)).reconcile("team/")
 
-    applied = await MemoryReconciler(storage).apply(changes)
-
-    assert applied == changes
-    assert await storage.list("team/") == ["team/b", "team/c"]
-    assert await storage.read("team/b") == merged.encode("utf-8")
-
-
-@pytest.mark.asyncio
-async def test_apply_deletes_and_returns_applied(storage):
-    changes = await _reconciler(storage, _finding(["R1", "R2"], "R2")).reconcile("team/")
-
-    applied = await MemoryReconciler(storage).apply(changes)
+    applied = await MemoryReconciler(file_store).apply(changes)
 
     assert applied == changes
-    assert await storage.list("team/") == ["team/b", "team/c"]
+    assert [entry.id for entry in await file_store.list()] == ["team/b", "team/c"]
+    updated = await file_store.get("team/b")
+    assert updated is not None
+    assert updated.content == merged
 
 
 @pytest.mark.asyncio
-async def test_apply_skips_a_change_whose_records_changed(storage):
-    changes = await _reconciler(storage, _finding(["R1", "R2"], "R2")).reconcile("team/")
-    await storage.write("team/a", b"Deploys moved to Thursdays.")
+async def test_apply_deletes_and_returns_applied(file_store):
+    changes = await _reconciler(file_store, _finding(["R1", "R2"], "R2")).reconcile("team/")
 
-    assert await MemoryReconciler(storage).apply(changes) == []
-    assert await storage.read("team/a") == b"Deploys moved to Thursdays."
+    applied = await MemoryReconciler(file_store).apply(changes)
 
-
-@pytest.mark.asyncio
-async def test_apply_skips_a_change_whose_kept_record_is_gone(storage):
-    changes = await _reconciler(storage, _finding(["R1", "R2"], "R2")).reconcile("team/")
-    await storage.delete("team/b")
-
-    assert await MemoryReconciler(storage).apply(changes) == []
-    assert await storage.read("team/a") is not None
+    assert applied == changes
+    assert [entry.id for entry in await file_store.list()] == ["team/b", "team/c"]
 
 
 @pytest.mark.asyncio
-async def test_apply_skips_a_change_that_deletes_a_record_another_change_keeps(storage):
+async def test_apply_skips_a_change_whose_records_changed(file_store):
+    changes = await _reconciler(file_store, _finding(["R1", "R2"], "R2")).reconcile("team/")
+    await file_store.update("team/a", "Deploys moved to Thursdays.")
+
+    assert await MemoryReconciler(file_store).apply(changes) == []
+    entry = await file_store.get("team/a")
+    assert entry is not None
+    assert entry.content == "Deploys moved to Thursdays."
+
+
+@pytest.mark.asyncio
+async def test_apply_skips_a_change_whose_kept_record_is_gone(file_store):
+    changes = await _reconciler(file_store, _finding(["R1", "R2"], "R2")).reconcile("team/")
+    await file_store.delete("team/b")
+
+    assert await MemoryReconciler(file_store).apply(changes) == []
+    assert await file_store.get("team/a") is not None
+
+
+@pytest.mark.asyncio
+async def test_apply_skips_a_change_that_deletes_a_record_another_change_keeps(file_store):
     duplicate = MemoryChange("duplicate", ["team/b"], "team/a", "", True, {"team/a": "Deploys happen on Tuesdays."})
     conflict = MemoryChange("conflict", ["team/a"], "team/c", "", True, {"team/c": "Reviews need two approvals."})
 
-    assert await MemoryReconciler(storage).apply([duplicate, conflict]) == [duplicate]
-    assert await storage.list("team/") == ["team/a", "team/c"]
+    assert await MemoryReconciler(file_store).apply([duplicate, conflict]) == [duplicate]
+    assert [entry.id for entry in await file_store.list()] == ["team/a", "team/c"]
