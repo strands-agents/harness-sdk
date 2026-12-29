@@ -77,6 +77,12 @@ const PYTHON_ONLY_PRODUCT_PAGE_IDS = [
   'docs/user-guide/sdk/plugins/genai-prices-estimator',
 ] as const
 
+const SHELL_RUST_DOCUMENTED_PAGE_IDS = [
+  'docs/user-guide/shell',
+  'docs/user-guide/shell/quickstart',
+  'docs/user-guide/shell/reference',
+]
+
 function normalized(value: string | string[] | undefined) {
   return normalizeSdkLanguages(value ?? [])
 }
@@ -145,12 +151,21 @@ describe('product documentation language scope', () => {
     })
   })
 
-  it('marks every Strands Shell page as unsupported in Rust', async () => {
+  it('marks every Strands Shell page without Rust content as unsupported in Rust', async () => {
     const docs = (await getCollection('docs')).filter((doc) => inSection(doc.id, 'docs/user-guide/shell'))
+    const rustDocumented = new Set(SHELL_RUST_DOCUMENTED_PAGE_IDS)
 
     expect(docs.length).toBeGreaterThan(0)
+    for (const id of SHELL_RUST_DOCUMENTED_PAGE_IDS) {
+      expect(docs.map((doc) => doc.id)).toContain(id)
+    }
     for (const doc of docs) {
-      expect(normalized(doc.data.unsupportedLanguages), doc.id).toContain('rust')
+      const unsupported = normalized(doc.data.unsupportedLanguages)
+      if (rustDocumented.has(doc.id)) {
+        expect(unsupported, doc.id).not.toContain('rust')
+      } else {
+        expect(unsupported, doc.id).toContain('rust')
+      }
     }
   })
 

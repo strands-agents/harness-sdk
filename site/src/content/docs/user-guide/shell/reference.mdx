@@ -1,13 +1,12 @@
 ---
-unsupportedLanguages: Rust
 title: Reference
-description: The one place to look up Strands Shell's surface, the command-line interface, the Python and Node.js API, the command inventory, the configuration and TOML schema, and the MCP server tools.
+description: The one place to look up Strands Shell's surface, the command-line interface, the Python, Node.js, and Rust API, the command inventory, the configuration and TOML schema, and the MCP server tools.
 sidebar:
   label: "Reference"
 ---
 
 This page is the single index to everything you can look up about Strands Shell:
-the command-line interface, the Python and Node.js API, the command inventory, the
+the command-line interface, the Python, Node.js, and Rust API, the command inventory, the
 configuration and TOML schema, and the MCP server tools. Each section summarizes a
 surface and links to its detailed home. For how the sandbox holds up and where it
 stops, see the [security model](security.md).
@@ -15,8 +14,9 @@ stops, see the [security model](security.md).
 ## Command-line interface
 
 The `strands-shell` executable ships the shell as a command-line tool. Install it
-with `pip install strands-shell`, or run it without installing via
-`uvx strands-shell`; the Node.js package is `@strands-agents/shell`.
+with `pip install strands-shell` or `cargo install strands-shell`, or run it without
+installing via `uvx strands-shell`; the Node.js package is `@strands-agents/shell`, and
+the Rust crate is `strands-shell`.
 
 ### Options and subcommands
 
@@ -76,27 +76,28 @@ policy options below; TOML also configures nested MCP servers.
 
 | Construct | Purpose |
 |---|---|
-| <Syntax py="Shell(...)" ts="Shell.create({ ... })" /> | Create a configured shell. |
-| <Syntax py="Bind(...)" ts="BindConfig" /> | Map a host directory into the VFS. |
-| <Syntax py="Cred(...)" ts="CredConfig" /> | Attach a secret to a URL prefix. |
-| <Syntax py="Limits(...)" ts="ShellLimits" /> | Set resource caps. |
+| <Syntax py="Shell(...)" ts="Shell.create({ ... })" rs="Shell::builder().build()" /> | Create a configured shell. |
+| <Syntax py="Bind(...)" ts="BindConfig" rs="Shell::builder().bind(...)" /> | Map a host directory into the VFS. |
+| <Syntax py="Cred(...)" ts="CredConfig" rs="Shell::builder().credential(...)" /> | Attach a secret to a URL prefix. |
+| <Syntax py="Limits(...)" ts="ShellLimits" rs="Shell::builder().max_output(...)" /> | Set resource caps. |
 | `Output` | The result of `run`: `stdout`, `stderr`, and `status` (the exit code). |
 
 A constructed shell exposes these methods:
 
 | Method | Purpose |
 |---|---|
-| <Syntax py="run(command)" ts="run(command)" /> | Run a command; returns an `Output`. |
-| <Syntax py="set_env(key, value)" ts="setEnv(key, value)" /> | Set an environment variable in the shell's persistent state. |
-| <Syntax py="get_env(key)" ts="getEnv(key)" /> | Read an environment variable. |
-| <Syntax py="read_file(path)" ts="readFile(path)" /> | Read a file from the VFS as bytes. |
-| <Syntax py="write_file(path, content)" ts="writeFile(path, content)" /> | Create or overwrite a file in the VFS. |
-| <Syntax py="remove_file(path)" ts="removeFile(path)" /> | Remove a file from the VFS. |
-| <Syntax py="list_files(path)" ts="listFiles(path)" /> | List directory entries as `FileInfo`. |
-| <Syntax py="config" ts="config()" /> | A read-only [configuration snapshot](inspecting-configuration.md); credential secrets are never included. |
+| <Syntax py="run(command)" ts="run(command)" rs="run(command)" /> | Run a command; returns an `Output`. |
+| <Syntax py="set_env(key, value)" ts="setEnv(key, value)" rs="set_env(key, value)" /> | Set an environment variable in the shell's persistent state. |
+| <Syntax py="get_env(key)" ts="getEnv(key)" rs="get_env(key)" /> | Read an environment variable. |
+| <Syntax py="read_file(path)" ts="readFile(path)" rs="read_file(path)" /> | Read a file from the VFS as bytes. |
+| <Syntax py="write_file(path, content)" ts="writeFile(path, content)" rs="write_file(path, content)" /> | Create or overwrite a file in the VFS. |
+| <Syntax py="remove_file(path)" ts="removeFile(path)" rs="remove_file(path)" /> | Remove a file from the VFS. |
+| <Syntax py="list_files(path)" ts="listFiles(path)" rs="list_files(path)" /> | List directory entries as `FileInfo`. |
+| <Syntax py="config" ts="config()" rs="config()" /> | A read-only [configuration snapshot](inspecting-configuration.md); credential secrets are never included. |
 
 The [configuration](configuration.md) guide documents every constructor option and its
-default; the [quickstart](quickstart.md) shows each surface end to end.
+default; the [quickstart](quickstart.md) shows each surface end to end. The Rust crate's
+full API is on [docs.rs](https://docs.rs/strands-shell).
 
 ## Commands
 

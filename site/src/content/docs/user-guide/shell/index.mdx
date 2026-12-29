@@ -1,5 +1,4 @@
 ---
-unsupportedLanguages: Rust
 title: Strands Shell
 description: Strands Shell is an in-process shell sandbox that gives agents a fast, isolated command line with filesystem, network, and credential mediation built in.
 sidebar:
@@ -17,7 +16,7 @@ Strands Shell is a Bourne-compatible shell that runs inside your own process. It
 `grep`, `sed`, `jq`, `curl`, `find`, and dozens of other commands without calling
 `fork`, `exec`, or a raw syscall. You declare which host files, internal URLs, and
 credentials the shell can reach, and everything else doesn't exist to the agent. It runs
-from Python, Node.js, or a built-in MCP server. The source is on
+from Python, Node.js, Rust, or a built-in MCP server. The source is on
 [GitHub](https://github.com/strands-agents/shell).
 
 <CardGrid>
@@ -84,12 +83,21 @@ the agent can't see anything else.
     console.log(result.stdout)
     ```
   </Tab>
+  <Tab label="Rust">
+    Add the `strands-shell` crate and Tokio with its `macros` and `rt` features. The shell
+    runs pipeline stages as local tasks, so it needs a `LocalSet` on a current-thread
+    runtime.
+
+    ```rust
+    --8<-- "user-guide/shell/index.rs:run_command"
+    ```
+  </Tab>
 </Tabs>
 
 ## Where to go next
 
 New to Strands Shell? Start with the [quickstart](quickstart/), which runs the same
-command through all three surfaces, then [configure the sandbox](configuration/) to
+command through each surface, then [configure the sandbox](configuration/) to
 grant the binds, credentials, and network access your agent needs. To understand the
 tradeoff the shell makes and where its boundary holds, read [how it works](how-it-works/)
 and the [security model](security/). When you need to look something up, the
