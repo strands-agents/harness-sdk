@@ -123,6 +123,11 @@ const pong: Route = (seen, res) => {
   })
 }
 
+/** Answers a 0.3 HTTP+JSON `message:send`, whose wire is protobuf JSON, with an agent message. */
+const restPong: Route = (_seen, res) => {
+  json(res, 200, { msg: { messageId: 'r-1', role: 'ROLE_AGENT', content: [{ text: 'pong' }] } })
+}
+
 /** A factory whose fetch adds the sentinel credentials, built the way the a2a-client README shows. */
 function authFactory(): ClientFactory {
   const authFetch = createAuthenticatingFetchWithRetry(globalThis.fetch, {
@@ -290,6 +295,98 @@ describe(`A2A requests on @a2a-js/sdk ${major}`, () => {
       })
 
       await expect(agentAt(home.url, makeFactory()).invoke('ping')).rejects.toThrow('envelope kept')
+    })
+
+    describe('with the main interface on another origin', () => {
+      /** The posts that reached the card origin, by path. */
+      const posts = (): string[] => home.seen.filter((seen) => seen.method === 'POST').map((seen) => seen.path)
+
+      function offOriginCard(
+        additionalInterfaces: { transport: string; url: string }[],
+        transport = 'HTTP+JSON'
+      ): Route {
+        return card(`${away.url}/`, { preferredTransport: transport, additionalInterfaces })
+      }
+
+      it('uses the one JSON-RPC interface on the card origin', async () => {
+        home.routes.set(`GET ${CARD_PATH}`, offOriginCard([{ transport: 'JSONRPC', url: `${home.url}/rpc` }]))
+        home.routes.set('POST /rpc', pong)
+
+        expect((await agentAt(home.url, makeFactory()).invoke('ping')).toString()).toBe('pong')
+        expect(posts()).toStrictEqual(['/rpc'])
+      })
+
+      it('uses the one HTTP+JSON interface on the card origin', async () => {
+        home.routes.set(
+          `GET ${CARD_PATH}`,
+          offOriginCard([{ transport: 'HTTP+JSON', url: `${home.url}/rest` }], 'JSONRPC')
+        )
+        home.routes.set('POST /rest/v1/message:send', restPong)
+
+        expect((await agentAt(home.url, makeFactory()).invoke('ping')).toString()).toBe('pong')
+        expect(posts()).toStrictEqual(['/rest/v1/message:send'])
+      })
+
+      it('uses the first interface on the card origin, in card order, once per transport', async () => {
+        home.routes.set(
+          `GET ${CARD_PATH}`,
+          offOriginCard([
+            { transport: 'JSONRPC', url: `${home.url}/first` },
+            { transport: 'HTTP+JSON', url: `${home.url}/rest` },
+            { transport: 'jsonrpc', url: `${home.url}/second` },
+          ])
+        )
+        home.routes.set('POST /first', pong)
+        home.routes.set('POST /second', pong)
+
+        expect((await agentAt(home.url, makeFactory()).invoke('ping')).toString()).toBe('pong')
+        expect(posts()).toStrictEqual(['/first'])
+      })
+
+      it('skips malformed, userinfo and other-origin entries before the one on the card origin', async () => {
+        home.routes.set(
+          `GET ${CARD_PATH}`,
+          offOriginCard([
+            { transport: 'JSONRPC', url: 'http://[not-a-host' },
+            { transport: 'JSONRPC', url: home.url.replace('http://', 'http://user:pw@') },
+            { transport: 'HTTP+JSON', url: `${away.url}/rest` },
+            { transport: 'JSONRPC', url: home.url.replace('127.0.0.1', 'localhost') },
+            { transport: 'JSONRPC', url: `${home.url}/rpc` },
+          ])
+        )
+        home.routes.set('POST /rpc', pong)
+
+        expect((await agentAt(home.url, makeFactory()).invoke('ping')).toString()).toBe('pong')
+        expect(posts()).toStrictEqual(['/rpc'])
+      })
+
+      it('uses the interface on the origin of a custom card path', async () => {
+        home.routes.set('GET /cards/peer.json', offOriginCard([{ transport: 'JSONRPC', url: `${home.url}/rpc` }]))
+        home.routes.set('POST /rpc', pong)
+        const agent = new A2AAgent({
+          url: home.url,
+          agentCardPath: '/cards/peer.json',
+          ...(makeFactory() !== undefined && { clientFactory: makeFactory()! }),
+        })
+
+        expect((await agent.invoke('ping')).toString()).toBe('pong')
+        expect(posts()).toStrictEqual(['/rpc'])
+      })
+
+      it('refuses a card with no interface on the card origin, before a message', async () => {
+        home.routes.set(
+          `GET ${CARD_PATH}`,
+          offOriginCard([
+            { transport: 'JSONRPC', url: `${away.url}/rpc` },
+            { transport: 'JSONRPC', url: home.url.replace('http://', 'http://user:pw@') },
+          ])
+        )
+
+        await expect(agentAt(home.url, makeFactory()).invoke('ping')).rejects.toThrow(
+          `Agent card lists no interface on ${home.url}`
+        )
+        expect(posts()).toStrictEqual([])
+      })
     })
   })
 

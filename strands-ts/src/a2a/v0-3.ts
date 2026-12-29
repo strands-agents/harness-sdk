@@ -12,7 +12,7 @@
 import type { JSONValue } from '../types/json.js'
 import { decodeBase64, encodeBase64 } from '../types/media.js'
 import type { Fetch } from './origin.js'
-import { cardOrigin, interfacesOnOrigin, isOnOrigin, keepTransportOnOrigin, sameOriginResolver } from './origin.js'
+import { cardOrigin, interfacesOnOrigin, keepTransportOnOrigin, sameOriginResolver } from './origin.js'
 import type {
   A2AProtocol,
   A2AStateName,
@@ -118,15 +118,25 @@ interface V03ClientModule {
 }
 
 /**
- * `card` without its interfaces on another origin than `origin`. The main interface is `url`, which is blanked
- * (the factory skips an empty URL) rather than removed, since a 0.3 card always has one.
+ * `card` without its interfaces on another origin than `origin`.
+ *
+ * When the main interface (`url`) is on another origin, the first interface left, in card order, becomes the
+ * main one, and only the first of each transport is kept: the factory maps each transport to one URL, the
+ * last listed winning, and 0.3.10 also takes an empty `url` as an address rather than skipping it.
  */
 function cardOnOrigin(card: V03Card, origin: string): V03Card {
   const primary = { url: card.url, transport: card.preferredTransport ?? 'JSONRPC' }
   const kept = interfacesOnOrigin([primary, ...(card.additionalInterfaces ?? [])], origin, (entry) => entry.transport)
   if (kept.length === 1 + (card.additionalInterfaces?.length ?? 0)) return card
-  const url = isOnOrigin(card.url, origin) ? card.url : ''
-  return { ...card, url, additionalInterfaces: kept.filter((entry) => entry !== primary) }
+  if (kept[0] === primary) return { ...card, additionalInterfaces: kept.slice(1) }
+  const transports = new Set<string>()
+  const [main, ...others] = kept.filter((entry) => {
+    const transport = entry.transport.toUpperCase()
+    if (transports.has(transport)) return false
+    transports.add(transport)
+    return true
+  })
+  return { ...card, url: main!.url, preferredTransport: main!.transport, additionalInterfaces: others }
 }
 
 function textOf(parts: readonly V03Part[]): string {
