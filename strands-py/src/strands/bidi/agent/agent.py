@@ -389,11 +389,15 @@ class BidiAgent(LocalAgent):
             raise RuntimeError("agent already started | call stop before starting again")
 
         logger.debug("agent starting")
-        self._started = True
-        async with stop_on_failure(self.stop):
+        try:
             # A live session keeps the tools it started with; refreshes apply once it stops.
             self.tool_registry._hold_provider_refreshes()
-            await self._loop.start(invocation_state)
+            async with stop_on_failure(self.stop):
+                await self._loop.start(invocation_state)
+        except BaseException:
+            self.tool_registry._release_provider_refreshes()
+            raise
+        self._started = True
 
     async def send(self, input_data: BidiAgentInput) -> None:
         """Send user content to the model.
