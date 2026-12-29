@@ -36,6 +36,38 @@ To stay on 0.3, pin it in your own project:
 pip install 'strands-agents[a2a]' 'a2a-sdk<1'
 ```
 
+### Type checking a project pinned to 0.3
+
+`A2AResponse`, the type of the raw event in `A2AAgent.stream_async`, follows the installed line at runtime. A type
+checker cannot see which line is installed, so it defaults to 1.x, the line a fresh install resolves to: pyright and
+mypy both read `A2AResponse` as the 1.x `StreamResponse`. A project pinned to 0.3 sets the `A2A_V1` constant to false
+in its type checker configuration to get the 0.3 shape, a `(Task, update)` tuple or a `Message`. The constant only
+selects branches for the checker; at runtime the SDK still detects the line from the installed package.
+
+For pyright, in `pyrightconfig.json`:
+
+```json
+{
+  "defineConstant": {
+    "A2A_V1": false
+  }
+}
+```
+
+or in `pyproject.toml`:
+
+```toml
+[tool.pyright]
+defineConstant = { A2A_V1 = false }
+```
+
+For mypy, in `pyproject.toml`:
+
+```toml
+[tool.mypy]
+always_false = ["A2A_V1"]
+```
+
 CI covers both lines on every PR that touches the Python SDK: the regular test matrix resolves `a2a-sdk` 1.x, and the
 "A2A 0.3 Compat" job force-installs 0.3 and runs the A2A unit suites against it. Integration tests split the same way:
 the main scope runs on 1.x, and the a2a-0.3 scope forces 0.3.

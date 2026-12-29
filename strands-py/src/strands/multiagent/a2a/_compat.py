@@ -89,14 +89,26 @@ class StreamItem:
     task: Task | None = None
 
 
+# One response of a client stream on the installed line. A checker that cannot tell which line is installed reads both
+# branches: mypy keeps the first declaration and pyright the explicit `TypeAlias` one, so both see 1.x, the line the
+# `a2a-sdk` range resolves to. Setting `A2A_V1` false (mypy `always_false`, pyright `defineConstant`) leaves only the
+# implicit 0.3 alias.
+if A2A_V1:
+    from a2a.types import StreamResponse
+
+    A2AResponse: TypeAlias = StreamResponse
+else:
+    from a2a.types import TaskArtifactUpdateEvent as _ArtifactUpdate
+    from a2a.types import TaskStatusUpdateEvent
+
+    A2AResponse = tuple[Task, TaskStatusUpdateEvent | _ArtifactUpdate | None] | Message
+
+
 if A2A_V1:
     from a2a.helpers import new_data_part, new_task_from_user_message, new_text_message, new_text_part
-    from a2a.types import StreamResponse
     from a2a.utils.constants import PROTOCOL_VERSION_0_3
     from a2a.utils.errors import A2AError, InternalError, InvalidParamsError, UnsupportedOperationError
     from google.protobuf.json_format import MessageToDict
-
-    A2AResponse: TypeAlias = StreamResponse
 
     # Errors this server raises for the request it received. A2A client errors are subclasses too.
     ProtocolError: TypeAlias = A2AError
@@ -256,14 +268,11 @@ if A2A_V1:
             yield client
 
 else:
-    from a2a.types import DataPart, FilePart, FileWithBytes, TaskStatusUpdateEvent, TextPart
-    from a2a.types import TaskArtifactUpdateEvent as _ArtifactUpdate
+    from a2a.types import DataPart, FilePart, FileWithBytes, TextPart
     from a2a.types import TaskState as _TaskState
     from a2a.utils import new_agent_text_message
     from a2a.utils import new_task as _new_task
     from a2a.utils.errors import ServerError
-
-    A2AResponse: TypeAlias = tuple[Task, TaskStatusUpdateEvent | _ArtifactUpdate | None] | Message
 
     # 0.3 wraps every error this server raises in `ServerError`; its client errors are plain exceptions.
     ProtocolError: TypeAlias = ServerError
