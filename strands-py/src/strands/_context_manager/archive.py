@@ -231,11 +231,19 @@ class Archive:
     async def load_snapshot(self, entries: dict[str, Any]) -> None:
         """Restore archive entries from a previously captured snapshot.
 
+        For an agent-scoped archive, existing entries absent from ``entries`` are
+        deleted so restoring an earlier checkpoint does not leave later turns behind.
+        A caller-scoped shared view keeps its other entries intact.
+
         Args:
             entries: Map of reference keys to their JSON values (from :meth:`take_snapshot`).
         """
+        existing_keys = await self.list() if self._storage is not self._base_storage else []
         for key, data in entries.items():
             await self._storage.write(key, _encode(data))
+        for key in existing_keys:
+            if key not in entries:
+                await self._storage.delete(key)
 
     async def clear(self) -> None:
         """Delete all entries in this agent's archive namespace."""
