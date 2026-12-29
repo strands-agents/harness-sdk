@@ -239,6 +239,29 @@ def test_the_reminder_waits_reminder_interval_model_calls_after_the_list_was_las
     assert tru_reminded == exp_reminded
 
 
+def test_a_failed_todo_write_does_not_reset_the_reminder_count():
+    """Regression test for #7595: a rejected todo_write does not count as showing the list."""
+    todos = [{"content": "Run tests", "activeForm": "Running tests", "status": "in_progress"}]
+    tool_calls = [
+        ("todo_write", {"todos": todos}),
+        *[("work", {}) for _ in range(9)],
+        ("todo_write", {"todos": [{"status": "completed"}]}),
+        ("work", {}),
+    ]
+    responses = [
+        {"role": "assistant", "content": [{"toolUse": {"toolUseId": f"t{index}", "name": name, "input": tool_input}}]}
+        for index, (name, tool_input) in enumerate(tool_calls)
+    ]
+    responses.append({"role": "assistant", "content": [{"text": "Done"}]})
+    model = MockedModelProvider(responses)
+    requests = _capture_requests(model)
+    agent = Agent(model=model, callback_handler=None, plugins=[Todos()], tools=[work])
+
+    agent("go")
+
+    assert [_has_reminder(request) for request in requests] == [*[False] * 11, True, False]
+
+
 def test_a_list_the_conversation_does_not_show_is_reminded_at_once(todos):
     model = MockedModelProvider([{"role": "assistant", "content": [{"text": "Done"}]}])
     requests = _capture_requests(model)

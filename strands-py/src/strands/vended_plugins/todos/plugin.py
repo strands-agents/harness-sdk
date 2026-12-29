@@ -5,7 +5,7 @@ A single ``todo_write`` tool writes the current list to agent state; an internal
 restating it.
 
 Re-surfacing goes through ``ContextInjector`` rather than editing ``agent.messages`` directly.
-The list is rewritten on every ``todo_write`` call, so what matters is that the model sees one
+The list is rewritten on every successful ``todo_write`` call, so what matters is that the model sees one
 current copy rather than a pile of superseded ones. Injection gives that: each rendered list is
 stored as an ``injected`` block, and only the latest user message's injected blocks are sent as
 text — older ones are dropped from the request. The lists stay readable in ``agent.messages``
@@ -13,9 +13,9 @@ for anything inspecting history, and callers that do not want them can skip any 
 ``"injected" in block``.
 
 The reminder is paced in model calls, not user turns, so a long single invocation gets it
-mid-loop. The model last saw the list on the call after a ``todo_write`` or in a reminder; the
-next reminder waits ``reminder_interval`` model calls after that, since repeating a list the model
-has just read only costs tokens.
+mid-loop. The model last saw the list on the call after a successful ``todo_write`` or in a reminder;
+the next reminder waits ``reminder_interval`` model calls after that, since repeating a list the
+model has just read only costs tokens.
 """
 
 from __future__ import annotations
@@ -92,9 +92,9 @@ class Todos(Plugin):
             Defaults to ``"strands:todos"``.
         state_key: Agent-state key the list is stored under. Defaults to ``"todos"``.
         reminder_interval: Re-render the list every this many model calls, counted from the call
-            that last showed it: the one after a ``todo_write`` call, or a reminder. ``1``
-            re-renders it on every call that does not already carry a ``todo_write`` result.
-            Defaults to ``10``.
+            that last showed it: the one after a successful ``todo_write`` call, or a reminder.
+            ``1`` re-renders it on every call that does not already carry a successful
+            ``todo_write`` result. Defaults to ``10``.
 
     Raises:
         ValueError: If ``reminder_interval`` is not a positive integer.
@@ -142,22 +142,33 @@ class Todos(Plugin):
         """Whether there is a list and ``reminder_interval`` model calls have passed since one showed it.
 
         Read from the messages rather than a counter, so there is no state to restore, and a list
-        the conversation does not show is re-rendered at once.
+        the conversation does not show is re-rendered at once. Only a ``todo_write`` with a
+        successful result shows the list; a rejected call leaves the last shown list in place.
         """
         if not context.state.get(self._state_key):
             return False
+        successful_tool_use_ids = {
+            block["toolResult"]["toolUseId"]
+            for message in context.messages
+            for block in message["content"]
+            if "toolResult" in block and block["toolResult"]["status"] == "success"
+        }
         calls_since_shown = 0
         for message in reversed(context.messages):
-            if any(self._shows_list(block) for block in message["content"]):
+            if any(self._shows_list(block, successful_tool_use_ids) for block in message["content"]):
                 return calls_since_shown >= self._reminder_interval
             if message["role"] == "assistant":
                 calls_since_shown += 1
         return True
 
-    def _shows_list(self, block: ContentBlock) -> bool:
+    def _shows_list(self, block: ContentBlock, successful_tool_use_ids: set[str]) -> bool:
         if "injected" in block:
             return block["injected"]["source"] == self._injector_name
-        return "toolUse" in block and block["toolUse"]["name"] == self.todo_write.tool_name
+        return (
+            "toolUse" in block
+            and block["toolUse"]["name"] == self.todo_write.tool_name
+            and block["toolUse"]["toolUseId"] in successful_tool_use_ids
+        )
 
     def _render_reminder(self, context: InjectionContext) -> str | None:
         todos = context.state.get(self._state_key)
