@@ -9,7 +9,7 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 | In-scope spec files | 218 |
 | Out-of-scope spec files | 91 |
 | TS cases in in-scope rows | 5611 (5329 unit, 282 integ) |
-| Ported cases | 4641 (4592 unit, 49 integ) |
+| Ported cases | 4658 (4608 unit, 50 integ) |
 | `it(...)`/`test(...)` call sites in in-scope specs | 5662 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
@@ -178,24 +178,12 @@ won't have, with the reason. The format is in [TESTING.md](TESTING.md#parity-map
 ### `src/models/__tests__/bedrock.test.ts`
 
 - Rust tests: `strands/src/models/bedrock/tests/`, `strands/src/models/thinking_binding.rs`
-- Ported / total: 327 / 357
+- Ported / total: 343 / 357
 - Not ported yet:
   - "preserves the Bedrock error as the cause of ContextWindowOverflowError", "sends both blocks with their own
     signatures on the next request", "maps request-level ThrottlingException in non-streaming mode to
     ModelThrottledError", "maps mid-stream connection failure to ModelNetworkError", "does not misclassify $label as
     ModelThrottledError or ModelNetworkError"
-  - the GPT-5.6+ cache point cases of [#6548](https://github.com/strands-agents/harness-sdk/pull/6548): "caches the
-    system prompt and the prompt that started a tool loop but not the tool definitions: %s", "keeps per-call text after
-    a tool result out of the cached prefix", "drops every configured TTL and warns", "warns that an explicit toolsTTL
-    has no effect" (the GPT one), "sends no cache point for a model Converse does not take them for: %s", "resends
-    without cache points after a prompt caching refusal and keeps them off for $name (stream: $stream)", "reports
-    implicit caching for a GPT-5.6+ id once its cache points are refused", "rethrows $name without resending or turning
-    cache points off (stream: $stream)", "rethrows a prompt caching refusal without resending or turning cache points
-    off: $modelId", "keeps cache points off only in the region that refused them", "formats the first request of a new
-    instance in a refusing region without cache points", "strips a tools cache point and keeps the rest of the tool
-    config", "keeps cache points on when the resend is rejected", "rethrows $name without resending or turning cache
-    points off", "rethrows a cache point rejection for a request without cache points", "keeps the structured output
-    mechanism when cache points are rejected"
 - Won't port:
   - "lets the caller override requestTimeout" and the two handler-instance cases (Rust has one `request_timeout` and no
     handler instances)
@@ -1572,10 +1560,9 @@ won't have, with the reason. The format is in [TESTING.md](TESTING.md#parity-map
 
 ### `test/integ/models/per-call-content-cache.test.node.ts`
 
-- Rust tests: none
-- Ported / total: 0 / 2
-- Not ported yet: "reads the cache on a later call through the Responses API on Bedrock Mantle", "reads the cache on a
-  later call through Converse"
+- Rust tests: `strands/tests/live_bedrock.rs`
+- Ported / total: 1 / 2
+- Not ported yet: "reads the cache on a later call through the Responses API on Bedrock Mantle"
 
 ### `test/integ/cedar.test.node.ts`
 

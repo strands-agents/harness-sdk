@@ -4,16 +4,6 @@
     This module is experimental and may change in future versions.
 """
 
-# Manual checks from strands-py/ in a dedicated virtualenv:
-#   python -m pip install -e '.[bidi-openai-live,dev]'
-#   python -m pytest tests/strands/bidi/models/openai/test_live.py -q
-#   python -m ruff check src/strands/bidi/models/openai/live.py
-#   python -m ruff format --check src/strands/bidi/models/openai/live.py
-#   python -m mypy src/strands/bidi/models/openai/live.py --follow-imports=silent
-#
-# Integration test (requires OPENAI_API_KEY):
-#   python -m pytest tests_integ/bidi/models/test_openai_live.py -q
-
 import asyncio
 import base64
 import copy
