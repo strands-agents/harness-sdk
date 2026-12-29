@@ -5,16 +5,16 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::Tool;
+use crate::tools::FunctionTool;
+use crate::types::ToolResultStatus;
 use serde_json::json;
-use strands::Tool;
-use strands::tools::FunctionTool;
-use strands::types::ToolResultStatus;
 
-use super::super::{Isolation, LIMITS, ProgrammaticToolCaller, ProgrammaticToolCallerConfig, programmatic_tool_caller};
+use super::super::{Isolation, LIMITS, ProgrammaticToolCaller, programmatic_tool_caller};
 use super::{agent_with, run, text};
 
 fn caller(isolation: Isolation) -> ProgrammaticToolCaller {
-    programmatic_tool_caller(ProgrammaticToolCallerConfig::default()).with_limits(LIMITS, isolation, true)
+    programmatic_tool_caller().with_limits(LIMITS, isolation, true)
 }
 
 fn worker() -> Isolation {
@@ -147,6 +147,26 @@ async fn reports_syntax_and_runtime_errors(isolation: Isolation) {
     );
 }
 
+async fn runs_tool_calls_while_the_code_sleeps(isolation: Isolation) {
+    let write = super::sleeper(
+        "write",
+        std::time::Duration::from_millis(100),
+        Arc::default(),
+        Arc::default(),
+    );
+    let mut agent = agent_with(caller(isolation), vec![write]);
+    let code = "import asyncio\nwrite(value=1)\nawait asyncio.sleep(0.5)\nasync def nap():\n    await asyncio.sleep(0.3)\nawait asyncio.gather(*[nap() for _ in range(5)])\nprint('done')";
+    let started = std::time::Instant::now();
+    let result = run(&mut agent, code).await;
+    assert_eq!(result.status, ToolResultStatus::Success, "{}", text(&result));
+    assert_eq!(text(&result), "done");
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(1_400),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
 macro_rules! on_both_engines {
     ($($case:ident),* $(,)?) => {$(
         mod $case {
@@ -172,6 +192,7 @@ on_both_engines!(
     enforces_the_suspension_limit,
     rejects_a_deeply_nested_tool_result,
     runs_tool_calls_and_sleeps,
+    runs_tool_calls_while_the_code_sleeps,
     reports_syntax_and_runtime_errors,
 );
 
@@ -208,7 +229,7 @@ async fn names_the_feature_a_named_worker_needs() {
     let result = run(&mut agent, "print(1)").await;
     assert_eq!(
         text(&result),
-        "Error: Execution error: running the interpreter in the monty worker at /opt/monty needs the strands-harness feature \"monty-pool\"."
+        "Error: Execution error: running the interpreter in the monty worker at /opt/monty needs the cargo feature `monty-pool`."
     );
 }
 
@@ -225,8 +246,12 @@ fn engine(
     path: Option<&std::ffi::OsStr>,
     exe: Option<&std::path::Path>,
 ) -> super::super::Engine {
-    let env = crate::test_support::env(vars);
-    isolation.engine(&env, &super::super::WorkerSearch { path, exe })
+    let var = |name: &str| {
+        vars.iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| (*value).to_owned())
+    };
+    isolation.engine(&var, &super::super::WorkerSearch { path, exe })
 }
 
 fn worker_path(engine: super::super::Engine) -> Option<(PathBuf, bool)> {

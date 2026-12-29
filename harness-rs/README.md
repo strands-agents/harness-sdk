@@ -136,8 +136,9 @@ The default agent runs on Amazon Bedrock, with credentials from the AWS default 
 API through Bedrock's InvokeModel API; other Bedrock models use Converse. The other providers read
 `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`.
 
-`programmatic_tool_caller` runs the model's code in a `monty` worker process when it finds one, so a crash or runaway
-allocation ends only the worker. Install the worker with:
+`programmatic_tool_caller` (the SDK's tool, `strands::vended_tools::programmatic_tool_caller`) runs the model's code in a
+`monty` worker process when it finds one, so a crash or runaway allocation ends only the worker. Install the worker
+with:
 
 ```bash
 cargo install monty-runtime --version 1.5.0 --locked

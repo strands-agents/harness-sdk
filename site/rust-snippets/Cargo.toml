@@ -28,8 +28,10 @@ strands = { path = "../../strands-rs/strands", default-features = false, feature
   "dogwood",
   "mantle",
   "mcp",
+  "monty-pool",
   "openai",
   "otel",
+  "programmatic-tool-caller",
 ] }
 strands-harness = { path = "../../harness-rs/strands-harness", default-features = false, features = [
   "anthropic",

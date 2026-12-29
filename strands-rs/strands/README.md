@@ -106,6 +106,8 @@ model, and a region (`AWS_REGION`, `us-west-2` when unset). Profiles signed in w
 | `otel`      |         | OpenTelemetry export of spans and metrics (OTLP and console)                                                                     |
 | `cedar`     |         | `CedarAuthorization`, Cedar policy authorization of tool calls                                                                   |
 | `dogwood`   |         | `DogwoodAuthorization`, Dogwood policy authorization of tool calls, with temporal rules over earlier calls                       |
+| `programmatic-tool-caller` | | The `programmatic_tool_caller` tool, which runs model-written Python in a Monty interpreter                           |
+| `monty-pool` |        | Runs `programmatic_tool_caller` code in `monty` worker subprocesses; turns on `programmatic-tool-caller`                       |
 
 To leave out the AWS SDK, turn off the default features and pick a provider:
 
@@ -426,6 +428,7 @@ agent.invoke("Fetch https://strandsagents.com and save a one-paragraph summary t
 | Stop            | `stop::stop`, `stop::make_stop`                                             | End the agent loop when the task is done                               |
 | Subagent        | `subagent::subagent`, `subagent::make_subagent`                             | Delegate a self-contained task to a child agent                        |
 | MCP router      | `mcp_router::make_mcp_router`                                               | Connect to MCP servers on an allowlist you set (feature `mcp`)         |
+| Programmatic tool caller | `programmatic_tool_caller::programmatic_tool_caller`, `programmatic_tool_caller::make_programmatic_tool_caller` | Orchestrate the agent's other tools with Python code (feature `programmatic-tool-caller`) |
 
 The `make_*` factories take options, for example to bind a sandbox or change a tool's name. Shell, read, write, edit,
 file editor and Python REPL run through a `Sandbox`; without one on the agent (`.sandbox(..)`) they run on the host with

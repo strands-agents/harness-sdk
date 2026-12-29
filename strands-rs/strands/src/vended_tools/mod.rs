@@ -11,6 +11,8 @@
 //!   [`web_fetch`] make HTTP requests.
 //! - Agent loop: [`sleep`], [`stop`], [`handoff_to_user`], [`notebook`] and [`subagent`].
 //! - `mcp_router` (feature `mcp`): connects to allowlisted MCP servers at runtime.
+//! - `programmatic_tool_caller` (feature `programmatic-tool-caller`): runs model-written Python
+//!   with the agent's other tools exposed as async functions.
 
 pub mod bash;
 pub mod edit;
@@ -21,6 +23,8 @@ mod input;
 pub mod mcp_router;
 pub mod notebook;
 pub mod paths;
+#[cfg(feature = "programmatic-tool-caller")]
+pub mod programmatic_tool_caller;
 pub mod python_repl;
 pub mod read;
 pub mod shell;

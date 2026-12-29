@@ -62,6 +62,9 @@ struct StageOverrides {
     guard: Option<ToolGuard>,
     tool_interrupt: Option<InterruptFn>,
     middleware_interrupt: Option<InterruptFn>,
+    /// Keeps the tool's stream events from `ToolStreamUpdateEvent` hooks (a call made from
+    /// inside a tool).
+    skip_update_hooks: bool,
 }
 
 impl ToolCallPipeline {
@@ -160,8 +163,17 @@ impl ToolCallPipeline {
                     ToolResultBlock::error(tool_use.tool_use_id.clone(), vec![ToolResultContent::text(message)])
                 }
                 None => {
-                    let mut overrides = StageOverrides::default();
-                    match self.route(&agent, &mut tool_use, registry_tool.as_ref(), effective_tool.as_ref()) {
+                    // A refusing call is made from inside a tool: it runs inline, its stream
+                    // events reach no hooks.
+                    let mut overrides = StageOverrides {
+                        skip_update_hooks: refusal.is_some(),
+                        ..StageOverrides::default()
+                    };
+                    let routed = match refusal {
+                        Some(_) => None,
+                        None => self.route(&agent, &mut tool_use, registry_tool.as_ref(), effective_tool.as_ref()),
+                    };
+                    match routed {
                         Some(Ok(acknowledgement)) => {
                             return Gated::Outcome(CallOutcome::Result(normalize_tool_result_id(
                                 acknowledgement,
@@ -268,6 +280,7 @@ impl ToolCallPipeline {
                     tool_interrupt: Some(run.tool_interrupt),
                     middleware_interrupt: Some(run.middleware_interrupt),
                     preset: None,
+                    skip_update_hooks: false,
                 };
                 let pipeline = ToolCallPipeline {
                     invocation_state: run.invocation_state,
@@ -358,6 +371,7 @@ impl ToolCallPipeline {
         if let Some(interrupt) = overrides.middleware_interrupt.clone() {
             context = context.with_interrupt(interrupt);
         }
+        let skip_update_hooks = overrides.skip_update_hooks;
         let pipeline = self.clone();
         let terminal: TerminalFn<ExecuteToolStage> = Arc::new(move |context: ExecuteToolContext| {
             if let Some(guard) = &overrides.guard
@@ -373,6 +387,7 @@ impl ToolCallPipeline {
         let mut stream = self.middleware.invoke::<ExecuteToolStage>(context, terminal);
         while let Some(item) = stream.next().await {
             match item {
+                StageItem::Event(AgentStreamEvent::ToolStreamUpdate(_)) if skip_update_hooks => {}
                 StageItem::Event(AgentStreamEvent::ToolStreamUpdate(data)) => {
                     let mut update =
                         ToolStreamUpdateEvent::new(agent.clone(), self.invocation_state.clone(), data.event);
