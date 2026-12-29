@@ -1,6 +1,8 @@
 //! The context manager on a real agent: storage, the token-usage middleware and server-side
 //! summaries.
 
+use std::sync::atomic::AtomicBool;
+
 use super::*;
 use crate::Agent;
 use crate::context_manager::retrieval_tool::RETRIEVAL_TOOL_NAME;
@@ -251,6 +253,45 @@ async fn the_fallback_keeps_the_current_request_when_an_earlier_one_is_still_mar
     assert!(
         !texts.contains(&"User: an earlier request".to_owned()),
         "the truncation kept the stale opener and removed nothing before it: {texts:#?}"
+    );
+}
+
+/// A hook or an intervention can push a user message mid-turn, and the mark goes on the last user
+/// message holding no tool result, so the fallback records the request the turn opened with before
+/// the invocation and marks that one on an overflow
+/// (<https://github.com/strands-agents/harness-sdk/pull/7174>). Marking the pushed message instead
+/// leaves the model answering a request the truncation removed.
+#[tokio::test]
+async fn the_fallback_keeps_the_request_a_mid_turn_message_would_displace() {
+    let mut turns: Vec<MockTurn> = (1..=4).map(|step| read_file_turn(&format!("t{step}"))).collect();
+    turns.push(MockTurn::error(|| ContextWindowOverflowError::new("too long").into()));
+    turns.push(MockTurn::text("hi"));
+    let mut agent = Agent::builder()
+        .model(MockModel::from_turns(turns))
+        .messages(vec![
+            Message::user("the oldest message"),
+            Message::assistant("an older reply"),
+        ])
+        .tools([read_file("done")])
+        .printer(false)
+        .build()
+        .unwrap();
+    let pushed = Arc::new(AtomicBool::new(false));
+    agent.add_hook(move |event: &mut BeforeModelCallEvent<'_>| {
+        if event.agent().messages().len() >= 7 && !pushed.swap(true, Ordering::Relaxed) {
+            event
+                .agent_mut()
+                .messages_mut()
+                .push(Message::user("guidance from a hook"));
+        }
+    });
+
+    agent.invoke("the current request").await.unwrap();
+
+    let texts = marked_texts(agent.messages());
+    assert!(
+        texts.contains(&"User: the current request".to_owned()),
+        "the truncation removed the request the turn is working on: {texts:#?}"
     );
 }
 

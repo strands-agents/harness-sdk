@@ -9,7 +9,7 @@ pub(crate) mod target;
 mod truncate;
 
 pub use base::EmergencyTruncateStrategy;
-pub(crate) use base::mark_turn_opener;
+pub(crate) use base::{mark_turn_opener, mark_turn_opener_by_id, turn_opener_id};
 pub use conditions::{ConditionValue, OffloadConditions, OffloadConditionsBuilder};
 pub use drop::DropStrategy;
 pub use summarize::{SummarizeConfig, SummarizeConfigBuilder, SummarizeStrategy};

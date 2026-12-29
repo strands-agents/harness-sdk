@@ -587,9 +587,27 @@ pub(crate) fn is_turn_opener(message: &Message) -> bool {
 /// prompt, are not marked. A prompt an `AfterInvocationEvent` resume adds goes through
 /// `BeforeInvocationEvent` again, so it takes the mark.
 pub(crate) fn mark_turn_opener(messages: &mut [Message]) {
-    let Some(message) = messages.iter_mut().rev().find(|message| is_request(message)) else {
+    mark_turn_opener_by_id(messages, None);
+}
+
+/// The tracking ID of the message [`mark_turn_opener`] would mark, for a caller that records the
+/// opener when the turn starts and marks it later, once the history has moved on.
+pub(crate) fn turn_opener_id(messages: &[Message]) -> Option<String> {
+    messages
+        .iter()
+        .rev()
+        .find(|message| is_request(message))
+        .map(|message| message.tracking_id().to_owned())
+}
+
+/// Marks the message carrying `tracking_id` as the turn's opener, falling back to the last user
+/// message holding no tool result when there is no ID or the history no longer holds it.
+pub(crate) fn mark_turn_opener_by_id(messages: &mut [Message], tracking_id: Option<&str>) {
+    let recorded = tracking_id.and_then(|id| messages.iter().position(|message| message.tracking_id() == id));
+    let Some(index) = recorded.or_else(|| messages.iter().rposition(is_request)) else {
         return;
     };
+    let message = &mut messages[index];
     let mut metadata = message.metadata.take().unwrap_or_default();
     metadata
         .custom

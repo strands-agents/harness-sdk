@@ -176,8 +176,8 @@ pub struct AgentConfig {
     pub tool_executor: Option<ToolExecutorStrategy>,
     /// Strategy-driven context management: a preset, a
     /// configuration, an instance, or `Disabled`. When set (except `Disabled`) it owns overflow
-    /// recovery and compression. Unset, the agent gets a manager that only truncates on an
-    /// overflow the model reports; a stateful model gets none, since the provider keeps the
+    /// recovery and compression. Unset, the agent gets a manager that removes messages, and only
+    /// on an overflow the model reports; a stateful model gets none, since the provider keeps the
     /// history.
     #[builder(into)]
     pub context_manager: Option<ContextManagerStrategy>,

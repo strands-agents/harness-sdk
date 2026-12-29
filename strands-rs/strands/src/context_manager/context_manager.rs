@@ -16,6 +16,7 @@ use super::retrieval_tool::{RETRIEVAL_TOOL_NAME, create_retrieval_tool};
 use super::strategies::deferred_tool_loading::DeferStrategy;
 use super::strategies::offload::{
     EmergencyTruncateStrategy, Offload, OffloadConditions, OffloadTarget, SummarizeConfig, mark_turn_opener,
+    mark_turn_opener_by_id, turn_opener_id,
 };
 use super::types::{ArchiveConfig, ContextManagerConfig, ContextState, ContextStrategy};
 use crate::agent::{InvocationContext, LocalAgent};
@@ -33,6 +34,10 @@ use crate::types::{ContentBlock, Message, Toggle, ToolSpec};
 
 const TRUNCATE_PREVIEW_TOKENS: f64 = 750.0;
 const MAX_OVERFLOW_RETRIES: u32 = 3;
+
+/// The tracking ID of the request a turn opened with, recorded before the invocation for a manager
+/// that marks it later.
+type TurnOpener = Arc<Mutex<Option<String>>>;
 
 /// The plugin name (`name`).
 pub(crate) const CONTEXT_MANAGER_NAME: &str = "strands:context-manager";
@@ -103,9 +108,9 @@ enum ArchiveStorage {
 /// the estimate alone puts at the limit. Offloaded content is archived, and the `retrieve_context`
 /// tool lets the model read it back.
 ///
-/// Configure it through `AgentConfig::context_manager`; unset, the agent resolves one that
-/// truncates tool results and then removes messages, only on an overflow. Cheap to clone: clones
-/// are handles to the same manager and compare equal; separately built managers never do.
+/// Configure it through `AgentConfig::context_manager`; unset, the agent resolves one that removes
+/// messages, only on an overflow. Cheap to clone: clones are handles to the same manager and
+/// compare equal; separately built managers never do.
 ///
 /// ```
 /// use strands::Agent;
@@ -126,9 +131,9 @@ pub struct ContextManager {
     archive_storage: ArchiveStorage,
     enable_retrieval_tool: bool,
     /// Set only by [`Self::fallback`], the manager an agent that configured nothing resolves. It
-    /// initializes none of its strategies and registers neither the turn-opener mark nor the
-    /// pre-model pass, so such an agent's messages and token counting stay untouched until the
-    /// model reports an overflow.
+    /// initializes none of its strategies and registers no pre-model pass, and it records the
+    /// turn's opener before an invocation rather than marking it, so such an agent's messages and
+    /// token counting stay untouched until the model reports an overflow.
     is_fallback: bool,
     last_archive: Arc<Mutex<Option<Archive>>>,
 }
@@ -317,9 +322,10 @@ impl ContextManager {
     /// Unlike a manager the agent was given, it neither initializes its strategies nor registers a
     /// pre-model pass, so it does not count tokens before a call or reduce a history the heuristic
     /// estimate puts over the limit — an agent that configures nothing sends and stores every
-    /// message its caller passed, whole, until the model refuses one. It marks no turn opener
-    /// before an invocation either; its overflow recovery marks instead, so the truncation keeps
-    /// the request the turn is working on rather than one a resumed session carries a mark from.
+    /// message its caller passed, whole, until the model refuses one. It writes no turn-opener
+    /// mark before an invocation either; it records which request the turn opened with and marks
+    /// that one in its overflow recovery, so the truncation keeps the request the turn is working
+    /// on rather than one a resumed session carries a mark from or one a hook pushed mid-turn.
     ///
     /// Removing whole messages is all it does, so two overflows it cannot recover: a single
     /// message over the window on its own, a large prompt or the tool result of one call reading a
@@ -435,11 +441,13 @@ impl ContextManager {
 }
 
 /// Overflow recovery: reruns the pipeline and retries the call, at most three times in a row.
+///
+/// `opener` is set for the fallback alone and holds the request the turn opened with.
 async fn on_overflow(
     strategies: Arc<[Arc<dyn ContextStrategy>]>,
     archive: Option<Archive>,
     retries: Arc<AtomicU32>,
-    is_fallback: bool,
+    opener: Option<TurnOpener>,
     event: &mut AfterModelCallEvent<'_>,
 ) -> Result<()> {
     if !matches!(event.error(), Some(Error::ContextWindowOverflow(_))) {
@@ -452,11 +460,14 @@ async fn on_overflow(
         retries.store(0, Ordering::Relaxed);
         return Ok(());
     }
-    // The fallback marks no opener before an invocation, so a session it resumes can still carry
+    // The fallback writes no mark before an invocation, so a session it resumes can still carry
     // the mark another manager left on an earlier request. Marking here, where its strategies
-    // first act, keeps the truncation on the request the turn is working on.
-    if is_fallback {
-        mark_turn_opener(event.agent_mut().messages_mut());
+    // first act, keeps the truncation on the request the turn is working on — by tracking ID,
+    // because a hook or an intervention can push a user message mid-turn that the "last request"
+    // rule would mark instead.
+    if let Some(opener) = opener {
+        let recorded = opener.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        mark_turn_opener_by_id(event.agent_mut().messages_mut(), recorded.as_deref());
     }
     let invocation_context = event.invocation_context().cloned();
     let acted = run_strategies(
@@ -526,7 +537,21 @@ impl Plugin for ContextManager {
         }
         // The fallback reaches its strategies only on an overflow the model reports, so it skips
         // everything that acts before one: `init`, which is where a strategy registers a hook of
-        // its own, the pre-model pass, and the mark, which its recovery refreshes instead.
+        // its own, the pre-model pass, and the mark, which its recovery writes instead. It still
+        // records which request the turn opened with, in its own state rather than in the message.
+        let opener = self.is_fallback.then(|| {
+            let opener = TurnOpener::default();
+            let recorded = opener.clone();
+            agent.add_hook_with(
+                move |event: &mut BeforeInvocationEvent<'_>| {
+                    *recorded.lock().unwrap_or_else(PoisonError::into_inner) = turn_opener_id(event.messages());
+                },
+                HookCallbackOptions {
+                    order: HookOrder::SDK_LAST,
+                },
+            );
+            opener
+        });
         if !self.is_fallback {
             for strategy in self.strategies.iter() {
                 strategy.init(agent, archive.as_ref())?;
@@ -562,12 +587,12 @@ impl Plugin for ContextManager {
         }
         let strategies = self.strategies.clone();
         let retries = Arc::new(AtomicU32::new(0));
-        let is_fallback = self.is_fallback;
         agent.add_async_hook::<AfterModelCallEvent<'_>>(move |event| {
             let strategies = strategies.clone();
             let archive = archive.clone();
             let retries = retries.clone();
-            Box::pin(async move { on_overflow(strategies, archive, retries, is_fallback, event).await })
+            let opener = opener.clone();
+            Box::pin(async move { on_overflow(strategies, archive, retries, opener, event).await })
         });
         Ok(())
     }
