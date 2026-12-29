@@ -102,6 +102,12 @@ environment, which provides no isolation:
 --8<-- "user-guide/sdk/sandbox/index.rs:basic_usage"
 ```
 
+With the `strands-shell` feature,
+[`StrandsShellSandbox`](@api/rust/strands/sandbox/struct.StrandsShellSandbox.html) runs
+the agent's commands and file operations in an in-process
+[Strands Shell](../../shell/) instead. Its commands are Rust code, and they see only the
+host paths its `ShellBuilder` binds.
+
 </Tab>
 </Tabs>
 

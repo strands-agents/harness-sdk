@@ -83,6 +83,9 @@ monty = "=1.5.0"
 monty-pool = "=1.5.0"
 monty-types = "=1.5.0"
 nix = { version = "0.31", default-features = false, features = ["signal"] }
+# `StrandsShellSandbox` takes its `ShellBuilder`, so a semver-incompatible bump is a breaking strands release.
+# strands-shell pins strands-shell-macros to its own version.
+strands-shell = { version = "0.8.0", default-features = false }
 
 darling = "0.24"
 proc-macro2 = "1"

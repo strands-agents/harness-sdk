@@ -71,8 +71,11 @@ rather than trying to restrict the tools themselves.
     The SDK ships Docker and SSH sandbox implementations.
   </Tab>
   <Tab label="Rust">
-    The SDK exposes `Sandbox` and `PosixShellSandbox` for custom backends. Docker and
-    SSH implementations are not included.
+    The SDK exposes `Sandbox` and `PosixShellSandbox` for custom backends. With the
+    `strands-shell` feature, which `strands-harness` turns on by default, it also ships
+    [`StrandsShellSandbox`](@api/rust/strands/sandbox/struct.StrandsShellSandbox.html): an
+    in-process [Strands Shell](../../../shell/) whose commands are Rust code and see only
+    the host paths you bind. Docker and SSH implementations are not included.
   </Tab>
 </Tabs>
 

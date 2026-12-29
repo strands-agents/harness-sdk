@@ -49,6 +49,7 @@
 //! | `mcp` (default) | `mcp_servers` |
 //! | `cedar` (default) | `.cedar` interventions |
 //! | `monty-pool` (default) | `programmatic_tool_caller` in a `monty` worker subprocess ([`Isolation`]) |
+//! | `strands-shell` (default) | `strands::sandbox::StrandsShellSandbox`, to run the built-in tools in an in-process Strands Shell through [`HarnessAgentOptions::sandbox`] |
 //! | `otel` | Span export selected by `OTEL_TRACES_EXPORTER` |
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
