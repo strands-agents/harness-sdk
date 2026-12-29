@@ -179,8 +179,9 @@ an accepted PR. (See [CONTRIBUTING.md](./CONTRIBUTING.md#using-ai-tools) for the
   and MUST remove private, confidential, or sensitive information (names, internal URLs, ticket or account IDs,
   credentials, customer data, unreleased plans). It MUST NOT mention anything security related; for a security change,
   skip the summary and follow the [security policy](https://github.com/strands-agents/harness-sdk/blob/main/SECURITY.md).
-  Capture what the human wanted and why, not what you did — the work belongs in Description. The point is transparency to the reviewer about how the change was driven. The human still
-  owns and is accountable for whatever the PR contains.
+  Capture what the human wanted and why, not what you did — the work belongs in Description. The point is
+  transparency to the reviewer about how the change was driven. The human still owns and is accountable for whatever
+  the PR contains.
 - **Keep it small and focused.** One logical change per PR. A branch that touches several sub-projects (`strands-py/`,
   `strands-ts/`, `site/`) is almost always several PRs. Smaller PRs are easier to understand, guide, and merge.
 - **Open an issue first for anything significant**, so maintainers can align on the approach before time is invested.
