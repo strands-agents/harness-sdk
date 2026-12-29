@@ -25,7 +25,7 @@ import type {
 } from '@a2a-js/sdk'
 import type { TaskState } from '@a2a-js/sdk'
 import * as clientNamespace from '@a2a-js/sdk/client'
-import type { AgentCardResolver, Client, ClientFactory } from '@a2a-js/sdk/client'
+import type { Client, ClientFactory } from '@a2a-js/sdk/client'
 import * as serverNamespace from '@a2a-js/sdk/server'
 import type { ExecutionEventBus } from '@a2a-js/sdk/server'
 import type { JSONValue } from '../types/json.js'
@@ -115,47 +115,49 @@ function bus(sink: EventSink): ExecutionEventBus {
  * only sends 0.3 JSON-RPC to [0.3, 1.0) and sends a 0.2.x server the 1.0 methods, which it answers with
  * "Method not found". 0.2 and 0.3 share the methods Strands uses.
  */
-function readPre03AsV03(base: AgentCardResolver): AgentCardResolver & { readonly base: AgentCardResolver } {
-  const bump = (card: AgentCard): AgentCard => ({
+function readPre03AsV03(card: AgentCard): AgentCard {
+  return {
     ...card,
     supportedInterfaces: card.supportedInterfaces.map((iface) =>
       /^0\.[0-2](\.|$)/.test(iface.protocolVersion) ? { ...iface, protocolVersion: '0.3' } : iface
     ),
-  })
-  return {
-    base,
-    resolve: async (baseUrl, path) => bump(await base.resolve(baseUrl, path)),
-    normalizeAgentCard: (card) => bump(base.normalizeAgentCard?.(card) ?? (card as AgentCard)),
   }
 }
 
-/** Skips the interfaces of the cards `base` resolves that are not on `origin`. */
-function keepCardOnOrigin(
-  base: AgentCardResolver,
-  origin: string
-): AgentCardResolver & { readonly base: AgentCardResolver } {
-  const keep = (card: AgentCard): AgentCard => {
-    const kept = interfacesOnOrigin(card.supportedInterfaces, origin, (entry) => entry.protocolBinding)
-    return kept.length === card.supportedInterfaces.length ? card : { ...card, supportedInterfaces: kept }
-  }
-  return {
-    base,
-    resolve: async (baseUrl, path) => keep(await base.resolve(baseUrl, path)),
-    normalizeAgentCard: (card) => keep(base.normalizeAgentCard?.(card) ?? (card as AgentCard)),
-  }
+/** `card` without its interfaces that are not on `origin`. */
+function keepCardOnOrigin(card: AgentCard, origin: string): AgentCard {
+  const kept = interfacesOnOrigin(card.supportedInterfaces, origin, (entry) => entry.protocolBinding)
+  return kept.length === card.supportedInterfaces.length ? card : { ...card, supportedInterfaces: kept }
 }
 
 /**
- * Creates a client from the card at `url` with the factory's own options, so its transports, interceptors
- * and card resolver (and the fetch they carry) stay in force, plus {@link readPre03AsV03}, with the card and
- * its fetch kept on the card's origin. A factory without public `options` (a duck-typed stand-in) is used
- * as is, without the 0.2 fix or the card check. Either way the transport is kept on the origin.
+ * The card to hand `createFromAgentCard`, which runs it through the factory's resolver again. The SDK's
+ * resolver reads any card with security schemes as protobuf JSON, so a card it already normalized would come
+ * back with empty schemes; the protobuf JSON of that card comes back as the same card.
+ * shortcut: tied to `normalizeAgentCard` of 1.1 to 1.3; drop it once the SDK normalizes a card idempotently.
+ */
+function asFetched(card: AgentCard): AgentCard {
+  return Object.keys(card.securitySchemes ?? {}).length === 0 ? card : (sdk.AgentCard.toJSON(card) as AgentCard)
+}
+
+/**
+ * Creates a client from the card at `url` with the user's own factory, which stays the one that builds it.
+ *
+ * - A factory with public `options` and the SDK's `createFromUrl` (whatever its `createFromAgentCard`):
+ *   the card is resolved here with the factory's card resolver, whose fetch is kept on the card's origin
+ *   when it is the SDK's, then read with {@link readPre03AsV03} and stripped of interfaces on another
+ *   origin; the factory's own `createFromAgentCard`, an override included, creates the client from it.
+ * - A factory that overrides `createFromUrl` (on its class or on the instance), or a duck-typed stand-in
+ *   without public `options`: its `createFromUrl` is called as is. It fetches the card itself, so neither
+ *   the card check nor the 0.2 fix applies.
+ *
+ * Either way the transport of the client returned is kept on the origin, when it has the SDK's fetch hook.
  */
 async function createClient(factory: ClientFactory, url: string, cardPath?: string): Promise<Client> {
   const origin = cardOrigin(url, cardPath)
   const { options } = factory
   let client: Client
-  if (options === undefined) {
+  if (options === undefined || factory.createFromUrl !== clientSdk.ClientFactory.prototype.createFromUrl) {
     client = await factory.createFromUrl(url, cardPath)
   } else {
     const resolver = sameOriginResolver(
@@ -163,10 +165,12 @@ async function createClient(factory: ClientFactory, url: string, cardPath?: stri
       clientSdk.DefaultAgentCardResolver,
       origin
     )
-    const cardResolver = keepCardOnOrigin(readPre03AsV03(resolver), origin)
-    client = await new clientSdk.ClientFactory(
-      clientSdk.ClientFactoryOptions.createFrom(options, { cardResolver })
-    ).createFromUrl(url, cardPath)
+    const resolved: unknown = await resolver.resolve(url, cardPath)
+    if (!Array.isArray((resolved as Partial<AgentCard> | null)?.supportedInterfaces)) {
+      throw new Error('The A2A card resolver returned a card without supportedInterfaces, which @a2a-js/sdk 1.x needs')
+    }
+    const card = keepCardOnOrigin(readPre03AsV03(resolved as AgentCard), origin)
+    client = await factory.createFromAgentCard(asFetched(card))
   }
   keepTransportOnOrigin(client, origin)
   return client

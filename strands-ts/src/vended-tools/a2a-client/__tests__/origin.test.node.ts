@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createServer } from 'node:http'
 import type { IncomingHttpHeaders, ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -344,5 +344,324 @@ describe(`A2A requests on @a2a-js/sdk ${major}`, () => {
 
     expect(String(error)).toContain('(response body withheld)')
     expect(sentinelsIn(String(error))).toStrictEqual([])
+  })
+})
+
+type AgentCardArg = Parameters<ClientFactory['createFromAgentCard']>[0]
+type CreatedClient = Awaited<ReturnType<ClientFactory['createFromUrl']>>
+type FactoryOptions = NonNullable<ConstructorParameters<typeof ClientFactory>[0]>
+
+const TRACE_SENTINEL = 'trace-sentinel-2b9e'
+
+/** The options of {@link authFactory}, plus an interceptor that counts calls and adds a trace header. */
+function authOptions(trace: { calls: number }): FactoryOptions {
+  const options = authFactory().options
+  const interceptor = {
+    before: async (args: { options?: { serviceParameters?: Record<string, string> } }): Promise<void> => {
+      trace.calls += 1
+      args.options = {
+        ...args.options,
+        serviceParameters: { ...args.options?.serviceParameters, 'x-trace': TRACE_SENTINEL },
+      }
+    },
+    after: async (): Promise<void> => {},
+  }
+  return { ...options, clientConfig: { ...options.clientConfig, interceptors: [interceptor] } } as FactoryOptions
+}
+
+/** Overrides `createFromAgentCard`, as an auth or tracing wrapper does, and records what it was called with. */
+class CardFactory extends ClientFactory {
+  readonly cardCalls: { self: unknown; card: AgentCardArg; client: CreatedClient }[] = []
+
+  override async createFromAgentCard(card: AgentCardArg): Promise<CreatedClient> {
+    const client = await super.createFromAgentCard(card)
+    this.cardCalls.push({ self: this, card, client })
+    return client
+  }
+}
+
+/** Inherits the override of {@link CardFactory}. */
+class InheritedCardFactory extends CardFactory {}
+
+/** Overrides `createFromUrl`, which then owns the card fetch. */
+class UrlFactory extends ClientFactory {
+  urlCalls = 0
+
+  override createFromUrl(url: string, path?: string): Promise<CreatedClient> {
+    this.urlCalls += 1
+    return super.createFromUrl(url, path)
+  }
+}
+
+/** Overrides both methods. */
+class BothFactory extends CardFactory {
+  urlCalls = 0
+
+  override createFromUrl(url: string, path?: string): Promise<CreatedClient> {
+    this.urlCalls += 1
+    return super.createFromUrl(url, path)
+  }
+}
+
+/** A resolver of its own class, which counts its calls and delegates to the SDK's. */
+class CountingResolver {
+  calls = 0
+  private readonly inner = new DefaultAgentCardResolver({ legacyCompat: { enabled: true } })
+
+  resolve(url: string, path?: string): ReturnType<DefaultAgentCardResolver['resolve']> {
+    this.calls += 1
+    return this.inner.resolve(url, path)
+  }
+}
+
+/**
+ * `options` preferring the HTTP+JSON interface, which the mixed cards below list on another origin: only the
+ * card check keeps the client on the JSON-RPC one of the card origin.
+ */
+function preferRest(options: FactoryOptions): FactoryOptions {
+  return { ...options, preferredTransports: ['HTTP+JSON'] }
+}
+
+describe(`ClientFactory dispatch on @a2a-js/sdk ${major}`, () => {
+  let home: Peer
+  let away: Peer
+
+  beforeEach(async () => {
+    home = await peer()
+    away = await peer()
+    away.routes.set(`GET ${CARD_PATH}`, card(`${away.url}/`))
+    away.routes.set('POST /', pong)
+    home.routes.set(`GET ${CARD_PATH}`, card(`${home.url}/`))
+    home.routes.set('POST /', pong)
+  })
+
+  afterEach(() => {
+    expect(away.seen).toStrictEqual([])
+  })
+
+  it.each(['0.3.0', '0.2.0'])(
+    'creates the client with a createFromAgentCard override, its interceptor and its auth (%s card)',
+    async (protocolVersion) => {
+      home.routes.set(`GET ${CARD_PATH}`, card(`${home.url}/`, { protocolVersion }))
+      const trace = { calls: 0 }
+      const factory = new CardFactory(authOptions(trace))
+
+      const result = await agentAt(home.url, factory).invoke('ping')
+
+      expect(result.toString()).toBe('pong')
+      expect(factory.cardCalls).toHaveLength(1)
+      expect(factory.cardCalls[0]!.self).toBe(factory)
+      expect(trace.calls).toBeGreaterThan(0)
+      const post = home.seen.find((seen) => seen.method === 'POST')
+      expect(post?.headers['x-api-key']).toBe(HEADER_SENTINEL)
+      expect(post?.headers['x-trace']).toBe(TRACE_SENTINEL)
+    }
+  )
+
+  it('calls an inherited createFromAgentCard override', async () => {
+    const factory = new InheritedCardFactory(authFactory().options)
+
+    await agentAt(home.url, factory).invoke('ping')
+
+    expect(factory.cardCalls).toHaveLength(1)
+  })
+
+  it('calls an arrow createFromAgentCard set on the instance, with the card kept on the origin', async () => {
+    home.routes.set(
+      `GET ${CARD_PATH}`,
+      card(`${home.url}/`, { additionalInterfaces: [{ transport: 'HTTP+JSON', url: `${away.url}/` }] })
+    )
+    const factory = new ClientFactory(preferRest(authFactory().options))
+    const base = factory.createFromAgentCard.bind(factory)
+    const cards: AgentCardArg[] = []
+    factory.createFromAgentCard = async (agentCard): Promise<CreatedClient> => {
+      cards.push(agentCard)
+      return base(agentCard)
+    }
+
+    const result = await agentAt(home.url, factory).invoke('ping')
+
+    expect(result.toString()).toBe('pong')
+    expect(JSON.stringify(cards)).not.toContain(away.url)
+  })
+
+  it('uses the client a createFromAgentCard override returns, keeping its transport on the origin', async () => {
+    home.routes.set('POST /', (_seen, res) => redirect(res, 307, `${away.url}/`))
+    const factory = authFactory()
+    const base = factory.createFromAgentCard.bind(factory)
+    let sent = 0
+    factory.createFromAgentCard = async (agentCard): Promise<CreatedClient> => {
+      const inner = await base(agentCard)
+      return Object.assign(Object.create(inner) as CreatedClient, {
+        sendMessageStream: (...args: Parameters<CreatedClient['sendMessageStream']>) => {
+          sent += 1
+          return inner.sendMessageStream(...args)
+        },
+      })
+    }
+
+    await expect(agentAt(home.url, factory).invoke('ping')).rejects.toThrow(
+      `not on the agent card's origin ${home.url}`
+    )
+    expect(sent).toBe(1)
+  })
+
+  it('uses a custom client whose transport has no fetch hook as it is', async () => {
+    const factory = authFactory()
+    const custom = {
+      transport: {},
+      getAgentCard: async (): Promise<unknown> => ({ name: 'Custom' }),
+      sendMessageStream: async function* (): AsyncGenerator<unknown> {
+        yield (await import('../../../a2a/compat.js')).protocol().major === 'v1'
+          ? {
+              payload: {
+                $case: 'message',
+                value: { messageId: 'm', role: 2, parts: [{ content: { $case: 'text', value: 'custom' } }] },
+              },
+            }
+          : { kind: 'message', messageId: 'm', role: 'agent', parts: [{ kind: 'text', text: 'custom' }] }
+      },
+    }
+    factory.createFromAgentCard = async (): Promise<CreatedClient> => custom as unknown as CreatedClient
+
+    const result = await agentAt(home.url, factory).invoke('ping')
+
+    expect(result.toString()).toBe('custom')
+    expect(custom.transport).toStrictEqual({})
+  })
+
+  it('keeps the factory card resolution when createFromAgentCard rejects, with the same error', async () => {
+    const error = new Error('auth refused')
+    const factory = new CardFactory(authFactory().options)
+    factory.createFromAgentCard = async (): Promise<CreatedClient> => Promise.reject(error)
+
+    await expect(agentAt(home.url, factory).invoke('ping')).rejects.toBe(error)
+  })
+
+  it('rejects with the error a synchronous createFromAgentCard throws', async () => {
+    const error = new Error('sync refusal')
+    const factory = authFactory()
+    factory.createFromAgentCard = (): Promise<CreatedClient> => {
+      throw error
+    }
+
+    await expect(agentAt(home.url, factory).invoke('ping')).rejects.toBe(error)
+  })
+
+  it('leaves card resolution to a createFromUrl override, and keeps its transport on the origin', async () => {
+    home.routes.set(`GET ${CARD_PATH}`, card(`${away.url}/`))
+    const factory = new UrlFactory(authFactory().options)
+
+    // The override's own card fetch selects the interface on another origin; the transport refuses it.
+    await expect(agentAt(home.url, factory).invoke('ping')).rejects.toThrow(
+      `not on the agent card's origin ${home.url}`
+    )
+    expect(factory.urlCalls).toBe(1)
+  })
+
+  it('calls only createFromUrl when both are overridden, as the SDK does', async () => {
+    const factory = new BothFactory(authFactory().options)
+
+    const result = await agentAt(home.url, factory).invoke('ping')
+
+    expect(result.toString()).toBe('pong')
+    expect(factory.urlCalls).toBe(1)
+    // The 1.x `createFromUrl` of the SDK does not go through `createFromAgentCard`; the 0.3 one does.
+    expect(factory.cardCalls).toHaveLength(major === 'v1' ? 0 : 1)
+  })
+
+  it('treats a bound createFromUrl set on the instance as an override', async () => {
+    const factory = authFactory()
+    const bound = vi.fn(factory.createFromUrl.bind(factory))
+    factory.createFromUrl = bound
+
+    await agentAt(home.url, factory).invoke('ping')
+
+    expect(bound).toHaveBeenCalledWith(home.url, undefined)
+  })
+
+  it('works with frozen options and a frozen factory', async () => {
+    const options = Object.freeze({ ...authFactory().options })
+    const factory = new CardFactory(options)
+    Object.freeze(factory)
+
+    const result = await agentAt(home.url, factory).invoke('ping')
+
+    expect(result.toString()).toBe('pong')
+    expect(factory.options).toBe(options)
+  })
+
+  it('keeps each agent on its own origin when they share a factory concurrently', async () => {
+    away.routes.clear()
+    const other = await peer()
+    other.routes.set(`GET ${CARD_PATH}`, card(`${other.url}/`))
+    other.routes.set('POST /', pong)
+    const factory = new CardFactory(authFactory().options)
+
+    const results = await Promise.all([
+      agentAt(home.url, factory).invoke('ping'),
+      agentAt(other.url, factory).invoke('ping'),
+      agentAt(home.url, factory).invoke('ping'),
+    ])
+
+    expect(results.map(String)).toStrictEqual(['pong', 'pong', 'pong'])
+    expect(factory.cardCalls).toHaveLength(3)
+    expect(home.seen.filter((seen) => seen.method === 'POST')).toHaveLength(2)
+    expect(other.seen.filter((seen) => seen.method === 'POST')).toHaveLength(1)
+  })
+
+  it('keeps the card of a factory shared across agents on each agent origin', async () => {
+    const factory = new CardFactory(authFactory().options)
+    home.routes.set(`GET ${CARD_PATH}`, card(`${away.url}/`))
+
+    await expect(agentAt(home.url, factory).invoke('ping')).rejects.toThrow(
+      `Agent card lists no interface on ${home.url}`
+    )
+    expect(factory.cardCalls).toHaveLength(0)
+  })
+
+  it('applies the card check to the card of a custom resolver class', async () => {
+    home.routes.set(
+      `GET ${CARD_PATH}`,
+      card(`${home.url}/`, { additionalInterfaces: [{ transport: 'HTTP+JSON', url: `${away.url}/` }] })
+    )
+    const resolver = new CountingResolver()
+    const factory = new CardFactory({ ...preferRest(authFactory().options), cardResolver: resolver } as FactoryOptions)
+
+    const result = await agentAt(home.url, factory).invoke('ping')
+
+    expect(result.toString()).toBe('pong')
+    expect(resolver.calls).toBe(1)
+    expect(factory.cardCalls).toHaveLength(1)
+    expect(JSON.stringify(factory.cardCalls[0]!.card)).not.toContain(away.url)
+  })
+
+  it.runIf(major === 'v1')('refuses a 0.3-shaped card from a custom resolver, before creating a client', async () => {
+    const factory = new CardFactory({
+      ...authFactory().options,
+      cardResolver: { resolve: async () => ({ url: `${away.url}/`, protocolVersion: '0.3.0' }) },
+    } as unknown as FactoryOptions)
+
+    await expect(agentAt(home.url, factory).invoke('ping')).rejects.toThrow('supportedInterfaces')
+    expect(factory.cardCalls).toHaveLength(0)
+  })
+
+  it.each([
+    ['without security schemes', {}],
+    [
+      'with security schemes',
+      { securitySchemes: { key: { type: 'apiKey', in: 'header', name: 'x-api-key' } }, security: [{ key: [] }] },
+    ],
+  ])('keeps the card the SDK resolves, %s', async (_case, fields) => {
+    home.routes.set(`GET ${CARD_PATH}`, card(`${home.url}/`, fields))
+    const expected = await (await authFactory().createFromUrl(home.url)).getAgentCard()
+    const agent = agentAt(home.url, new CardFactory(authFactory().options))
+
+    await agent.invoke('ping')
+
+    // The 1.x card read back from protobuf JSON also lists its unset optional fields as undefined.
+    const actual = await agent.getAgentCard()
+    expect(actual).toEqual(expected)
+    expect(actual.securitySchemes).toStrictEqual(expected.securitySchemes)
   })
 })

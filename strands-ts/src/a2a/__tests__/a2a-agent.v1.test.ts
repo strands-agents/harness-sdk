@@ -10,16 +10,20 @@ import { dataPart, newMessage, newTask, textPart, urlPart } from '../__fixtures_
 // Mock the A2A SDK client
 const mockSendMessageStream = vi.fn()
 const mockGetAgentCard = vi.fn()
-const mockCreateFromUrl = vi.fn()
+const mockCreateFromAgentCard = vi.fn()
+const mockResolve = vi.fn()
 
 vi.mock('@a2a-js/sdk/client', () => ({
   ClientFactory: class MockClientFactory {
     constructor(readonly options?: unknown) {}
-    async createFromUrl(...args: unknown[]): Promise<{
+    async createFromUrl(): Promise<never> {
+      throw new Error('Strands resolves the card and calls createFromAgentCard')
+    }
+    async createFromAgentCard(...args: unknown[]): Promise<{
       sendMessageStream: typeof mockSendMessageStream
       getAgentCard: typeof mockGetAgentCard
     }> {
-      mockCreateFromUrl(this.options, ...args)
+      mockCreateFromAgentCard(this, ...args)
       return {
         sendMessageStream: mockSendMessageStream,
         getAgentCard: mockGetAgentCard,
@@ -32,6 +36,10 @@ vi.mock('@a2a-js/sdk/client', () => ({
   },
   DefaultAgentCardResolver: class {
     constructor(readonly options: unknown) {}
+    async resolve(...args: unknown[]): Promise<AgentCard> {
+      mockResolve(this.options, ...args)
+      return mockAgentCard
+    }
   },
   JsonRpcTransportFactory: class {
     constructor(readonly options: unknown) {}
@@ -280,7 +288,7 @@ describe('A2AAgent', () => {
       await agent.invoke('Hello')
 
       expect(customCreateFromUrl).toHaveBeenCalledWith('http://localhost:9000', undefined)
-      expect(mockCreateFromUrl).not.toHaveBeenCalled()
+      expect(mockCreateFromAgentCard).not.toHaveBeenCalled()
       expect(customGetAgentCard).toHaveBeenCalledOnce()
       expect(customSendMessageStream).toHaveBeenCalledOnce()
       // Default mock should not have been called
@@ -445,14 +453,20 @@ describe('default client factory', () => {
   it('enables the 0.3 compat layer on the card resolver and both transports', async () => {
     await new A2AAgent({ url: 'http://localhost:9000' }).invoke('Hello')
 
-    const options = mockCreateFromUrl.mock.calls[0]![0] as {
-      cardResolver: { base: { base: { options: unknown } } }
-      transports: { options: unknown }[]
-    }
+    const [factory, card] = mockCreateFromAgentCard.mock.calls[0]! as [
+      { options: { cardResolver: { options: unknown }; transports: { options: unknown }[] } },
+      AgentCard,
+    ]
     const compat = { legacyCompat: { enabled: true } }
-    // The resolver is rebuilt with the same options and a fetch kept on the card's origin.
-    expect(options.cardResolver.base.base.options).toStrictEqual({ ...compat, fetchImpl: expect.any(Function) })
-    expect(options.transports.map((transport) => transport.options)).toStrictEqual([compat, compat])
+    // The factory is used as it was built; only the card is resolved with a fetch kept on the card's origin.
+    expect(factory.options.cardResolver.options).toStrictEqual(compat)
+    expect(factory.options.transports.map((transport) => transport.options)).toStrictEqual([compat, compat])
+    expect(mockResolve).toHaveBeenCalledWith(
+      { ...compat, fetchImpl: expect.any(Function) },
+      'http://localhost:9000',
+      undefined
+    )
+    expect(card).toStrictEqual(mockAgentCard)
   })
 
   it('sends a 1.0 user message with the text part', async () => {

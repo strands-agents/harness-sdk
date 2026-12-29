@@ -40,6 +40,9 @@ export interface A2AAgentConfig {
    * lists on another origin are skipped, a redirect to another origin fails the request, and the body of a
    * non-A2A HTTP error is withheld. This holds for the SDK's own card resolver and transports; a custom
    * resolver class, or a factory that overrides `createFromUrl`, fetches the card itself.
+   *
+   * The factory itself creates the client: its `createFromAgentCard`, an override included, or its own
+   * `createFromUrl` when it overrides that. The SDK transport of the client it returns is kept on the origin.
    */
   clientFactory?: ClientFactory
 }
