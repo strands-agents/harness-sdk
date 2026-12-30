@@ -64,6 +64,24 @@ def _apply_cache_config(request: dict[str, Any], cache_config: CacheConfig | Non
     warn_on_cache_config_not_supported(cache_config, "llama.cpp", supported=set())
 
 
+_CONTEXT_OVERFLOW_TERMS = ("context", "kv cache", "slot")
+
+
+class _StreamError(RuntimeError):
+    """An error the server reported inside the event stream, after the HTTP status was sent."""
+
+    def __init__(self, error: Any) -> None:
+        """Initialize from the event's ``error`` value.
+
+        Args:
+            error: The llama.cpp error object (``code``, ``message``, ``type``), or any other value a compatible
+                server sends.
+        """
+        details = error if isinstance(error, dict) else {}
+        self.code = details.get("code")
+        super().__init__(str(details.get("message") or error))
+
+
 def _format_usage(data: Any) -> Usage:
     """Build a Usage from a llama.cpp usage payload.
 
@@ -651,6 +669,7 @@ class LlamaCppModel(Model):
         Raises:
             ContextWindowOverflowException: When the context window is exceeded.
             ModelThrottledException: When the llama.cpp server is overloaded.
+            RuntimeError: When the server reports any other error after the response has started streaming.
         """
         warn_on_tool_choice_not_supported(tool_choice)
 
@@ -689,6 +708,9 @@ class LlamaCppModel(Model):
                         event = json.loads(data_content)
                     except json.JSONDecodeError:
                         continue
+
+                    if event.get("error"):
+                        raise _StreamError(event["error"])
 
                     # Handle usage information
                     if "usage" in event:
@@ -842,12 +864,19 @@ class LlamaCppModel(Model):
                     error_msg = e.response.text
 
                 # Check for context overflow by looking for specific error indicators
-                if any(term in error_msg.lower() for term in ["context", "kv cache", "slot"]):
+                if any(term in error_msg.lower() for term in _CONTEXT_OVERFLOW_TERMS):
                     raise ContextWindowOverflowException(f"Context window exceeded: {error_msg}") from e
             elif e.response.status_code == 503:
                 raise ModelThrottledException("llama.cpp server is busy or overloaded") from e
             elif e.response.status_code == 429:
                 raise ModelThrottledException("llama.cpp server is rate limiting requests") from e
+            raise
+        except _StreamError as error:
+            if error.code in (429, 503):
+                raise ModelThrottledException(str(error)) from error
+            # llama.cpp reports an overflow during generation with code 500, so only the message identifies it.
+            if any(term in str(error).lower() for term in _CONTEXT_OVERFLOW_TERMS):
+                raise ContextWindowOverflowException(f"Context window exceeded: {error}") from error
             raise
         except Exception as e:
             # Handle other potential errors like rate limiting

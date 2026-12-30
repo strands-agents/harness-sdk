@@ -898,6 +898,61 @@ async def test_stream_http_errors(
         assert not model.client.is_closed
 
 
+@pytest.mark.parametrize(
+    ("server_error", "exception", "message"),
+    [
+        ({"code": 500, "message": "Compute error.", "type": "server_error"}, RuntimeError, "Compute error."),
+        (
+            {"code": 500, "message": "Context size has been exceeded.", "type": "server_error"},
+            ContextWindowOverflowException,
+            "Context window exceeded: Context size has been exceeded.",
+        ),
+        ({"code": 429, "message": "Too many requests"}, ModelThrottledException, "Too many requests"),
+        (
+            {"code": 503, "message": "no slot available", "type": "unavailable_error"},
+            ModelThrottledException,
+            "no slot available",
+        ),
+        # "generate" contains "rate" but is not a rate limit.
+        ({"code": 500, "message": "failed to generate"}, RuntimeError, "failed to generate"),
+        (
+            {"code": 500, "message": "failed to generate: context is full"},
+            ContextWindowOverflowException,
+            "Context window exceeded: failed to generate: context is full",
+        ),
+        ({"code": 500}, RuntimeError, "{'code': 500}"),
+        ("backend crashed", RuntimeError, "backend crashed"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_stream_error_event(
+    streaming_response: tuple[LlamaCppModel, _GatedStream, httpx.Response],
+    server_error: dict[str, object] | str,
+    exception: type[Exception],
+    message: str,
+) -> None:
+    """An error event after partial output raises instead of completing the message (#7267)."""
+    model, byte_stream, response = streaming_response
+    byte_stream.tail = f"data: {json.dumps({'error': server_error})}\n\n".encode()
+    byte_stream.release.set()
+
+    events = []
+    with pytest.raises(exception) as exc_info:
+        async for event in model.stream([{"role": "user", "content": [{"text": "Hi"}]}]):
+            events.append(event)
+
+    tru_message = str(exc_info.value)
+    assert tru_message == message
+    tru_events = events
+    exp_events = [
+        {"messageStart": {"role": "assistant"}},
+        {"contentBlockStart": {"start": {}}},
+        {"contentBlockDelta": {"delta": {"text": "Hello"}}},
+    ]
+    assert tru_events == exp_events
+    assert response.is_closed
+
+
 @pytest.mark.asyncio
 async def test_structured_output_with_json_schema() -> None:
     """Test structured output using JSON schema."""
