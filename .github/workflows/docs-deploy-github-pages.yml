@@ -37,7 +37,7 @@ jobs:
     needs: changelog
     # Runs after a successful sync, or without one when skip_changelog_sync is set.
     if: ${{ !cancelled() && (needs.changelog.result == 'success' || needs.changelog.result == 'skipped') }}
-    runs-on: strands-agents_ubuntu-latest_4-core
+    runs-on: codebuild-strands-agents-linux-${{ github.run_id }}-${{ github.run_attempt }}-with-buildspec
     permissions:
       contents: read
 
@@ -130,7 +130,7 @@ jobs:
   deploy:
     needs: build
     if: ${{ !cancelled() && needs.build.result == 'success' }}
-    runs-on: strands-agents_ubuntu-latest_4-core
+    runs-on: codebuild-strands-agents-linux-${{ github.run_id }}-${{ github.run_attempt }}-with-buildspec
     permissions:
       pages: write
       id-token: write

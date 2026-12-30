@@ -1351,7 +1351,7 @@ def test_swarm_checkpoint_persists_in_flight_execution_time():
 
     swarm = Swarm([create_mock_agent("first")])
 
-    with patch("strands.multiagent.swarm.time.time", lambda: clock["now"]):
+    with patch("strands.multiagent.swarm.time.perf_counter", lambda: clock["now"]):
         # Marker set at invocation start; a checkpoint taken 600ms in must reflect that interval.
         swarm._invocation_start_time = 3000.0
         swarm.state.completion_status = Status.EXECUTING
@@ -1374,7 +1374,7 @@ async def test_swarm_tracing_setup_failure_does_not_leak_timer(mock_strands_trac
 
     swarm = Swarm([create_mock_agent("first")])
 
-    with patch("strands.multiagent.swarm.time.time", lambda: clock["now"]):
+    with patch("strands.multiagent.swarm.time.perf_counter", lambda: clock["now"]):
         with pytest.raises(RuntimeError, match="span setup failed"):
             await swarm.invoke_async("go")
         clock["now"] = 2000.5  # 500ms later

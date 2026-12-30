@@ -43,7 +43,7 @@ jobs:
   validate-call-ref:
     name: Validate workflow_call ref
     if: inputs.ref != ''
-    runs-on: strands-agents_ubuntu-latest_4-core
+    runs-on: codebuild-strands-agents-linux-${{ github.run_id }}-${{ github.run_attempt }}-with-buildspec
     permissions:
       contents: read
     # Reject ref shapes that could check out untrusted code:
@@ -81,7 +81,7 @@ jobs:
       (needs.validate-call-ref.result == 'success' || needs.validate-call-ref.result == 'skipped')
     permissions:
       contents: read
-    runs-on: strands-agents_ubuntu-latest_4-core
+    runs-on: codebuild-strands-agents-linux-${{ github.run_id }}-${{ github.run_attempt }}-with-buildspec
     outputs:
       approval-env: ${{ steps.auth.outputs.approval-env }}
     steps:
@@ -104,7 +104,7 @@ jobs:
 
   check-access-and-checkout:
     name: Run integration tests - Python ${{ matrix.python-version }} - ${{ matrix.scope }}
-    runs-on: strands-agents_ubuntu-latest_4-core
+    runs-on: codebuild-strands-agents-linux-${{ github.run_id }}-${{ github.run_attempt }}-with-buildspec
     needs: authorization-check
     if: always() && needs.authorization-check.result == 'success'
     strategy:
@@ -210,7 +210,7 @@ jobs:
           path: strands-py/build/test-results.xml
 
   upload-metrics:
-    runs-on: strands-agents_ubuntu-latest_4-core
+    runs-on: codebuild-strands-agents-linux-${{ github.run_id }}-${{ github.run_attempt }}-with-buildspec
     needs: check-access-and-checkout
     # STRANDS_INTEG_TEST_ROLE trusts only jobs that run in an approval environment.
     environment:

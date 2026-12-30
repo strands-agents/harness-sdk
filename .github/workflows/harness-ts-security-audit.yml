@@ -17,7 +17,7 @@ jobs:
     name: npm audit
     permissions:
       contents: read
-    runs-on: strands-agents_ubuntu-latest_4-core
+    runs-on: codebuild-strands-agents-linux-${{ github.run_id }}-${{ github.run_attempt }}-with-buildspec
     # harness-ts installs standalone (its own package-lock.json), not via the repo-root workspace.
     defaults:
       run:
