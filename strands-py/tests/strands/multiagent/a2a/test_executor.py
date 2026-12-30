@@ -452,6 +452,14 @@ def test_convert_a2a_parts_to_content_blocks_data_part():
     assert "value" in content_block["text"]
 
 
+def test_convert_a2a_parts_to_content_blocks_data_part_preserves_non_ascii():
+    executor = StrandsA2AExecutor(agent_factory=MagicMock())
+
+    tru_blocks = executor._convert_a2a_parts_to_content_blocks([Part(root=DataPart(data={"city": "東京"}))])
+    exp_blocks = [{"text": '[Structured Data]\n{\n  "city": "東京"\n}'}]
+    assert tru_blocks == exp_blocks
+
+
 def test_convert_a2a_parts_to_content_blocks_mixed_parts():
     """Test conversion of mixed A2A parts to ContentBlocks."""
     from a2a.types import DataPart, TextPart

@@ -524,6 +524,27 @@ class TestJudgeHelpers:
         prompt = build_judge_prompt("goal", messages)
         assert "more chars" in prompt
 
+    def test_build_judge_prompt_preserves_non_ascii(self):
+        # Fits the per-block limit as written, but not once each character is escaped to six.
+        note = "東" * 200
+        messages = [
+            {
+                "role": "assistant",
+                "content": [{"toolUse": {"name": "save", "input": {"note": note}, "toolUseId": "t1"}}],
+            },
+            {
+                "role": "user",
+                "content": [
+                    {"toolResult": {"toolUseId": "t1", "status": "success", "content": [{"json": {"saved": note}}]}}
+                ],
+            },
+        ]
+
+        prompt = build_judge_prompt("goal", messages)
+
+        assert f'[tool-call: save] input={{"note": "{note}"}}' in prompt
+        assert f'[tool-result: success] {{"saved": "{note}"}}' in prompt
+
     def test_judge_system_prompt_exists(self):
         assert "Goal Evaluation" in JUDGE_SYSTEM_PROMPT
         assert "strict, impartial evaluator" in JUDGE_SYSTEM_PROMPT

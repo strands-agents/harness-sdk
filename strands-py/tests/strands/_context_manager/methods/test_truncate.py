@@ -103,6 +103,10 @@ class TestTruncateToolResultBlock:
 
         assert "[Truncated:" in preview
 
+    def test_measures_non_ascii_json_content_unescaped(self):
+        result = ToolResult(toolUseId="t1", status="success", content=[{"json": {"note": "東" * 100}}])
+        assert _truncate_tool_result_block(result, {"preview_tokens": 50}) is None
+
     def test_keeps_media_as_it_is(self):
         image = {"image": {"format": "png", "source": {"bytes": b"img"}}}
         tool_result = ToolResult(toolUseId="tool-1", status="success", content=[{"text": "x" * 50000}, image])

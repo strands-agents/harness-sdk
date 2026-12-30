@@ -1792,7 +1792,7 @@ class BedrockModel(Model):
             for tool_result_content in tool_result_content_list:
                 if "json" in tool_result_content:
                     if self._should_convert_json_to_text():
-                        formatted_content.append({"text": json.dumps(tool_result_content["json"])})
+                        formatted_content.append({"text": json.dumps(tool_result_content["json"], ensure_ascii=False)})
                     else:
                         # Handle json field since not in ContentBlock but valid in ToolResultContent
                         json_value = _strip_blank_json_keys(tool_result_content["json"])
