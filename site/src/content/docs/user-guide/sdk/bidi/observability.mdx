@@ -100,6 +100,12 @@ Response spans and tool spans can overlap in wall-clock time, since the model ma
 streaming audio while a tool call runs. Tool spans are children of the session rather
 than of the response that requested the tool.
 
+Spans that your code or instrumented libraries create join this tree. A span created inside
+a tool nests under its `execute_tool` span, one created while the model connects or
+restarts nests under `bidi_connect` or `bidi_connection_restart`, and one created while
+handling model events, such as in a barge-in or response stop hook, nests under the
+session span.
+
 ## Captured attributes
 
 Every span carries `gen_ai.event.start_time`, `gen_ai.event.end_time`, and
@@ -141,7 +147,8 @@ distinguish "not reported" from "reported as zero."
 
 Use `bidi_connect` to diagnose slow provider setup. When setup fails, both the
 connection and session spans close with error status and the exception surfaces to the
-caller.
+caller. When `receive()` raises later in the session, the session span closes with that
+error once the agent stops.
 
 `gen_ai.server.time_to_first_audio` is recorded once, on the first audio chunk. A
 text-only response has no such attribute. A model stream error closes the response
