@@ -36,6 +36,7 @@ import {
 } from './panel-state.js'
 import {
   commandAssistance as resolveCommandAssistance,
+  isCommand,
   LOCAL_COMMAND_NAMES,
   parseCommandInvocation,
   unquote,
@@ -716,7 +717,7 @@ export class ChatController implements ChatControllerApi {
     const pending = this._pendingSubmissions[index]
     if (pending?.kind !== 'user') return false
     const { text, attachments } = pending.input
-    if (attachments.length === 0 && !/^[!/$]/u.test(text) && this._queueLiveSteering(text)) {
+    if (attachments.length === 0 && !isCommand(text) && this._queueLiveSteering(text)) {
       this._pendingSubmissions.splice(index, 1)
       pending.resolve(undefined)
     } else {
@@ -810,7 +811,7 @@ export class ChatController implements ChatControllerApi {
       }
       return turn
     }
-    if (prompt.startsWith('/')) {
+    if (prompt.startsWith('/') && isCommand(prompt)) {
       await this._handleCommand(prompt)
       return undefined
     }

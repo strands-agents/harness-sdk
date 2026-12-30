@@ -519,6 +519,16 @@ describe('ChatController', () => {
     expect(controller.getSnapshot().completedTurns).toEqual([])
   })
 
+  it('sends a message that starts with a path or an amount, and not a mistyped command', async () => {
+    const controller = new ChatController(backend())
+    const texts = ['/etc/hosts explain this file', '$5 is what I paid, why?', '/modle now']
+    for (const text of texts) await controller.submit(text)
+    expect(controller.getSnapshot()).toMatchObject({
+      completedTurns: texts.slice(0, 2).map((prompt) => ({ prompt })),
+      panel: { kind: 'error', title: 'unknown command' },
+    })
+  })
+
   it('toggles MCP and skill discovery from settings and persists them', async () => {
     const setSettings = vi.fn(async () => {})
     const controller = new ChatController(backend(), { setSettings })
@@ -1612,19 +1622,19 @@ describe('ChatController', () => {
     const running = controller.submit('first')
     await vi.waitFor(() => expect(controller.getSnapshot().status).toBe('running'))
     if (source === 'queued') {
-      const queued = controller.submit('change direction now')
+      const queued = controller.submit('/etc/hosts is wrong')
       expect(controller.steerQueued('missing')).toBe(false)
       expect(controller.steerQueued()).toBe(true)
       await expect(queued).resolves.toBeUndefined()
       expect(controller.steerQueued()).toBe(false)
     } else {
-      await controller.steer('change direction now')
+      await controller.steer('/etc/hosts is wrong')
     }
 
-    expect(target.queueSteering).toHaveBeenCalledWith('change direction now', expect.any(Function))
+    expect(target.queueSteering).toHaveBeenCalledWith('/etc/hosts is wrong', expect.any(Function))
     expect(target.cancel).not.toHaveBeenCalled()
     expect(controller.getSnapshot()).toMatchObject({
-      pendingSteering: ['change direction now'],
+      pendingSteering: ['/etc/hosts is wrong'],
       queuedPrompts: [],
     })
 
@@ -1632,7 +1642,7 @@ describe('ChatController', () => {
     expect(controller.getSnapshot().pendingSteering).toEqual([])
     expect(controller.getSnapshot().activeTurn?.entries).toEqual([
       expect.objectContaining({ type: 'assistant', text: 'Working.' }),
-      expect.objectContaining({ type: 'user', text: 'change direction now' }),
+      expect.objectContaining({ type: 'user', text: '/etc/hosts is wrong' }),
     ])
     release()
     await running

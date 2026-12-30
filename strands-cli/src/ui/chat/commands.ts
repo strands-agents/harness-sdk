@@ -62,7 +62,7 @@ export function commandAssistance(
   additionalCommands: readonly LocalCommandSpec[] = [],
   leadingCommands: readonly LocalCommandSpec[] = []
 ): CommandAssistance | undefined {
-  const match = input.match(/^\/([^\s]*)(?:\s([\s\S]*))?$/)
+  const match = input.match(/^\/([^\s/]*)(?:\s([\s\S]*))?$/)
   if (!match) {
     return undefined
   }
@@ -93,11 +93,19 @@ export function commandAssistance(
   }
 }
 
+/** A path such as `/etc/hosts` or an amount such as `$5` begins a message. It is not the name of a command or skill. */
+const PATH_OR_AMOUNT = /^(?:\/\S*\/|\$\d[\d.,]*[a-z]?(?![a-z\d]|-[a-z]))/i
+
+export function isCommand(input: string): boolean {
+  const text = input.trimStart()
+  return /^[!/$]/.test(text) && !PATH_OR_AMOUNT.test(text)
+}
+
 export function parseCommandInvocation(
   input: string
 ): { prefix: '/' | '$'; name: string; token: string; argument: string } | undefined {
   const match = input.match(/^([/$])([^\s]+)(?:\s+([\s\S]*))?$/)
-  if (!match?.[1] || !match[2]) {
+  if (!match?.[1] || !match[2] || PATH_OR_AMOUNT.test(input)) {
     return undefined
   }
   const prefix = match[1] as '/' | '$'

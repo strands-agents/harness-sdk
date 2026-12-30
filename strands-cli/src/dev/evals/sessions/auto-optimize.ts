@@ -4,6 +4,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
 import { errorMessage } from '../../../terminal/text.js'
+import { isCommand } from '../../../ui/chat/commands.js'
 import type { DevChatJob, DevChatNotice, DevChatTurnEnd } from '../../../ui/chat/types.js'
 import { isRecord } from '../../../values.js'
 import { DEV_PROJECT_PREPARED } from '../../runtime.js'
@@ -72,7 +73,7 @@ export type AutoOptimizeRun = (work: {
   idle(): Promise<void>
 }) => Promise<AutoOptimizeOutcome>
 
-const isChatMessage = (prompt: string): boolean => prompt.trim() !== '' && !/^[!/$]/u.test(prompt.trimStart())
+const isChatMessage = (prompt: string): boolean => prompt.trim() !== '' && !isCommand(prompt)
 
 export const autoOptimizeJobs = ({ building }: AutoOptimizeActivity): readonly DevChatJob[] =>
   building ? [{ id: AUTO_OPTIMIZE_JOB, label: 'auto-optimize 1/2 · making the experiment from your chats' }] : []

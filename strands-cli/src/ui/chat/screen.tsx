@@ -18,7 +18,7 @@ import type {
   ChatConfigurationLanguage,
 } from '../../agent/types.js'
 import type { ChatControllerApi, ChatSnapshot, DevJobTarget } from './controller.js'
-import { commandAssistance, parseCommandInvocation } from './commands.js'
+import { commandAssistance, isCommand, parseCommandInvocation } from './commands.js'
 import { listedBackgroundTasks } from './state.js'
 import { filePathsFromPaste, loadAttachments, mergeAttachments } from './attachments.js'
 import { splitArguments } from '../../terminal/arguments.js'
@@ -777,7 +777,7 @@ export function ChatApp({
       // A message drops the question that holds the turn open; a command leaves it waiting.
       const panel = controller.getSnapshot().panel
       // A question no turn waits on (a finished run's review) stays, and then there is no turn to steer into.
-      const message = prompt.trim() !== '' && !/^[!/$]/.test(prompt.trimStart())
+      const message = prompt.trim() !== '' && !isCommand(prompt)
       const droppedQuestion = message && panel?.kind === 'dev' && panel.dropPending?.() === true
       if (editingQueuedPromptId && controller.updateQueuedPrompt(editingQueuedPromptId, prompt)) {
         finishQueuedPromptEdit()
@@ -804,7 +804,7 @@ export function ChatApp({
         setFrog({ id: nextFrogId.current, variant })
         return
       }
-      if (!/^[!/$]/.test(prompt.trimStart())) {
+      if (!isCommand(prompt)) {
         const pendingAttachments = composer.attachments
         clearAttachments()
         if (pendingAttachments.length > 0) {
