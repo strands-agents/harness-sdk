@@ -227,8 +227,11 @@ export class ConversationManager implements ChatControllerApi {
     return this._voice.pauseInput(setupChanged)
   }
 
-  adoptVoice(previous: ChatControllerApi): void {
-    if (previous instanceof ConversationManager) this._voice.adopt(previous._voice)
+  adopt(previous: ChatControllerApi): void {
+    if (!(previous instanceof ConversationManager)) return
+    this._voice.adopt(previous._voice)
+    for (const { id, controller } of previous._conversations.values())
+      this._conversations.get(id)?.controller.adoptNotices(controller)
   }
 
   clearReloadStatus(): void {

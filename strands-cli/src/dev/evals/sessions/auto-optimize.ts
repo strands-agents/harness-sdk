@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path'
 
 import { errorMessage } from '../../../terminal/text.js'
 import { isCommand } from '../../../ui/chat/commands.js'
-import type { DevChatJob, DevChatNotice, DevChatTurnEnd } from '../../../ui/chat/types.js'
+import type { DevChatJob, DevChatTurnEnd } from '../../../ui/chat/types.js'
 import { isRecord } from '../../../values.js'
 import { DEV_PROJECT_PREPARED } from '../../runtime.js'
 import type { DevWorkspace } from '../../workspace.js'
@@ -91,8 +91,6 @@ export class EvalsAutoOptimize extends Store<AutoOptimizeActivity> {
     | {
         readonly stop: AbortController
         readonly done: Promise<void>
-        readonly began: string
-        notice: DevChatNotice | undefined
       }
     | undefined
 
@@ -138,9 +136,10 @@ export class EvalsAutoOptimize extends Store<AutoOptimizeActivity> {
   /** The count starts again when the work is over, not when it begins: the turns during the work are its own. */
   private begin(turns: number, run: AutoOptimizeRun): void {
     const stop = new AbortController()
-    const began = `auto-optimize 1/2 · ${turns} chat turns since the last one · making the experiment from your chats in the background`
-    // The notice is the one of the chat that is open when the work ends, which a reload may have replaced.
-    const tell = (status: 'delivered' | 'error', text: string): void => this.running?.notice?.update(status, text)
+    const notice = this.host().context?.report(
+      'running',
+      `auto-optimize 1/2 · ${turns} chat turns since the last one · making the experiment from your chats in the background`
+    )
     const done = run({
       signal: stop.signal,
       building: (building, log): void => this.set({ building, log }),
@@ -149,12 +148,12 @@ export class EvalsAutoOptimize extends Store<AutoOptimizeActivity> {
       .then(
         ({ experiment, cases }) =>
           // Half of the work is done and the agent is as it was, so this is not the tick of a finished run.
-          tell(
+          notice?.update(
             'delivered',
             `auto-optimize 1/2 done · ${experiment} (${cases} cases) · 2/2 optimizing now · agent unchanged so far`
           ),
         (error: unknown) =>
-          tell(
+          notice?.update(
             'error',
             stop.signal.aborted
               ? 'auto-optimize · stopped, as it was turned off'
@@ -174,7 +173,7 @@ export class EvalsAutoOptimize extends Store<AutoOptimizeActivity> {
       if (this.everyTurns() === 0) stop.abort()
     }, OFF_CHECK_MS)
     watch.unref()
-    this.running = { stop, done, began, notice: this.host().context?.report('running', began) }
+    this.running = { stop, done }
   }
 
   /**
@@ -188,15 +187,6 @@ export class EvalsAutoOptimize extends Store<AutoOptimizeActivity> {
     work.stop.abort()
     await work.done
     return building
-  }
-
-  /**
-   * A chat opened, as after a reload of the agent. The notice of work that is going went to the chat before it, so
-   * this one gets its own, and the end is told here.
-   */
-  reannounce(): void {
-    const work = this.running
-    if (work) work.notice = this.host().context?.report('running', work.began)
   }
 
   private path(): string {

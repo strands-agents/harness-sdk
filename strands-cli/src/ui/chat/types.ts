@@ -477,8 +477,8 @@ export interface ChatControllerApi {
   readonly resumeSession?: ResumeSession | undefined
   captureConversations?(): Promise<ChatConversations>
   pauseVoiceInput?(setupChanged?: boolean): () => void
-  /** Takes over the voice session of the chat that this one replaces, which keeps the spoken conversation. */
-  adoptVoice?(previous: ChatControllerApi): void
+  /** Takes over the notices and the voice session of the chat that this one replaces. */
+  adopt?(previous: ChatControllerApi): void
   showError?(title: string, message: string, options?: ChatErrorOptions): void
   notify?(status: ChatNotice['status'], text: string): void
   markReloaded?(paths: readonly string[]): void

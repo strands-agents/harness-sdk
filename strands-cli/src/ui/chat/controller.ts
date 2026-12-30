@@ -214,6 +214,9 @@ interface TurnExecution {
   workingWord?: string
 }
 
+/** Counts for all chats, so that a notice keeps its id in the chat that takes it over. */
+let nextNotice = 1
+
 export class ChatController implements ChatControllerApi {
   readonly peerEndpointId: string | undefined
   private readonly _listeners = new Set<() => void>()
@@ -284,6 +287,8 @@ export class ChatController implements ChatControllerApi {
   private readonly _deliveredBackgroundTaskIds = new Set<string>()
   private _openTaskDetailId: string | undefined
   private _notices: ChatNotice[] = []
+  /** The chat that replaced this one and shows its notices. */
+  private _successor: ChatController | undefined
   private _context: ChatContextUsage
   private _attemptedBackgroundGeneration: string | undefined
   private _panel: ChatPanel | undefined
@@ -296,7 +301,6 @@ export class ChatController implements ChatControllerApi {
   private _exitCode: number | undefined
   private _hardExitCode: number | undefined
   private _nextTurn: number
-  private _nextNotice = 1
   private _nextPanel = 1
   private _nextSubmission = 1
   /** The peer messages wait for a newer one or for a turn that works, because their last turn failed. */
@@ -492,7 +496,14 @@ export class ChatController implements ChatControllerApi {
     const label = changed.length > 1 ? `${changed.length} files` : changed[0]?.split(/[\\/]/u).at(-1) || 'agent source'
     const status = `↻ ${sanitizeTerminalText(label)} reloaded · session kept`
     this._runtime.reloadStatus = status
-    this._addNotice('success', status)
+    this._addNotice('success', status).id = 'dev-reloaded'
+    this._emit()
+  }
+
+  /** Takes over the notices of the chat that this one replaces, except the ones that each dev chat has of its own. */
+  adoptNotices(previous: ChatController): void {
+    this._notices.push(...previous._notices.filter(({ id }) => !id.startsWith('dev-')))
+    previous._successor = this
     this._emit()
   }
 
@@ -2509,7 +2520,6 @@ export class ChatController implements ChatControllerApi {
       this._tasks = []
       this._context = {}
       this._nextTurn = 1
-      this._nextNotice = 1
       this._taskBaselineReady = false
       this._backgroundContinuationPending = false
       this._attemptedBackgroundGeneration = undefined
@@ -3516,16 +3526,9 @@ export class ChatController implements ChatControllerApi {
   private _devCommandContext(): DevChatCommandContext {
     return {
       report: (status, text): DevChatNotice => {
-        let notice = this._addNotice(status, text)
+        const { id } = this._addNotice(status, text)
         this._emit()
-        return {
-          update: (nextStatus, nextText): void => {
-            if (this._closed) return
-            this._notices = this._notices.filter((candidate) => candidate !== notice)
-            notice = this._addNotice(nextStatus, nextText)
-            this._emit()
-          },
-        }
+        return { update: (nextStatus, nextText): void => this._replaceNotice(id, nextStatus, nextText) }
       },
       openPanel: (name): boolean => this._openToolPanel(name),
       openFile: async (path): Promise<void> => {
@@ -3558,7 +3561,7 @@ export class ChatController implements ChatControllerApi {
     afterTurnId = this._activeProjector?.snapshot().id ?? this._completedTurns.at(-1)?.id
   ): ChatNotice {
     const notice = {
-      id: `notice-${this._nextNotice++}`,
+      id: `notice-${nextNotice++}`,
       ...(afterTurnId ? { afterTurnId } : {}),
       ...(taskId !== undefined ? { taskId } : {}),
       text: sanitizeTerminalText(text),
@@ -3566,6 +3569,14 @@ export class ChatController implements ChatControllerApi {
     }
     this._notices.push(notice)
     return notice
+  }
+
+  private _replaceNotice(id: string, status: ChatNotice['status'], text: string): void {
+    if (this._successor) return this._successor._replaceNotice(id, status, text)
+    if (this._closed) return
+    this._notices = this._notices.filter((notice) => notice.id !== id)
+    this._addNotice(status, text).id = id
+    this._emit()
   }
 
   private async _applyDeferredModelRestart(): Promise<void> {

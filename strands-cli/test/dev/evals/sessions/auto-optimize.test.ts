@@ -230,26 +230,6 @@ describe('auto-optimize every N turns', () => {
     expect(state.chat.notices).toEqual([{ status: 'error', text: 'auto-optimize · stopped, as it was turned off' }])
   })
 
-  it('shouldTellTheChatThatAReloadOpenedOfTheWorkThatGoesAndOfItsEnd', async () => {
-    const { auto, state, works, turns, ended } = await counting(5)
-    await turns(...FIVE)
-    const reloaded = chat()
-
-    state.chat = reloaded
-    auto.reannounce()
-    const whileItWorks = reloaded.notices.map(({ status }) => status)
-    works[0]!.end()
-    await ended()
-
-    expect(whileItWorks).toEqual(['running'])
-    expect(reloaded.notices).toEqual([
-      {
-        status: 'delivered',
-        text: 'auto-optimize 1/2 done · history-20261123-1502 (5 cases) · 2/2 optimizing now · agent unchanged so far',
-      },
-    ])
-  })
-
   it('shouldCountWhatTheDeveloperSaidToTheAgentAndNotTheCommands', async () => {
     const { auto, run, turns } = await counting(5)
 

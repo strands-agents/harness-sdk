@@ -405,7 +405,7 @@ describe('runInkChat', () => {
           },
         }
       )
-      vi.spyOn(replacement, 'adoptVoice')
+      vi.spyOn(replacement, 'adopt')
       return replacement
     }
     const input = Object.assign(new PassThrough(), {
@@ -476,8 +476,8 @@ describe('runInkChat', () => {
       release()
       if (!fails) {
         await vi.waitFor(() => expect(previous.dispose).toHaveBeenCalledOnce())
-        expect(replacement!.adoptVoice).toHaveBeenCalledExactlyOnceWith(previous)
-        expect(vi.mocked(replacement!.adoptVoice)).toHaveBeenCalledBefore(vi.mocked(previous.dispose))
+        expect(replacement!.adopt).toHaveBeenCalledExactlyOnceWith(previous)
+        expect(vi.mocked(replacement!.adopt)).toHaveBeenCalledBefore(vi.mocked(previous.dispose))
         expect(voicePaused).toBe(true)
         await instance.waitUntilRenderFlush()
         expect(rendered).not.toContain('Primary history')

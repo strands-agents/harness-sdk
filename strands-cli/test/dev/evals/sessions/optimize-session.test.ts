@@ -1611,42 +1611,6 @@ describe('optimization session', () => {
     expect(evalsOptimizeJobs(sessions.optimize.snapshot())).toEqual([])
   })
 
-  it('shouldSayWhatWasAppliedAgainInTheChatThatTheReloadOpens', async () => {
-    const { workspace, sessions } = await reviewOnScreen()
-    sessions.ask.respond(sessions.ask.pending()!.id, { verdict: 'accept' })
-    await vi.waitFor(() =>
-      expect(sessions.optimize.snapshot()).toMatchObject({ review: { applied: ['instructions.md'] } })
-    )
-    const optimize = devCommand(workspace, 'optimize')
-    const reloaded = chat()
-    const later = chat()
-
-    optimize.attach?.(reloaded.context)
-    optimize.attach?.(later.context)
-
-    const applied = {
-      status: 'success',
-      text: 'optimize · applied instructions.md · run the experiment again from /experiment to check your agent',
-    }
-    expect(reloaded.notices).toContainEqual(applied)
-    expect(later.notices).not.toContainEqual(applied)
-  })
-
-  it('shouldNotSayWhatWasAppliedToAChatThatOpensLongAfterTheWrite', async () => {
-    const { sessions } = await reviewOnScreen()
-    sessions.ask.respond(sessions.ask.pending()!.id, { verdict: 'accept' })
-    await vi.waitFor(() =>
-      expect(sessions.optimize.snapshot()).toMatchObject({ review: { applied: ['instructions.md'] } })
-    )
-    const muchLater = chat()
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000)
-
-    sessions.optimize.reannounce()
-    clock.mockRestore()
-
-    expect(muchLater.notices).toEqual([])
-  })
-
   it('shouldTellTheReloadedAgentWhatApplyChangedInIt', async () => {
     const optimizing = optimizingProcess()
     const { workspace, sessions } = await plannedSessions({ spawnOptimizer: optimizing })
@@ -1941,37 +1905,6 @@ describe('optimization session', () => {
         expect.objectContaining({ auto: true, edits: [expect.objectContaining({ after: WINNER })] }),
       ])
       await vi.waitFor(() => expect(existsSync(resumeRecordOf(record))).toBe(false))
-    })
-
-    const APPLIED = {
-      status: 'success',
-      text: expect.stringMatching(
-        /^optimize · run \S+ finished · score 0\.50 → 0\.90 on the training cases · auto-accept applied instructions\.md · run the experiment again from \/experiment to check your agent$/u
-      ),
-    }
-
-    /** The chat that opens `after` milliseconds past the write of a run's edits, and what it was told. */
-    const chatOpenedAfterTheWrite = async (after: number) => {
-      const { workspace, sessions } = await planned(optimizingProcess())
-      sessions.optimize.start()
-      await vi.waitFor(() =>
-        expect(sessions.optimize.snapshot()).toMatchObject({ review: { applied: ['instructions.md'] } })
-      )
-      const optimize = devCommand(workspace, 'optimize')
-      const opened = chat()
-      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + after)
-      optimize.attach?.(opened.context)
-      clock.mockRestore()
-      return opened.notices
-    }
-
-    it('shouldSayWhatWasAppliedInTheChatThatTheReloadOpensOnceTheAgentReportedTheRun', async () => {
-      // The reload waits for the turn that reports the run, which outlasts the wait after an answer on screen.
-      expect(await chatOpenedAfterTheWrite(60_000)).toContainEqual(APPLIED)
-    })
-
-    it('shouldNotSayWhatWasAppliedToAChatThatOpensLongAfterTheWrite', async () => {
-      expect(await chatOpenedAfterTheWrite(600_000)).not.toContainEqual(APPLIED)
     })
 
     it('shouldReadTheSettingWhenTheRunEndsSoTurningItOnWhileARunGoesCounts', async () => {

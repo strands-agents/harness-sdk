@@ -214,7 +214,7 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
         composer.giveBack(previousController.takeHiddenUnsent?.() ?? [])
         const { panel } = previousController.getSnapshot()
         const replacement = await initializeController(launch, conversations)
-        replacement.adoptVoice?.(previousController)
+        replacement.adopt?.(previousController)
         if (launch?.reloadedFiles && conversations) replacement.markReloaded?.(launch.reloadedFiles)
         if (panel?.kind === 'dev') replacement.openDevCommand?.(panel.command, { restore: true })
         if (panel?.kind === 'models' && panel.focusModels) void replacement.openModelPanel(panel.focusModels)

@@ -108,11 +108,6 @@ const DEFAULT_ITERATIONS = 4
 
 const SOURCE_SETTLE_MS = 300
 
-const RELOAD_WINDOW_MS = 15_000
-
-// Auto-accept writes as the agent starts reporting the run, and the reload waits for that turn to end.
-const AUTO_RELOAD_WINDOW_MS = 120_000
-
 const WIDTH = 4
 
 const REPETITIONS = 1
@@ -304,7 +299,6 @@ export class EvalsOptimize extends Store<OptimizeState> {
   private usageProfile: EvalsUsageProfile | undefined
   private evaluatorNames: readonly string[] = []
   private resumed: Promise<void> | undefined
-  private carried: { status: 'success' | 'error'; text: string; at: number; lasts: number } | undefined
   private catalog: readonly EvalsKnob[] = []
   private page: OptimizePage = { step: 'pick' }
   private shown: string | undefined
@@ -524,13 +518,6 @@ export class EvalsOptimize extends Store<OptimizeState> {
   resume(): Promise<void> {
     this.resumed ??= this.resumeRecords()
     return this.resumed
-  }
-
-  /** Says the last applied notice once to the chat that the write's reload opens, and to no later one. */
-  reannounce(): void {
-    const notice = this.carried
-    this.carried = undefined
-    if (notice && Date.now() - notice.at < notice.lasts) announce(this.host(), notice.status, notice.text)
   }
 
   /** Called with a run that has edits to read, so a finished run shows them rather than waiting to be found. */
@@ -1169,12 +1156,6 @@ export class EvalsOptimize extends Store<OptimizeState> {
       ended?.unwritten,
       applyError ?? 'run the experiment again from /experiment to check your agent',
     ].filter((part) => part !== undefined)
-    const notice = {
-      status: applyError ? ('error' as const) : ('success' as const),
-      text: `${told.join(' · ')}${ended?.link ?? ''}`,
-    }
-    if (applied.length > 0)
-      this.carried = { ...notice, at: Date.now(), lasts: review.auto ? AUTO_RELOAD_WINDOW_MS : RELOAD_WINDOW_MS }
-    announce(this.host(), notice.status, notice.text)
+    announce(this.host(), applyError ? 'error' : 'success', `${told.join(' · ')}${ended?.link ?? ''}`)
   }
 }

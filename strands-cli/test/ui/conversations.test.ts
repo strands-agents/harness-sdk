@@ -554,6 +554,29 @@ describe('ConversationManager', () => {
     await vi.waitFor(() => expect(panel()?.kind).toBe('permission'))
   })
 
+  it('hands its voice session to the chat that replaces it, and is silent from then on', async () => {
+    const answers = (): ChatBackend =>
+      backend('primary', async function* (prompt) {
+        yield { type: 'textDelta', text: `Answer to ${prompt}` }
+        return { stopReason: 'endTurn' }
+      })
+    const { manager: previous, voice } = voiceChat(answers())
+    const { manager: next } = voiceChat(answers())
+    await previous.submit('/voice on')
+    const resume = previous.pauseVoiceInput()
+    next.adopt(previous)
+    resume()
+    expect(next.getSnapshot().voice).toMatchObject({ status: 'listening' })
+
+    voice.emitSupervisorRequest({ requestId: '1', action: 'send_instruction', instruction: 'two' })
+    expect(voice.resolveSupervisorRequest).toHaveBeenCalledExactlyOnceWith('1', expect.objectContaining({ ok: true }))
+    await vi.waitFor(() => expect(voice.narrate.mock.calls).toEqual([['Answer to two']]))
+    expect(previous.getSnapshot().completedTurns).toEqual([])
+    await previous.dispose()
+    expect(voice.dispose).not.toHaveBeenCalled()
+    expect(voice.start).toHaveBeenCalledOnce()
+  })
+
   it('preserves errors raised while closing another panel with /voice on', async () => {
     const target = backend('primary', emptyRun)
     target.watchTasks = (listener) => {
