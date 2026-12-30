@@ -8,7 +8,8 @@ with a Rust test of the same intent, and `Gaps` lists the cases not ported and w
 [`strands-rs/docs/PARITY.md`](../../strands-rs/docs/PARITY.md).
 
 Tool specs are also checked byte for byte against the TS-written `strands-rs/conformance/fixtures/harness_tools.json`
-(`tools/conformance_tests.rs`), and `HARNESS_CONTRACT` against `strands-rs/conformance/fixtures/harness_prompt.json`
+(`tools/conformance_tests.rs`), except the `web_fetch` redirect sentence (see `DIVERGENCES.md`), and
+`HARNESS_CONTRACT` against `strands-rs/conformance/fixtures/harness_prompt.json`
 (`prompt.rs`). The session interop test (`tests/cross_sdk_session.rs`) is ignored by default; run it with
 `STRANDS_CONFORMANCE_TS=1 cargo test -p strands-harness --all-features --test cross_sdk_session -- --ignored`.
 

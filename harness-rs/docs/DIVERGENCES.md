@@ -91,6 +91,13 @@ compile-time rejection of concurrent invocation) are not listed.
 - With no summarizer resolved, the tool falls back to the calling agent's `aux_model` (its model by default)
   - Reason: TS always passes a resolved model; the cross-SDK aux-model rule
   - Wire impact: None
+- Redirects are not followed: a 3xx is reported as `it redirects to <target>, and web_fetch does not follow redirects`
+  and the target gets no request (the tool description says so); harness-ts and harness-py follow redirects hop by hop,
+  firing `BeforeToolCallEvent`/`AfterToolCallEvent` for each hop. `tools/conformance_tests.rs` checks the shared part of
+  the description and swaps in the Rust redirect sentence
+  - Reason: a Rust tool cannot fire hook events through the public `strands` API, so a followed hop would read a URL
+    no hook saw. To be revisited with a resource-access event (#7351)
+  - Wire impact: None
 
 ### web_search
 
