@@ -10,7 +10,13 @@ import { deepCopyWithValidation } from '../types/json.js'
 import type { Plugin } from '../plugins/plugin.js'
 import type { LocalAgent } from '../types/agent.js'
 import { Archive } from '../context-manager/archive.js'
-import { AfterInvocationEvent, AfterModelCallEvent, InitializedEvent, MessageAddedEvent } from '../hooks/events.js'
+import {
+  AfterInvocationEvent,
+  AfterModelCallEvent,
+  BeforeInvocationEvent,
+  InitializedEvent,
+  MessageAddedEvent,
+} from '../hooks/events.js'
 import { HookOrder } from '../hooks/types.js'
 import { v7 as uuidV7 } from 'uuid'
 import { logger } from '../logging/logger.js'
@@ -119,6 +125,8 @@ interface ExternalArchiveSnapshot extends Record<string, JSONValue> {
 }
 type ArchiveSnapshotData = InlineArchiveSnapshot | ExternalArchiveSnapshot
 
+type FailedRedactionFlush = { error: unknown; persisted: boolean }
+
 type SnapshotCapture =
   { snapshot: Snapshot; appDataValid: true } | { snapshot: Snapshot; appDataValid: false; error: unknown }
 
@@ -215,15 +223,35 @@ export class SessionManager implements Plugin, MultiAgentPlugin {
     // Persist guardrail redactions immediately for auto-save strategies.
     // 'trigger' is an explicit opt-out from auto-saves, so the caller's snapshotTrigger
     // stays in control there.
+    let failedFlush: FailedRedactionFlush | undefined
     if (this._saveLatestOn !== 'trigger') {
+      if (this._snapshotAppData) {
+        // A preceding hook can abort finalization. Never carry a failure into the next invocation.
+        agent.addHook(BeforeInvocationEvent, () => {
+          failedFlush = undefined
+        })
+      }
       agent.addHook(AfterModelCallEvent, async (event) => {
-        await this._onAfterModelCall(event)
+        if (!event.stopData?.redaction) return
+        const capture = this._captureSnapshot(event.agent)
+        try {
+          await this._writeAgentLatest(event.agent, capture.snapshot)
+        } catch (error) {
+          if (this._snapshotAppData) failedFlush = { error, persisted: false }
+          throw error
+        }
+        if (!capture.appDataValid) {
+          failedFlush = { error: capture.error, persisted: true }
+          throw capture.error
+        }
       })
     }
     agent.addHook(
       AfterInvocationEvent,
       async (event) => {
-        await this._onAfterAgentInvocation(event)
+        const previous = failedFlush
+        failedFlush = undefined
+        await this._onAfterAgentInvocation(event, previous)
       },
       { order: HookOrder.SDK_LAST }
     )
@@ -331,13 +359,24 @@ export class SessionManager implements Plugin, MultiAgentPlugin {
   }
 
   /** Saves latest for auto-save strategies and fires the snapshot trigger if configured. */
-  private async _onAfterAgentInvocation(event: AfterInvocationEvent): Promise<void> {
-    if (this._saveLatestOn !== 'trigger') {
+  private async _onAfterAgentInvocation(
+    event: AfterInvocationEvent,
+    failedFlush?: FailedRedactionFlush
+  ): Promise<void> {
+    if (failedFlush) {
+      // AfterInvocation also fires on failure. When the flush did not persist, use this final
+      // save even with empty metadata, so an earlier message save does not retain unredacted input.
+      const capture = this._captureSnapshot(event.agent)
+      if (capture.appDataValid || !failedFlush.persisted) {
+        await this._writeAgentLatest(event.agent, capture.snapshot)
+      }
+      if (!capture.appDataValid) throw failedFlush.error
+    } else if (this._saveLatestOn !== 'trigger') {
       await this.saveSnapshot({ target: event.agent, isLatest: true })
     }
 
     if (this._snapshotTrigger?.({ agentData: event.agent })) {
-      await this._saveImmutableAndLatest(event.agent)
+      await this._saveImmutableAndLatest(event.agent, failedFlush)
     }
   }
 
@@ -345,31 +384,20 @@ export class SessionManager implements Plugin, MultiAgentPlugin {
     await this.saveSnapshot({ target: event.agent, isLatest: true })
   }
 
-  /**
-   * Saves snapshot when a message is redacted after a model call.
-   * Critical for ensuring guardrail redactions are persisted immediately.
-   */
-  private async _onAfterModelCall(event: AfterModelCallEvent): Promise<void> {
-    // Only save if there was a redaction
-    if (event.stopData?.redaction) {
-      const capture = this._captureSnapshot(event.agent)
-      await this._includeArchiveData(event.agent, capture.snapshot)
-      // App metadata must not prevent an already-enabled redaction flush. Save the
-      // captured SDK state with empty appData, then surface the original metadata error.
-      await this._snapshotStorage.saveSnapshot({
-        location: this._location(event.agent),
-        snapshotId: 'latest',
-        isLatest: true,
-        snapshot: capture.snapshot,
-      })
-      if (!capture.appDataValid) throw capture.error
-    }
+  private async _writeAgentLatest(agent: LocalAgent, snapshot: Snapshot): Promise<void> {
+    await this._includeArchiveData(agent, snapshot)
+    await this._snapshotStorage.saveSnapshot({
+      location: this._location(agent),
+      snapshotId: 'latest',
+      isLatest: true,
+      snapshot,
+    })
   }
 
   /** Captures one snapshot and writes it to both immutable history and snapshot_latest. */
-  private async _saveImmutableAndLatest(agent: LocalAgent): Promise<void> {
+  private async _saveImmutableAndLatest(agent: LocalAgent, failedFlush?: FailedRedactionFlush): Promise<void> {
     const capture = this._captureSnapshot(agent)
-    if (!capture.appDataValid) throw capture.error
+    if (!capture.appDataValid) throw failedFlush ? failedFlush.error : capture.error
     const { snapshot } = capture
     await this._includeArchiveData(agent, snapshot)
     const snapshotId = uuidV7()

@@ -17,6 +17,7 @@ import { SlidingWindowConversationManager } from '../../conversation-manager/sli
 import { Message, TextBlock } from '../../types/messages.js'
 import type { MessageData } from '../../types/messages.js'
 import { MockMessageModel } from '../../__fixtures__/mock-message-model.js'
+import { TestModelProvider } from '../../__fixtures__/model-test-helpers.js'
 import { ContextInjector } from '../../vended-plugins/context-injector/plugin.js'
 import {
   createMockAgent as createMockAgentWithHooks,
@@ -336,6 +337,98 @@ describe('SessionManager', () => {
         vi.spyOn(storage, 'saveSnapshot').mockRejectedValue(storageError)
         await expect(initPluginAndInvokeHook(sessionManager, event)).rejects.toBe(storageError)
         expect(provider).toHaveBeenCalledTimes(2)
+      }
+    )
+
+    function redactingModel(): TestModelProvider {
+      return new TestModelProvider(async function* () {
+        yield { type: 'modelMessageStartEvent', role: 'assistant' }
+        yield { type: 'modelMessageStopEvent', stopReason: 'guardrailIntervened' }
+        yield { type: 'modelRedactionEvent', inputRedaction: { replaceContent: '[redacted]' } }
+      })
+    }
+
+    it.each([
+      ['metadata', false],
+      ['storage', false],
+      ['both', false],
+      ['metadata', true],
+      ['storage', true],
+      ['both', true],
+    ] as const)(
+      'preserves the redaction failure (%s) on a later metadata error (trigger=%s)',
+      async (failure, trigger) => {
+        const metadataError = new Error('redaction metadata')
+        const storageError = new Error('redaction storage')
+        const finalError = new Error('final metadata')
+        const provider = vi.fn((): Record<string, JSONValue> => ({ round: 6 }))
+        provider.mockImplementationOnce(() => {
+          if (failure !== 'storage') throw metadataError
+          return { round: 5 }
+        })
+        if (trigger) provider.mockReturnValueOnce({ round: 5 })
+        provider.mockImplementationOnce(() => {
+          throw finalError
+        })
+        const save = vi.spyOn(storage, 'saveSnapshot')
+        if (failure !== 'metadata') save.mockRejectedValueOnce(storageError)
+        const model = redactingModel()
+        sessionManager = new SessionManager({
+          storage: { snapshot: storage },
+          snapshotAppData: provider,
+          snapshotTrigger: () => trigger,
+        })
+        const agent = new Agent({ model, sessionManager, printer: false, retryStrategy: null })
+
+        await expect(agent.invoke('first')).rejects.toBe(failure === 'metadata' ? metadataError : storageError)
+        expect(provider).toHaveBeenCalledTimes(trigger ? 3 : 2)
+        const firstWrites = trigger || failure !== 'metadata' ? 2 : 1
+        expect(save).toHaveBeenCalledTimes(firstWrites)
+
+        await agent.invoke('next')
+        expect(save).toHaveBeenCalledTimes(firstWrites + (trigger ? 4 : 2))
+        expect(save.mock.calls.at(-1)?.[0].snapshot.appData).toEqual({ round: 6 })
+      }
+    )
+
+    it.each([false, true])(
+      'uses the final message save when redaction storage and metadata fail (persistent=%s)',
+      async (persistent) => {
+        const first = new Error('flush failed')
+        const second = new Error('final save failed')
+        const write = storage.saveSnapshot.bind(storage)
+        const save = vi.spyOn(storage, 'saveSnapshot').mockImplementationOnce(write).mockRejectedValueOnce(first)
+        if (persistent) save.mockRejectedValueOnce(second)
+        const provider = vi
+          .fn((): Record<string, JSONValue> => {
+            throw new Error('metadata unavailable')
+          })
+          .mockReturnValueOnce({ round: 5 })
+        sessionManager = new SessionManager({
+          storage: { snapshot: storage },
+          sessionId: location.sessionId,
+          saveLatestOn: 'message',
+          snapshotAppData: provider,
+        })
+        const agent = new Agent({
+          id: location.scopeId,
+          model: redactingModel(),
+          sessionManager,
+          printer: false,
+          retryStrategy: null,
+        })
+
+        await expect(agent.invoke('original input')).rejects.toBe(persistent ? second : first)
+        expect(provider).toHaveBeenCalledTimes(3)
+        expect(save).toHaveBeenCalledTimes(3)
+        const latest = await storage.loadSnapshot({ location })
+        if (persistent) {
+          expect(JSON.stringify(latest?.data.messages)).toContain('original input')
+        } else {
+          expect(JSON.stringify(latest)).not.toContain('original input')
+          expect(JSON.stringify(latest?.data.messages)).toContain('[redacted]')
+          expect(latest?.appData).toEqual({})
+        }
       }
     )
 

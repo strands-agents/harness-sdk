@@ -53,8 +53,16 @@ Async providers are rejected by TypeScript and at runtime.
 For normal saves, a provider or metadata validation error propagates before
 any snapshot is written. For an already-enabled **guardrail redaction flush**,
 the SDK still saves the captured redacted state and archive with `appData: {}`,
-then rethrows the metadata error. It does not call the provider again. If
-persistence fails too, the persistence error propagates. The existing
+then rethrows the metadata error. If persistence fails too, the persistence
+error takes precedence. The final save and an optional immutable snapshot
+trigger use separate captures. A later metadata error in either capture cannot
+mask a failed redaction flush.
+
+If the redaction write failed and the final metadata read also fails, the
+final save writes the newly captured redacted state with empty `appData`.
+A successful write still surfaces the original error. If this write fails
+too, the last storage error propagates and an earlier snapshot may still
+contain unredacted input. There is no retry loop. The existing
 `saveLatestOn: 'trigger'` policy remains in control of redaction saves.
 
 `restoreSnapshot` restores SDK-owned state and returns its existing boolean;
