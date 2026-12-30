@@ -155,6 +155,7 @@ async def test_cancel_running_work_and_remove_before_execution_settles(cancel_ex
 
     engine = create_engine(execute)
     task = engine.submit(**create_admission("work"))
+    execution = next(iter(engine._spawned_tasks))
     await asyncio.sleep(0)
 
     assert_task(engine.cancel(task["task_id"], reason="Stop work"), task, {"status": "cancelled"})
@@ -175,10 +176,15 @@ async def test_cancel_running_work_and_remove_before_execution_settles(cancel_ex
     else:
         resolve({"status": "completed", "result": create_result("late")})
     await engine.wait_for_idle()
+    if cancel_execution:
+        assert execution.cancelled()
+    else:
+        await execution
 
 
 @pytest.mark.asyncio
-async def test_cancel_scheduled_work_without_executing_it() -> None:
+@pytest.mark.parametrize("remove", [False, True])
+async def test_cancel_scheduled_work_without_executing_it(remove: bool) -> None:
     executed = False
 
     async def execute(_: InProcessTaskExecutionContext) -> InProcessTaskExecutionOutcome:
@@ -188,12 +194,19 @@ async def test_cancel_scheduled_work_without_executing_it() -> None:
 
     engine = create_engine(execute)
     task = engine.submit(**create_admission("work"))
+    execution = next(iter(engine._spawned_tasks))
 
     assert_task(engine.cancel(task["task_id"], reason="Stop work"), task, {"status": "cancelled"})
+    if remove:
+        engine.remove(task["task_id"])
     await engine.wait_for_idle()
+    await execution
 
     assert not executed
-    assert_task(engine.get(task["task_id"]), task, {"status": "cancelled"})
+    if remove:
+        assert engine.get(task["task_id"]) is None
+    else:
+        assert_task(engine.get(task["task_id"]), task, {"status": "cancelled"})
 
 
 @pytest.mark.asyncio

@@ -289,7 +289,10 @@ class InProcessTaskEngine:
         task_id: str,
         update: Callable[[InProcessTaskRecord], bool],
     ) -> InProcessTaskRecord | None:
-        current = self._require_task(task_id)
+        # Delivery can remove a cancelled or timed-out task before its execution starts or settles.
+        current = self._tasks.get(task_id)
+        if current is None:
+            return None
         next_task = copy.deepcopy(current)
         if not update(next_task):
             return None
