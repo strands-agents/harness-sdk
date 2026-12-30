@@ -303,7 +303,7 @@ function sessionDirectoryPlugin(dir: string, sessionId: string): Plugin {
   return {
     name: 'strands:session-directory',
     initAgent: async (): Promise<void> => {
-      // The stores trust their root, so refuse a link on the way to the session folder before mkdir follows it.
+      // Before mkdir, which would follow a link.
       await refuseLinkedFolder('session', join(dir, sessionId), dir)
       // mkdir failures are left for the stores to report when they write.
       await mkdir(dirname(resolve(dir)), { recursive: true }).catch(() => {})

@@ -82,7 +82,6 @@ async function buildDefaultStore(
   webFetchModel: Model | ModelRouter | string | undefined,
   writable: boolean
 ): Promise<FileMemoryStore> {
-  // The storage trusts its root, so refuse a link on the way to it.
   await refuseLinkedFolder('memory', dir)
   const storage = new LocalFileStorage(dir).namespace('')
   return new FileMemoryStore({

@@ -95,7 +95,6 @@ def _build_default_store(
     writable: bool,
 ) -> FileMemoryStore:
     """The default file-backed store, writing markdown directly under ``memory_dir``."""
-    # The storage trusts its root, so refuse a link on the way to it.
     refuse_linked_folder("memory", memory_dir)
     storage = LocalFileStorage(memory_dir).namespace("")
     if not writable:

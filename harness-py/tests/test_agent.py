@@ -787,7 +787,7 @@ def test_session_true_and_empty_config_use_the_default_dir(monkeypatch, tmp_path
 
 
 @pytest.mark.skipif(os.name == "nt", reason="symbolic links need extra privileges on Windows")
-def test_session_refuses_a_link_on_the_way_to_the_default_dir(monkeypatch, tmp_path):
+def test_refuses_a_session_folder_reached_through_a_link_in_the_working_directory(monkeypatch, tmp_path):
     (tmp_path / "outside").mkdir()
     (tmp_path / ".agent").symlink_to(tmp_path / "outside")
     monkeypatch.chdir(tmp_path)

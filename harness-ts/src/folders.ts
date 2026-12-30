@@ -1,5 +1,5 @@
 import { lstat } from 'node:fs/promises'
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { join, relative, resolve, sep } from 'node:path'
 
 /**
  * Throws when a symbolic link lies on the way to `path`, one of the harness's own folders. The walk starts at the
@@ -8,8 +8,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path'
  */
 export async function refuseLinkedFolder(kind: string, path: string, start: string = path): Promise<void> {
   const cwd = process.cwd()
-  const fromCwd = relative(cwd, resolve(path))
-  let current = fromCwd === '..' || fromCwd.startsWith(`..${sep}`) || isAbsolute(fromCwd) ? resolve(start) : cwd
+  let current = resolve(path).startsWith(join(cwd, sep)) ? cwd : resolve(start)
   for (const part of relative(current, resolve(path)).split(sep).filter(Boolean)) {
     current = join(current, part)
     const stats = await lstat(current).catch(() => undefined)

@@ -485,7 +485,6 @@ def create_harness(
             session_id = session_option.get("id")
             resolved_id = _sanitize_session_id(session_id) if session_id else uuid.uuid4().hex[:8]
             session_dir = session_option.get("dir") or defaults.DEFAULT_SESSION_DIR
-            # The storage trusts its root, so refuse a link on the way to it.
             refuse_linked_folder("session", session_dir)
             session_storage = LocalFileStorage(session_dir)
             session_manager = SnapshotSessionManager(resolved_id, storage=session_storage, save_latest_on="message")
