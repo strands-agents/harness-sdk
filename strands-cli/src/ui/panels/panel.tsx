@@ -193,11 +193,7 @@ export function DetailPanel({
       >
         <Box paddingX={1} height={capacity} flexDirection="column" flexShrink={0} overflow="hidden">
           {body.slice(start, end).map((line, index) => (
-            <Box
-              key={`${panel.id}-${start + index}`}
-              width="100%"
-              {...(line.backgroundColor ? { backgroundColor: line.backgroundColor } : {})}
-            >
+            <Box key={`${panel.id}-${start + index}`} width="100%">
               <Text
                 {...(line.color ? { color: line.color } : {})}
                 {...(line.bold !== undefined ? { bold: line.bold } : {})}
@@ -205,7 +201,15 @@ export function DetailPanel({
                 wrap="truncate-end"
               >
                 {line.label !== undefined ? <Text dimColor>{line.label}</Text> : null}
-                {line.text || ' '}
+                {line.tool ? (
+                  <>
+                    <Text color={line.tool.color}>{line.text.slice(0, 2)}</Text>
+                    <Text bold>{line.text.slice(2, line.tool.nameEnd)}</Text>
+                    {line.text.slice(line.tool.nameEnd)}
+                  </>
+                ) : (
+                  line.text || ' '
+                )}
               </Text>
             </Box>
           ))}

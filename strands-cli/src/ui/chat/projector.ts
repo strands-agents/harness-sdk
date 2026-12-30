@@ -521,7 +521,7 @@ function appendUser(turn: { entries: ChatEntry[] }, id: string, text: string, pe
   })
 }
 
-function cloneToolResultContent(content: ChatToolResultContent): ChatToolResultContent {
+function ownToolResultContent(content: ChatToolResultContent): ChatToolResultContent {
   switch (content.type) {
     case 'text':
       return { type: 'text', text: sanitizeTerminalText(content.text) }
@@ -530,18 +530,7 @@ function cloneToolResultContent(content: ChatToolResultContent): ChatToolResultC
     case 'image':
     case 'video':
     case 'document':
-      return cloneMediaContent(content)
-  }
-}
-
-function ownToolResultContent(content: ChatToolResultContent): ChatToolResultContent {
-  switch (content.type) {
-    case 'image':
-    case 'video':
-    case 'document':
       return ownMediaContent(content)
-    default:
-      return cloneToolResultContent(content)
   }
 }
 

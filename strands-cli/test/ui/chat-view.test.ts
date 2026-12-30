@@ -1804,7 +1804,7 @@ describe('ChatView', () => {
                 name: 'read',
                 input: { path: 'README.md', offset: 10, limit: 20 },
                 status: 'success',
-                result: [{ type: 'text', text: 'one\ntwo\nthree\nfour' }],
+                result: [{ type: 'text', text: 'one\ntwo\nthree\nfour\nfive' }],
               },
               {
                 id: 'turn-1:3',
@@ -1835,7 +1835,7 @@ describe('ChatView', () => {
 
     expect(output).toContain('Shell npm test · running')
     expect(output).toContain('✓ Read README.md:10-29')
-    expect(output).toContain('└ … 1 more lines')
+    expect(output).toContain('└ … 2 more lines')
     expect(output).toContain('× Write blocked.txt · failed')
     expect(output).toContain('└ permission denied')
     expect(output).toContain('○ Search Strands · cancelled')

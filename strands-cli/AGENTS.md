@@ -122,6 +122,10 @@ npm run check        # lint + format:check + type-check + test:coverage
 - **Renderer reads the typed event union.** `TurnRenderer` switches on `AgentStreamEvent.type` (`modelStreamUpdateEvent`
   deltas, `beforeToolCallEvent`, `toolResultEvent`, and the returned `AgentResult` for usage). Prefer
   `beforeToolCallEvent` over the streaming `toolUseStart` for tool calls: it carries the fully-assembled input.
+- **Each part of the chat has one owner.** `blankRows` in `ui/chat/transcript-turn.tsx` spaces the blocks of a turn, so
+  a block has no outer margins. `chatActivity` in `ui/chat/turn-status.tsx` says what the chat is doing, above the
+  message box and not in the conversation. `toolOutcome` in `agent/tool-outcome.ts` says what a tool row shows of a
+  result.
 - **Slash panels share one set of keys.** A panel never reads a key itself: `ui/panels/panel-keys.ts` describes what its
   keys do, and `ui/panel-navigation.ts` runs them and writes the hint line.
   - Tab and Shift+Tab only move between areas, and arrows stay inside one.

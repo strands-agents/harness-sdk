@@ -1,6 +1,7 @@
 import { createContext, memo, useContext, useRef, type ReactElement, type ReactNode } from 'react'
 import { URL } from 'node:url'
 import { Box, Transform } from '#ink'
+import hexToAnsi256 from '#ink/ansi256'
 import chalk from 'chalk'
 import { marked, type Token, type Tokens } from 'marked'
 import stringWidth from 'string-width'
@@ -246,8 +247,14 @@ function paintSpan({ text, style }: Span, theme: Theme): string {
   if (style.italic) paint = paint.italic
   if (style.strikethrough) paint = paint.strikethrough
   if (style.underline) paint = paint.underline
-  if (style.color) paint = paint.hex(theme[style.color])
-  if (style.code) paint = paint.bgHex(theme.surface)
+  const fewColors = chalk.level === 2
+  if (style.color) {
+    const color = theme[style.color]
+    paint = fewColors ? paint.ansi256(hexToAnsi256(color)) : paint.hex(color)
+  }
+  if (style.code) {
+    paint = fewColors ? paint.bgAnsi256(hexToAnsi256(theme.surface)) : paint.bgHex(theme.surface)
+  }
   const escapes = style.href ? hyperlinkEscapes(style.href) : undefined
   return escapes ? `${escapes.open}${paint(text)}${escapes.close}` : paint(text)
 }

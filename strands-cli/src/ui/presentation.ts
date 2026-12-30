@@ -2,7 +2,7 @@ import type { JSONValue } from '@strands-agents/sdk'
 import stringWidth from 'string-width'
 
 import type { ChatDetailPanel, ChatPermissionPanel, ChatSnapshot } from './chat/controller.js'
-import type { ChatEntry } from '../agent/types.js'
+import type { ChatEntry, ChatToolResultContent } from '../agent/types.js'
 import { isBackgroundTaskTool, type BackgroundAgentActivity } from '../agent/background.js'
 import { DEFAULT_CHAT_SETTINGS, type ThemeColors } from './chat/types.js'
 import { modelDisplayName } from '../model/metadata.js'
@@ -130,7 +130,8 @@ interface DetailLine {
   color?: string
   bold?: boolean
   dimColor?: boolean
-  backgroundColor?: string
+  /** The row of a tool call: the color of its mark, and where the name behind the mark ends. */
+  tool?: { color: string; nameEnd: number }
 }
 
 export function detailLines(
@@ -190,14 +191,17 @@ function activityDetailLines(activity: BackgroundAgentActivity, width: number, p
       continue
     }
 
-    const marker = entry.status === 'running' ? '◐' : entry.status === 'success' ? '✓' : '×'
-    const color =
-      entry.status === 'running' ? palette.warning : entry.status === 'success' ? palette.success : palette.error
-    push(`${marker} ${toolAction(entry.name, entry.input)}  ${summarizeToolInput(entry.name, entry.input)}`, {
-      color,
-      bold: true,
-      backgroundColor: palette.surface,
-    })
+    const [marker, color] = entry.denied
+      ? ['○', palette.warning]
+      : entry.status === 'running'
+        ? ['◐', palette.warning]
+        : entry.status === 'success'
+          ? ['✓', palette.success]
+          : ['×', palette.error]
+    const name = toolAction(entry.name, entry.input)
+    const row = lines.length
+    push(`${name}  ${summarizeToolInput(entry.name, entry.input)}`, {}, `${marker} `)
+    lines[row]!.tool = { color, nameEnd: marker.length + 1 + name.length }
     if (entry.result) {
       for (const resultLine of normalizeDetailText(entry.result).split('\n')) {
         push(resultLine, { dimColor: true }, '  │ ')
@@ -205,6 +209,9 @@ function activityDetailLines(activity: BackgroundAgentActivity, width: number, p
     }
     if (entry.error) {
       push(entry.error, { color: palette.error }, '  × ')
+    }
+    if (entry.denied) {
+      push(`Denied: ${entry.denied}`, { dimColor: true }, '  │ ')
     }
   }
 
@@ -581,7 +588,11 @@ export function backgroundTaskDispatch(
   return undefined
 }
 
-export function summarizeToolResult(result: NonNullable<Extract<ChatEntry, { type: 'tool' }>['result']>): {
+/** Shows the start of a result, or its end, where a command says why it did not succeed. */
+export function summarizeToolResult(
+  result: readonly ChatToolResultContent[],
+  fromEnd = false
+): {
   lines: string[]
   hiddenLines: number
 } {
@@ -604,6 +615,8 @@ export function summarizeToolResult(result: NonNullable<Extract<ChatEntry, { typ
   while (lines.at(-1) === '') {
     lines.pop()
   }
-  const visible = lines.slice(0, 3).map((line) => truncateText(line, 180))
+  // A row that says that one more line is hidden takes the room of that line.
+  const count = lines.length === 4 ? 4 : 3
+  const visible = (fromEnd ? lines.slice(-count) : lines.slice(0, count)).map((line) => truncateText(line, 180))
   return { lines: visible, hiddenLines: lines.length - visible.length }
 }

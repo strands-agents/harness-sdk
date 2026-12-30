@@ -15,13 +15,16 @@ import { sanitizeTerminalText, sanitizeTerminalValue } from '../terminal/text.js
 import { isRecord } from '../values.js'
 import { type BackgroundAgentInbox } from './messaging.js'
 import { type ChatEntry, type ChatTask, type ChatEvent, type ChatRunResult } from './types.js'
-import { projectAgentEvent as projectChatEvent, projectAgentResult } from './events.js'
+import { projectAgentEvent as projectChatEvent, projectAgentResult, projectToolResultContent } from './events.js'
+import { toolOutcome, type ToolOutcome } from './tool-outcome.js'
 
 type BackgroundTextEntry = Omit<Extract<ChatEntry, { type: 'reasoning' | 'assistant' }>, 'id'>
 
 interface BackgroundToolEntry extends Omit<Extract<ChatEntry, { type: 'tool' }>, 'id' | 'background' | 'result'> {
   status: Exclude<Extract<ChatEntry, { type: 'tool' }>['status'], 'cancelled'>
   result?: string
+  /** Why the call was not allowed to run. */
+  denied?: string
 }
 
 type BackgroundAgentActivityEntry = BackgroundTextEntry | BackgroundToolEntry
@@ -258,7 +261,11 @@ export function observeSubagentActivity(subagentTool: Tool, observer: Background
       } else {
         observer.onError({
           toolUseId,
-          error: next.value.error ?? new Error(formatToolResult(next.value.content) || 'Subagent failed.'),
+          error:
+            next.value.error ??
+            new Error(
+              formatToolResult({ content: next.value.content.map(projectToolResultContent) }) || 'Subagent failed.'
+            ),
         })
       }
       return next.value
@@ -357,12 +364,20 @@ function settleTool(
     activity.entries.push(tool)
   }
   tool.status = status
-  const result = formatToolResult(content)
+  const outcome = toolOutcome({
+    status,
+    result: content.map(projectToolResultContent),
+    ...(error ? { error: sanitizeTerminalText(error) } : {}),
+  })
+  const result = formatToolResult(outcome)
   if (result) {
     tool.result = result
   }
-  if (error) {
-    tool.error = sanitizeTerminalText(error)
+  if (outcome.error) {
+    tool.error = outcome.error
+  }
+  if (outcome.denied) {
+    tool.denied = outcome.denied
   }
 }
 
@@ -372,29 +387,14 @@ function findTool(activity: MutableActivity, toolUseId: string): BackgroundToolE
   )
 }
 
-function formatToolResult(content: readonly ToolResultContent[]): string {
-  return sanitizeTerminalText(
-    content
-      .map((block) => {
-        if (block.type === 'textBlock') {
-          return block.text
-        }
-        if (block.type === 'jsonBlock') {
-          return JSON.stringify(block.json, null, 2)
-        }
-        if (block.type === 'imageBlock') {
-          return `[image: ${block.format}]`
-        }
-        if (block.type === 'videoBlock') {
-          return `[video: ${block.format}]`
-        }
-        if (block.type === 'documentBlock') {
-          return `[document: ${block.name}.${block.format}]`
-        }
-        return '[unsupported content]'
-      })
-      .join('\n')
-  )
+function formatToolResult({ content, exitCode }: ToolOutcome): string {
+  const texts = content.map((item) => {
+    if (item.type === 'text') return item.text
+    if (item.type === 'json') return JSON.stringify(item.value, null, 2)
+    if (item.type === 'document') return `[document: ${item.name}.${item.format}]`
+    return `[${item.type}: ${item.format}]`
+  })
+  return [...texts, exitCode ? `exit ${exitCode}` : ''].filter(Boolean).join('\n')
 }
 
 function cloneActivity(activity: MutableActivity): BackgroundAgentActivity {
@@ -550,7 +550,8 @@ function formatStoredResult(value: { content?: unknown }): string {
           return record.text
         }
         if (record.json !== undefined) {
-          return JSON.stringify(record.json, null, 2)
+          const result = [{ type: 'json' as const, value: record.json as JSONValue }]
+          return formatToolResult(toolOutcome({ status: 'success', result }))
         }
         if (record.type === 'imageBlock' || record.image !== undefined) {
           return '[image]'

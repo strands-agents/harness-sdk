@@ -390,8 +390,7 @@ describe('themed Ink output', () => {
       palette
     )
     expect(activity.find((line) => line.text.includes('Read'))).toMatchObject({
-      color: palette.warning,
-      backgroundColor: palette.surface,
+      tool: { color: palette.warning },
     })
     expect(contextColor({ currentTokens: 80, contextWindow: 100 }, palette)).toBe(palette.warning)
     expect(contextColor({ currentTokens: 95, contextWindow: 100 }, palette)).toBe(palette.error)

@@ -1,4 +1,6 @@
+import hexToAnsi256 from '#ink/ansi256'
 import { blockGlyphsLeaveGaps, supportsTrueColor } from '../terminal/terminal.js'
+import { hexColor } from './animation.js'
 import type { FrogTheme, ResolvedColorMode } from './chat/types.js'
 
 const ESC = '\u001b['
@@ -424,24 +426,8 @@ function colorCodes(palette: FrogPalette, prefix: 38 | 48): readonly string[] {
   const trueColor = supportsTrueColor()
   return COLOR_NAMES.map((name) => {
     const color = palette[name]
-    return trueColor ? `${ESC}${prefix};2;${color.join(';')}m` : `${ESC}${prefix};5;${nearestPaletteIndex(color)}m`
+    return trueColor ? `${ESC}${prefix};2;${color.join(';')}m` : `${ESC}${prefix};5;${hexToAnsi256(hexColor(color))}m`
   })
-}
-
-const CUBE_LEVELS = [0, 95, 135, 175, 215, 255] as const
-/** The color cube and gray ramp of the xterm 256-color palette, which start at entry 16. */
-const XTERM_PALETTE: readonly Rgb[] = [
-  ...CUBE_LEVELS.flatMap((red) => CUBE_LEVELS.flatMap((green) => CUBE_LEVELS.map((blue): Rgb => [red, green, blue]))),
-  ...Array.from({ length: 24 }, (_, index): Rgb => [8 + index * 10, 8 + index * 10, 8 + index * 10]),
-]
-
-function nearestPaletteIndex(color: Rgb): number {
-  const distances = XTERM_PALETTE.map((entry) => {
-    const [red, green, blue] = [entry[0] - color[0], entry[1] - color[1], entry[2] - color[2]]
-    // Counting how far the channels drift apart keeps the hue, so a red does not become pink.
-    return red ** 2 + green ** 2 + blue ** 2 + (red - green) ** 2 + (green - blue) ** 2 + (blue - red) ** 2
-  })
-  return 16 + distances.indexOf(Math.min(...distances))
 }
 
 export interface FrogAnimationRun {

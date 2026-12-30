@@ -131,6 +131,10 @@
       "types": "ink",
       "default": "./dist/ink/build/index.js"
     },
+    "#ink/ansi256": {
+      "types": "./patches/ink/ansi256.d.ts",
+      "default": "./dist/ink/build/ansi256.js"
+    },
     "#ink/element-text": {
       "types": "./patches/ink/element-text.d.ts",
       "default": "./dist/ink/build/element-text.js"

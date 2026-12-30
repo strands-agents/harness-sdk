@@ -1256,7 +1256,7 @@ function QueueButton({
   focused?: QueuedPromptTarget
   onElement?: (target: QueuedPromptTarget, element: DOMElement | null) => void
 }): ReactElement {
-  const { warning, accent, panel, selection, surface, foreground } = useTheme()
+  const { warning, accent, panel, selection, background, foreground } = useTheme()
   const registerElement = useCallback(
     (element: DOMElement | null): void => {
       onElement?.(target, element)
@@ -1273,7 +1273,7 @@ function QueueButton({
       }
     >
       <Text
-        {...(focused === target ? { color: foreground } : !disabled ? { color: surface } : {})}
+        {...(focused === target ? { color: foreground } : !disabled ? { color: background } : {})}
         dimColor={disabled}
         bold={!disabled}
       >

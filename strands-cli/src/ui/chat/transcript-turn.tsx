@@ -1,6 +1,7 @@
-import { type ChatEntry, type ChatTurn } from '../../agent/types.js'
+import { type ChatEntry, type ChatToolResultContent, type ChatTurn } from '../../agent/types.js'
+import { toolOutcome, type ToolOutcome } from '../../agent/tool-outcome.js'
 import { type ChatSnapshot } from './controller.js'
-import { memo, type ComponentProps, type ReactElement, type ReactNode } from 'react'
+import { memo, type ReactElement, type ReactNode } from 'react'
 import { Box, type DOMElement } from '#ink'
 import { Markdown } from '../markdown.js'
 import { MediaView, ToolResultContentView, AttachmentPreview } from '../media.js'
@@ -27,7 +28,7 @@ const SAFETY_STOP_REASONS: ReadonlySet<string> = new Set(['contentFiltered', 'co
 type ToolStatus = Extract<ChatEntry, { type: 'tool' }>['status']
 
 /** A tool row's displayed state; `paused` is a running call held on an approval prompt. */
-export type ToolActivity = 'running' | 'paused' | 'succeeded' | 'failed' | 'cancelled'
+export type ToolActivity = 'running' | 'paused' | 'succeeded' | 'failed' | 'denied' | 'cancelled'
 
 export const TOOL_ACTIVITY: Record<
   ToolActivity,
@@ -37,6 +38,7 @@ export const TOOL_ACTIVITY: Record<
   paused: { label: 'paused', marker: PAUSED_MARKER, color: 'yellow' },
   succeeded: { marker: '✓', color: 'green' },
   failed: { label: 'failed', marker: '×', color: 'red' },
+  denied: { label: 'denied', marker: '○', color: 'yellow' },
   cancelled: { label: 'cancelled', marker: '○', color: 'yellow' },
 }
 
@@ -162,7 +164,7 @@ function stopReasonNotice(stopReason: string | undefined): ReactElement | undefi
 
 /**
  * A message to the agent. What the user wrote gets a lighter band with a row of its color above and below the text, so
- * that it stands out from tool rows and from the messages of other agents.
+ * that it stands out from everything else in the conversation.
  */
 function IncomingMessage({
   from,
@@ -174,22 +176,96 @@ function IncomingMessage({
   settings: ChatSnapshot['settings']
   children: ReactNode
 }): ReactElement {
-  const { accent, band, surface } = useTheme()
-  const padding = from === undefined && settings.transcriptSpacing === 'comfortable' ? 1 : 0
+  const { accent, band } = useTheme()
+  if (from !== undefined) {
+    return (
+      <AgentMessage title={`Message from ${from}`} color={accent}>
+        {children}
+      </AgentMessage>
+    )
+  }
   return (
     <Box
       width="100%"
       flexDirection="column"
       paddingX={1}
-      paddingY={padding}
-      backgroundColor={from === undefined ? band : surface}
+      paddingY={settings.transcriptSpacing === 'comfortable' ? 1 : 0}
+      backgroundColor={band}
     >
-      {from === undefined ? null : (
-        <Text bold>
-          <Text color={accent}>◆</Text> Message from {from}
-        </Text>
-      )}
       {children}
+    </Box>
+  )
+}
+
+function AgentMessage({ title, color, children }: { title: string; color: string; children: ReactNode }): ReactElement {
+  return (
+    <Box flexDirection="column">
+      <RowTitle mark="◆" color={color} name={title} />
+      <Box paddingLeft={3} paddingRight={1} flexDirection="column">
+        {children}
+      </Box>
+    </Box>
+  )
+}
+
+/** Only the mark has a color. Text that wraps stays to the right of it. */
+function RowTitle({
+  mark,
+  color,
+  name,
+  disclosure,
+  onElement,
+  children,
+}: {
+  mark: string
+  color: string
+  name: string
+  /** The arrow of a row that a click opens or closes. */
+  disclosure?: '▾' | '▸'
+  onElement?: (element: DOMElement | null) => void
+  children?: ReactNode
+}): ReactElement {
+  return (
+    <Box {...(onElement ? { ref: onElement } : {})} width="100%" paddingX={1}>
+      <Box flexShrink={0}>
+        <Text bold>
+          {disclosure ? `${disclosure} ` : ''}
+          <Text color={color}>{mark} </Text>
+        </Text>
+      </Box>
+      <Text wrap="wrap">
+        <Text bold>{name}</Text>
+        {children}
+      </Text>
+    </Box>
+  )
+}
+
+/** What belongs to the row above it, beside a line that ends at the last item. */
+function Rail({ items }: { items: readonly ReactElement[] }): ReactElement | null {
+  const { border } = useTheme()
+  if (items.length === 0) return null
+  return (
+    <Box paddingLeft={3} flexDirection="column">
+      {items.length > 1 ? (
+        <Box
+          flexDirection="column"
+          paddingLeft={1}
+          borderStyle="single"
+          borderColor={border}
+          borderTop={false}
+          borderRight={false}
+          borderBottom={false}
+        >
+          {items.slice(0, -1)}
+        </Box>
+      ) : null}
+      <Box>
+        <Box flexShrink={0}>
+          <Text color={border}>└ </Text>
+        </Box>
+        {items.at(-1)}
+      </Box>
     </Box>
   )
 }
@@ -324,7 +400,7 @@ function groupToolEntries(entries: readonly ChatEntry[]): TranscriptEntry[] {
   return grouped
 }
 
-type ToolGroupProps = Omit<ComponentProps<typeof EntryView>, 'entry'> & {
+type ToolGroupProps = Omit<EntryProps, 'entry'> & {
   entries: readonly ToolEntry[]
   expanded: boolean
 }
@@ -339,15 +415,17 @@ const ToolActivityGroup = memo(function ToolActivityGroup({
   expanded,
   onElement,
 }: ToolGroupProps): ReactElement {
-  const theme = useTheme()
   const id = entries[0]!.id
+  const outcomes = entries.map(toolOutcome)
   const running = entries.filter((entry) => entry.status === 'running')
   const previewed = running.filter((entry) => !isOnScreenQuestionTool(entry.name))
   const paused = approvalToolName !== undefined && running.some((entry) => entry.name === approvalToolName)
-  const failed = entries.filter((entry) => entry.status === 'error').length
+  const denied = outcomes.filter((outcome) => outcome.denied !== undefined).length
+  const failed = entries.filter((entry) => entry.status === 'error').length - denied
   const cancelled = entries.filter((entry) => entry.status === 'cancelled').length
   const activity = toolGroupActivity(
-    entries.map((entry) => entry.status),
+    // A call that was not allowed to run did not fail.
+    entries.map((entry, index) => (outcomes[index]!.denied === undefined ? entry.status : 'cancelled')),
     paused
   )
   const marker = toolActivityMarker(activity, spinner)
@@ -361,19 +439,24 @@ const ToolActivityGroup = memo(function ToolActivityGroup({
     `${entries.length} calls`,
     ...Array.from(counts, ([action, count]) => `${action} ×${count}`),
     ...(failed > 0 ? [`${failed} failed`] : []),
+    ...(denied > 0 ? [`${denied} denied`] : []),
     ...(cancelled > 0 ? [`${cancelled} cancelled`] : []),
   ]
+  const exitCodes = outcomes.flatMap(({ exitCode }) => (exitCode === undefined ? [] : [exitCode]))
   return (
     <Box flexDirection="column">
-      <Box ref={(element) => onElement?.(id, element)} width="100%" paddingX={1} backgroundColor={theme.surface}>
-        <Text wrap="wrap">
-          <Text dimColor>{expanded ? '▾' : '▸'} </Text>
-          <Text color={color} bold>
-            {marker} Tools
-          </Text>
-          <Text dimColor> · {details.join(' · ')}</Text>
-        </Text>
-      </Box>
+      <RowTitle
+        mark={marker}
+        color={color}
+        name="Tools"
+        disclosure={expanded ? '▾' : '▸'}
+        onElement={(element) => onElement?.(id, element)}
+      >
+        <Text dimColor> · {details.join(' · ')}</Text>
+        {exitCodes.length > 0 ? (
+          <Text> · {exitCodes.length === 1 ? `exit ${exitCodes[0]}` : `${exitCodes.length} non-zero exits`}</Text>
+        ) : null}
+      </RowTitle>
       {(expanded ? entries : previewed.slice(-1)).map((entry) => (
         <Box key={entry.id} paddingLeft={2} flexDirection="column">
           <EntryView
@@ -402,17 +485,7 @@ function sameToolGroup(previous: ToolGroupProps, next: ToolGroupProps): boolean 
   )
 }
 
-const EntryView = memo(function EntryView({
-  entry,
-  spinner,
-  settings,
-  agentName,
-  forceFullResult,
-  approvalToolName,
-  expanded = false,
-  streaming = false,
-  onElement,
-}: {
+interface EntryProps {
   entry: ChatEntry
   spinner: string
   settings: ChatSnapshot['settings']
@@ -422,8 +495,11 @@ const EntryView = memo(function EntryView({
   expanded?: boolean
   streaming?: boolean
   onElement?: (id: string, element: DOMElement | null) => void
-}): ReactElement {
-  const theme = useTheme()
+}
+
+const EntryView = memo(function EntryView(props: EntryProps): ReactElement {
+  const { entry, settings, agentName, streaming = false } = props
+  const { accent } = useTheme()
   if (entry.type === 'user') {
     return (
       <IncomingMessage settings={settings} {...(entry.peer ? { from: entry.peer.name } : {})}>
@@ -446,7 +522,7 @@ const EntryView = memo(function EntryView({
   if (entry.type === 'assistant') {
     return (
       <Box flexDirection="column">
-        <Text color={theme.accent} bold>
+        <Text color={accent} bold>
           {agentName}
         </Text>
         <Markdown streaming={streaming}>{entry.text}</Markdown>
@@ -456,55 +532,51 @@ const EntryView = memo(function EntryView({
   if (entry.type === 'media') {
     return <MediaView content={entry.content} />
   }
+  return <ToolView {...props} entry={entry} />
+})
 
+function ToolView({
+  entry,
+  spinner,
+  settings,
+  forceFullResult,
+  approvalToolName,
+  expanded = false,
+  onElement,
+}: EntryProps & { entry: ToolEntry }): ReactElement {
+  const { accent } = useTheme()
+  // What a command of the user printed is shown as it is.
+  const outcome: ToolOutcome = forceFullResult
+    ? { content: entry.result ?? [], ...(entry.error ? { error: entry.error } : {}) }
+    : toolOutcome(entry)
   const peerMessage = sentPeerMessage(entry)
   if (peerMessage) {
-    const color =
-      entry.status === 'running'
-        ? theme.warning
-        : entry.status === 'success'
-          ? theme.accent
-          : entry.status === 'error'
-            ? 'red'
-            : 'yellow'
+    const { error, denied } = outcome
+    const color = entry.status === 'success' ? accent : TOOL_ACTIVITY[toolActivity(entry.status, false)].color
     return (
-      <Box flexDirection="column" paddingX={1} backgroundColor={theme.surface}>
-        <Text bold>
-          <Text color={color}>◆</Text> Message to {peerMessage.recipient}
-        </Text>
+      <AgentMessage title={`Message to ${peerMessage.recipient}`} color={color}>
         <Text>{trimBlankLines(expandTabs(peerMessage.body))}</Text>
-        {entry.error ? <Text color="red">Failed: {trimBlankLines(entry.error)}</Text> : null}
-      </Box>
+        {error ? <Text color="red">Failed: {trimBlankLines(error)}</Text> : null}
+        {denied ? <Text dimColor>Denied: {trimBlankLines(denied)}</Text> : null}
+      </AgentMessage>
     )
   }
 
   const backgroundAgent = isBackgroundAgent(entry)
-  const activity = toolActivity(entry.status, entry.name === approvalToolName)
+  const activity = outcome.denied === undefined ? toolActivity(entry.status, entry.name === approvalToolName) : 'denied'
   const dispatched = backgroundAgent && activity === 'succeeded'
   const marker = dispatched ? '↗' : toolActivityMarker(activity, spinner)
-  const color = dispatched ? theme.accent : TOOL_ACTIVITY[activity].color
+  const color = dispatched ? accent : TOOL_ACTIVITY[activity].color
   if (backgroundAgent) {
     const dispatch = backgroundTaskDispatch(entry)
-    const state =
-      entry.status === 'error'
-        ? `Background task failed (${entry.name})`
-        : entry.status === 'cancelled'
-          ? `Background task cancelled (${entry.name})`
-          : dispatch
-            ? `Background task started (${dispatch.toolName}) - ${dispatch.taskId}`
-            : `Background task starting (${entry.name})`
+    const ended = activity === 'failed' || activity === 'denied' || activity === 'cancelled'
+    const state = ended ? activity : dispatch ? 'started' : 'starting'
     return (
       <Box flexDirection="column">
-        <Box width="100%" paddingX={1} backgroundColor={theme.surface}>
-          <Text color={color} bold>
-            {marker} {state}
-          </Text>
-        </Box>
-        {entry.error ? (
-          <Box paddingLeft={3}>
-            <Text color="red">└ {trimBlankLines(entry.error)}</Text>
-          </Box>
-        ) : null}
+        <RowTitle mark={marker} color={color} name={`Background task ${state}`}>
+          <Text> {dispatch ? `(${dispatch.toolName}) - ${dispatch.taskId}` : `(${entry.name})`}</Text>
+        </RowTitle>
+        <Rail items={reasonRows(outcome)} />
       </Box>
     )
   }
@@ -514,66 +586,83 @@ const EntryView = memo(function EntryView({
   // Direct shell output starts open even when tool output is hidden; clicking its row still collapses it.
   const open = forceFullResult ? !expanded : expanded
   const showDetails = !hiddenOutput || open
-  const hasResult = entry.result?.some((item) => item.type !== 'text' || /\S/u.test(item.text))
-  const showResult = showDetails && hasResult ? entry.result : undefined
+  const hasResult = outcome.content.some((item) => item.type !== 'text' || /\S/u.test(item.text))
+  const showResult = showDetails && hasResult ? outcome.content : undefined
   const fullResult = forceFullResult || settings.toolOutput === 'full'
-  const resultPreview = showResult
-    ? summarizeToolResult(showResult.filter((item) => item.type === 'text' || item.type === 'json'))
-    : undefined
-  const mediaResults = showResult?.filter((item) => item.type !== 'text' && item.type !== 'json') ?? []
+  const endRows = [
+    ...(outcome.exitCode === undefined ? [] : [<Text key="exit">exit {outcome.exitCode}</Text>]),
+    ...reasonRows(outcome),
+  ]
+  const mediaResults = fullResult ? [] : (showResult ?? []).filter((item) => !isTextResult(item))
   return (
     <Box flexDirection="column">
-      <Box
-        ref={hiddenOutput ? (element): void => onElement?.(`${entry.id}:output`, element) : undefined}
-        width="100%"
-        paddingX={1}
-        backgroundColor={theme.surface}
+      <RowTitle
+        mark={marker}
+        color={color}
+        name={toolAction(entry.name, entry.input)}
+        {...(hiddenOutput
+          ? {
+              disclosure: open ? '▾' : '▸',
+              onElement: (element: DOMElement | null): void => onElement?.(`${entry.id}:output`, element),
+            }
+          : {})}
       >
-        <Text wrap="wrap">
-          {hiddenOutput ? <Text dimColor>{open ? '▾' : '▸'} </Text> : null}
-          <Text color={color} bold>
-            {marker} {toolAction(entry.name, entry.input)}
-          </Text>
-          <Text dimColor> {summarizeToolInput(entry.name, entry.input)}</Text>
-          {statusLabel ? <Text color={color}> · {statusLabel}</Text> : null}
-        </Text>
-      </Box>
+        <Text> {summarizeToolInput(entry.name, entry.input)}</Text>
+        {statusLabel ? <Text dimColor> · {statusLabel}</Text> : null}
+        {!showDetails && outcome.exitCode !== undefined ? <Text> · exit {outcome.exitCode}</Text> : null}
+      </RowTitle>
       {settings.toolOutput === 'full' ? (
         <Box paddingLeft={3} flexDirection="column">
           <Text dimColor>input</Text>
           <Text dimColor>{formatValue(entry.input)}</Text>
         </Box>
       ) : null}
-      {showResult ? (
+      {showDetails && fullResult ? (
         <Box paddingLeft={3} flexDirection="column">
-          {fullResult ? <Text dimColor>result</Text> : null}
-          {fullResult ? (
-            <ToolResultContentView content={showResult} />
-          ) : (
-            <>
-              {resultPreview?.lines.map((line, index) => (
-                <Text key={`${entry.id}-result-${index}`} dimColor>
-                  <Text color={color}>
-                    {index === resultPreview.lines.length - 1 && resultPreview.hiddenLines === 0 ? '└' : '│'}
-                  </Text>{' '}
-                  {line || ' '}
-                </Text>
-              ))}
-              {resultPreview && resultPreview.hiddenLines > 0 ? (
-                <Text dimColor>
-                  <Text color={color}>└</Text> … {resultPreview.hiddenLines} more lines
-                </Text>
-              ) : null}
-              {mediaResults.length > 0 ? <ToolResultContentView content={mediaResults} /> : null}
-            </>
-          )}
+          {showResult && settings.toolOutput === 'full' ? <Text dimColor>result</Text> : null}
+          {showResult ? <ToolResultContentView content={showResult} /> : null}
+          {endRows}
         </Box>
       ) : null}
-      {showDetails && entry.error ? (
+      {showDetails && !fullResult ? (
+        <Rail items={[...(showResult ? previewRows(showResult, endRows.length > 0) : []), ...endRows]} />
+      ) : null}
+      {mediaResults.length > 0 ? (
         <Box paddingLeft={3}>
-          <Text color="red">└ {trimBlankLines(entry.error)}</Text>
+          <ToolResultContentView content={mediaResults} />
         </Box>
       ) : null}
     </Box>
   )
-})
+}
+
+const isTextResult = ({ type }: ChatToolResultContent): boolean => type === 'text' || type === 'json'
+
+function previewRows(result: readonly ChatToolResultContent[], fromEnd: boolean): ReactElement[] {
+  const { lines, hiddenLines } = summarizeToolResult(result.filter(isTextResult), fromEnd)
+  const hidden = hiddenLines > 0 ? [`… ${hiddenLines} ${fromEnd ? 'earlier' : 'more'} lines`] : []
+  const rows = fromEnd ? [...hidden, ...lines] : [...lines, ...hidden]
+  return rows.map((row, index) => (
+    <Text key={index} dimColor>
+      {row || ' '}
+    </Text>
+  ))
+}
+
+/** Why a call has no result. */
+function reasonRows({ error, denied }: ToolOutcome): ReactElement[] {
+  if (denied) {
+    return [
+      <Text key="denied" dimColor>
+        {trimBlankLines(denied)}
+      </Text>,
+    ]
+  }
+  return error
+    ? [
+        <Text key="error" color="red">
+          {trimBlankLines(error)}
+        </Text>,
+      ]
+    : []
+}

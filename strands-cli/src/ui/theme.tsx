@@ -21,19 +21,19 @@ import { currentCanvasColor, currentColorMode, subscribeColorMode } from '../ter
 import { colorChannels, hexColor, mixHexColors, useFadeAnsi, useFadeColor } from './animation.js'
 
 // `canvas` is the terminal's reported background color; the palette background stands in when the terminal does not report one.
-// `band` is behind the messages of the user, a step from `canvas` so that it shows on any terminal background, and from
-// the palette background on a darker one, so that it stays lighter than `surface`.
+// `band` is behind the messages of the user, and `surface`, half as strong, behind code and previews. Both are a step from
+// `canvas`, so that they show on any terminal background, and from the palette background on a darker one.
 export type Theme = ThemeColors & { mode: ResolvedColorMode; canvas: string; band: string }
 
 // Less in light gives a white terminal of 256 colors the same gray for the band and `surface`.
 const BAND_STRENGTH = { dark: 0.14, light: 0.12 } satisfies Record<ResolvedColorMode, number>
+const SURFACE_STRENGTH = 0.065
 
 const BASE_COLORS = {
   dark: {
     background: '#101213',
     foreground: '#eceff1',
     muted: '#a2a9ad',
-    surface: '#202223',
     panel: '#181a1b',
     selection: '#303233',
     border: '#646c71',
@@ -48,7 +48,6 @@ const BASE_COLORS = {
     background: '#ffffff',
     foreground: '#202629',
     muted: '#566168',
-    surface: '#f0f3f4',
     panel: '#f7f9fa',
     selection: '#dce3e7',
     border: '#727e85',
@@ -59,16 +58,16 @@ const BASE_COLORS = {
     diffAdd: '#dcf5e2',
     diffRemove: '#fbe1e3',
   },
-} satisfies Record<ResolvedColorMode, Omit<ThemeColors, 'accent'>>
+} satisfies Record<ResolvedColorMode, Omit<ThemeColors, 'accent' | 'surface'>>
 
 // The closest of 256 colors to either dark diff background is a gray, which hides whether a line was added or removed.
 const DARK_DIFF_256 = { diffAdd: 'ansi256(22)', diffRemove: 'ansi256(52)' }
 
-function bandColor(mode: ResolvedColorMode, canvas: string): string {
+function stepFrom(canvas: string, mode: ResolvedColorMode, strength: number): string {
   const { background, foreground } = BASE_COLORS[mode]
   const floor = mode === 'dark' ? colorChannels(background) : [0, 0, 0]
   const from = hexColor(colorChannels(canvas).map((channel, index) => Math.max(channel, floor[index]!)))
-  return mixHexColors(from, foreground, BAND_STRENGTH[mode])
+  return mixHexColors(from, foreground, strength)
 }
 
 const ACCENTS = {
@@ -92,7 +91,8 @@ export function getTheme(settings: ThemeSettings, detectedMode?: ResolvedColorMo
     ...(chalk.level === 2 && mode === 'dark' ? DARK_DIFF_256 : {}),
     accent: ACCENTS[settings.frogTheme][mode],
     canvas: shownCanvas,
-    band: bandColor(mode, shownCanvas),
+    band: stepFrom(shownCanvas, mode, BAND_STRENGTH[mode]),
+    surface: stepFrom(shownCanvas, mode, SURFACE_STRENGTH),
     mode,
   }
 }
