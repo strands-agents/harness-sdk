@@ -1,0 +1,9 @@
+name: Heaven
+description: Give Strands agents their own Linux VM to run commands and tests in over MCP, and pause it with its files and memory between runs.
+integrationType: integration
+maintainedBy: partner
+languages:
+  python: {}
+github: https://github.com/heavendotdev/sdk-python
+docsUrl: https://heaven.dev/docs/strands-agents
+addedDate: 2026-12-23
