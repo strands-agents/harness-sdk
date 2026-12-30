@@ -24,4 +24,5 @@ execFileSync('git', ['apply', patch], {
 for (const [, file] of readFileSync(patch, 'utf8').matchAll(/^\+\+\+ b\/(.+)$/gm)) {
   assert.ok(!readFileSync(join(target, file)).equals(readFileSync(join(stock, file))), `Unpatched Ink file: ${file}`)
 }
-for (const file of ['text-cache.js', 'text-cache.d.ts']) copyFileSync(join(patches, file), join(target, 'build', file))
+for (const file of ['ansi256.js', 'text-cache.js', 'text-cache.d.ts'])
+  copyFileSync(join(patches, file), join(target, 'build', file))

@@ -67,6 +67,37 @@ export function supportsSgrMouse(): boolean {
   return process.env.TERM_PROGRAM !== 'Apple_Terminal'
 }
 
+let appleTerminalReplied = false
+const glyphListeners = new Set<() => void>()
+
+/** Reports changes to `blockGlyphsLeaveGaps`, since the terminal can answer after the first frame. */
+export function subscribeBlockGlyphs(listener: () => void): () => void {
+  glyphListeners.add(listener)
+  return () => glyphListeners.delete(listener)
+}
+
+/** Records whether the terminal's own reply named Apple's Terminal, which SSH does not tell through the environment. */
+export function setAppleTerminalReplied(replied: boolean): void {
+  if (replied === appleTerminalReplied) return
+  appleTerminalReplied = replied
+  for (const listener of glyphListeners) listener()
+}
+
+/** Apple's Terminal draws block glyphs short of the cell top, so glyphs in neighboring rows do not touch. */
+export function blockGlyphsLeaveGaps(): boolean {
+  return appleTerminalReplied || process.env.TERM_PROGRAM === 'Apple_Terminal'
+}
+
+/** Apple's Terminal reads 24-bit colors since macOS 26, whose builds are numbered above macOS 15's 455. */
+export function supportsTrueColor(): boolean {
+  const { TERM_PROGRAM, TERM_PROGRAM_VERSION, COLORTERM } = process.env
+  return (
+    TERM_PROGRAM !== 'Apple_Terminal' ||
+    COLORTERM === 'truecolor' ||
+    Number.parseInt(TERM_PROGRAM_VERSION ?? '', 10) > 455
+  )
+}
+
 export function enterAlternateScreen(output: TerminalOutput = process.stdout): () => void {
   let active = true
   output.write(

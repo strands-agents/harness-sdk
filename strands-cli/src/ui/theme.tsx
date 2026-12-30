@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from 'react'
 import { Box as InkBox, Text as InkText } from '#ink'
+import chalk from 'chalk'
 
 import {
   DEFAULT_CHAT_SETTINGS,
@@ -55,6 +56,9 @@ const BASE_COLORS = {
   },
 } satisfies Record<ResolvedColorMode, Omit<ThemeColors, 'accent'>>
 
+// The closest of 256 colors to either dark diff background is a gray, which hides whether a line was added or removed.
+const DARK_DIFF_256 = { diffAdd: 'ansi256(22)', diffRemove: 'ansi256(52)' }
+
 const ACCENTS = {
   green: { light: '#007439', dark: '#00cc60' },
   minimal: { light: '#35424a', dark: '#d2d9dd' },
@@ -72,6 +76,7 @@ export function getTheme(settings: ThemeSettings, detectedMode?: ResolvedColorMo
   const detectedCanvas = detectedMode === undefined ? currentCanvasColor() : undefined
   return {
     ...BASE_COLORS[mode],
+    ...(chalk.level === 2 && mode === 'dark' ? DARK_DIFF_256 : {}),
     accent: ACCENTS[settings.frogTheme][mode],
     canvas: canvas ?? detectedCanvas ?? BASE_COLORS[mode].background,
     mode,

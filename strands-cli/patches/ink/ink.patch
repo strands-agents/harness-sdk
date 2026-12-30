@@ -1,3 +1,21 @@
+--- a/build/colorize.js
++++ b/build/colorize.js
+@@ -1,4 +1,5 @@
+ import chalk, { foregroundColorNames, } from 'chalk';
++import hexToAnsi256 from './ansi256.js';
+ const rgbRegex = /^rgb\(\s*(?<red>\d+)\s*,\s*(?<green>\d+)\s*,\s*(?<blue>\d+)\s*\)$/;
+ const ansiRegex = /^ansi256\(\s?(?<value>\d+)\s?\)$/;
+ const isNamedColor = (color) => foregroundColorNames.includes(color);
+@@ -14,6 +15,9 @@
+         const methodName = `bg${color[0].toUpperCase() + color.slice(1)}`;
+         return chalk[methodName](text);
+     }
++    if (chalk.level === 2 && /^#[\da-f]{6}$/i.test(color)) {
++        color = `ansi256(${hexToAnsi256(color)})`;
++    }
+     if (color.startsWith('#')) {
+         return type === 'foreground'
+             ? chalk.hex(color)(text)
 --- a/build/measure-text.js
 +++ b/build/measure-text.js
 @@ -1,6 +1,6 @@

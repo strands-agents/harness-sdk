@@ -87,7 +87,7 @@ describe('terminal background detection', () => {
     })
 
     const observer = observeTerminalColorMode(input, output)
-    await vi.waitFor(() => expect(query).toBe('\u001b[?u\u001b[?2031h\u001b]11;?\u001b\\'))
+    await vi.waitFor(() => expect(query).toBe('\u001b[?u\u001b[>c\u001b[?2031h\u001b]11;?\u001b\\'))
     input.write(`x\u001b]11;rgb:${rgb.slice(0, 9)}`)
     await vi.waitFor(() => expect(observer.input.readableLength).toBe(1))
     input.write(`${rgb.slice(9)}\u001b\\`)
@@ -144,7 +144,7 @@ describe('terminal background detection', () => {
     })
 
     try {
-      expect(terminalWrites).toBe('\u001b[?u\u001b[?2031h\u001b]11;?\u001b\\')
+      expect(terminalWrites).toBe('\u001b[?u\u001b[>c\u001b[?2031h\u001b]11;?\u001b\\')
       input.write('\u001b]11;rgb:0000/0000/0000\u001b\\')
       await watcher.ready
       terminalWrites = ''

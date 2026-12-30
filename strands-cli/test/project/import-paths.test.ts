@@ -57,7 +57,7 @@ describe('setup import path completion', () => {
     const directory = await temporaryDirectory()
     await mkdir(join(directory, 'agent-project'))
     const input = ttyInput()
-    const output = ttyOutput(180, 32)
+    const output = ttyOutput(180, 31)
     let frame = ''
     output.on('data', (chunk: Buffer) => {
       if (chunk.toString().includes('\n')) {

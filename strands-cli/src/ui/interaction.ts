@@ -56,7 +56,7 @@ export const CONFIG_DOCK_MIN_TERMINAL_WIDTH = 90
 export const CONFIG_DOCK_EDITOR_ROWS = MIN_PROMPT_HEIGHT + 2
 // Rows above the startup lockup; chat and setup share them so the brand sits in the same place.
 export const FULL_LOCKUP_TOP_PADDING = 6
-export const COMPACT_LOCKUP_TOP_PADDING = 2
+const COMPACT_LOCKUP_TOP_PADDING = 2
 const CONFIG_DOCK_MIN_WIDTH = 34
 const CONFIG_DOCK_MAX_WIDTH = 52
 const CONFIG_DOCK_WIDTH_RATIO = 0.42

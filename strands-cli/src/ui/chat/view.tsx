@@ -47,6 +47,7 @@ import {
   StartupView,
   startupHeaderLayout,
   useBrandAnimation,
+  useIntroPlaying,
 } from '../startup.js'
 import { TranscriptViewport } from './transcript.js'
 import { PARTY_FRAME_INTERVAL_MS, usePartyFrame, useSpinner, FadeIn } from '../animation.js'
@@ -75,6 +76,8 @@ export type QueuedPromptTarget = `${string}:${QueuedPromptAction}`
 const STARTUP_CARD_MIN_CONTENT_ROWS = 12
 const STARTUP_CARD_BORDER_ROWS = 2
 const STARTUP_CARD_PADDING_ROWS = 4
+// The harness picker is the shortest startup card: ten rows and its border.
+const STARTUP_CARD_MIN_ROWS = 12
 
 const startupCardLayout = (
   terminalHeight: number,
@@ -397,9 +400,23 @@ function ChatViewContent({
   const transcriptReservedRightWidth = hasActivity ? startupReservedRightWidth : 0
   const startupRows = terminalHeight - commandDeckHeight
   const startupAvailableHeight = startupRows + devPanelRows
-  const startupHeader = startupHeaderLayout(terminalWidth, startupAvailableHeight, startupReservedRightWidth)
+  const startupHeader = startupHeaderLayout(
+    terminalWidth,
+    startupAvailableHeight,
+    startupReservedRightWidth,
+    startupContent ? Math.min(startupRows, terminalHeight - STARTUP_CARD_MIN_ROWS) : startupRows
+  )
   const startupCard = startupCardLayout(terminalHeight, startupHeader)
-  const startupLogoRows = Math.min(startupContent ? startupCard.top + startupCard.padding : Infinity, startupRows)
+  const introPlaying = useIntroPlaying(introStartedAt, snapshot.settings.animations)
+  // The rows under the logo are for the intro's hopping frog; a conversation takes them back.
+  const conversationLogoRows =
+    (snapshot.completedTurns.length > 0 || snapshot.activeTurn) && !introPlaying
+      ? startupHeader.paddingTop + startupHeader.lockupHeight + 1
+      : Infinity
+  const startupLogoRows = Math.min(
+    startupContent ? startupCard.top + startupCard.padding : conversationLogoRows,
+    startupRows
+  )
   // A stable header element keeps the memoized transcript from re-rendering on spinner ticks.
   const { settings } = snapshot
   const frogBrandElapsedMs = useBrandAnimation(frogBrandAnimationId, settings.animations)
@@ -822,7 +839,7 @@ function ChatViewContent({
           animationId={frog.id}
           variant={frog.variant}
           width={terminalWidth - 2}
-          top={Math.max(0, terminalHeight - commandDeckHeight - FROG_ANIMATION_HEIGHT)}
+          top={terminalHeight - commandDeckHeight - FROG_ANIMATION_HEIGHT}
           animate={snapshot.settings.animations}
           theme={snapshot.settings.frogTheme}
           onComplete={onFrogComplete}

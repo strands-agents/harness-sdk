@@ -12,6 +12,8 @@ What the patch changes, by file in `build/`:
 - `components/App.js`: SGR mouse reports reach the CLI's input handler.
 - `parse-keypress.js`: Ctrl shortcuts work on non-Latin keyboard layouts, shifted text is right in WezTerm, and
   Shift+Enter is read from terminals that send the xterm "modify other keys" form (`CSI 27;2;13~`).
+- `colorize.js`: on 256-color terminals, as in tmux or over SSH, hex colors use the closest palette entry
+  (`ansi256.js`). Chalk turns near-black backgrounds bright green, teal, or gray.
 - `measure-text.js`, `wrap-text.js`: the caches have a limit (`text-cache.js`), so a reply that streams in does not fill
   the memory.
 - `line-update.js`: a changed line whose unchanged start is not ASCII is written whole, because terminals disagree on

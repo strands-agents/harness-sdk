@@ -1,3 +1,4 @@
+import { blockGlyphsLeaveGaps } from '../terminal/terminal.js'
 import type { FrogTheme } from './chat/types.js'
 import { Canvas, type Color, type FrogAnimationRun, type FrogRenderOptions, type Point } from './frog-canvas.js'
 
@@ -37,6 +38,17 @@ const GLYPHS = {
   T: ['▄▟███▙▄ ', '▀▘▐█ ▝▀ ', '  ▐█    ', '  ▐█    ', '  ▐█    ', '        '],
 } as const
 
+// The same letters with whole-cell stems, for terminals where stacked half-width glyphs leave gaps. Those glyphs also
+// stop short of the right cell edge, so a cell filled only on top needs a filled neighbor to hide the line below it.
+const WHOLE_CELL_GLYPHS = {
+  A: ['  ▄██▄   ', '▄██  ██▄ ', '██    ██ ', '████████ ', '██    ██ ', '         '],
+  D: ['███████▄ ', '██    ██ ', '██    ██ ', '██    ██ ', '███████  ', '         '],
+  N: ['██▄   ██ ', '████▄ ██ ', '██ ▀████ ', '██   ▀██ ', '██    ██ ', '         '],
+  R: ['▄██████▄ ', '██    ██ ', '███████  ', '██  ██   ', '██  ▀██▄ ', '         '],
+  S: ['▄█████▄  ', '██       ', '▀█████▄  ', '▄▄   ██  ', '▀█████   ', '         '],
+  T: ['▄██████▄ ', '   ██    ', '   ██    ', '   ██    ', '   ██    ', '         '],
+} as const
+
 const SMALL_GLYPHS = {
   A: ['▄▀█', '█▀█'],
   D: ['█▀▄', '█▄▀'],
@@ -46,12 +58,29 @@ const SMALL_GLYPHS = {
   T: ['▀█▀', ' █ '],
 } as const
 
-const BRAND_WORD = wordShape('STRANDS')
-const SMALL_BRAND_WORD = wordShape('STRANDS', SMALL_GLYPHS)
+const BRAND_NAME = 'STRANDS'
+const BRAND_WORD = wordShape(BRAND_NAME)
+const WHOLE_CELL_BRAND_WORD = wordShape(BRAND_NAME, WHOLE_CELL_GLYPHS)
+const SMALL_BRAND_WORD = wordShape(BRAND_NAME, SMALL_GLYPHS)
 const BRAND_WORD_HEIGHT = GLYPHS.S.length
 
 export const FROG_BRAND_EASTER_EGG_DURATION_MS = 3_200
 export const FROG_FULL_LOCKUP_MIN_WIDTH = BRAND_WORD.width + 26
+
+export interface LockupSize {
+  width: number
+  height: number
+}
+
+const FULL_LOCKUP: LockupSize = { width: FROG_FULL_LOCKUP_MIN_WIDTH, height: 12 }
+
+/** Startup logo sizes, largest first, each with the rows it needs above the prompt. No size below the last one. */
+const LOCKUP_STEPS: readonly (LockupSize & { minRows: number })[] = [
+  { ...FULL_LOCKUP, minRows: 26 },
+  { width: BRAND_WORD.width, height: BRAND_WORD_HEIGHT, minRows: 16 },
+  { width: SMALL_BRAND_WORD.width, height: 2, minRows: 8 },
+  { width: BRAND_NAME.length, height: 1, minRows: 4 },
+]
 
 interface WordPoint extends Point {
   character: string
@@ -92,7 +121,7 @@ export function renderFrogSpiralFrame(
   color = false,
   theme: FrogTheme = 'green',
   options: FrogRenderOptions = {},
-  artHeight = frogStartupHeight(Math.max(1, width), Math.max(1, height) - 6),
+  artHeight = frogLockupSize(width, height - 6)?.height ?? 0,
   lockupLeft = 0,
   lockupTop = artHeight > 2 ? 2 : 1
 ): string {
@@ -135,7 +164,7 @@ export function renderFrogStartupLockup(
   height = lockupLayout(width).height
 ): string {
   const canvas = new Canvas(Math.max(1, width), Math.max(1, height), theme, party, elapsedMs, options)
-  if (canvas.width < FROG_FULL_LOCKUP_MIN_WIDTH || canvas.height < lockupLayout(canvas.width).height) {
+  if (!isFullLockup(canvas.width, canvas.height)) {
     drawCompactLockup(canvas)
     return canvas.rows(color).join('\n')
   }
@@ -163,7 +192,7 @@ export function renderFrogBrandEasterEggFrame(
     partyElapsedMs,
     options
   )
-  if (width < FROG_FULL_LOCKUP_MIN_WIDTH || height < lockupLayout(width).height) {
+  if (!isFullLockup(width, height)) {
     drawCompactLockup(canvas, origin)
     return canvas.rows(color).join('\n')
   }
@@ -178,46 +207,30 @@ export interface FrogStartupHitbox {
   height: number
 }
 
-export function frogStartupHeight(width: number, availableHeight: number): number {
-  if (width >= FROG_FULL_LOCKUP_MIN_WIDTH && availableHeight >= 26) {
-    return lockupLayout(width).height
-  }
-  if (width >= BRAND_WORD.width && availableHeight >= wordOnlyHeight(width) + 8) {
-    return wordOnlyHeight(width)
-  }
-  return width >= SMALL_BRAND_WORD.width && availableHeight >= 8 ? 2 : 1
+/** The logo sizes that fit in `width` columns, largest first. */
+export function frogLockupSizes(width: number): readonly LockupSize[] {
+  return LOCKUP_STEPS.filter((step) => width >= step.width)
 }
 
-/** The width the lockup artwork occupies at `height`, for centering it within `width`. */
-export function frogStartupWidth(width: number, height: number): number {
-  const canvasWidth = Math.max(1, width)
-  if (canvasWidth >= FROG_FULL_LOCKUP_MIN_WIDTH && height >= lockupLayout(canvasWidth).height) {
-    return FROG_FULL_LOCKUP_MIN_WIDTH
-  }
-  if (canvasWidth >= BRAND_WORD.width && height >= wordOnlyHeight(BRAND_WORD.width)) {
-    return BRAND_WORD.width
-  }
-  if (canvasWidth >= SMALL_BRAND_WORD.width && height >= 2) {
-    return SMALL_BRAND_WORD.width
-  }
-  return Math.min(canvasWidth, 'STRANDS'.length)
+/**
+ * The largest logo for `width` columns and `rows` rows above the prompt, or undefined when there is room for none.
+ * `visibleRows` is what an open panel leaves of those rows.
+ */
+export function frogLockupSize(width: number, rows: number, visibleRows = Infinity): LockupSize | undefined {
+  return LOCKUP_STEPS.find((step) => width >= step.width && rows >= step.minRows && visibleRows >= step.height)
 }
 
-export function frogStartupHitbox(width: number, height = lockupLayout(width).height): FrogStartupHitbox {
-  const canvasWidth = Math.max(1, width)
-  if (
-    canvasWidth >= BRAND_WORD.width &&
-    height >= wordOnlyHeight(canvasWidth) &&
-    height < lockupLayout(canvasWidth).height
-  ) {
-    return { left: 0, top: lockupLayout(canvasWidth).wordY, width: BRAND_WORD.width, height: BRAND_WORD_HEIGHT }
+export function isFullLockup(width: number, height: number): boolean {
+  return width >= FULL_LOCKUP.width && height >= FULL_LOCKUP.height
+}
+
+export function frogStartupHitbox(width: number, height: number): FrogStartupHitbox {
+  if (!isFullLockup(width, height)) {
+    return { left: 0, top: 0, width, height }
   }
-  if (canvasWidth < FROG_FULL_LOCKUP_MIN_WIDTH || height < lockupLayout(canvasWidth).height) {
-    return { left: 0, top: 0, width: Math.min(SMALL_BRAND_WORD.width, canvasWidth), height }
-  }
-  const { frogX, frogY } = lockupLayout(canvasWidth)
+  const { frogX, frogY } = lockupLayout(width)
   const left = Math.max(0, Math.floor(frogX - 7))
-  const right = Math.min(canvasWidth, Math.ceil(frogX + 7))
+  const right = Math.min(width, Math.ceil(frogX + 7))
   return {
     left,
     top: Math.max(0, frogY / 2 - 5),
@@ -449,7 +462,7 @@ function drawSpiralAct(canvas: Canvas, scene: Scene, progress: number, elapsedMs
   const wipeX = lerp(wipeStart, wipeEnd, wipeProgress)
   drawHelix(canvas, scene, expansion, seconds, radiusX, radiusY, wipeX)
   drawVortexParticles(canvas, scene, reveal, expansion, seconds, radiusX, radiusY, wipeX)
-  drawWipeRevealedWord(canvas, BRAND_WORD, scene.sourceX, scene.wordY, wipeX, 68)
+  drawWipeRevealedWord(canvas, brandWord(), scene.sourceX, scene.wordY, wipeX, 68)
   if (wipeProgress > 0 && wipeProgress < 1) {
     drawDissolveFront(canvas, scene, wipeX, seconds)
   }
@@ -497,7 +510,8 @@ function drawDanglingLetterAct(canvas: Canvas, scene: Scene, time: number, elaps
   const bobAge = Math.max(0, hangAge - 0.035)
   const drop = Math.round((2 + Math.sin(bobAge * 30) * 0.85 * Math.exp(-bobAge * 10)) * hanging)
   const sway = Math.round(Math.sin(hangAge * 20) * Math.exp(-hangAge * 4) * 0.9 * hanging)
-  const points = BRAND_WORD.points.map((point) => {
+  const word = brandWord()
+  const points = word.points.map((point) => {
     const dangling = point.letterIndex === hangingLetter
     return {
       ...point,
@@ -505,7 +519,7 @@ function drawDanglingLetterAct(canvas: Canvas, scene: Scene, time: number, elaps
       y: point.y + (dangling ? drop : (presses[letters.indexOf(point.letterIndex)] ?? 0)),
     }
   })
-  drawSolidWord(canvas, { ...BRAND_WORD, points }, titleX, titleY, 60)
+  drawSolidWord(canvas, { ...word, points }, titleX, titleY, 60)
   const reach =
     time > 0.74 && time < 0.97 ? smoothStep((time - 0.74) / 0.07) * (1 - smoothStep((time - 0.91) / 0.06)) : 0
   state.pose = interpolatePose(FROG_POSES.settled, FROG_POSES.reach, reach)
@@ -528,9 +542,13 @@ function letterCenter(scene: Scene, letterIndex: number): number {
   return scene.sourceX + (Math.min(...points.map((point) => point.x)) + Math.max(...points.map((point) => point.x))) / 2
 }
 
+function brandWord(): WordShape {
+  return blockGlyphsLeaveGaps() ? WHOLE_CELL_BRAND_WORD : BRAND_WORD
+}
+
 function drawFinalLockup(canvas: Canvas, elapsedMs: number, origin: Point = { x: 0, y: 0 }): void {
   const layout = lockupLayout(canvas.width - origin.x)
-  drawSolidWord(canvas, BRAND_WORD, layout.wordX + origin.x, layout.wordY + origin.y, 68)
+  drawSolidWord(canvas, brandWord(), layout.wordX + origin.x, layout.wordY + origin.y, 68)
   drawFrog(
     canvas,
     { x: layout.frogX + origin.x, y: layout.frogY + origin.y * 2, scale: 1 },
@@ -542,12 +560,12 @@ function drawFinalLockup(canvas: Canvas, elapsedMs: number, origin: Point = { x:
 function drawCompactLockup(canvas: Canvas, origin: Point = { x: 0, y: 0 }): void {
   const width = canvas.width - origin.x
   const height = canvas.height - origin.y
-  if (width >= BRAND_WORD.width && height >= wordOnlyHeight(width)) {
-    drawSolidWord(canvas, BRAND_WORD, origin.x, lockupLayout(width).wordY + origin.y, 68)
+  if (width >= BRAND_WORD.width && height >= BRAND_WORD_HEIGHT) {
+    drawSolidWord(canvas, brandWord(), origin.x, origin.y, 68)
     return
   }
   if (width < SMALL_BRAND_WORD.width || height < 2) {
-    for (const [index, character] of [...'STRANDS'.slice(0, width)].entries()) {
+    for (const [index, character] of [...BRAND_NAME.slice(0, width)].entries()) {
       canvas.set(index + origin.x, origin.y, character, 'green', 68)
     }
     return
@@ -568,7 +586,7 @@ function drawFrogBrandEasterEgg(canvas: Canvas, progress: number, elapsedMs: num
   const reform = easeInOutCubic((progress - 0.62) / 0.22)
   const vortex = dissolve * (1 - reform)
   if (vortex <= 0) {
-    drawSolidWord(canvas, BRAND_WORD, wordX, wordY, 68)
+    drawSolidWord(canvas, brandWord(), wordX, wordY, 68)
   } else {
     const scene = createScene(width, canvas.height - origin.y, wordY)
     scene.centerX = wordX + (BRAND_WORD.width - 1) / 2
@@ -579,7 +597,7 @@ function drawFrogBrandEasterEgg(canvas: Canvas, progress: number, elapsedMs: num
     const wipeX = scene.centerX - radiusX - 8
     drawHelix(canvas, scene, vortex, seconds, radiusX, radiusY, wipeX)
     drawVortexParticles(canvas, scene, vortex, vortex, seconds, radiusX, radiusY, wipeX)
-    for (const point of BRAND_WORD.points) {
+    for (const point of brandWord().points) {
       const angle = hash01(point.index * 71 + 13) * Math.PI * 2 + elapsedMs / 180
       const radius = 3 + hash01(point.index * 97 + 29) * 12
       canvas.set(
@@ -690,11 +708,6 @@ function drawDissolveFront(canvas: Canvas, scene: Scene, wipeX: number, seconds:
       24
     )
   }
-}
-
-/** The full lockup cropped below the wordmark, so dropping the frog keeps the word on the same rows. */
-function wordOnlyHeight(width: number): number {
-  return lockupLayout(width).wordY + BRAND_WORD_HEIGHT
 }
 
 function lockupLayout(width: number): { frogX: number; frogY: number; wordX: number; wordY: number; height: number } {

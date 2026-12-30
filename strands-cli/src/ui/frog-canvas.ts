@@ -1,3 +1,4 @@
+import { blockGlyphsLeaveGaps, supportsTrueColor } from '../terminal/terminal.js'
 import type { FrogTheme, ResolvedColorMode } from './chat/types.js'
 
 const ESC = '\u001b['
@@ -168,6 +169,7 @@ interface VisualCell {
   background: number
   character: string
   foreground: number
+  inverse?: boolean
 }
 
 export class Canvas implements PixelSink {
@@ -178,6 +180,7 @@ export class Canvas implements PixelSink {
   private readonly _pixelPriorities: Int16Array
   private readonly _pixelWidth: number
   private readonly _partyOffset: number
+  private readonly _glyphsLeaveGaps = blockGlyphsLeaveGaps()
   private readonly _foregroundCodes: readonly string[]
   private readonly _backgroundCodes: readonly string[]
   readonly theme: FrogTheme
@@ -292,7 +295,14 @@ export class Canvas implements PixelSink {
   private _visualCell(column: number, row: number): VisualCell {
     const cellIndex = row * this.width + column
     const topLeft = row * 2 * this._pixelWidth + column * 2
-    const indexes = [topLeft, topLeft + 1, topLeft + this._pixelWidth, topLeft + this._pixelWidth + 1]
+    const bottomLeft = topLeft + this._pixelWidth
+    // Only a top and bottom split avoids the gaps, so there one pixel of each pair stands for both.
+    const indexes = this._glyphsLeaveGaps
+      ? [topLeft, bottomLeft].flatMap((left) => {
+          const chosen = this._pixelColors[left + 1]! < 0 ? left : left + 1
+          return [chosen, chosen]
+        })
+      : [topLeft, topLeft + 1, bottomLeft, bottomLeft + 1]
     const pixelPriority = Math.max(...indexes.map((index) => this._pixelPriorities[index]!))
     if (this._cellPriorities[cellIndex]! >= pixelPriority) {
       return {
@@ -339,6 +349,7 @@ function renderVisuals(
 ): string {
   let activeForeground = -2
   let activeBackground = -2
+  let activeInverse = false
   let rendered = ''
   for (const cell of visuals) {
     const visual = color ? anchorGlyphToBottom(cell) : cell
@@ -350,6 +361,10 @@ function renderVisuals(
       if (visual.background !== activeBackground) {
         rendered += visual.background >= 0 ? backgroundCodes[visual.background] : `${ESC}49m`
         activeBackground = visual.background
+      }
+      if (Boolean(visual.inverse) !== activeInverse) {
+        activeInverse = !activeInverse
+        rendered += activeInverse ? `${ESC}7m` : `${ESC}27m`
       }
     }
     rendered += visual.character
@@ -367,14 +382,12 @@ function anchorGlyphToBottom(visual: VisualCell): VisualCell {
   if (mask === QUADRANTS.length - 1) {
     return { background: visual.foreground, character: ' ', foreground: visual.foreground }
   }
+  const complement = QUADRANTS[QUADRANTS.length - 1 - mask]!
   if (visual.background < 0) {
-    return visual
+    // Reverse video paints the top as background. Translucent windows would show the glyph half as opaque.
+    return blockGlyphsLeaveGaps() ? { ...visual, character: complement, inverse: true } : visual
   }
-  return {
-    background: visual.foreground,
-    character: QUADRANTS[QUADRANTS.length - 1 - mask]!,
-    foreground: visual.background,
-  }
+  return { background: visual.foreground, character: complement, foreground: visual.background }
 }
 
 function frogPalette(theme: FrogTheme, options: FrogRenderOptions): FrogPalette {
@@ -408,10 +421,27 @@ function mixColor(from: Rgb, to: Rgb, amount: number): Rgb {
 }
 
 function colorCodes(palette: FrogPalette, prefix: 38 | 48): readonly string[] {
+  const trueColor = supportsTrueColor()
   return COLOR_NAMES.map((name) => {
-    const [red, green, blue] = palette[name]
-    return `${ESC}${prefix};2;${red};${green};${blue}m`
+    const color = palette[name]
+    return trueColor ? `${ESC}${prefix};2;${color.join(';')}m` : `${ESC}${prefix};5;${nearestPaletteIndex(color)}m`
   })
+}
+
+const CUBE_LEVELS = [0, 95, 135, 175, 215, 255] as const
+/** The color cube and gray ramp of the xterm 256-color palette, which start at entry 16. */
+const XTERM_PALETTE: readonly Rgb[] = [
+  ...CUBE_LEVELS.flatMap((red) => CUBE_LEVELS.flatMap((green) => CUBE_LEVELS.map((blue): Rgb => [red, green, blue]))),
+  ...Array.from({ length: 24 }, (_, index): Rgb => [8 + index * 10, 8 + index * 10, 8 + index * 10]),
+]
+
+function nearestPaletteIndex(color: Rgb): number {
+  const distances = XTERM_PALETTE.map((entry) => {
+    const [red, green, blue] = [entry[0] - color[0], entry[1] - color[1], entry[2] - color[2]]
+    // Counting how far the channels drift apart keeps the hue, so a red does not become pink.
+    return red ** 2 + green ** 2 + blue ** 2 + (red - green) ** 2 + (green - blue) ** 2 + (blue - red) ** 2
+  })
+  return 16 + distances.indexOf(Math.min(...distances))
 }
 
 export interface FrogAnimationRun {

@@ -3,20 +3,28 @@ import { StringDecoder } from 'node:string_decoder'
 
 import type { ResolvedColorMode } from '../ui/chat/types.js'
 import { KEYBOARD_QUERY, resetKeyboardSupport, setProtocolSupported } from './keyboard.js'
-import { restoreTerminalModes } from './terminal.js'
+import { restoreTerminalModes, setAppleTerminalReplied } from './terminal.js'
 
 const BACKGROUND_QUERY = '\u001b]11;?\u001b\\'
 const BACKGROUND_RESPONSE_PREFIX = '\u001b]11;'
 const BACKGROUND_VALUE = /^(?:rgb|rgba):([\da-f]{1,4})\/([\da-f]{1,4})\/([\da-f]{1,4})(?:\/[\da-f]{1,4})?$/iu
 const COLOR_SCHEME_REPORT_PREFIX = '\u001b[?997;'
+/** Secondary device attributes, which name the terminal even over SSH. No key sends the prefix of the reply. */
+const DEVICE_QUERY = '\u001b[>c'
+const DEVICE_RESPONSE_PREFIX = '\u001b[>'
+/** As in Vim's `term.c`. iTerm2 shares the version but starts with 0. */
+const APPLE_TERMINAL_RESPONSE = '\u001b[>1;95;0c'
 const RESPONSE_PREFIXES = [BACKGROUND_RESPONSE_PREFIX, COLOR_SCHEME_REPORT_PREFIX]
 const COLOR_SCHEME_NOTIFICATIONS = { enable: '\u001b[?2031h', disable: '\u001b[?2031l' } as const
 const THEME_RESPONSE = new RegExp(
-  String.raw`\x1b\[\?997;[12]n|\x1b\[\?\d+u|\x1b\]11;[^\x07\x1b]*(?:\x07|\x1b\\)`,
+  String.raw`\x1b\[\?997;[12]n|\x1b\[\?\d+u|\x1b\[>[\d;]*c|\x1b\]11;[^\x07\x1b]*(?:\x07|\x1b\\)`,
   'giu'
 )
 const INCOMPLETE_KEYBOARD_RESPONSE = new RegExp(String.raw`^\x1b\[\?\d*$`, 'u')
+const INCOMPLETE_DEVICE_RESPONSE = new RegExp(String.raw`^\x1b\[>[\d;]*$`, 'u')
 const QUERY_TIMEOUT_MS = 100
+/** No key sends the start of a device reply, so a stalled one can be held for long without delaying input. */
+const DEVICE_RESPONSE_HOLD_MS = 2_000
 let detectedMode: ResolvedColorMode = 'dark'
 let detectedCanvas: string | undefined
 const modeListeners = new Set<() => void>()
@@ -40,6 +48,7 @@ export function observeTerminalColorMode(
   timeoutMs = QUERY_TIMEOUT_MS
 ): { input: NodeJS.ReadStream; ready: Promise<void>; dispose(): void } {
   resetKeyboardSupport()
+  setAppleTerminalReplied(false)
   if (!input.isTTY || !output.isTTY || typeof input.setRawMode !== 'function') {
     setColorMode('dark')
     return { input, ready: Promise.resolve(), dispose: (): void => {} }
@@ -77,6 +86,7 @@ export function observeTerminalColorMode(
         },
         changed: () => output.write(BACKGROUND_QUERY),
         keyboard: setProtocolSupported,
+        device: (value) => setAppleTerminalReplied(value === APPLE_TERMINAL_RESPONSE),
       })
       pending = result.pending
       if (pending) {
@@ -85,7 +95,7 @@ export function observeTerminalColorMode(
             filtered.push(pending)
             pending = ''
           },
-          RESPONSE_PREFIXES.some((prefix) => pending.startsWith(prefix)) ? timeoutMs : 10
+          pendingHoldMs(pending, timeoutMs)
         )
       }
       callback(undefined, result.output)
@@ -145,7 +155,7 @@ export function observeTerminalColorMode(
     input.setRawMode(true)
     input.pipe(filtered)
     // Asked first, so that the answers are in before the background color ends the wait.
-    output.write(`${KEYBOARD_QUERY}${COLOR_SCHEME_NOTIFICATIONS.enable}${BACKGROUND_QUERY}`)
+    output.write(`${KEYBOARD_QUERY}${DEVICE_QUERY}${COLOR_SCHEME_NOTIFICATIONS.enable}${BACKGROUND_QUERY}`)
   } catch {
     dispose()
     setColorMode('dark')
@@ -156,13 +166,15 @@ export function observeTerminalColorMode(
 
 function readThemeResponses(
   value: string,
-  onResponse: { background(value: string): void; changed(): void; keyboard(): void }
+  onResponse: { background(value: string): void; changed(): void; keyboard(): void; device(value: string): void }
 ): { output: string; pending: string } {
   const output = value.replace(THEME_RESPONSE, (response) => {
     if (response.startsWith(BACKGROUND_RESPONSE_PREFIX)) {
       onResponse.background(response)
     } else if (response.endsWith('u')) {
       onResponse.keyboard()
+    } else if (response.startsWith(DEVICE_RESPONSE_PREFIX)) {
+      onResponse.device(response)
     } else {
       onResponse.changed()
     }
@@ -174,13 +186,18 @@ function readThemeResponses(
     : { output: output.slice(0, pendingStart), pending: output.slice(pendingStart) }
 }
 
+function pendingHoldMs(pending: string, timeoutMs: number): number {
+  if (INCOMPLETE_DEVICE_RESPONSE.test(pending)) return DEVICE_RESPONSE_HOLD_MS
+  return RESPONSE_PREFIXES.some((prefix) => pending.startsWith(prefix)) ? timeoutMs : 10
+}
+
 function incompleteResponseStart(value: string): number {
   const started = Math.max(...RESPONSE_PREFIXES.map((prefix) => value.lastIndexOf(prefix)))
   if (started >= 0) return started
   const escape = value.lastIndexOf('\u001b')
   if (escape < 0) return -1
   const suffix = value.slice(escape)
-  if (INCOMPLETE_KEYBOARD_RESPONSE.test(suffix)) return escape
+  if (INCOMPLETE_KEYBOARD_RESPONSE.test(suffix) || INCOMPLETE_DEVICE_RESPONSE.test(suffix)) return escape
   return RESPONSE_PREFIXES.some((prefix) => prefix.startsWith(suffix)) ? escape : -1
 }
 

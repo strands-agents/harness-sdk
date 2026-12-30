@@ -5,24 +5,26 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactElement,
   type ReactNode,
 } from 'react'
 import { Box, type DOMElement, useStdin, useStdout } from '#ink'
+import { blockGlyphsLeaveGaps, subscribeBlockGlyphs } from '../terminal/terminal.js'
 import { useTerminalInput } from './input.js'
 import { type FrogTheme } from './chat/controller.js'
 import {
   FROG_BRAND_EASTER_EGG_DURATION_MS,
-  FROG_FULL_LOCKUP_MIN_WIDTH,
   FROG_INTRO_DURATION_MS,
-  frogStartupHeight,
+  frogLockupSize,
+  frogLockupSizes,
   frogStartupHitbox,
-  frogStartupWidth,
+  isFullLockup,
   renderFrogBrandEasterEggFrame,
   renderFrogSpiralFrame,
   renderFrogStartupLockup,
 } from './frog-renderer.js'
-import { startupLockupLeft, startupLockupTopPadding, COMPACT_LOCKUP_TOP_PADDING } from './interaction.js'
+import { startupLockupLeft, startupLockupTopPadding } from './interaction.js'
 import { Text, useTheme } from './theme.js'
 import { useTerminalSize } from './terminal-size.js'
 import { type AppearanceSettings } from './setup/steps.js'
@@ -40,7 +42,8 @@ export const useStartupContentRows = (): number => {
 export const startupHeaderLayout = (
   terminalWidth: number,
   availableHeight: number,
-  reservedRightWidth = 0
+  reservedRightWidth = 0,
+  visibleRows = Infinity
 ): {
   maxWidth: number
   lockupWidth: number
@@ -51,11 +54,12 @@ export const startupHeaderLayout = (
 } => {
   const maxWidth = Math.max(1, terminalWidth - 2)
   const artworkMaxWidth = Math.max(1, maxWidth - reservedRightWidth)
-  // Sized to the artwork so the column centers it.
-  const lockupWidth = frogStartupWidth(artworkMaxWidth, frogStartupHeight(artworkMaxWidth, availableHeight))
-  const lockupHeight = frogStartupHeight(lockupWidth, availableHeight)
-  const fullLockup =
-    lockupWidth >= FROG_FULL_LOCKUP_MIN_WIDTH && lockupHeight >= frogStartupHeight(lockupWidth, Infinity)
+  const lockup = frogLockupSize(artworkMaxWidth, availableHeight, visibleRows)
+  if (!lockup) {
+    return { maxWidth, lockupWidth: 0, lockupHeight: 0, fullLockup: false, paddingTop: 0, headerHeight: 0 }
+  }
+  const { width: lockupWidth, height: lockupHeight } = lockup
+  const fullLockup = isFullLockup(lockupWidth, lockupHeight)
   const paddingTop = startupLockupTopPadding(fullLockup, lockupHeight)
   // The hopping frog needs more headroom than the resting artwork.
   const headerHeight = fullLockup ? 24 : paddingTop + lockupHeight + 1
@@ -86,13 +90,15 @@ export function StartupView({
   theme: FrogTheme
   party?: boolean
   partyElapsedMs?: number
-}): ReactElement {
+}): ReactElement | null {
   const palette = useTheme()
+  useSyncExternalStore(subscribeBlockGlyphs, blockGlyphsLeaveGaps, blockGlyphsLeaveGaps)
   const frogOptions = { colorMode: palette.mode }
   const { maxWidth, lockupWidth, lockupHeight, fullLockup, paddingTop, headerHeight } = startupHeaderLayout(
     terminalWidth,
     availableHeight,
-    reservedRightWidth
+    reservedRightWidth,
+    maxHeight
   )
   const headerRows = Math.max(1, Math.min(headerHeight, maxHeight))
   const lockupTop = Math.max(0, Math.min(paddingTop, headerRows - lockupHeight))
@@ -107,6 +113,9 @@ export function StartupView({
   const lockupLeft = startupLockupLeft(maxWidth, lockupWidth, horizontalOffset)
   const animationOrigin = frogBrandElapsedMs === undefined ? { x: 0, y: 0 } : { x: lockupLeft, y: lockupTop }
   const brandProgress = animate ? brandElapsedMs / FROG_BRAND_EASTER_EGG_DURATION_MS : brandElapsedMs < 800 ? 0.54 : 1
+  if (lockupHeight === 0) {
+    return null
+  }
   if (introElapsedMs < FROG_INTRO_DURATION_MS && frogBrandElapsedMs === undefined) {
     return (
       <Box width="100%" height={headerRows} flexShrink={0} overflow="hidden">
@@ -221,6 +230,19 @@ export function useStartupIntro(startedAt: number | undefined, animate: boolean)
   return animate ? elapsedMs : FROG_INTRO_DURATION_MS
 }
 
+/** Whether the intro is still playing, without a render for each of its frames. */
+export function useIntroPlaying(startedAt: number | undefined, animate: boolean): boolean {
+  const [ended, setEnded] = useState<number>()
+  const playing =
+    animate && startedAt !== undefined && ended !== startedAt && Date.now() - startedAt < FROG_INTRO_DURATION_MS
+  useEffect(() => {
+    if (!playing) return
+    const timer = setTimeout(() => setEnded(startedAt), startedAt + FROG_INTRO_DURATION_MS - Date.now())
+    return (): void => clearTimeout(timer)
+  }, [playing, startedAt])
+  return playing
+}
+
 const easeOutCubic = (progress: number): number => 1 - (1 - progress) ** 3
 
 export function RisingStartupCard({
@@ -253,7 +275,7 @@ export function RisingStartupCard({
 
 export function useBrandAnimationFrame(elapsedMs: number, width: number, height: number): number {
   const previous = useRef({ elapsedMs, complete: false })
-  const fits = width >= FROG_FULL_LOCKUP_MIN_WIDTH && height >= frogStartupHeight(width, Infinity)
+  const fits = isFullLockup(width, height)
   // A decreasing clock starts a new click animation; expanding the canvas does not.
   const complete = !fits || (elapsedMs >= previous.current.elapsedMs && previous.current.complete)
   useLayoutEffect(() => {
@@ -288,25 +310,16 @@ export function useBrandAnimation(animationId: number | undefined, animate = tru
 // Sized for the tallest step so the brand never resizes between steps.
 const SETUP_CONTENT_MIN_HEIGHT = 24
 
-/** Sizes the lockup for the room setup leaves it and centers it exactly as the chat startup view does. */
+/** Sizes and centers the lockup as the chat startup view does. Without room for artwork, setup shows no brand. */
 export function setupBrandFrame(
   width: number,
   terminalHeight: number
-): { left: number; width: number; height: number; top: number } {
+): { left: number; width: number; height: number; top: number } | undefined {
   const maxWidth = Math.max(1, width)
-  const fullHeight = frogStartupHeight(maxWidth, Number.POSITIVE_INFINITY)
-  const fullTop = startupLockupTopPadding(maxWidth >= FROG_FULL_LOCKUP_MIN_WIDTH, fullHeight)
-  const placed = (height: number, top: number): { left: number; width: number; height: number; top: number } => {
-    const lockupWidth = frogStartupWidth(maxWidth, height)
-    return { left: startupLockupLeft(maxWidth, lockupWidth), width: lockupWidth, height, top }
-  }
-  if (terminalHeight - SETUP_CONTENT_MIN_HEIGHT - fullTop >= fullHeight) {
-    return placed(fullHeight, fullTop)
-  }
-  const availableHeight = Math.max(1, terminalHeight - SETUP_CONTENT_MIN_HEIGHT - COMPACT_LOCKUP_TOP_PADDING)
-  // Compact startup sizing reserves eight surrounding rows; setup already reserves its content and padding.
-  const height = Math.min(availableHeight, frogStartupHeight(maxWidth, availableHeight + 8))
-  return placed(height, startupLockupTopPadding(false, height))
+  const lockup = frogLockupSizes(maxWidth)
+    .map((size) => ({ ...size, top: startupLockupTopPadding(isFullLockup(size.width, size.height), size.height) }))
+    .find(({ height, top }) => height > 1 && terminalHeight - SETUP_CONTENT_MIN_HEIGHT - top >= height)
+  return lockup ? { ...lockup, left: startupLockupLeft(maxWidth, lockup.width) } : undefined
 }
 
 export function SetupBrand({
@@ -327,6 +340,7 @@ export function SetupBrand({
   onFrogElement(element: DOMElement | null): void
 }): ReactElement {
   const palette = useTheme()
+  useSyncExternalStore(subscribeBlockGlyphs, blockGlyphsLeaveGaps, blockGlyphsLeaveGaps)
   const frogTheme = appearance.frogTheme
   const frogOptions = { colorMode: palette.mode }
   const { left, width, height, top } = frame

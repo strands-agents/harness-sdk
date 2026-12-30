@@ -346,9 +346,7 @@ function SetupWizardContent({
   const stackedReview = bubbleWidth < 72
   const lockupWidth = Math.max(1, width - 2)
   const brandFrame = setupBrandFrame(lockupWidth, height)
-  const lockupHeight = brandFrame.height
-  const showBrand = lockupHeight > 1
-  const brandHeight = showBrand ? lockupHeight + brandFrame.top : 0
+  const brandHeight = brandFrame ? brandFrame.height + brandFrame.top : 0
   const {
     columns: openingColumns,
     rows: openingRows,
@@ -2106,7 +2104,7 @@ function SetupWizardContent({
   ])
 
   const frogClockMs = useBrandAnimation(frogAnimationId)
-  const frogElapsedMs = useBrandAnimationFrame(frogClockMs, brandFrame.width, brandFrame.height)
+  const frogElapsedMs = useBrandAnimationFrame(frogClockMs, brandFrame?.width ?? 0, brandFrame?.height ?? 0)
 
   useTerminalInput((input, key) => {
     if (panelTransition.transitioning) return
@@ -2720,7 +2718,7 @@ function SetupWizardContent({
 
   return (
     <Box width={width} height={height} paddingX={1} flexDirection="column" overflow="hidden">
-      {showBrand ? (
+      {brandFrame ? (
         <SetupBrand
           frame={brandFrame}
           containerWidth={lockupWidth}
