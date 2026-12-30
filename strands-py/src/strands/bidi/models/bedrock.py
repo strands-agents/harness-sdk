@@ -72,6 +72,9 @@ logger = logging.getLogger(__name__)
 # Bound on waiting for Nova to go idle before sending a tool result after restart anyway.
 _TOOL_RESULT_AFTER_RESTART_WAIT_S = 30
 
+# Bound on ending the prompt in stop(), matching websockets' default close timeout.
+_STOP_TIMEOUT_S = 10
+
 # TODO: Remove the CRT lifecycle workaround when both upstream issues are fixed:
 # https://github.com/aws/aws-sdk-python/issues/13
 # https://github.com/awslabs/aws-crt-python/issues/762
@@ -375,23 +378,34 @@ class BedrockNovaSonicModel(BidiModel, AudioCapable, Restartable):
     async def stop(self) -> None:
         """End the prompt and close the connection. Repeated calls are safe.
 
+        A stalled connection never takes the prompt end, so after 10 seconds the client closes it instead.
+
         Raises:
-            RuntimeError: If closing the connection fails.
+            RuntimeError: If closing the connection fails, or the prompt end times out.
         """
         self._stopping = True
+        stalled = False
 
         async def stop_prompt() -> None:
+            nonlocal stalled
             # A failed start skips the prompt end, which would block on a stream that stopped draining.
             if self._stream is None or not self._prompt_open:
                 return
 
+            end_events: list[dict[str, Any]] = []
             if self._audio_content_id is not None:
-                await self._send_nova_events(self._to_nova_content_end_event(self._audio_content_id))
-            await self._send_nova_events({"promptEnd": {"promptName": self._connection_id}}, {"connectionEnd": {}})
+                end_events.append(self._to_nova_content_end_event(self._audio_content_id))
+            end_events += [{"promptEnd": {"promptName": self._connection_id}}, {"connectionEnd": {}}]
+            try:
+                await asyncio.wait_for(self._send_nova_events(*end_events), timeout=_STOP_TIMEOUT_S)
+            except asyncio.TimeoutError:
+                stalled = True
+                raise
 
         async def stop_stream() -> None:
             try:
-                if self._stream is not None:
+                # Closing a stalled stream would wait forever to flush its end frame.
+                if self._stream is not None and not stalled:
                     await self._stream.close()
             finally:
                 self._stream = None

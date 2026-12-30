@@ -1353,6 +1353,21 @@ async def test_stop_clears_connection_when_close_fails(started_model, client, st
 
 
 @pytest.mark.asyncio
+async def test_stop_closes_a_stalled_connection_without_closing_the_stream(started_model, client, stream, monkeypatch):
+    monkeypatch.setattr(nova, "_STOP_TIMEOUT_S", 0.01)
+
+    async def stall(_chunk):
+        await asyncio.Event().wait()
+
+    stream.input_stream.send.side_effect = stall
+    with pytest.raises(RuntimeError, match="TimeoutError"):
+        await asyncio.wait_for(started_model.stop(), timeout=1)
+
+    stream.close.assert_not_awaited()
+    client.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_stop_forgets_tool_uses(started_model, receiver, client, stream):
     await drain(receiver, stream, tool_use("call-1"))
     await started_model.stop()
