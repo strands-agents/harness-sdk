@@ -29,10 +29,10 @@ export const CACHE_LIFETIMES: ReadonlySet<string> = new Set(['30m', '12h'])
  * The `CacheConfig`-derived fields both OpenAI request shapes share.
  */
 interface CacheableRequest {
-  prompt_cache_key?: string
+  prompt_cache_key?: string | null
   prompt_cache_retention?: RetentionLiteral | null
-  // Not yet in the openai typings; written only for models that take cache points.
-  prompt_cache_options?: Record<string, unknown>
+  // Typed loosely: openai 6.x lacks it and 7.x types it per request. Written only for models that take cache points.
+  prompt_cache_options?: object
 }
 
 /**

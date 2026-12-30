@@ -1,0 +1,9 @@
+name: Gemini Decision Model
+description: Answer closed questions for Strands agents with Google's Gemini Decisions API, called through the @google/genai SDK.
+integrationType: decision-model
+maintainedBy: strands
+languages:
+  typescript: {}
+github: https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/decisions/gemini-decision-model.ts
+docsPage: docs/user-guide/sdk/decision-models/models/gemini
+addedDate: 2026-12-03

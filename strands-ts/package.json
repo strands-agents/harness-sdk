@@ -44,10 +44,18 @@
       "types": "./dist/src/decisions/sagemaker.d.ts",
       "default": "./dist/src/decisions/sagemaker.js"
     },
+    "./decisions/gemini": {
+      "types": "./dist/src/decisions/gemini-decision-model.d.ts",
+      "default": "./dist/src/decisions/gemini-decision-model.js"
+    },
     "./decisions/http": {
       "types": "./dist/src/decisions/http-decision-model.d.ts",
       "node": "./dist/src/decisions/http-decision-model.node.js",
       "default": "./dist/src/decisions/http-decision-model.js"
+    },
+    "./decisions/openai": {
+      "types": "./dist/src/decisions/openai-decision-model.d.ts",
+      "default": "./dist/src/decisions/openai-decision-model.js"
     },
     "./models/vercel": {
       "types": "./dist/src/models/vercel.d.ts",
@@ -316,7 +324,7 @@
     "@cedar-policy/cedar-wasm": "^4.14.0",
     "@cedar-policy/mcp-schema-generator-wasm": "^0.6.1",
     "@eslint/js": "^10.0.1",
-    "@google/genai": "^2.30.0",
+    "@google/genai": "~3.7.0",
     "@modelcontextprotocol/node": "^2.1.2",
     "@modelcontextprotocol/sdk": "^1.32.1",
     "@modelcontextprotocol/server": "^2.0.0",
@@ -341,7 +349,7 @@
     "eslint": "^10.13.0",
     "eslint-plugin-tsdoc": "^0.5.4",
     "express": "^5.3.0",
-    "openai": "^6.45.0",
+    "openai": "~7.69.0",
     "playwright": "^1.64.1",
     "tsx": "^4.23.15",
     "turndown": "^7.2.4",
@@ -383,7 +391,7 @@
     "@aws/dogwood-wasm": "^1.1.0",
     "@cedar-policy/cedar-wasm": "^4.0.0",
     "@cedar-policy/mcp-schema-generator-wasm": "^0.6.0",
-    "@google/genai": "^2.6.0",
+    "@google/genai": ">=2.6.0 <4",
     "@modelcontextprotocol/client": "^2.0.0",
     "@opentelemetry/api": "^1.9.0",
     "@opentelemetry/baggage-span-processor": "^0.5.0",
@@ -396,7 +404,7 @@
     "@smithy/types": "^4.15.1",
     "@tobilu/qmd": "^2.8.0",
     "express": "^5.1.0",
-    "openai": "^6.45.0",
+    "openai": ">=6.45.0 <8",
     "turndown": "^7.2.4",
     "zod": "^4.5.4"
   },
