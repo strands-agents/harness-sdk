@@ -1,0 +1,10 @@
+name: capsule-strands
+description: Capsule Security plugin that enforces runtime policies on Strands agents, blocking or masking risky prompts, tool calls and tool results in real time.
+integrationType: plugin
+maintainedBy: partner
+languages:
+  python:
+    package: capsule-strands
+github: https://github.com/capsulesecurity/capsule-strands
+docsUrl: https://docs.capsulesecurity.io/guides/strands
+addedDate: 2026-12-16
