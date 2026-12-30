@@ -29,6 +29,7 @@ use crate::config::BuiltinPluginName;
 use crate::defaults::{DEFAULT_BUILTIN_PLUGINS, DEFAULT_MODEL, DEFAULT_SESSION_DIR, DEFAULT_SKILLS_DIR};
 use crate::env::Env;
 use crate::factory::{BUILTIN_TOOL_FACTORY, BuiltinToolFactory, ENVIRONMENT_PLUGIN_NAME};
+use crate::folders::refuse_linked_folder;
 use crate::interventions::{InterventionsOption, resolve_interventions};
 use crate::memory::{ResolveMemoryOptions, resolve_memory};
 use crate::models::{ModelPlan, ModelRequest, resolve_model};
@@ -715,6 +716,7 @@ fn session_parts(session: Option<SessionOption>) -> strands::Result<Option<Sessi
     }
     let dir = config.dir.unwrap_or_else(|| PathBuf::from(DEFAULT_SESSION_DIR));
     let session_id = config.id.as_deref().map_or_else(random_session_id, sanitize_session_id);
+    refuse_linked_folder("session", &dir.join(&session_id), &dir)?;
     let manager = SessionManager::new(SessionManagerConfig {
         storage: Some(Arc::new(LocalFileStorage::new(&dir).namespace("")?)),
         session_id: Some(session_id.clone()),

@@ -882,6 +882,12 @@ permissions and symlink handling.
                             └── snapshot_<uuid7>.json
 ```
 
+`LocalFileStorage` on the host filesystem refuses to read or write a file when the
+file, or any directory between the storage root and the file, is a symlink; the root
+itself and the directories above it may be symlinks. It does not yet restrict
+permissions or refuse named pipes. A `LocalFileStorage` bound to a sandbox uses the
+sandbox's symlink handling.
+
 </Tab>
 </Tabs>
 

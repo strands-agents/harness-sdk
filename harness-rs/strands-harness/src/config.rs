@@ -25,6 +25,7 @@ use crate::types::{
 pub use options::harness_agent_options_from_config;
 #[cfg(test)]
 pub(crate) use options::harness_agent_options_from_config_with_env;
+pub(crate) use options::normalize;
 pub(crate) use validate::normalize_harness_agent_config;
 
 /// A built-in tool (`BuiltinToolName`).

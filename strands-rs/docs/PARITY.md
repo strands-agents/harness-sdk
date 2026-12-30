@@ -1438,7 +1438,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `src/storage/__tests__/local-file-storage.test.node.ts`
 
 - Rust tests: `strands/src/storage/local_file_storage.rs`
-- Ported / total: 31 / 44
+- Ported / total: 36 / 44
 - Gaps:
   - Not ported: "marks QmdSearchStrategy as requiring host filesystem access" (`QmdSearchStrategy` comes in a later v0.x
     release).
@@ -1452,14 +1452,16 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     bound storage.
   - "stores a key with a leading slash under the base directory" is `keeps_every_write_under_the_base_directory`,
     which also covers dotted and drive-prefixed keys; Rust adds `rejects_a_segment_that_is_not_one_plain_name`.
-  - Rust does not yet restrict the storage root to its owner or refuse symbolic links and named pipes.
+  - "%s, refuses to read and logs it once" and "%s, refuses to write" are
+    `refuses_to_read_through_a_symbolic_link_and_logs_it_once` and `refuses_to_write_through_a_symbolic_link`, each
+    looping over both rows.
+  - Rust refuses symbolic links but does not yet restrict the storage root to its owner, refuse named pipes, or open
+    with `O_NOFOLLOW`.
   - Not ported yet: "writes when the directory above the storage root cannot be created, as on a Windows drive root",
     "creates the storage root, its directories and its files accessible to the owner only", "creates the storage root
     accessible to the owner only when %s", "leaves the mode of an existing storage root unchanged", "refuses to read
     through a symbolic link swapped in after the check", "does not write through a symbolic link planted at the
-    scratch path", "%s, refuses to read and logs it once", "%s, refuses to write", "refuses a namespace whose
-    directory is the link", "refuses to delete through a linked directory", "follows a storage root that is itself a
-    symbolic link", "refuses to read a named pipe without blocking"
+    scratch path", "refuses to read a named pipe without blocking"
 
 ### `src/storage/__tests__/local-file-storage.test-d.ts`
 

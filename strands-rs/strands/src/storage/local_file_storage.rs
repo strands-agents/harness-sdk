@@ -10,6 +10,7 @@ use async_trait::async_trait;
 use super::search::{KeywordSearchStrategy, SearchStrategy, StorageSearchResult};
 use super::{Storage, normalize_key, normalize_prefix, sort_keys};
 use crate::error::{Error, Result, StorageError};
+use crate::logging::warn_once;
 use crate::sandbox::Sandbox;
 
 /// Marks the scratch file of an in-progress write; listings skip files whose name contains it.
@@ -43,9 +44,12 @@ impl fmt::Debug for LocalFileStorageConfig {
 ///
 /// The key's `/` segments map onto directories: key `a/b.json` is the file `<base_dir>/a/b.json`.
 /// Writes are atomic: the bytes go to a scratch sibling that is then renamed over the target, so
-/// a crash mid-write never leaves a partial file. Missing directories are created on write. Bound
-/// to a [`Sandbox`] (see [`for_sandbox`](Self::for_sandbox)), all I/O goes through the sandbox
-/// instead, and atomicity is the sandbox's.
+/// a crash mid-write never leaves a partial file. Missing directories are created on write. A key
+/// whose file, or a directory below the storage root on the way to it, is a symbolic link is
+/// refused; the root (the base directory before any [`namespace`](Self::namespace)) and the
+/// directories above it may be links. Bound to a [`Sandbox`] (see
+/// [`for_sandbox`](Self::for_sandbox)), all I/O goes through the sandbox instead, and atomicity
+/// is the sandbox's.
 ///
 /// The harness keeps its sessions in `LocalFileStorage::new("./.agent").namespace("sessions")`,
 /// the on-disk layout shared with the other Strands harness SDKs.
@@ -66,6 +70,8 @@ impl fmt::Debug for LocalFileStorageConfig {
 #[derive(Clone)]
 pub struct LocalFileStorage {
     base_dir: PathBuf,
+    /// Where the link check starts: the base directory before any namespace.
+    root_dir: PathBuf,
     namespaced: bool,
     search_strategy: Option<Arc<dyn SearchStrategy>>,
     sandbox: Option<Arc<dyn Sandbox>>,
@@ -74,8 +80,10 @@ pub struct LocalFileStorage {
 impl LocalFileStorage {
     /// Storage rooted at `base_dir`, using the default keyword search.
     pub fn new(base_dir: impl AsRef<Path>) -> Self {
+        let base_dir: PathBuf = base_dir.as_ref().components().collect();
         Self {
-            base_dir: base_dir.as_ref().components().collect(),
+            root_dir: base_dir.clone(),
+            base_dir,
             namespaced: false,
             search_strategy: None,
             sandbox: None,
@@ -130,6 +138,7 @@ impl LocalFileStorage {
             search_strategy,
             namespaced: false,
             base_dir: self.base_dir.clone(),
+            root_dir: self.root_dir.clone(),
         }
     }
 
@@ -150,6 +159,7 @@ impl LocalFileStorage {
         let base_dir = join_segments(&self.base_dir, &normalized, "prefix", prefix)?;
         Ok(Self {
             base_dir,
+            root_dir: self.root_dir.clone(),
             namespaced: true,
             search_strategy: self.search_strategy.clone(),
             sandbox: self.sandbox.clone(),
@@ -301,6 +311,24 @@ fn is_sandbox_not_found(error: &Error) -> bool {
     }
 }
 
+/// Whether `path`, or a directory between `root` and it, is a symbolic link. `root` and the
+/// directories above it may be links; the walk stops at the first path that does not exist yet.
+async fn has_link_below(root: &Path, path: &Path) -> bool {
+    let Ok(below) = path.strip_prefix(root) else {
+        return false;
+    };
+    let mut current = root.to_path_buf();
+    for segment in below.components() {
+        current.push(segment);
+        match tokio::fs::symlink_metadata(&current).await {
+            Ok(metadata) if metadata.file_type().is_symlink() => return true,
+            Ok(_) => {}
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
 /// The names of `dir`'s entries and whether each is a directory (symlinks are not followed).
 async fn read_dir_entries(dir: &Path) -> io::Result<Vec<(String, bool)>> {
     let mut entries = tokio::fs::read_dir(dir).await?;
@@ -338,6 +366,10 @@ impl Storage for LocalFileStorage {
             });
         }
         let path = self.path_for(&normalized, key)?;
+        if has_link_below(&self.root_dir, &path).await {
+            let message = format!("Refusing to write '{normalized}' through a symbolic link in local storage");
+            return Err(StorageError::new(message).into());
+        }
         let scratch = scratch_path(&path);
         if let Err(error) = write_atomically(&path, &scratch, data).await {
             tokio::fs::remove_file(&scratch).await.ok();
@@ -362,7 +394,17 @@ impl Storage for LocalFileStorage {
                 }
             };
         }
-        match tokio::fs::read(self.path_for(&normalized, key)?).await {
+        let path = self.path_for(&normalized, key)?;
+        if has_link_below(&self.root_dir, &path).await {
+            // Callers such as keyword search skip a key that fails to read, so the refusal is also logged.
+            warn_once(&format!(
+                "path=<{}> | refusing to read symbolic link in local storage",
+                path.display()
+            ));
+            let message = format!("Refusing to read '{normalized}' through a symbolic link in local storage");
+            return Err(StorageError::new(message).into());
+        }
+        match tokio::fs::read(&path).await {
             Ok(bytes) => Ok(Some(bytes)),
             Err(error) if is_not_found(&error) => Ok(None),
             Err(error) => {
@@ -384,7 +426,15 @@ impl Storage for LocalFileStorage {
                 }
             };
         }
-        match tokio::fs::remove_file(self.path_for(&normalized, key)?).await {
+        let path = self.path_for(&normalized, key)?;
+        // A link at the key itself is safe to delete: removing it leaves its target alone.
+        if let Some(parent) = path.parent()
+            && has_link_below(&self.root_dir, parent).await
+        {
+            let message = format!("Refusing to delete '{normalized}' through a symbolic link in local storage");
+            return Err(StorageError::new(message).into());
+        }
+        match tokio::fs::remove_file(&path).await {
             Ok(()) => Ok(()),
             Err(error) if is_not_found(&error) => Ok(()),
             Err(error) => {
@@ -578,6 +628,122 @@ mod tests {
         storage.delete("nonexistent").await.unwrap();
         storage.write("file", &[1]).await.unwrap();
         storage.delete("file/child").await.unwrap();
+    }
+
+    /// The storage root with an `ns` directory, and an `outside` directory holding `secret.txt`
+    /// next to the root.
+    #[cfg(unix)]
+    fn setup_outside() -> (TempDir, PathBuf, PathBuf, LocalFileStorage) {
+        let (dir, base, storage) = setup();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(base.join("ns")).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "outside").unwrap();
+        (dir, base, outside, storage)
+    }
+
+    /// Plants each kind of link in a fresh storage: one at the key, one on a directory below the
+    /// root. Returns the key that reaches through it.
+    #[cfg(unix)]
+    fn plant(case: usize, base: &Path, outside: &Path) -> &'static str {
+        let (key, target, link) = [
+            ("ns/key.txt", outside.join("secret.txt"), base.join("ns/key.txt")),
+            ("ns/linked/secret.txt", outside.to_path_buf(), base.join("ns/linked")),
+        ][case]
+            .clone();
+        std::os::unix::fs::symlink(target, link).unwrap();
+        key
+    }
+
+    #[cfg(unix)]
+    fn names(dir: &Path) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn refuses_to_read_through_a_symbolic_link_and_logs_it_once() {
+        for case in 0..2 {
+            let (_dir, base, outside, storage) = setup_outside();
+            let key = plant(case, &base, &outside);
+            let (logs, _guard) = crate::test_support::record_logs();
+
+            let error = storage.read(key).await.unwrap_err();
+            storage.read(key).await.unwrap_err();
+
+            assert_eq!(
+                error.to_string(),
+                format!("Refusing to read '{key}' through a symbolic link in local storage")
+            );
+            let warning = format!(
+                "path=<{}> | refusing to read symbolic link in local storage",
+                base.join(key).display()
+            );
+            assert_eq!(logs.text().matches(&warning).count(), 1, "{}", logs.text());
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn refuses_to_write_through_a_symbolic_link() {
+        for case in 0..2 {
+            let (_dir, base, outside, storage) = setup_outside();
+            let key = plant(case, &base, &outside);
+
+            let error = storage.write(key, b"stored").await.unwrap_err();
+
+            assert_eq!(
+                error.to_string(),
+                format!("Refusing to write '{key}' through a symbolic link in local storage")
+            );
+            assert_eq!(names(&outside), ["secret.txt"]);
+            assert_eq!(std::fs::read_to_string(outside.join("secret.txt")).unwrap(), "outside");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn refuses_a_namespace_whose_directory_is_the_link() {
+        let (_dir, base, outside, storage) = setup_outside();
+        plant(1, &base, &outside);
+        let namespaced = storage.namespace("ns").unwrap().namespace("linked").unwrap();
+
+        namespaced.read("secret.txt").await.unwrap_err();
+        namespaced.write("pwn.txt", b"stored").await.unwrap_err();
+        assert_eq!(names(&outside), ["secret.txt"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn refuses_to_delete_through_a_linked_directory() {
+        let (_dir, base, outside, storage) = setup_outside();
+        let key = plant(1, &base, &outside);
+
+        let error = storage.delete(key).await.unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            format!("Refusing to delete '{key}' through a symbolic link in local storage")
+        );
+        assert_eq!(names(&outside), ["secret.txt"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn follows_a_storage_root_that_is_itself_a_symbolic_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, dir.path().join("link")).unwrap();
+        let linked = LocalFileStorage::new(dir.path().join("link"));
+
+        linked.write("a/key.txt", b"stored").await.unwrap();
+
+        assert_eq!(linked.read("a/key.txt").await.unwrap(), Some(b"stored".to_vec()));
+        assert_eq!(std::fs::read_to_string(real.join("a/key.txt")).unwrap(), "stored");
     }
 
     #[tokio::test]
