@@ -10,6 +10,7 @@ import {
   promptViewport,
   reduceInput,
   reduceInputSequence,
+  restorePrompt,
   submitEditor,
   type EditorState,
 } from '../../src/terminal/composer.js'
@@ -100,6 +101,13 @@ describe('prompt editor input', () => {
       action: 'none',
       state: { input: '/exit', cursor: 5 },
     })
+  })
+
+  it.each([
+    ['a message', 'text', 'text\ntyped since'],
+    ['a command, which would take the text below it', '/compact', 'typed since\n/compact'],
+  ])('returns %s', (_, prompt, input) => {
+    expect(restorePrompt({ ...emptyEditor(), input: 'typed since', cursor: 11 }, prompt).input).toBe(input)
   })
 
   it('completes slash-command arguments', () => {

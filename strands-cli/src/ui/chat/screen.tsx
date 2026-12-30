@@ -441,7 +441,7 @@ export function ChatApp({
       if (!prompt) return
       setFocusedQueuedPrompt(undefined)
       const currentEditor = composer.editor
-      composer.editing = { id, prompt: prompt.prompt, draft: composer.editing?.draft ?? currentEditor }
+      composer.editing = { id, draft: composer.editing?.draft ?? currentEditor }
       setEditor({
         ...currentEditor,
         input: prompt.prompt,
@@ -678,9 +678,12 @@ export function ChatApp({
     if (reloaded) {
       // The reload closed the conversation that was on screen, so its draft moves to the one that is now.
       if (draft) restoreMessage({ text: draft.editor.input, attachments: draft.attachments })
+      if (draft?.editing) restoreMessage({ text: draft.editing.draft.input, attachments: [] })
     } else {
       cancelPendingInput()
-      composer.drafts.set(composer.conversationId, { editor: composer.editor, attachments: composer.attachments })
+      const { editor, attachments, editing } = composer
+      composer.drafts.set(composer.conversationId, { editor, attachments, editing })
+      composer.editing = draft?.editing
       setEditor(draft?.editor ?? emptyEditor())
       setAttachments(draft?.attachments ?? [])
     }
@@ -710,6 +713,10 @@ export function ChatApp({
   useLayoutEffect(() => {
     if (snapshot.unsent) composer.giveBack(controller.takeUnsent?.() ?? [])
   }, [composer, controller, snapshot.unsent])
+  useLayoutEffect(
+    () => controller.editQueuedPrompt?.(composer.editing?.id),
+    [composer, controller, editingQueuedPromptId, snapshot.conversationId]
+  )
   const handleFileCommand = useCallback(
     async (argument: string): Promise<void> => {
       if (argument.trim().toLowerCase() === 'clear') {
@@ -749,9 +756,10 @@ export function ChatApp({
       // A question no turn waits on (a finished run's review) stays, and then there is no turn to steer into.
       const message = prompt.trim() !== '' && !isCommand(prompt)
       const droppedQuestion = message && panel?.kind === 'dev' && panel.dropPending?.() === true
-      if (editingQueuedPromptId && controller.updateQueuedPrompt(editingQueuedPromptId, prompt)) {
+      if (editingQueuedPromptId) {
+        const updated = controller.updateQueuedPrompt(editingQueuedPromptId, prompt)
         finishQueuedPromptEdit()
-        return
+        if (updated) return
       }
       const command = prompt.trim().toLowerCase()
       const invocation = parseCommandInvocation(prompt.trim())
@@ -917,19 +925,6 @@ export function ChatApp({
       setDockScroll(undefined)
     }
   }, [activeTurnId])
-
-  useEffect(() => {
-    if (
-      editingQueuedPromptId &&
-      !snapshot.queuedPrompts.some((prompt) => prompt.id === editingQueuedPromptId && prompt.source !== 'peer')
-    ) {
-      // It was sent as it was queued, so an edit that was not saved is a message of its own.
-      const { input } = composer.editor
-      const edited = input !== composer.editing?.prompt
-      finishQueuedPromptEdit()
-      if (edited) restoreMessage({ text: input, attachments: [] })
-    }
-  }, [composer, editingQueuedPromptId, finishQueuedPromptEdit, restoreMessage, snapshot.queuedPrompts])
 
   const activeSliderValue = activeSliderOption(snapshot.panel)
   useEffect(() => {
@@ -1563,7 +1558,7 @@ export function ChatApp({
       setScreenSelection([])
       resetHover()
       resetPressed()
-      if (!snapshot.panel && editingQueuedPromptId && key.ctrl && character === 'd') {
+      if (editingQueuedPromptId && key.ctrl && character === 'd') {
         controller.removeQueuedPrompt(editingQueuedPromptId)
         finishQueuedPromptEdit()
         return

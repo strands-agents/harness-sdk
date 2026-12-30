@@ -333,6 +333,8 @@ export interface ChatBackend {
   readonly sessionIdentity?: ChatConversation['session']
   /** Set once the agent's process has ended or no longer answers. */
   readonly stopped?: boolean
+  /** Hears once why the process has ended by itself. The chat that shows this backend sets it. */
+  onStop?: ((error: Error) => void) | undefined
   reconstructable?(): boolean
   stream(prompt: string | ContentBlockData[]): AsyncGenerator<ChatEvent, ChatRunResult, undefined>
   /** Delivers every message, oldest first, in one turn. */

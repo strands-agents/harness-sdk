@@ -1275,7 +1275,8 @@ describe('ChatView', () => {
       terminalWidth: 100,
       terminalHeight: 40,
     })
-    expect(runningOutput).toContain('Enter to queue • Tab queue actions • Alt+↑ edit queue')
+    expect(runningOutput).toContain('Enter to queue')
+    expect(runningOutput).not.toContain('Tab queue actions')
     expect(runningOutput).not.toContain('Enter to send')
 
     const updateOutput = renderView({

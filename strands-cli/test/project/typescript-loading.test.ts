@@ -662,8 +662,7 @@ agent.model = new ScriptedToolModel()
       const pid = (await pids()).at(-1)!
       process.kill(pid, 'SIGKILL')
       await stopped(pid)
-      await chat.submit('lost')
-      expect(chat.getSnapshot().completedTurns.at(-1)?.error).toContain('TypeScript agent')
+      await vi.waitFor(() => expect(chat.getSnapshot().notices.at(-1)?.text).toContain('TypeScript agent'))
     }
     const lastTurn = (chat: Awaited<ReturnType<typeof openChat>>): string =>
       JSON.stringify(chat.getSnapshot().completedTurns.at(-1)?.entries)

@@ -133,7 +133,7 @@ describe('help', () => {
       try {
         expect(controller.getSnapshot().panel?.kind).toBe('help')
         expect(controller.busy).toBe(true)
-        expect(controller.getSnapshot().queuedPrompts).toEqual([{ id: 'queued-1', prompt: 'next' }])
+        expect(controller.getSnapshot().queuedPrompts).toMatchObject([{ prompt: 'next' }])
         expect(stream).toHaveBeenCalledOnce()
         expect(cancel).toHaveBeenCalledTimes(phase === 'draining' ? 1 : 0)
         await helping

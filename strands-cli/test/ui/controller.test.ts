@@ -700,7 +700,7 @@ describe('ChatController', () => {
     const queued = controller.steer('!pwd')
 
     expect(target.queueSteering).not.toHaveBeenCalled()
-    expect(controller.getSnapshot().queuedPrompts).toEqual([{ id: 'queued-1', prompt: '!pwd' }])
+    expect(controller.getSnapshot().queuedPrompts).toMatchObject([{ prompt: '!pwd' }])
     expect(target.cancel).not.toHaveBeenCalled()
 
     release()
@@ -1256,21 +1256,22 @@ describe('ChatController', () => {
       ],
     })
 
+    const { id } = controller.getSnapshot().queuedPrompts[0]!
     expect(controller.getSnapshot().queuedPrompts).toEqual([
       {
-        id: 'queued-1',
+        id,
         prompt: 'second',
         attachments: [{ name: 'notes.md', size: 5, kind: 'document' }],
       },
     ])
-    expect(controller.updateQueuedPrompt('queued-1', '')).toBe(true)
-    expect(controller.getSnapshot().queuedPrompts).toMatchObject([{ id: 'queued-1', prompt: '' }])
+    expect(controller.updateQueuedPrompt(id, '')).toBe(true)
+    expect(controller.getSnapshot().queuedPrompts).toMatchObject([{ id, prompt: '' }])
 
     const followUp = controller.submit('follow-up')
-    controller.moveQueuedPrompt('queued-1', 1)
-    expect(controller.steerQueued('queued-1')).toBe(true)
+    controller.moveQueuedPrompt(id, 1)
+    expect(controller.steerQueued(id)).toBe(true)
     expect(queueSteering).not.toHaveBeenCalled()
-    expect(controller.getSnapshot().queuedPrompts.map(({ id }) => id)).toEqual(['queued-1', 'queued-2'])
+    expect(controller.getSnapshot().queuedPrompts.map(({ prompt }) => prompt)).toEqual(['', 'follow-up'])
     release()
     await Promise.all([first, queued, followUp])
     expect(prompts).toEqual([
@@ -1306,10 +1307,7 @@ describe('ChatController', () => {
     const third = controller.submit('third')
 
     expect(prompts).toEqual(['first'])
-    expect(controller.getSnapshot().queuedPrompts).toEqual([
-      { id: 'queued-1', prompt: 'second' },
-      { id: 'queued-2', prompt: 'third' },
-    ])
+    expect(controller.getSnapshot().queuedPrompts).toMatchObject([{ prompt: 'second' }, { prompt: 'third' }])
 
     release()
     await Promise.all([first, second, third])
@@ -1446,17 +1444,18 @@ describe('ChatController', () => {
       controller.enqueuePeerMessage({ from: { id: 'peer', name: 'Peer' }, body: 'peer message' })
       const blanked = controller.submit('clear me')
       const kept = controller.submit('keep me')
-      expect(controller.removeQueuedPrompt('queued-1')).toBe(true)
+      const [unwanted, peer, blank, last] = controller.getSnapshot().queuedPrompts.map(({ id }) => id)
+      expect(controller.removeQueuedPrompt(unwanted!)).toBe(true)
       await expect(deleted).resolves.toBeUndefined()
-      expect(controller.removeQueuedPrompt('queued-1')).toBe(false)
-      expect(controller.removeQueuedPrompt('queued-2')).toBe(false)
-      expect(controller.updateQueuedPrompt('queued-3', '  ')).toBe(true)
+      expect(controller.removeQueuedPrompt(unwanted!)).toBe(false)
+      expect(controller.removeQueuedPrompt(peer!)).toBe(false)
+      expect(controller.updateQueuedPrompt(blank!, '  ')).toBe(true)
       await expect(blanked).resolves.toBeUndefined()
       expect(controller.getSnapshot().queuedPrompts.map(({ prompt }) => prompt)).toEqual(['peer message', 'keep me'])
       release()
       await Promise.all([first, kept])
       expect(prompts).toEqual(['first', 'peer message', 'keep me'])
-      expect(controller.removeQueuedPrompt('queued-4')).toBe(false)
+      expect(controller.removeQueuedPrompt(last!)).toBe(false)
     } finally {
       release()
       await first
@@ -1495,9 +1494,9 @@ describe('ChatController', () => {
     expect(controller.enqueuePeerMessage(message)).toBe(true)
     const human = controller.submit('human follow-up')
 
-    expect(controller.getSnapshot().queuedPrompts).toEqual([
-      { id: 'queued-1', prompt: '/exit', source: 'peer', from: 'Reviewer' },
-      { id: 'queued-2', prompt: 'human follow-up' },
+    expect(controller.getSnapshot().queuedPrompts).toMatchObject([
+      { prompt: '/exit', source: 'peer', from: 'Reviewer' },
+      { prompt: 'human follow-up' },
     ])
 
     release()
@@ -3331,6 +3330,65 @@ describe('ChatController', () => {
     await controller.submit('/tools')
     controller.dismissPanel()
     expect(apply).not.toHaveBeenCalled()
+  })
+
+  it('keeps apart the messages that wait since the last agent and the new ones', async () => {
+    const { backend: target } = gatedBackend()
+    const previous = new ChatController(target)
+    const controller = new ChatController(gatedBackend().backend)
+    for (const message of ['first', 'one', 'two']) void previous.submit(message)
+    controller.queueMessages(previous.takeUnsent())
+    for (const message of ['three', 'four']) void controller.submit(message)
+    const last = controller.getSnapshot().queuedPrompts.at(-1)!
+    controller.updateQueuedPrompt(last.id, 'four edited')
+    expect(controller.getSnapshot().queuedPrompts.map(({ prompt }) => prompt)).toEqual(['two', 'three', 'four edited'])
+    await Promise.all([previous.dispose(), controller.dispose()])
+  })
+
+  it('keeps messages from a stopped agent, says so once, and sends them after /clear', async () => {
+    const { backend: target, stream } = gatedBackend()
+    const stopped = Object.assign(target, { stopped: true })
+    const clear = async (): Promise<void> => void (stopped.stopped = false)
+    const controller = new ChatController(Object.assign(stopped, { clear }))
+    for (const message of ['one', 'two']) void controller.submit(message)
+    expect(controller.getSnapshot()).toMatchObject({
+      queuedPrompts: [{ prompt: 'one' }, { prompt: 'two' }],
+      notices: [{ text: expect.stringContaining('use /clear to start over') }],
+    })
+    expect(stream).not.toHaveBeenCalled()
+    await controller.submit('/clear')
+    await vi.waitFor(() => expect(stream).toHaveBeenCalledWith('one'))
+    await controller.dispose()
+  })
+
+  it('keeps the panel of a waiting command, and what waits behind it, until the user closes it', async () => {
+    const { backend: target, stream, release } = gatedBackend()
+    const choices = [{ name: 'shell', description: 'Run shell commands', enabled: true }]
+    const apply = vi.fn()
+    const controller = new ChatController(target, { builtinTools: { choices: () => choices, apply } })
+    const panel = (): string | undefined => controller.getSnapshot().panel?.kind
+    void controller.submit('first')
+    for (const waiting of ['second', '/tools', 'third']) void controller.submit(waiting)
+    await controller.submit('/settings')
+    release()
+    await vi.waitFor(() => expect(stream).toHaveBeenLastCalledWith('second'))
+    release()
+    await vi.waitFor(() => expect(controller.getSnapshot().status).toBe('idle'))
+    expect(panel()).toBe('settings')
+
+    controller.dismissPanel()
+    await vi.waitFor(() => expect(panel()).toBe('tools'))
+    await vi.waitFor(() => expect(controller.busy).toBe(false))
+    await controller.activatePanelRow(controller.getSnapshot().panel!.rows[0]!)
+    void controller.submit('fourth')
+    expect(stream).toHaveBeenCalledTimes(2)
+    controller.dismissPanel()
+    expect(apply).toHaveBeenCalledWith([])
+    await vi.waitFor(() => expect(stream).toHaveBeenLastCalledWith('third'))
+    release()
+    await vi.waitFor(() => expect(stream).toHaveBeenLastCalledWith('fourth'))
+    release()
+    await controller.dispose()
   })
 
   it.each([false, true])(

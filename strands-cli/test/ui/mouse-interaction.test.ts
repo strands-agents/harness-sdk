@@ -917,7 +917,7 @@ describe('TUI mouse input', () => {
       await vi.waitFor(() => expect(controller.getSnapshot().queuedPrompts[38]?.prompt).toBe('Work item 40'))
       await instance.waitUntilRenderFlush()
       clickOnRow('Work item 40', 'Edit')
-      await vi.waitFor(() => expect(frame().join('\n')).toContain('Work item 40 · editing'))
+      await vi.waitFor(() => expect(frame().join('\n')).toContain('editing · Ctrl+D delete'))
       input.write('\u007f'.repeat('Work item 40'.length) + 'Revised item')
       await instance.waitUntilRenderFlush()
       input.write('\r')

@@ -227,8 +227,7 @@ ${(name === 'memory store'
       const closed = once(child, 'close')
       child.kill('SIGKILL')
       await closed
-      await chat.submit('{"tool":"status"}')
-      expect(chat.getSnapshot().completedTurns.at(-1)?.error).toContain('Python agent exited')
+      expect(chat.getSnapshot().notices.at(-1)?.text).toContain('Python agent exited')
     }
     const messages = async (chat: ConversationManager): Promise<unknown> =>
       (await chat.captureConversations()).entries[0]!.conversation.snapshot.data.messages

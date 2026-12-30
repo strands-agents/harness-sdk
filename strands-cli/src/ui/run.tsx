@@ -357,14 +357,13 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
   /** Shows `next` in place of the chat that waited for it, and sends what waits there unless `next` is `failed`. */
   const handOver = (waited: WaitingChat, next: ChatControllerApi, failed?: ChatControllerApi): void => {
     const { conversationId } = waited.getSnapshot()
-    // Before the next chat is on screen, which takes a message that no longer waits for one that was sent.
-    const messages = composer.readyToSend(waited.takeUnsent())
+    const messages = waited.takeUnsent()
     // This starts another reload if files changed during the wait, and then the messages wait for that one.
     next.allowReload?.(loadedSources)
     const target = shownChat()
     // Only the agent of the conversation in which the user wrote a message may get it.
     const sameConversation = !conversationId || target.getSnapshot().conversationId === conversationId
-    if (target !== failed && sameConversation) target.queueMessages(messages)
+    if (target !== failed && sameConversation) target.queueMessages(messages, composer.editing?.id)
     else composer.giveBack(messages)
     if (waited.error && target !== failed) target.showError?.(waited.error.title, waited.error.message)
     watchTerminalTitle(next)

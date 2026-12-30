@@ -73,7 +73,7 @@ import { contextWindowStopLimit } from '../../model/context-window.js'
 import { formatContextWindow, modelDisplayName } from '../../model/metadata.js'
 import { modelControlErrorMessage, profileEffort } from '../../model/selection.js'
 import { isExpiredModelCredential, isModelCredentialFailure } from '../../model/credential-failure.js'
-import { presentChatStream, type StreamPresentationOptions } from './stream-presentation.js'
+import { presentChatStream, type RunInOrder, type StreamPresentationOptions } from './stream-presentation.js'
 import { SCREEN_CONTEXT_CLOSE, SCREEN_CONTEXT_OPEN } from '../../session/desktop-profile.js'
 import { errorMessage, oneLine, sanitizeTerminalText } from '../../terminal/text.js'
 import { canUseNativePicker, chooseDirectory } from '../../terminal/directory-picker.js'
@@ -142,7 +142,7 @@ const MAX_PEER_DELIVERY_ATTEMPTS = 3
 const PEER_RETRY_HINT = 'The agent messages stay queued. They are sent again after your next message.'
 const TOOL_OUTPUT_EMIT_INTERVAL_MS = 32
 const RESPONSE_DELAY_NOTICE_MS = 30_000
-const PANELS_KEPT_FOR_TURN = new Set<ChatPanel['kind']>(['error', 'export', 'permission'])
+const STOPPED_GUIDANCE = 'Save the source of the agent to reload it, or use /clear to start over.'
 const HARNESS_DOCS_URL = 'https://strandsagents.com/docs/user-guide/harness/'
 
 const EXPORT_PYTHON = 'export:python'
@@ -212,10 +212,12 @@ interface TurnExecution {
   /** The peer messages given to the model in this turn. */
   peers: PendingPeerSubmission[]
   workingWord?: string
+  runInOrder?: RunInOrder
 }
 
-/** Counts for all chats, so that a notice keeps its id in the chat that takes it over. */
+/** These count for all chats, so that a notice or a waiting message keeps its id in the chat that takes it over. */
 let nextNotice = 1
+let nextSubmission = 1
 
 export class ChatController implements ChatControllerApi {
   readonly peerEndpointId: string | undefined
@@ -302,7 +304,9 @@ export class ChatController implements ChatControllerApi {
   private _hardExitCode: number | undefined
   private _nextTurn: number
   private _nextPanel = 1
-  private _nextSubmission = 1
+  private _editedPromptId: string | undefined
+  /** Whether the open panel comes from a command that waited. */
+  private _queuedPanelOpen = false
   /** The peer messages wait for a newer one or for a turn that works, because their last turn failed. */
   private _peersHeld = false
   private _runtime: ChatRuntimeInfo
@@ -404,6 +408,12 @@ export class ChatController implements ChatControllerApi {
     })
     if (!this._stopWatchingTasks) {
       this._taskBaselineReady = true
+    }
+    this._backend.onStop = (error): void => {
+      // A running turn tells it itself.
+      if (this._closed || this._activeProjector) return
+      this._addNotice('error', `${errorMessage(error)}\n${STOPPED_GUIDANCE}`)
+      this._emit()
     }
     this._stopWatchingPermissions = this._backend.watchPermissions?.((request) => {
       if (this._closed || this._backend.protocol !== 'strands') {
@@ -664,17 +674,36 @@ export class ChatController implements ChatControllerApi {
     }
     if (
       attachments.length === 0 &&
-      (isLiveLocalCommand(prompt) || this._isDevCommandPrompt(prompt)) &&
+      (isLocalCommand(prompt, LIVE_LOCAL_COMMAND_NAMES) || this._isDevCommandPrompt(prompt)) &&
       !this._resourceChanging &&
       (this._panel?.kind !== 'permission' ||
         ['settings', 'permissions'].includes(parseCommandInvocation(prompt)?.name.toLowerCase() ?? ''))
     ) {
       return this._executeSubmission(prompt)
     }
-    if (this._execution || this._pendingSubmissionRun || this._nextSubmissionToRun() || this._resourceChanging) {
+    if (this._execution || this._pendingSubmissionRun || this._resourceChanging) {
       return this._enqueueSubmission(submission)
     }
-    return this._executeSubmission(submission)
+    if (this._backend.stopped) {
+      // A command of the chat can replace the agent that the others wait for.
+      if (attachments.length === 0 && isLocalCommand(prompt, LOCAL_COMMAND_NAMES)) {
+        return this._executeSubmission(submission)
+      }
+      this._tellStopped()
+      return this._enqueueSubmission(submission)
+    }
+    return this._pendingSubmissions.length > 0
+      ? this._enqueueSubmission(submission)
+      : this._executeSubmission(submission)
+  }
+
+  /** Tells what a message waits for, unless the end of the chat still does. */
+  private _tellStopped(): void {
+    const turn = this._completedTurns.at(-1)
+    const notices = this._notices.filter(({ afterTurnId }) => afterTurnId === turn?.id)
+    const told = [turn?.recoveryHint, ...notices.map(({ text }) => text)]
+    if (told.some((text) => text?.includes(STOPPED_GUIDANCE))) return
+    this._addNotice('error', `The agent has stopped.\n${STOPPED_GUIDANCE}`)
   }
 
   enqueuePeerMessage(message: PeerMessage, steerWhileRunning = false): boolean {
@@ -706,11 +735,11 @@ export class ChatController implements ChatControllerApi {
       this.close()
       return undefined
     }
-    if (prompt.startsWith('!')) {
-      return this.busy ? this._enqueueSubmission(prompt) : this._executeSubmission(prompt)
-    }
     if (!this.busy) {
-      return this._executeSubmission(prompt)
+      return this.submit(prompt)
+    }
+    if (prompt.startsWith('!')) {
+      return this._enqueueSubmission(prompt)
     }
     if (this._queueLiveSteering(prompt)) {
       return undefined
@@ -735,17 +764,20 @@ export class ChatController implements ChatControllerApi {
       if (!this._steeringDrain) this.cancel()
     }
     this._emit()
+    this._startPendingSubmissions()
     return true
   }
 
-  queueMessages(messages: readonly QueuedMessage[]): void {
+  queueMessages(messages: readonly QueuedMessage[], editedId?: string): void {
     if (this._closed || messages.length === 0) return
+    this._editedPromptId = editedId
     this._insertBeforePeers(messages.map((message) => ({ ...message, kind: 'user', resolve: (): void => {} })))
     this._emit()
     this._startPendingSubmissions()
   }
 
   takeUnsent(): readonly QueuedMessage[] {
+    this._withholdMessages()
     const unsent = this._unsent
     this._unsent = []
     if (unsent.length > 0) this._emit()
@@ -759,10 +791,17 @@ export class ChatController implements ChatControllerApi {
   }
 
   private _withholdMessages(): void {
+    // Without the user's messages before them, the ones of other agents would go out now.
+    this._peersHeld = true
     const waiting = this._pendingSubmissions.filter((pending) => pending.kind === 'user')
     this._removePending(waiting)
     for (const { resolve } of waiting) resolve(undefined)
     this._unsent = [...this._unsent, ...waiting.map(({ id, input }) => ({ id, input }))]
+  }
+
+  editQueuedPrompt(id: string | undefined): void {
+    this._editedPromptId = id
+    this._startPendingSubmissions()
   }
 
   updateQueuedPrompt(id: string, prompt: string): boolean {
@@ -796,6 +835,7 @@ export class ChatController implements ChatControllerApi {
     this._pendingSubmissions[currentIndex] = this._pendingSubmissions[targetIndex]!
     this._pendingSubmissions[targetIndex] = current
     this._emit()
+    this._startPendingSubmissions()
     return true
   }
 
@@ -838,7 +878,6 @@ export class ChatController implements ChatControllerApi {
       )
       return undefined
     }
-    this._closePanelsForTurn()
     return this._runStream(prompt, this._backend.streamShell(command), 'shell')
   }
 
@@ -847,7 +886,6 @@ export class ChatController implements ChatControllerApi {
       return undefined
     }
     const submission = normalizeChatInput(input)
-    this._closePanelsForTurn()
     // A message typed beside an open panel may be about what the panel shows. A command or a skill brings its own request.
     const text =
       displayPrompt === undefined ? withScreenContext(submission.text, this._screenContext()) : submission.text
@@ -884,7 +922,7 @@ export class ChatController implements ChatControllerApi {
   }
 
   private _peerSubmission(message: PeerMessage): PendingPeerSubmission {
-    return { kind: 'peer', id: `queued-${this._nextSubmission++}`, message, failures: 0 }
+    return { kind: 'peer', id: `queued-${nextSubmission++}`, message, failures: 0 }
   }
 
   private _queuedPrompt(id: string | undefined): PendingUserSubmission | undefined {
@@ -997,7 +1035,9 @@ export class ChatController implements ChatControllerApi {
     try {
       const turnContext: ChatContextUsage = {}
       const stream = this._streamPresentation
-        ? presentChatStream(source, this._streamPresentation, presentationAbort.signal)
+        ? presentChatStream(source, this._streamPresentation, presentationAbort.signal, (runInOrder) => {
+            execution.runInOrder = runInOrder
+          })
         : source
       let next = await stream.next()
       while (!next.done) {
@@ -1098,7 +1138,7 @@ export class ChatController implements ChatControllerApi {
   private _failureRecoveryHint(error: unknown): string {
     const message = errorMessage(error)
     const guidance = this._backend.stopped
-      ? 'Save the source of the agent to reload it, or use /clear to start over.'
+      ? STOPPED_GUIDANCE
       : this._ultrafastRejected(message)
         ? ULTRAFAST_REJECTED_GUIDANCE
         : this._runtime.devWorkspace
@@ -1263,7 +1303,7 @@ export class ChatController implements ChatControllerApi {
     return new Promise((resolve) => {
       const pending: PendingUserSubmission = {
         kind: 'user',
-        id: `queued-${this._nextSubmission++}`,
+        id: `queued-${nextSubmission++}`,
         input: normalizeChatInput(input),
         resolve,
       }
@@ -1285,7 +1325,7 @@ export class ChatController implements ChatControllerApi {
     const projector = this._activeProjector
     let receipt: PendingSteering | undefined
     let consumed = false
-    const queued = this._backend.queueSteering(input, () => {
+    const received = (): void => {
       if (consumed || this._closed || (receipt && !this._pendingSteering.includes(receipt))) {
         return
       }
@@ -1312,6 +1352,9 @@ export class ChatController implements ChatControllerApi {
         }
       }
       this._emit()
+    }
+    const queued = this._backend.queueSteering(input, () => {
+      if (!execution.runInOrder?.(received)) received()
     })
     if (!queued) {
       return false
@@ -1398,8 +1441,17 @@ export class ChatController implements ChatControllerApi {
     })
   }
 
+  /**
+   * The queue stops at the message that the user edits, and while the agent is stopped, so that the next agent gets the
+   * rest. Only `/clear` can start a stopped agent. A command also waits until no panel is open, and what comes behind it
+   * until the panel of the command closes.
+   */
   private _nextSubmissionToRun(): PendingSubmission | undefined {
-    return this._pendingSubmissions.find((pending) => pending.kind === 'user' || !this._peersHeld)
+    const next = this._pendingSubmissions.find((pending) => pending.kind === 'user' || !this._peersHeld)
+    if (next?.id === this._editedPromptId) return undefined
+    const command = next?.kind === 'user' && isCommand(next.input.text) ? next.input.text : undefined
+    if (this._panel && this._panel.kind !== 'dev' && (this._queuedPanelOpen || command)) return undefined
+    return this._backend.stopped && !/^\/clear\b/iu.test(command ?? '') ? undefined : next
   }
 
   private async _drainPendingSubmissions(): Promise<void> {
@@ -1415,12 +1467,12 @@ export class ChatController implements ChatControllerApi {
       if (!pending) {
         return
       }
-      this._closePanelsForTurn()
       if (pending.kind === 'peer') {
         await this._runPeerMessages()
       } else {
         this._removePending([pending])
         const turn = await this._executeSubmission(pending.input)
+        if (!turn && isCommand(pending.input.text)) this._queuedPanelOpen = this._panel !== undefined
         pending.resolve(turn)
       }
     }
@@ -1450,7 +1502,9 @@ export class ChatController implements ChatControllerApi {
       this._devCommand(this._panel.command)?.abandon?.(this._devCommandContext())
     this._stopTaskActivity()
     this._panel = this._panelStack.pop()
+    this._queuedPanelOpen &&= this._panel !== undefined
     this._emit()
+    this._startPendingSubmissions()
     return true
   }
 
@@ -1767,8 +1821,7 @@ export class ChatController implements ChatControllerApi {
       ...(this._execution?.workingWord ? { workingWord: this._execution.workingWord } : {}),
       ...(this._mcpStartup ? { mcpStartup: { ...this._mcpStartup } } : {}),
       ...(this._composerStatus ? { composerStatus: this._composerStatus } : {}),
-      // The reload of a stopped agent begins once it is no longer busy, and takes these on to the next agent.
-      ...(this._unsent.length > 0 && !(this._backend.stopped && this.busy) ? { unsent: this._unsent } : {}),
+      ...(this._unsent.length > 0 ? { unsent: this._unsent } : {}),
       ...(this._panel ? { panel: makePanel(this._panel.id, this._panel) } : {}),
       ...(this._configuration ? { configuration: this._configuration } : {}),
       ...(this._configurationDiffs ? { configurationDiffs: this._configurationDiffs } : {}),
@@ -2540,8 +2593,6 @@ export class ChatController implements ChatControllerApi {
     } catch (error) {
       this._clearFailed('clear failed', errorMessage(error))
     } finally {
-      // A reload replaces an agent that is still stopped now, and takes the messages on to the next one.
-      if (this._backend.stopped) this._withholdMessages()
       this._composerStatus = undefined
       this._finishResourceChange()
     }
@@ -3253,6 +3304,7 @@ export class ChatController implements ChatControllerApi {
       return
     }
     this._emit()
+    this._startPendingSubmissions()
   }
 
   private _setTasks(tasks: readonly ChatTask[]): void {
@@ -3419,15 +3471,6 @@ export class ChatController implements ChatControllerApi {
       (notice) => notice.status !== 'success' || !notice.taskId || !this._deliveredBackgroundTaskIds.has(notice.taskId)
     )
     this._deliveredBackgroundTaskIds.clear()
-  }
-
-  /** A queued message can start its turn as a panel opens, so what the user has yet to read or answer stays. */
-  private _closePanelsForTurn(): void {
-    if (this._panel?.kind === 'dev') return
-    const open = this._panel ? [...this._panelStack, this._panel] : []
-    const kept = open.filter(({ kind }) => PANELS_KEPT_FOR_TURN.has(kind))
-    this._panel = kept.pop()
-    this._panelStack.splice(0, this._panelStack.length, ...kept)
   }
 
   private _stopDevJobs(): void {
@@ -3704,9 +3747,9 @@ function skillCommandRequest(command: string, workflow: string, prompt: string):
   return [`<strands_dev_command name="${command}">`, workflow, '</strands_dev_command>', '', prompt].join('\n')
 }
 
-function isLiveLocalCommand(prompt: string): boolean {
+function isLocalCommand(prompt: string, names: ReadonlySet<string>): boolean {
   const invocation = parseCommandInvocation(prompt)
-  return invocation?.prefix === '/' && LIVE_LOCAL_COMMAND_NAMES.has(invocation.name.toLowerCase())
+  return invocation?.prefix === '/' && names.has(invocation.name.toLowerCase())
 }
 
 export function normalizeChatInput(input: ChatInput): ChatInputWithAttachments {

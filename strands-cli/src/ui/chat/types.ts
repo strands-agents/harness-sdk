@@ -500,12 +500,14 @@ export interface ChatControllerApi {
   enqueuePeerMessage?(message: PeerMessage): boolean
   steer(input: string): Promise<ChatTurn | undefined>
   steerQueued(id?: string): boolean
-  /** Sends messages in order that were written while this chat was not ready. */
-  queueMessages(messages: readonly QueuedMessage[]): void
-  /** Returns the `unsent` messages and forgets them. */
+  /** Sends messages in order that were written while this chat was not ready, up to the one that is still edited. */
+  queueMessages(messages: readonly QueuedMessage[], editedId?: string): void
+  /** Returns the `unsent` messages and those that wait, and forgets them. */
   takeUnsent?(): readonly QueuedMessage[]
   /** The same for the conversations that are not on screen. */
   takeHiddenUnsent?(): readonly QueuedMessage[]
+  /** Keeps a waiting message from being sent until the user has finished its edit, which the next call tells. */
+  editQueuedPrompt?(id: string | undefined): void
   updateQueuedPrompt(id: string, prompt: string): boolean
   removeQueuedPrompt(id: string): boolean
   moveQueuedPrompt(id: string, direction: -1 | 1): boolean

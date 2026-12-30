@@ -1,3 +1,5 @@
+import { writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { createElement, type ReactElement } from 'react'
 import { Text, type Instance } from '#ink'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -11,6 +13,7 @@ import { ConversationManager } from '../../src/ui/chat/conversations.js'
 import { useInput } from '../../src/ui/input.js'
 import { runInkChat } from '../../src/ui/run.js'
 import { idleBackend } from '../fixtures/chat-backend.js'
+import { temporaryDirectory } from '../fixtures/tempdir.js'
 import { captureFrame, render, ttyInput, ttyOutput } from '../fixtures/terminal.js'
 
 const ENTER = '\r'
@@ -161,6 +164,29 @@ async function openChat({
 }
 
 describe('typing while the agent reloads', () => {
+  it('keeps what waits behind a turn whose agent stopped for the next agent', async () => {
+    let stop!: () => void
+    const stream = vi.fn(async function* () {
+      yield { type: 'textDelta' as const, text: 'working' }
+      await new Promise<void>((_resolve, reject) => (stop = () => reject(new Error('exited'))))
+      return { stopReason: 'endTurn' }
+    })
+    const chat = await openChat({ first: { stream } })
+    await chat.press('work', ENTER)
+    await chat.shows('working')
+    await chat.press('one', ENTER, 'two', ENTER)
+    Object.assign(chat.agents[0]!.manager.backend, { stopped: true })
+    stop()
+    await chat.shows('Error: exited')
+    await chat.shows('Queued 2/2')
+    await chat.press('three', ENTER)
+    await chat.shows('Queued 3/3')
+    await chat.reload()
+    await chat.ready()
+    await vi.waitFor(() => expect(chat.agents[1]!.prompts).toEqual(['one', 'two', 'three']))
+    expect(stream).toHaveBeenCalledOnce()
+  })
+
   it('takes the newest message back on Esc', async () => {
     const chat = await openChat()
     await chat.reload()
@@ -168,6 +194,26 @@ describe('typing while the agent reloads', () => {
     await chat.holds('second', 'draft')
     await chat.ready()
     await vi.waitFor(() => expect(chat.agents[1]!.prompts).toEqual(['first']))
+  })
+
+  it('waits with a message that is still being edited, and with those behind it', async () => {
+    const cwd = await temporaryDirectory()
+    await writeFile(join(cwd, 'notes.md'), '# Notes')
+    const chat = await openChat({ cwd })
+    await chat.press('/file notes.md', ENTER)
+    await chat.shows('✕')
+    await chat.reload()
+    await chat.press('first', ENTER, 'second', ENTER, 'draft', ALT_UP, ALT_UP, ' edited')
+    await chat.ready()
+    await chat.shows('Queued 2/2')
+    const { manager, prompts } = chat.agents[1]!
+    expect(prompts).toEqual([])
+    manager.steerQueued(manager.getSnapshot().queuedPrompts[1]!.id)
+    await vi.waitFor(() => expect(prompts).toEqual(['second']))
+    await chat.press(ENTER)
+    await vi.waitFor(() => expect(prompts).toHaveLength(2))
+    expect(prompts[1]).toMatchObject([{ text: 'first edited' }, { document: {} }])
+    await chat.holds('draft')
   })
 
   it('gives everything back when the reload fails, and sends nothing', async () => {

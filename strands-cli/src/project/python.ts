@@ -125,6 +125,7 @@ export class PythonBackend implements ChatBackend {
   readonly protocol = 'strands'
   /** Changes the look of the chat for the agent; the chat that shows this backend sets it. */
   onAppearance: AppearanceHandler = appearanceUnavailable
+  onStop: ChatBackend['onStop']
   private _state!: PythonState
   private readonly _messages: WorkerMessage[] = []
   private readonly _permissions = new ToolPermissionBroker()
@@ -646,7 +647,10 @@ export class PythonBackend implements ChatBackend {
   }
 
   private _fail(error: Error): void {
-    this._failure ??= error
+    if (!this._failure) {
+      this._failure = error
+      if (!this._disposed) this.onStop?.(error)
+    }
     this._permissions.cancelAll()
     this._wake?.()
   }

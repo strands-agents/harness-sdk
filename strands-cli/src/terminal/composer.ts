@@ -1,7 +1,7 @@
 import type { Key } from '#ink'
 import stringWidth from 'string-width'
 
-import { commandAssistance, type LocalCommandSpec } from '../ui/chat/commands.js'
+import { commandAssistance, isCommand, type LocalCommandSpec } from '../ui/chat/commands.js'
 import { isNewlineKey } from './keyboard.js'
 import { graphemes, sanitizeTerminalText } from './text.js'
 
@@ -193,7 +193,7 @@ export function submitEditor(state: EditorState, input: string): Extract<InputRe
   }
 }
 
-/** Puts a sent message back in the editor, above anything typed since. */
+/** Puts a sent message back in the editor, above anything typed since. A command goes below, as it would take that text. */
 export function restorePrompt(state: EditorState, prompt: string): EditorState {
   const recalled = browsingHistory(state) && state.input === state.history[state.historyIndex]
   const current = recalled
@@ -201,6 +201,9 @@ export function restorePrompt(state: EditorState, prompt: string): EditorState {
     : state
   if (!current.input) {
     return updateInput(current, prompt, graphemes(prompt).length)
+  }
+  if (isCommand(prompt) && !isCommand(current.input)) {
+    return updateInput(current, `${current.input}\n${prompt}`, current.cursor)
   }
   const prefix = prompt ? `${prompt}\n` : ''
   return updateInput(current, prefix + current.input, graphemes(prefix).length + current.cursor)

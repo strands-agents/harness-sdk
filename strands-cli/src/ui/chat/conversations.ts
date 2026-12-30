@@ -362,6 +362,17 @@ export class ConversationManager implements ChatControllerApi {
     return this._active.controller.setSettings(settings)
   }
 
+  editQueuedPrompt(id: string | undefined): void {
+    const { controller } = this._active
+    // The queue cannot run a command of its own, so one runs here as soon as its edit is over.
+    for (const { id: waiting, prompt, attachments, source } of controller.getSnapshot().queuedPrompts) {
+      if (waiting === id || source === 'peer' || attachments || !managerCommandToken(prompt)) continue
+      void this.submit(prompt)
+      controller.removeQueuedPrompt(waiting)
+    }
+    controller.editQueuedPrompt(id)
+  }
+
   updateQueuedPrompt(id: string, prompt: string): boolean {
     return this._active.controller.updateQueuedPrompt(id, prompt)
   }
@@ -370,11 +381,12 @@ export class ConversationManager implements ChatControllerApi {
     return this._active.controller.steerQueued(id)
   }
 
-  queueMessages(messages: readonly QueuedMessage[]): void {
+  queueMessages(messages: readonly QueuedMessage[], editedId?: string): void {
     for (const message of messages) {
       const { text, attachments } = message.input
-      if (attachments.length === 0 && managerCommandToken(text)) void this.submit(text)
-      else this._active.controller.queueMessages([message])
+      const runsNow = attachments.length === 0 && message.id !== editedId && managerCommandToken(text)
+      if (runsNow) void this.submit(text)
+      else this._active.controller.queueMessages([message], editedId)
     }
   }
 

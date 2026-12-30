@@ -76,6 +76,8 @@ import {
 } from '../panels/configuration.js'
 import { sanitizeTerminalText } from '../../terminal/text.js'
 
+/** Below this width, a queued message shows only the button that has the focus, to leave room for its text. */
+const NARROW_QUEUE_WIDTH = 65
 export const QUEUED_PROMPT_ACTIONS = [
   { action: 'up', label: '↑' },
   { action: 'down', label: '↓' },
@@ -745,6 +747,7 @@ function ChatViewContent({
                 {snapshot.queuedPrompts.length > 0 ? (
                   <QueuedPromptSummary
                     prompts={snapshot.queuedPrompts}
+                    narrow={terminalWidth < NARROW_QUEUE_WIDTH}
                     {...(pressedQueuedPrompt ? { pressed: pressedQueuedPrompt } : {})}
                     {...(editingQueuedPromptId ? { editingId: editingQueuedPromptId } : {})}
                     {...(focusedQueuedPrompt ? { focused: focusedQueuedPrompt } : {})}
@@ -791,7 +794,7 @@ function ChatViewContent({
                 ? {
                     placeholder: openDevPanel?.sticky
                       ? 'Enter to send • ↑ back to the question'
-                      : 'Enter to queue • Tab queue actions • Alt+↑ edit queue',
+                      : queuePlaceholder(snapshot, terminalWidth),
                   }
                 : {})}
               {...(actionableCommandToken ? { actionableCommandToken } : {})}
@@ -1167,14 +1170,23 @@ function SteeringSummary({ prompts }: { prompts: ChatSnapshot['pendingSteering']
   )
 }
 
+/** Names the keys of the queue only while they have a message to act on. */
+function queuePlaceholder({ queuedPrompts }: ChatSnapshot, terminalWidth: number): string {
+  if (queuedPrompts.every((prompt) => prompt.source === 'peer')) return 'Enter to queue'
+  const keys = 'Enter to queue • Tab queue actions'
+  return terminalWidth < NARROW_QUEUE_WIDTH ? keys : `${keys} • Alt+↑ edit queue`
+}
+
 function QueuedPromptSummary({
   prompts,
+  narrow,
   pressed,
   editingId,
   focused,
   onActionElement,
 }: {
   prompts: ChatSnapshot['queuedPrompts']
+  narrow: boolean
   pressed?: QueuedPromptTarget
   editingId?: string
   focused?: QueuedPromptTarget
@@ -1192,7 +1204,7 @@ function QueuedPromptSummary({
           prompt.source === 'peer'
             ? `Message from ${prompt.from ?? 'agent'}: ${prompt.prompt}`
             : editingId === prompt.id
-              ? `${queuedPromptLabel(prompt)} · editing · Ctrl+D delete`
+              ? `editing · Ctrl+D delete · ${queuedPromptLabel(prompt)}`
               : queuedPromptLabel(prompt)
         return (
           <Box key={prompt.id} height={1} flexShrink={0} paddingX={1}>
@@ -1209,6 +1221,7 @@ function QueuedPromptSummary({
                     key={action}
                     target={`${prompt.id}:${action}`}
                     label={label}
+                    hidden={narrow && focused !== `${prompt.id}:${action}`}
                     disabled={
                       (action === 'up' && userIndex === 0) ||
                       (action === 'down' && userIndex === userPrompts.length - 1)
@@ -1240,6 +1253,7 @@ function queuedPromptLabel(prompt: ChatSnapshot['queuedPrompts'][number]): strin
 function QueueButton({
   target,
   label,
+  hidden,
   disabled = false,
   active = false,
   pressed,
@@ -1248,6 +1262,7 @@ function QueueButton({
 }: {
   target: QueuedPromptTarget
   label: string
+  hidden: boolean
   disabled?: boolean
   active?: boolean
   pressed?: QueuedPromptTarget
@@ -1264,6 +1279,7 @@ function QueueButton({
   return (
     <Box
       {...(!disabled && onElement ? { ref: registerElement } : {})}
+      display={hidden ? 'none' : 'flex'}
       flexShrink={0}
       marginLeft={1}
       backgroundColor={

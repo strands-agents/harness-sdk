@@ -9,6 +9,8 @@ import { TypingGuard } from './typing-guard.js'
 export interface ComposerDraft {
   editor: EditorState
   attachments: readonly ChatAttachment[]
+  /** The queued message that is in the box to be edited, and the draft that comes back after it. */
+  editing?: { id: string; draft: EditorState } | undefined
 }
 
 /**
@@ -23,8 +25,7 @@ export class ComposerMemory implements ComposerDraft {
   attachments: readonly ChatAttachment[] = []
   /** The drafts of the conversations that are not on screen. */
   readonly drafts = new Map<string | undefined, ComposerDraft>()
-  /** The queued message that is in the box to be edited, its queued text, and the draft that comes back after it. */
-  editing: { id: string; prompt: string; draft: EditorState } | undefined
+  editing: ComposerDraft['editing']
   /** Knows whether the user was typing when a question opened. */
   readonly guard = new TypingGuard()
   private _restore: ((messages: readonly QueuedMessage[]) => void) | undefined
@@ -43,13 +44,6 @@ export class ComposerMemory implements ComposerDraft {
     if (messages.length === 0) return
     if (this._restore) this._restore(messages)
     else this._returned.push(...messages)
-  }
-
-  /** The messages that can be sent now. One that the user still edits comes back to the box instead. */
-  readyToSend(messages: readonly QueuedMessage[]): readonly QueuedMessage[] {
-    const editing = this.editing?.id
-    this.giveBack(messages.filter(({ id }) => id === editing))
-    return messages.filter(({ id }) => id !== editing)
   }
 
   onReturn(restore: (messages: readonly QueuedMessage[]) => void): () => void {

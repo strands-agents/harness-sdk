@@ -226,6 +226,7 @@ class TypescriptConnection {
   readonly activities = new Map<string, BackgroundAgentActivity | undefined>()
   onMessage: ((message: TypescriptWorkerMessage) => void) | undefined
   onAppearance: AppearanceHandler = appearanceUnavailable
+  onStop: ChatBackend['onStop']
   private readonly _pending = new Map<
     number,
     { operation: keyof TypescriptCalls; resolve(value: unknown): void; reject(error: Error): void }
@@ -462,6 +463,7 @@ class TypescriptConnection {
   fail(error: Error): void {
     if (this._failure) return
     this._failure = error
+    if (!this._disposal) this.onStop?.(error)
     for (const request of this._pending.values()) request.reject(error)
     this._pending.clear()
     for (const receipt of this._usage.values()) {
@@ -520,6 +522,7 @@ export class TypescriptBackend implements ChatBackend {
   readonly skills: ChatSkillsRuntime
   /** Changes the look of the chat for the agent; the chat that shows this backend sets it. */
   onAppearance: AppearanceHandler = appearanceUnavailable
+  onStop: ChatBackend['onStop']
   private readonly _taskListeners = new Set<(tasks: readonly ChatTask[]) => void>()
   private readonly _permissionListeners = new Set<(request: ChatPermissionRequest | undefined) => void>()
   private readonly _metadataListeners = new Set<() => void>()
@@ -955,6 +958,7 @@ export class TypescriptBackend implements ChatBackend {
 
   private _observe(connection: TypescriptConnection): void {
     connection.onAppearance = (input): Promise<string> => this.onAppearance(input)
+    connection.onStop = (error): void => this.onStop?.(error)
     connection.onMessage = (message): void => {
       if (this._connection !== connection || this._disposal) return
       if (message.type === 'tasks') for (const listener of this._taskListeners) listener(message.value)
