@@ -1,0 +1,9 @@
+name: agentverify
+description: Test Strands agents deterministically in CI, measure live pass rates and cost, and verify runs against workflow and policy rules.
+integrationType: integration
+languages:
+  python:
+    package: agentverify
+github: https://github.com/simukappu/agentverify
+docsUrl: https://github.com/simukappu/agentverify/tree/main/examples/strands-library-book-renewal
+addedDate: 2026-10-22
