@@ -8,6 +8,7 @@ import pydantic
 import pytest
 
 import strands
+from strands.event_loop.streaming import process_stream
 from strands.models.model import CacheConfig
 from strands.models.ollama import OllamaModel
 from strands.types.content import Messages
@@ -1132,3 +1133,28 @@ def test_format_request_skips_reasoning_content(model, caplog):
     messages_logged = [record.getMessage() for record in caplog.records]
     assert len(messages_logged) == 1
     assert "count=<2> | reasoningContent is not supported" in messages_logged[0]
+
+
+@pytest.mark.asyncio
+async def test_stream_keeps_text_before_tool_use(ollama_client):
+    """Text streamed before a tool call stays ahead of it in the assembled message."""
+
+    def chunk(content="", tool_calls=None, done_reason=None):
+        message = ollama.Message(role="assistant", content=content, tool_calls=tool_calls)
+        return ollama.ChatResponse(model="m1", message=message, done=done_reason is not None, done_reason=done_reason)
+
+    function = ollama.Message.ToolCall.Function(name="calculator", arguments={"a": 1})
+
+    async def response():
+        yield chunk("Let me check.")
+        yield chunk(tool_calls=[ollama.Message.ToolCall(function=function)])
+        yield chunk("Done.", done_reason="stop")
+
+    ollama_client.chat = unittest.mock.AsyncMock(return_value=response())
+    model = OllamaModel(None, model_id="m1")
+
+    events = [event async for event in process_stream(model.stream([{"role": "user", "content": [{"text": "q"}]}]))]
+
+    content = events[-1]["stop"][1]["content"]
+    assert [next(iter(block)) for block in content] == ["text", "toolUse", "text"]
+    assert content[0]["text"] == "Let me check."
