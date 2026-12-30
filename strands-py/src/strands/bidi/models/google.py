@@ -17,7 +17,7 @@ from ...models._validation import validate_config_keys
 from ...types.content import Messages, TextBlock
 from ...types.media import ImageBlock
 from ...types.tools import ToolResultBlock, ToolSpec, ToolUse
-from .._async import stop_all
+from .._async import stop_all, stop_on_failure
 from ..types.content import BidiContentDelta, BidiMessage
 from ..types.events import (
     BidiAudioDeltaEvent,
@@ -182,8 +182,6 @@ class GoogleGeminiLiveModel(BidiModel, AudioCapable, Restartable):
     ) -> None:
         """Open a Gemini Live session, resuming one when given its handle.
 
-        Call ``stop()`` if startup fails or is cancelled after the connection opens.
-
         Args:
             system_prompt: System instructions for the model.
             tools: Tool specifications available to the model.
@@ -211,8 +209,9 @@ class GoogleGeminiLiveModel(BidiModel, AudioCapable, Restartable):
         self._connection_id = str(uuid4())
         self._state = _GeminiSessionState()
 
-        if history:
-            await self._session.send_client_content(turns=history, turn_complete=True)
+        async with stop_on_failure(self.stop):
+            if history:
+                await self._session.send_client_content(turns=history, turn_complete=True)
 
     @override
     async def restart(

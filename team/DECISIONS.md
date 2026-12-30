@@ -354,6 +354,20 @@ not portable across SDKs because keys re-case per language. This entry extends "
 Where It Is Observable": a timeout in a per-SDK config file does not cross an SDK boundary. Documenting the convention
 once here replaces a divergence record per parameter.
 
+## A Failed Start Leaves Nothing Open and Runs No Stop Hooks
+
+**Date**: Dec 29, 2026
+
+### Decision
+
+A start or connect either succeeds or closes what it opened before it fails, so the caller has nothing to clean up
+and can retry. Stop hooks fire only for something that started, once per start. Stopping is safe to call at any time.
+
+### Rationale
+
+This matches each SDK language's idiom, such as Python skipping `__exit__` when `__enter__` raises. Stop hooks often
+persist state, which is wrong for a session that never ran.
+
 ## Persisted Data Follows the TypeScript Format, Except in Python 1.x
 
 **Date**: Dec 21, 2026

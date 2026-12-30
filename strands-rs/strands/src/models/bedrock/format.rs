@@ -82,6 +82,8 @@ impl<'a> FormatOptions<'a> {
 pub(super) struct Formatter<'a> {
     config: &'a BedrockModelConfig,
     model_info: &'a ModelInfo,
+    /// The model is an OpenAI GPT model Converse takes cache points for, under the Nova limits.
+    takes_gpt_cache_points: bool,
 }
 
 fn invalid(message: impl Into<String>) -> Error {
@@ -93,8 +95,12 @@ fn bytes(data: &[u8]) -> JsonValue {
 }
 
 impl<'a> Formatter<'a> {
-    pub(super) fn new(config: &'a BedrockModelConfig, model_info: &'a ModelInfo) -> Self {
-        Self { config, model_info }
+    pub(super) fn new(config: &'a BedrockModelConfig, model_info: &'a ModelInfo, takes_gpt_cache_points: bool) -> Self {
+        Self {
+            config,
+            model_info,
+            takes_gpt_cache_points,
+        }
     }
 
     fn model_id(&self) -> &str {
@@ -269,9 +275,9 @@ impl<'a> Formatter<'a> {
     }
 
     /// Whether Converse limits where this model takes cache points (no tools cache point, no TTL,
-    /// only directly after text).
+    /// only directly after text): a Nova or OpenAI GPT model that takes cache points.
     fn limits_cache_points(&self) -> bool {
-        bedrock_limits_cache_points(self.model_id())
+        bedrock_limits_cache_points(self.model_id()) || self.takes_gpt_cache_points
     }
 
     fn cache_point_rules(&self, system_cache_points: usize) -> CachePointRules<'_> {
@@ -981,7 +987,8 @@ fn step_back_to_text(content: &[JsonValue], index: usize) -> usize {
 /// Keeps a caller-placed cache point with the configured TTL and the placement rules. Returns
 /// `false` when nothing cacheable precedes it (or, on a model that takes a cache point only after
 /// text, no text does), so it was removed: Bedrock rejects a cache point with no content ahead of
-/// it.
+/// it. The caller then retries automatic placement, except after a leading document, where the
+/// blocks after the point are per-call content and no position ahead of them is legal.
 fn honor_placed_cache_point(
     content: &mut Vec<JsonValue>,
     placed_index: usize,
@@ -1026,6 +1033,7 @@ fn honor_placed_cache_point(
         return false;
     }
     if target == 0 {
+        // Nothing precedes the documents, so the point has nowhere legal to go ahead of the caller's boundary.
         tracing::warn!("msg_idx=<{message_index}> | dropped cache point ahead of a leading document");
         return false;
     }
@@ -1112,6 +1120,11 @@ fn place_last_user_cache_point(
             tracing::debug!("msg_idx=<{message_index}> | no content left to cache");
             return;
         }
+        if first > 0 && !rules.after_text_only {
+            // Only leading documents preceded the point, and the blocks after it are per-call content.
+            tracing::debug!("msg_idx=<{message_index}> | no position ahead of the caller's boundary");
+            return;
+        }
     }
     if rules.after_text_only {
         inject_nova_cache_points(messages, message_index, trailing_blocks, rules.conversation_points);
@@ -1133,15 +1146,14 @@ fn place_last_user_cache_point(
         honor_placed_cache_point(content, boundary, message_index, ttl, rules);
         return;
     }
-    match content.iter().position(is_non_pdf_document) {
-        None => content.push(point),
-        Some(0) => {
-            // A leading non-PDF document leaves no prefix to cache and Bedrock rejects it.
-            tracing::debug!("msg_idx=<{message_index}> | skipped cache point for leading non-PDF document");
-            return;
-        }
-        Some(index) => content.insert(index, point),
+    // At the end, stepped back over trailing non-PDF documents: Bedrock rejects a cache point
+    // directly after one.
+    let index = step_back_over_documents(content, content.len());
+    if index == 0 {
+        tracing::debug!("msg_idx=<{message_index}> | skipped cache point, message holds only non-PDF documents");
+        return;
     }
+    content.insert(index, point);
     tracing::debug!("msg_idx=<{message_index}> | added cache point to last user message");
 }
 
@@ -1219,6 +1231,46 @@ pub(super) fn apply_native_output_config(request: &mut JsonObject, schema: &Json
         None => *output_config = json!({"textFormat": text_format}),
     }
     Ok(())
+}
+
+/// The request with every cache point removed from the system prompt, messages and tool
+/// definitions, or `None` when it carries none.
+pub(super) fn request_without_cache_points(request: &JsonObject) -> Option<JsonObject> {
+    let blocks = |key: &str| request.get(key).and_then(JsonValue::as_array).into_iter().flatten();
+    let tools = request
+        .get("toolConfig")
+        .and_then(|config| config.get("tools"))
+        .and_then(JsonValue::as_array)
+        .into_iter()
+        .flatten();
+    let message_blocks = blocks("messages")
+        .filter_map(|message| message.get("content").and_then(JsonValue::as_array))
+        .flatten();
+    if !blocks("system").chain(tools).chain(message_blocks).any(is_cache_point) {
+        return None;
+    }
+    let mut stripped = request.clone();
+    if let Some(system) = stripped.get_mut("system").and_then(JsonValue::as_array_mut) {
+        system.retain(|block| !is_cache_point(block));
+    }
+    for message in stripped
+        .get_mut("messages")
+        .and_then(JsonValue::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(content) = content_mut(message) {
+            content.retain(|block| !is_cache_point(block));
+        }
+    }
+    if let Some(tools) = stripped
+        .get_mut("toolConfig")
+        .and_then(|config| config.get_mut("tools"))
+        .and_then(JsonValue::as_array_mut)
+    {
+        tools.retain(|tool| !is_cache_point(tool));
+    }
+    Some(stripped)
 }
 
 /// The request with stale thinking blocks dropped (`drop_block` and its beta), or `None` if it

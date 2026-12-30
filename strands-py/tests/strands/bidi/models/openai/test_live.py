@@ -246,17 +246,15 @@ async def test_start_configures_audio_delegation_and_history(client, connection,
 
 
 @pytest.mark.asyncio
-async def test_start_failure_leaves_cleanup_to_caller(model, connection):
+async def test_start_failure_closes_connection(model, connection):
     connection.session.start.side_effect = RuntimeError("start failed")
 
     with pytest.raises(RuntimeError, match="start failed"):
         await model.start()
 
-    connection.close.assert_not_awaited()
-    assert not model._started
-    await model.stop()
     connection.close.assert_awaited_once()
     connection.session.close.assert_not_awaited()
+    assert not model._started
 
 
 @pytest.mark.asyncio
@@ -333,6 +331,19 @@ async def test_restart_failure_does_not_replay_history(started_model, client, co
 
     connection.close.assert_awaited_once()
     client.live.connect.assert_called_once()
+    assert not started_model._started
+
+
+@pytest.mark.asyncio
+async def test_restart_failure_closes_fork(started_model, client):
+    fork = AsyncMock()
+    fork.session.start.side_effect = RuntimeError("fork start failed")
+    client.live.forks.connect.return_value.enter.return_value = fork
+
+    with pytest.raises(RuntimeError, match="fork start failed"):
+        await started_model.restart()
+
+    fork.close.assert_awaited_once()
     assert not started_model._started
 
 

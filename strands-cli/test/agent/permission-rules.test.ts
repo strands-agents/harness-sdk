@@ -1,5 +1,5 @@
 import { mkdir, realpath, symlink } from 'node:fs/promises'
-import { join, parse, sep } from 'node:path'
+import { dirname, join, parse, relative, sep } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import { permissionRuleDecision, permissionScopes } from '../../src/agent/permission-rules.js'
@@ -190,10 +190,34 @@ describe('permission rule decisions', () => {
     expect(decideWrite(join(workspace, 'out', 'x.txt'), [join('out', '*')])).toBeUndefined()
     expect(decideWrite(join(outside, 'x.txt'), [], [`${parse(outside).root}*`])).toBe('deny')
     expect(decideWrite(join(workspace, 'src'), [], [join('src', '*')])).toBe('deny')
+    await symlink('loop', join(workspace, 'loop'))
+    expect(decideWrite(file, [], [join('loop', '*')])).toBeUndefined()
     if (process.platform !== 'win32') {
       await symlink(outside, join(workspace, 'src', '*'), 'dir')
       expect(decideWrite(file, [], [join('src', '*')])).toBe('deny')
     }
+  })
+
+  it('follows a dangling symlink to the file a write through it would create', async () => {
+    const workspace = await temporaryWorkspace()
+    const outside = await realpath(await temporaryDirectory('strands-permission-outside-'))
+    const exact = (path: string) => permissionScopes('write', { path }, workspace)[0]
+    const link = join(workspace, 'src', 'notes.txt')
+    await symlink(relative(dirname(link), join(outside, 'notes.txt')), link)
+    expect(exact(link)).toEqual({ rule: `write(${join(outside, 'notes.txt')})`, label: join(outside, 'notes.txt') })
+    await mkdir(join(workspace, 'src', 'deep'))
+    await symlink(join('..', '..'), join(workspace, 'src', 'deep', 'up'), 'dir')
+    await symlink(relative(workspace, join(outside, 'root.txt')), join(workspace, 'root.txt'))
+    expect(exact(join(workspace, 'src', 'deep', 'up', 'root.txt'))?.rule).toBe(`write(${join(outside, 'root.txt')})`)
+    if (process.platform !== 'win32') {
+      await mkdir(join(outside, 'sub'))
+      await symlink(join(outside, 'sub'), join(workspace, 'vendor'))
+      await symlink('vendor/../build.log', join(workspace, 'build.log'))
+      expect(exact(join(workspace, 'build.log'))?.rule).toBe(`write(${join(outside, 'build.log')})`)
+    }
+    await symlink('loop-b', join(workspace, 'loop-a'))
+    await symlink('loop-a', join(workspace, 'loop-b'))
+    expect(() => exact(join(workspace, 'loop-a'))).toThrow(expect.objectContaining({ code: 'ELOOP' }))
   })
 
   it('treats a bare tool name as every call of that tool', () => {

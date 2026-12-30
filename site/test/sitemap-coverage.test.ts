@@ -6,7 +6,6 @@ import Sitemapper from 'sitemapper'
 import { INDEXABLE_STANDALONE_PAGES } from '../src/config/standalone-pages'
 import { resolveRedirectFromUrl } from '../src/util/redirect'
 import { buildRedirectFromMap } from '../src/util/redirect.build'
-import { tagToSlug, getAllTags, getPublishedPosts } from '../src/util/blog'
 
 const KNOWN_ROUTES_PATH = path.resolve('src/config/legacy-routes.json')
 const SITEMAP_URL = 'https://strandsagents.com/sitemap-index.xml'
@@ -38,31 +37,25 @@ async function fetchSitemapUrls(): Promise<string[]> {
   return allUrls.filter((url) => !API_REFERENCE_URL.test(url))
 }
 
-/**
- * Build the set of all valid URL slugs across docs, blog, authors, and tag pages.
- */
-async function buildValidSlugs(): Promise<Set<string>> {
-  const [docs, posts, authors, tags] = await Promise.all([
-    getCollection('docs'),
-    getPublishedPosts(),
-    getCollection('authors'),
-    getAllTags(),
-  ])
-
-  return new Set([
-    ...docs.map((doc) => doc.id),
-    ...INDEXABLE_STANDALONE_PAGES.map((page) => page.slug),
-    'blog',
-    ...posts.map((post) => `blog/${post.id}`),
-    ...authors.map((author) => `blog/authors/${author.id}`),
-    ...tags.map((tag) => `blog/tags/${tagToSlug(tag)}`),
-  ])
+/** Use the built sitemap so generated routes count alongside content pages. */
+function buildValidSlugs(): Set<string> {
+  const dir = path.resolve('dist')
+  const files = fs.readdirSync(dir).filter((file) => /^sitemap-\d+\.xml$/.test(file))
+  expect(files.length, 'Run the site build before verifying the live sitemap').toBeGreaterThan(0)
+  const slugs = new Set<string>()
+  for (const file of files) {
+    const sitemap = fs.readFileSync(path.join(dir, file), 'utf-8')
+    for (const [, url] of sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)) {
+      slugs.add(new URL(url).pathname.replace(/^\/+|\/+$/g, ''))
+    }
+  }
+  return slugs
 }
 
 const VERIFY_LIVE_SITEMAP = process.env.VERIFY_LIVE_SITEMAP === 'true'
 
 describe('Sitemap Coverage', { skip: !VERIFY_LIVE_SITEMAP }, () => {
-  it('every page in the live sitemap has a corresponding CMS entry (or a known redirect)', async () => {
+  it('every page in the live sitemap has a corresponding built page (or a known redirect)', async () => {
     const [sitemapUrls, validIds, redirectFromMap] = await Promise.all([
       fetchSitemapUrls(),
       buildValidSlugs(),
@@ -78,6 +71,8 @@ describe('Sitemap Coverage', { skip: !VERIFY_LIVE_SITEMAP }, () => {
       // resolveRedirectFromUrl strips version prefix and /documentation/ segment from the path,
       // then applies any slug rename rules. The result is a CMS slug (e.g. "docs/user-guide/...").
       const urlPath = new URL(url).pathname
+      const rawPath = urlPath.replace(/^\/+|\/+$/g, '')
+      if (validIds.has(rawPath)) continue
       const resolved = resolveRedirectFromUrl(urlPath, redirectFromMap)
       if (!resolved || resolved === '/') continue
 
@@ -88,11 +83,7 @@ describe('Sitemap Coverage', { skip: !VERIFY_LIVE_SITEMAP }, () => {
       const slug = resolved.replace(/\/$/, '')
 
       if (validIds.has(slug)) {
-        // Check whether a redirect rule was applied (i.e. the raw path differs from resolved)
-        const rawPath = new URL(url).pathname.replace(/^\/+|\/+$/g, '')
-        if (rawPath !== slug) {
-          redirected.push({ from: rawPath, to: slug })
-        }
+        redirected.push({ from: rawPath, to: slug })
         continue
       }
 
@@ -107,7 +98,7 @@ describe('Sitemap Coverage', { skip: !VERIFY_LIVE_SITEMAP }, () => {
     }
 
     if (missing.length > 0) {
-      console.log(`\n=== Sitemap pages missing from CMS and no redirect (${missing.length}) ===\n`)
+      console.log(`\n=== Sitemap pages missing from the build and no redirect (${missing.length}) ===\n`)
       for (const url of missing) {
         console.log(`- ${url}`)
       }
@@ -117,8 +108,8 @@ describe('Sitemap Coverage', { skip: !VERIFY_LIVE_SITEMAP }, () => {
   })
 
   // Redirect rule unit tests live in test/redirect.test.ts.
-  // This test verifies that redirect targets actually exist in the CMS collection.
-  it('redirect targets all resolve to valid CMS entries', async () => {
+  // This test verifies that redirect targets exist in the built sitemap.
+  it('redirect targets all resolve to valid built pages', async () => {
     const [sitemapUrls, validIds, redirectFromMap] = await Promise.all([
       fetchSitemapUrls(),
       buildValidSlugs(),
@@ -128,6 +119,8 @@ describe('Sitemap Coverage', { skip: !VERIFY_LIVE_SITEMAP }, () => {
     const brokenRedirects: Array<{ from: string; to: string }> = []
     for (const url of sitemapUrls) {
       const urlPath = new URL(url).pathname
+      const rawPath = urlPath.replace(/^\/+|\/+$/g, '')
+      if (validIds.has(rawPath)) continue
       const resolved = resolveRedirectFromUrl(urlPath, redirectFromMap)
       if (!resolved || resolved === '/') continue
 
@@ -141,7 +134,7 @@ describe('Sitemap Coverage', { skip: !VERIFY_LIVE_SITEMAP }, () => {
     }
 
     if (brokenRedirects.length > 0) {
-      console.log(`\n=== Redirect targets missing from CMS (${brokenRedirects.length}) ===\n`)
+      console.log(`\n=== Redirect targets missing from the build (${brokenRedirects.length}) ===\n`)
       for (const { from, to } of brokenRedirects) {
         console.log(`  ${from}\n    -> ${to} (NOT FOUND)`)
       }

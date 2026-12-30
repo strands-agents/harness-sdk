@@ -1,9 +1,9 @@
 import type { JSONValue } from '@strands-agents/sdk'
-import { realpathSync } from 'node:fs'
-import { basename, dirname, join, relative, resolve, sep } from 'node:path'
+import { readlinkSync, realpathSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { URL } from 'node:url'
 
-import { containsPath } from '../paths.js'
+import { containsPath, isMissingPathError } from '../paths.js'
 import { isControlCharacter } from '../terminal/text.js'
 import { isRecord } from '../values.js'
 
@@ -40,6 +40,8 @@ interface ShellState extends ShellParse {
 
 const WILDCARD = '*'
 const MAX_PREFIX_LEVELS = 3
+// The OS stops a link loop first (ELOOP); this only ends canonicalPath's own walk if it ever disagrees with the OS.
+const MAX_SYMLINKS = 40
 export const FILE_TOOLS: ReadonlySet<string> = new Set(['read', 'write', 'edit'])
 const SHELL_SEPARATORS = ['&&', '||', ';', '|', '&', '\n']
 const SHELL_OPAQUE = new Set(['`', '<', '>', '(', ')', '{', '}'])
@@ -101,19 +103,42 @@ export function permissionScopes(toolName: string, input: JSONValue, workspace: 
   return [...specific.filter((scope) => ![...scope.rule].some(isControlCharacter)), whole]
 }
 
-/** Resolves symlinks through the nearest existing ancestor, so a new file maps to its real directory. */
+/**
+ * Resolves symlinks as the OS will when the path is opened: a new file maps to its real directory, and a dangling
+ * link to the file a write through it would create. Throws when that can't be worked out.
+ */
 export function canonicalPath(path: string): string {
   const missing: string[] = []
   let current = resolve(path)
+  let links = 0
   for (;;) {
     try {
-      return join(realpathSync(current), ...missing.reverse())
-    } catch {
+      // The JS realpathSync collapses `..` in a link target before following the links ahead of it; the OS doesn't.
+      return join(realpathSync.native(current), ...missing.reverse())
+    } catch (error) {
+      // After any failure but a missing name, such as a link loop (ELOOP), the OS's answer is unknown.
+      if (!isMissingPathError(error)) throw error
+      const target = linkTarget(current)
+      if (target !== undefined) {
+        if (++links > MAX_SYMLINKS) throw new Error(`Too many symbolic links: ${path}`, { cause: error })
+        // A relative target starts from the directory the link is really in; join as text so the OS, not path.join,
+        // resolves `..`.
+        current = isAbsolute(target) ? target : `${realpathSync.native(dirname(current))}${sep}${target}`
+        continue
+      }
       const parent = dirname(current)
       if (parent === current) return resolve(path)
       missing.push(basename(current))
       current = parent
     }
+  }
+}
+
+function linkTarget(path: string): string | undefined {
+  try {
+    return readlinkSync(path)
+  } catch {
+    return undefined
   }
 }
 
@@ -248,10 +273,15 @@ function subjectMatches(
   return prefixMatches(subject.key, pattern, '/')
 }
 
+// A pattern that can't be resolved still matches as written, so it can't block calls it doesn't name.
 function canonicalPattern(pattern: string): string {
-  return pattern.endsWith(`${sep}${WILDCARD}`)
-    ? join(canonicalPath(dirname(pattern)), WILDCARD)
-    : canonicalPath(pattern)
+  try {
+    return pattern.endsWith(`${sep}${WILDCARD}`)
+      ? join(canonicalPath(dirname(pattern)), WILDCARD)
+      : canonicalPath(pattern)
+  } catch {
+    return pattern
+  }
 }
 
 function pathMatches(path: string, pattern: string): boolean {

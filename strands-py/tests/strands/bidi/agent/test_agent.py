@@ -13,6 +13,7 @@ import pytest
 
 from strands import LocalAgent, ToolContext, tool
 from strands.bidi.agent import BidiAgent
+from strands.bidi.hooks import BidiAgentStopEvent
 from strands.bidi.models import BidiModel
 from strands.bidi.types import (
     AudioDelta,
@@ -488,27 +489,30 @@ async def test_bidi_agent_start_stop_lifecycle(agent):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("error_type", [RuntimeError, asyncio.CancelledError], ids=["error", "cancellation"])
-async def test_aenter_cleans_up_failed_start(agent, error_type):
+async def test_start_failure_cleans_up_without_stop_hooks(agent, error_type):
     error = error_type("startup failed")
     start_model = agent.model.start
+    on_stop = unittest.mock.Mock()
+    agent.hooks.add_callback(BidiAgentStopEvent, on_stop)
 
     async def failing_start(**kwargs):
         await start_model(**kwargs)
+        agent.cancel()
         raise error
 
     with unittest.mock.patch.object(agent.model, "start", side_effect=failing_start):
         with pytest.raises(error_type) as exc_info:
-            async with agent:
-                pytest.fail("Failed startup should not enter the context body")
+            await agent.start()
 
     assert exc_info.value is error
-    assert not agent._started
     assert not agent.model._started
-    assert agent.model._connection_id is None
+    assert not agent.cancel_signal.is_set()
+    on_stop.assert_not_called()
 
-    async with agent:
-        assert agent.model._started
-    assert not agent.model._started
+    await agent.start()
+    await agent.stop()
+    await agent.stop()
+    on_stop.assert_called_once()
 
 
 @pytest.mark.asyncio

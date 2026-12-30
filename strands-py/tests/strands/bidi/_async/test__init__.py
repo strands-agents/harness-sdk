@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from strands.bidi._async import stop_all
+from strands.bidi._async import stop_all, stop_on_failure
 
 
 @pytest.mark.asyncio
@@ -52,3 +52,16 @@ async def test_stop_success():
     func1.assert_called_once()
     func2.assert_called_once()
     func3.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error_type", [RuntimeError, asyncio.CancelledError], ids=["error", "cancellation"])
+async def test_stop_on_failure_keeps_error_when_stop_fails(caplog, error_type):
+    error = error_type("start failed")
+
+    with pytest.raises(error_type) as exc_info:
+        async with stop_on_failure(AsyncMock(side_effect=ValueError("stop failed"))):
+            raise error
+
+    assert exc_info.value is error
+    assert "error=<stop failed> | stop failed after a failed start" in caplog.text
