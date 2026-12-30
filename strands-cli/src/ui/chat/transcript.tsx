@@ -5,6 +5,7 @@ import { type ChatTurn } from '../../agent/types.js'
 import { CompletedTurnView, TurnView } from './transcript-turn.js'
 import { registerElement } from '../interaction.js'
 import { Text, useTheme } from '../theme.js'
+import { hyperlinkEscapes } from '../../terminal/terminal.js'
 
 export interface TranscriptWindow {
   start: number
@@ -354,10 +355,21 @@ function NoticeView({ notice }: { notice: ChatNotice }): ReactElement {
         : notice.status === 'delivered'
           ? theme.accent
           : 'green'
+  const link = notice.url ? hyperlinkEscapes(notice.url) : undefined
   return (
     <Box paddingLeft={1}>
       <Text>
         <Text color={color}>{marker}</Text> {notice.text}
+        {notice.url ? (
+          <>
+            {' '}
+            <Text color={theme.accent} underline>
+              {link?.open}
+              {notice.url}
+              {link?.close}
+            </Text>
+          </>
+        ) : null}
         {notice.taskId ? <Text dimColor> - {notice.taskId}</Text> : null}
       </Text>
     </Box>

@@ -840,6 +840,7 @@ These commands are local to the full-screen Ink UI:
 | Command                        | Action                                                             |
 | ------------------------------ | ------------------------------------------------------------------ |
 | `/help`                        | Browse controls, commands, and the current agent's available tools |
+| `/docs`                        | Open the harness docs in your browser                              |
 | `/context`                     | Show context usage and prompt-cache activity                       |
 | `/compact`                     | Summarize older conversation context                               |
 | `/clear`                       | Rebuild the agent with a fresh conversation                        |

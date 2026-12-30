@@ -55,6 +55,8 @@ export interface ChatNotice {
   afterTurnId?: string
   taskId?: string
   text: string
+  /** Shown after the text as a terminal hyperlink. */
+  url?: string
   status: 'running' | 'success' | 'error' | 'delivered'
 }
 
@@ -382,6 +384,7 @@ export interface ChatSnapshot {
 export interface ChatControllerOptions {
   project?: ImportedAgentProject
   copyText?: (text: string) => Promise<boolean>
+  openUrl?: (url: string) => void
   runtime?: Partial<ChatRuntimeInfo>
   settings?: Partial<ChatSettings>
   streamPresentation?: StreamPresentationOptions

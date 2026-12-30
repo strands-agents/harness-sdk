@@ -66,6 +66,7 @@ import { SCREEN_CONTEXT_CLOSE, SCREEN_CONTEXT_OPEN } from '../../session/desktop
 import { errorMessage, sanitizeTerminalText } from '../../terminal/text.js'
 import { canUseNativePicker, chooseDirectory } from '../../terminal/directory-picker.js'
 import { copyTerminalText } from '../../terminal/terminal.js'
+import { openExternalUrl } from '../../terminal/open-url.js'
 import { expandHome, strandsUserPath } from '../../paths.js'
 import { attachmentContent } from './attachments.js'
 import { configurationDiffs, sanitizeConfigurationSource } from '../../config/source.js'
@@ -122,10 +123,11 @@ import {
 export * from './types.js'
 
 const EXIT_WORDS = new Set(['exit', 'quit', '/exit'])
-const LIVE_LOCAL_COMMAND_NAMES = new Set(['help', 'settings', 'context', 'model', 'config', 'permissions'])
+const LIVE_LOCAL_COMMAND_NAMES = new Set(['help', 'docs', 'settings', 'context', 'model', 'config', 'permissions'])
 const MAX_PENDING_PEER_MESSAGES = 32
 const TOOL_OUTPUT_EMIT_INTERVAL_MS = 32
 const RESPONSE_DELAY_NOTICE_MS = 30_000
+const HARNESS_DOCS_URL = 'https://strandsagents.com/docs/user-guide/harness/'
 
 const EXPORT_PYTHON = 'export:python'
 const EXPORT_TYPESCRIPT = 'export:typescript'
@@ -201,6 +203,7 @@ export class ChatController implements ChatControllerApi {
   private readonly _configurationSource: ChatControllerOptions['configurationSource']
   private readonly _project: ChatControllerOptions['project']
   private readonly _copyText: (text: string) => Promise<boolean>
+  private readonly _openUrl: (url: string) => void
   private _exportedPath: string | undefined
   private _configuration: ChatConfigurationSource | undefined
   private _configurationDiffs: ChatConfigurationDiffs | undefined
@@ -271,6 +274,7 @@ export class ChatController implements ChatControllerApi {
     this._configurationSource = options.configurationSource
     this._project = options.project
     this._copyText = options.copyText ?? copyTerminalText
+    this._openUrl = options.openUrl ?? openExternalUrl
     const info = backend.info?.()
     const permissionStatus = backend.permissionStatus?.()
     this._permissionMode = permissionStatus?.mode
@@ -1570,6 +1574,14 @@ export class ChatController implements ChatControllerApi {
           ],
         })
         break
+      case 'docs': {
+        // The opener fails silently without a browser, as over SSH, so the notice carries the link too.
+        const notice = this._addNotice('delivered', 'Opening the harness docs:')
+        notice.url = HARNESS_DOCS_URL
+        this._emit()
+        this._openUrl(HARNESS_DOCS_URL)
+        break
+      }
       case 'context':
         this.openContextPanel()
         break
