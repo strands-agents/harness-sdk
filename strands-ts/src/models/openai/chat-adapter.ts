@@ -13,6 +13,7 @@ import { toMimeType } from '../../mime.js'
 import type { ModelStreamEvent } from '../streaming.js'
 import type { StreamOptions } from '../model.js'
 import { logger } from '../../logging/logger.js'
+import { countSkipped, logSkippedBlocks, type SkippedBlocks } from '../skipped-blocks.js'
 import { warnOnce } from '../../logging/warn-once.js'
 import { lookupChatCompletionsTools } from '../model-info.js'
 import type { ChatCompletionsTools } from '../model-info.js'
@@ -182,7 +183,8 @@ export function formatChatRequest(
     }
   }
 
-  request.messages.push(...formatChatMessages(messages))
+  const skipped: SkippedBlocks = new Map()
+  request.messages.push(...formatChatMessages(messages, skipped))
 
   if (config.temperature !== undefined) request.temperature = config.temperature
   if (config.maxTokens !== undefined) request.max_completion_tokens = config.maxTokens
@@ -226,6 +228,7 @@ export function formatChatRequest(
     throw new Error('Streaming with n > 1 is not supported')
   }
 
+  logSkippedBlocks(logger, skipped)
   return request
 }
 
@@ -247,7 +250,10 @@ function omitNullParams(request: OpenAI.Chat.Completions.ChatCompletionCreatePar
  * assistant `tool_calls` they answer; media inside tool results is hoisted into a
  * following user-role message (OpenAI restricts media to user role).
  */
-function formatChatMessages(messages: Message[]): OpenAI.Chat.Completions.ChatCompletionMessageParam[] {
+function formatChatMessages(
+  messages: Message[],
+  skipped: SkippedBlocks
+): OpenAI.Chat.Completions.ChatCompletionMessageParam[] {
   const openAIMessages: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = []
 
   for (const message of messages) {
@@ -289,7 +295,8 @@ function formatChatMessages(messages: Message[]): OpenAI.Chat.Completions.ChatCo
                   break
                 }
                 case 'documentSourceText': {
-                  logger.warn(
+                  countSkipped(
+                    skipped,
                     'source_type=<documentSourceText> | openai does not support text document sources directly | converting to string content'
                   )
                   contentParts.push({ type: 'text', text: docBlock.source.text })
@@ -305,7 +312,8 @@ function formatChatMessages(messages: Message[]): OpenAI.Chat.Completions.ChatCo
                   break
                 }
                 default: {
-                  logger.warn(
+                  countSkipped(
+                    skipped,
                     `source_type=<${docBlock.source.type}> | openai only supports text content in user messages | skipping document block`
                   )
                   break
@@ -316,7 +324,10 @@ function formatChatMessages(messages: Message[]): OpenAI.Chat.Completions.ChatCo
             case 'unknownBlock':
               break
             default: {
-              logger.warn(`block_type=<${block.type}> | unsupported content type in openai user message | skipping`)
+              countSkipped(
+                skipped,
+                `block_type=<${block.type}> | unsupported content type in openai user message | skipping`
+              )
               break
             }
           }
@@ -330,7 +341,7 @@ function formatChatMessages(messages: Message[]): OpenAI.Chat.Completions.ChatCo
       const userMessagesWithMedia: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = []
 
       for (const toolResult of toolResults) {
-        const [textContent, mediaParts] = splitToolResultMedia(toolResult)
+        const [textContent, mediaParts] = splitToolResultMedia(toolResult, skipped)
         const hasImage = mediaParts.some((p) => p.type === 'image_url')
         const hasDocument = mediaParts.some((p) => p.type === 'file')
 
@@ -401,7 +412,10 @@ function formatChatMessages(messages: Message[]): OpenAI.Chat.Completions.ChatCo
           }
           case 'reasoningBlock': {
             if (block.text) {
-              logger.warn('block_type=<reasoningBlock> | reasoning blocks not supported by openai | converting to text')
+              countSkipped(
+                skipped,
+                'block_type=<reasoningBlock> | reasoning blocks not supported by openai | converting to text'
+              )
               textParts.push(block.text)
             }
             break
@@ -411,7 +425,10 @@ function formatChatMessages(messages: Message[]): OpenAI.Chat.Completions.ChatCo
           case 'unknownBlock':
             break
           default: {
-            logger.warn(`block_type=<${block.type}> | unsupported content type in openai assistant message | skipping`)
+            countSkipped(
+              skipped,
+              `block_type=<${block.type}> | unsupported content type in openai assistant message | skipping`
+            )
           }
         }
       }
@@ -442,7 +459,8 @@ function formatImageContentPart(
 }
 
 function splitToolResultMedia(
-  toolResult: ToolResultBlock
+  toolResult: ToolResultBlock,
+  skipped: SkippedBlocks
 ): [string, OpenAI.Chat.Completions.ChatCompletionContentPart[]] {
   const textParts: string[] = []
   const mediaParts: OpenAI.Chat.Completions.ChatCompletionContentPart[] = []
@@ -475,11 +493,12 @@ function splitToolResultMedia(
         },
       })
     } else if (c.type === 'documentBlock') {
-      logger.warn(
+      countSkipped(
+        skipped,
         `block_type=<documentBlock>, format=<${c.format}>, source_type=<${c.source.type}> | only pdf byte documents are supported in openai tool results, skipping`
       )
     } else if (c.type === 'videoBlock') {
-      logger.warn('block_type=<videoBlock> | videos not supported in openai tool results, skipping')
+      countSkipped(skipped, 'block_type=<videoBlock> | videos not supported in openai tool results, skipping')
     }
   }
 
