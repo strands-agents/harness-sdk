@@ -214,14 +214,6 @@ export const STATIC_SLUG_REDIRECTS: Record<string, string> = {
     'https://github.com/strands-agents/harness-sdk/blob/main/site/docs/examples/typescript/deploy_to_bedrock_agentcore/README.md',
 }
 
-/** Redirect sources with a previously published index.md export. */
-export const LEGACY_MARKDOWN_ROUTES = [
-  '/docs/labs/strands-decider/architecture',
-  '/docs/labs/strands-decider/images',
-  '/docs/labs/strands-decider/model-names',
-  '/docs/labs/strands-decider/overview',
-]
-
 type SlugRule = { match: RegExp; to: string } | { match: RegExp; to: (m: RegExpMatchArray) => string }
 
 // Exact-match rules: STATIC_SLUG_REDIRECTS plus the exact dynamic renames

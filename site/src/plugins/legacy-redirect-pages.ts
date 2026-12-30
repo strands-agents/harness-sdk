@@ -2,8 +2,15 @@ import { constants } from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { LEGACY_MARKDOWN_ROUTES } from '../util/redirect'
 import type { AstroIntegration } from 'astro'
+import legacyRoutes from '../config/legacy-routes.json'
+
+const DECIDER_LABS_PREFIX = '/docs/labs/strands-decider/'
+
+/** Redirect sources with a previously published index.md export. The section root never had one. */
+export const LEGACY_MARKDOWN_ROUTES = legacyRoutes
+  .filter((route) => route.startsWith(DECIDER_LABS_PREFIX) && route !== DECIDER_LABS_PREFIX)
+  .map((route) => route.replace(/\/$/, ''))
 
 function stripBase(urlPath: string, base: string): string {
   const normalizedBase = `/${base.replace(/^\/+|\/+$/g, '')}`
