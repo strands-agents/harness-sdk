@@ -26,18 +26,21 @@ jobs:
     name: ${{ matrix.os-name }}
     permissions:
       contents: read
-    runs-on: ${{ matrix.runner }}
+    runs-on:
+      - ${{ format(matrix.runner == 'ubuntu' && 'codebuild-strands-agents-linux-{0}-{1}' || 'codebuild-strands-agents-{2}-{0}-{1}', github.run_id, github.run_attempt, matrix.runner) }}
+      - ${{ github.job }}-${{ strategy.job-index }}-${{ matrix.runner }}
+      - buildspec-override:true
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         include:
           - os-name: Linux
-            runner: strands-agents_ubuntu-latest_4-core
+            runner: ubuntu
           - os-name: macOS
-            runner: macos-latest
+            runner: macos
           - os-name: Windows
-            runner: strands-agents_windows-latest_4-core
+            runner: windows
     defaults:
       run:
         working-directory: strands-cli

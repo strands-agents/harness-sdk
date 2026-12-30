@@ -16,7 +16,7 @@ jobs:
     name: Authorization Check
     if: github.event.action != 'closed'
     permissions: read-all
-    runs-on: strands-agents_ubuntu-latest_4-core
+    runs-on: codebuild-strands-agents-linux-${{ github.run_id }}-${{ github.run_attempt }}-with-buildspec
     outputs:
       approval-env: ${{ steps.auth.outputs.approval-env }}
     steps:
@@ -29,7 +29,7 @@ jobs:
 
   build-and-deploy:
     name: Build and Deploy Preview
-    runs-on: strands-agents_ubuntu-latest_4-core
+    runs-on: codebuild-strands-agents-linux-${{ github.run_id }}-${{ github.run_attempt }}-with-buildspec
     needs: authorization-check
     environment:
       name: ${{ needs.authorization-check.outputs.approval-env }}
@@ -317,7 +317,7 @@ jobs:
   retire-preview:
     name: Retire Preview Deployment
     if: github.event.action == 'closed'
-    runs-on: strands-agents_ubuntu-latest_4-core
+    runs-on: codebuild-strands-agents-linux-${{ github.run_id }}-${{ github.run_attempt }}-with-buildspec
     permissions:
       deployments: write
     steps:

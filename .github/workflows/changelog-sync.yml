@@ -47,7 +47,7 @@ jobs:
       startsWith(github.event.release.tag_name, 'harness-rust/v') ||
       startsWith(github.event.release.tag_name, 'harness-cli/v') ||
       startsWith(github.event.release.tag_name, 'v'))
-    runs-on: strands-agents_ubuntu-latest_4-core
+    runs-on: codebuild-strands-agents-linux-${{ github.run_id }}-${{ github.run_attempt }}-with-buildspec
     # One queue per calling workflow (github.workflow is the caller's name in a
     # called workflow), so a scheduled sync can't replace the docs deploy's.
     # Within a queue, a replaced run loses nothing: each run generates
@@ -156,7 +156,7 @@ jobs:
     needs: generate-data
     # Skipped when generate-data wrote nothing, the common case on the schedule.
     if: ${{ !cancelled() && needs.generate-data.outputs.count != '' && needs.generate-data.outputs.count != '0' }}
-    runs-on: strands-agents_ubuntu-latest_4-core
+    runs-on: codebuild-strands-agents-linux-${{ github.run_id }}-${{ github.run_attempt }}-with-buildspec
     concurrency:
       group: changelog-data-push-${{ github.workflow }}
       cancel-in-progress: false

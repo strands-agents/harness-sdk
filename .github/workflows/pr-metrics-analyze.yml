@@ -27,7 +27,7 @@ permissions: {}
 jobs:
   analyze:
     name: Analyze
-    runs-on: strands-agents_ubuntu-latest_4-core
+    runs-on: codebuild-strands-agents-linux-${{ github.run_id }}-${{ github.run_attempt }}-with-buildspec
     timeout-minutes: 10
     steps:
       # The base revision supplies the analysis scripts and pinned tool

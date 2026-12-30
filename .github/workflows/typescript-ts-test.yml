@@ -12,14 +12,17 @@ jobs:
     name: Test (Node ${{ matrix.node-version }} on ${{ matrix.os }})
     permissions:
       contents: read
-    runs-on: ${{ matrix.os }}
+    runs-on:
+      - ${{ format(matrix.os == 'ubuntu' && 'codebuild-strands-agents-linux-{0}-{1}' || 'codebuild-strands-agents-{2}-{0}-{1}', github.run_id, github.run_attempt, matrix.os) }}
+      - ${{ github.job }}-${{ strategy.job-index }}-${{ matrix.os }}
+      - buildspec-override:true
     # The Windows legs take about 9 min and the slowest passing run took 17; 30 min replaces the 6-hour default.
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         node-version: [22, 24]
-        os: [strands-agents_ubuntu-latest_4-core, strands-agents_windows-latest_4-core, macos-latest]
+        os: [ubuntu, windows, macos]
 
     steps:
       - name: Checkout code
