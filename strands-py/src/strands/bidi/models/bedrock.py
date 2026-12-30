@@ -11,6 +11,7 @@ if not TYPE_CHECKING and sys.version_info < (3, 12):
 
 import asyncio
 import base64
+import contextlib
 import json
 import logging
 from collections.abc import AsyncGenerator, Iterator
@@ -378,35 +379,17 @@ class BedrockNovaSonicModel(BidiModel, AudioCapable, Restartable):
     async def stop(self) -> None:
         """End the prompt and close the connection. Repeated calls are safe.
 
-        A stalled connection never takes the prompt end, so after 10 seconds the client closes it instead.
+        A stalled connection never takes the prompt end, so after 10 seconds the connection closes without it.
 
         Raises:
-            RuntimeError: If closing the connection fails, or the prompt end times out.
+            RuntimeError: If closing the connection fails.
         """
         self._stopping = True
-        stalled = False
-
-        async def stop_prompt() -> None:
-            nonlocal stalled
-            # A failed start skips the prompt end, which would block on a stream that stopped draining.
-            if self._stream is None or not self._prompt_open:
-                return
-
-            end_events: list[dict[str, Any]] = []
-            if self._audio_content_id is not None:
-                end_events.append(self._to_nova_content_end_event(self._audio_content_id))
-            end_events += [{"promptEnd": {"promptName": self._connection_id}}, {"connectionEnd": {}}]
-            try:
-                await asyncio.wait_for(self._send_nova_events(*end_events), timeout=_STOP_TIMEOUT_S)
-            except asyncio.TimeoutError:
-                stalled = True
-                raise
 
         async def stop_stream() -> None:
             try:
-                # Closing a stalled stream would wait forever to flush its end frame.
-                if self._stream is not None and not stalled:
-                    await self._stream.close()
+                if self._stream is not None:
+                    await self._close_stream(self._stream)
             finally:
                 self._stream = None
 
@@ -426,7 +409,7 @@ class BedrockNovaSonicModel(BidiModel, AudioCapable, Restartable):
             self._idle.set()
             self._idle = asyncio.Event()
 
-        await stop_all(stop_prompt, stop_stream, stop_client, stop_connection)
+        await stop_all(stop_stream, stop_client, stop_connection)
 
     @override
     async def send(self, content: BidiMessage | BidiContentDelta) -> None:
@@ -723,6 +706,47 @@ class BedrockNovaSonicModel(BidiModel, AudioCapable, Restartable):
                 tool_result.tool_use_id,
                 error,
             )
+
+    async def _close_stream(self, stream: DuplexEventStream) -> None:
+        """End the prompt and close the stream, abandoning both if the connection stops taking data."""
+
+        async def close() -> None:
+            try:
+                # A failed start has no prompt to end.
+                if self._prompt_open:
+                    if self._audio_content_id is not None:
+                        await self._send_nova_events(self._to_nova_content_end_event(self._audio_content_id))
+                    await self._send_nova_events(
+                        {"promptEnd": {"promptName": self._connection_id}}, {"connectionEnd": {}}
+                    )
+            finally:
+                await stream.close()
+
+        closing = asyncio.create_task(close())
+        try:
+            await asyncio.wait_for(asyncio.shield(closing), timeout=_STOP_TIMEOUT_S)
+        except TimeoutError:
+            logger.warning(
+                "connection_id=<%s>, timeout_s=<%d> | nova sonic connection stalled | closing without the prompt end",
+                self._connection_id,
+                _STOP_TIMEOUT_S,
+            )
+        finally:
+            if not closing.done():
+                # Unsent data never drains, so drop it, which fails the close and any send() still waiting.
+                await self._abort_stream(stream)
+                with contextlib.suppress(Exception):
+                    await closing
+
+    @staticmethod
+    async def _abort_stream(stream: DuplexEventStream) -> None:
+        """Drop the stream's unsent data and fail writes waiting on it.
+
+        smithy has no public way to abort an event stream, so this closes the publisher's private request body without
+        the flush that its own close waits for.
+        """
+        publisher: Any = stream.input_stream
+        await publisher._writer.close(flush=False)
 
     async def _send_nova_events(self, *events: dict[str, Any]) -> None:
         """Send events in order, without interleaving events from other sends."""
