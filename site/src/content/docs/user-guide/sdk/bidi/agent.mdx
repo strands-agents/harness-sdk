@@ -83,7 +83,7 @@ You can also let `agent.run()` manage this exchange: it reads from input streams
 
 ## End a conversation
 
-Exiting the `async with` block calls `stop()`, which cancels background model and tool tasks and closes the model connection. You can also manage the lifecycle explicitly with `start()` and `stop()`. If `start()` raises, it has already closed the model connection, so there is nothing to clean up.
+Exiting the `async with` block calls `stop()`, which cancels background model and tool tasks and closes the model connection. You can also manage the lifecycle explicitly with `start()` and `stop()`.
 
 To end the conversation when a user asks to stop, give the model a tool that requests cancellation with `agent.cancel()`:
 
