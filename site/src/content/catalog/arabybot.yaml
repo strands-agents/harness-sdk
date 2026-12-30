@@ -1,0 +1,8 @@
+name: ArabyBot
+description: Two tools that let a Strands agent list a business's approved WhatsApp templates and send one, after a person has read the message and said yes.
+integrationType: tool
+languages:
+  python: {}
+github: https://github.com/arabybot/arabybot-python
+docsUrl: https://arabybot.com/integrations/strands-agents?lang=en
+addedDate: 2026-12-26
