@@ -16,6 +16,9 @@ import {
   type DeferTarget,
 } from '../deferred-tool-loading.js'
 
+import { GraphOffloadStrategy, type GraphOffloadConfig } from './graph.js'
+
+export type { GraphOffloadConfig } from './graph.js'
 export { EmergencyTruncateStrategy } from './base.js'
 export type { OffloadStrategy } from './base.js'
 export type { OffloadConditions } from './conditions.js'
@@ -62,6 +65,18 @@ interface OffloadNamespace {
    * @experimental Deferred tool loading may change in future versions.
    */
   defer(target: DeferTarget, config?: DeferConfig): DeferStrategy
+
+  /**
+   * Under pressure, demote the context graph's tool result Cards to a description or a title, lowest score first,
+   * until the request fits `config.target`. Fires at `contextUtilization` from `.when()` (85% when unset) and on
+   * context overflow, and does nothing while the request fits. Needs `graph` in the `ContextManagerConfig`. With
+   * `delivery: 'commit'` (the default) the results in `agent.messages` are rewritten once; with `'project'` each
+   * model call gets a per-call view and `agent.messages` is left alone. Demoted content stays retrievable through
+   * `retrieve_context`. Only tool results are demoted for now, not a turn's dialogue.
+   *
+   * @experimental
+   */
+  graph(config?: GraphOffloadConfig): OffloadStrategy
 }
 
 /**
@@ -118,5 +133,8 @@ export const Offload: OffloadNamespace = {
   },
   defer(target: DeferTarget, config?: DeferConfig): DeferStrategy {
     return new DeferredToolLoadingStrategy(target, config)
+  },
+  graph(config?: GraphOffloadConfig): OffloadStrategy {
+    return new GraphOffloadStrategy(config)
   },
 }

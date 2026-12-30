@@ -21,10 +21,12 @@ import { countRequestTokens } from '../models/model-proxy.js'
 import type { ContextManagerConfig, ContextStrategy, ContextState } from './types.js'
 import { EmergencyTruncateStrategy, Offload } from './strategies/offload/index.js'
 import { markTurnOpener } from './strategies/offload/base.js'
+import { GraphOffloadStrategy } from './strategies/offload/graph.js'
 import { DeferredToolLoadingStrategy } from './strategies/deferred-tool-loading.js'
 import { resolveStrategies } from './presets.js'
 import { Archive } from './archive.js'
 import { createRetrievalTool, RETRIEVAL_TOOL_NAME } from './retrieval-tool.js'
+import { AgentGraph, type GraphConfig } from './graph/agent-graph.js'
 import { ToolUseBlock, type Message } from '../types/messages.js'
 
 /**
@@ -50,6 +52,7 @@ const TRUNCATE_PREVIEW_TOKENS = 750
 interface AgentContextState {
   archive: Archive | undefined
   tools: Tool[]
+  graph?: AgentGraph
 }
 
 /** @internal */
@@ -103,6 +106,7 @@ export class ContextManager implements Plugin {
   private readonly _enableRetrievalTool: boolean
   private readonly _agentState = new WeakMap<LocalAgent, AgentContextState>()
   private _lastState: AgentContextState | undefined
+  private readonly _graphConfig: GraphConfig | undefined
   // Weak, so an agent that has been collected stops counting toward the shared-manager warning.
   private _initializedAgents: WeakRef<LocalAgent>[] = []
 
@@ -122,6 +126,7 @@ export class ContextManager implements Plugin {
     const archiveObj = typeof archiveConfig === 'object' ? archiveConfig : undefined
     this._archiveStorage = archiveConfig === false ? false : archiveObj?.storage
     this._enableRetrievalTool = archiveConfig !== false && archiveObj?.retrievalTool !== false
+    this._graphConfig = config?.graph
   }
 
   /**
@@ -188,6 +193,21 @@ export class ContextManager implements Plugin {
     return strategy?.callTools(agent, toolSpecs, model, messages) ?? { toolSpecs: [...toolSpecs] }
   }
 
+  /**
+   * The messages one model call sends, so a count of the request carries the same messages the call does. With an
+   * `Offload.graph` strategy on the project path, tool results it demoted are shown as placeholders.
+   *
+   * @param agent - The agent making the call
+   * @param messages - The agent's messages
+   * @param model - The call's model
+   * @returns The call's messages; `messages` itself unless an `Offload.graph` strategy projects some of them
+   * @internal
+   */
+  callMessages(agent: LocalAgent, messages: Message[], model: Model): Message[] {
+    const strategy = this._strategies.find((candidate) => candidate instanceof GraphOffloadStrategy)
+    return strategy?.callMessages(agent, messages, model) ?? messages
+  }
+
   async initAgent(agent: LocalAgent): Promise<void> {
     const state = this._initAgentState(agent)
     const archive = state.archive
@@ -207,11 +227,20 @@ export class ContextManager implements Plugin {
       })
     }
 
+    if (this._graphConfig) {
+      const graph = new AgentGraph(agent, this._graphConfig)
+      state.graph = graph
+      agent.addHook(MessageAddedEvent, async () => {
+        await graph.sync()
+      })
+    }
+
     for (const strategy of this._strategies) {
       strategy.init?.(agent, archive)
     }
 
-    const retrievalTools = this._enableRetrievalTool && archive ? [createRetrievalTool(archive)] : []
+    const retrievalTools =
+      this._enableRetrievalTool && archive ? [createRetrievalTool(archive, undefined, state.graph)] : []
     state.tools = [...retrievalTools, ...loadToolsFor(toolLoadingStrategy(this._strategies), agent)]
 
     // Last, so a later hook that rebuilds the prompt does not drop the mark.
@@ -303,6 +332,17 @@ export class ContextManager implements Plugin {
    * @param agent - The agent being initialized
    * @returns The state recorded for the agent, with its tools still to be filled in
    */
+  /**
+   * The agent's context graph, when `graph` is configured.
+   *
+   * @param agent - The agent
+   * @returns Its graph binding, or undefined
+   * @internal
+   */
+  _graphFor(agent: LocalAgent): AgentGraph | undefined {
+    return this._agentState.get(agent)?.graph
+  }
+
   private _initAgentState(agent: LocalAgent): AgentContextState {
     let archive: Archive | undefined
     if (this._archiveStorage !== false) {

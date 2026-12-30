@@ -1,12 +1,14 @@
 import { describe, it, expect } from 'vitest'
 import { createRetrievalTool, RETRIEVAL_TOOL_NAME } from '../retrieval-tool.js'
 import { Archive } from '../archive.js'
+import { AgentGraph } from '../graph/agent-graph.js'
 import { InMemoryStorage } from '../../storage/in-memory-storage.js'
 import { ImageBlock } from '../../types/media.js'
-import { JsonBlock, TextBlock, ToolResultBlock } from '../../types/messages.js'
+import { JsonBlock, Message, TextBlock, ToolResultBlock, ToolUseBlock } from '../../types/messages.js'
 import type { JSONValue } from '../../types/json.js'
 import { collectGenerator } from '../../__fixtures__/model-test-helpers.js'
 import { createMockContext } from '../../__fixtures__/tool-helpers.js'
+import { createMockAgent } from '../../__fixtures__/agent-helpers.js'
 
 function invoke(retrievalTool: ReturnType<typeof createRetrievalTool>, input: unknown): Promise<unknown> {
   return (retrievalTool as unknown as { invoke(input: unknown): Promise<unknown> }).invoke(input)
@@ -27,6 +29,17 @@ describe('retrieval tool', () => {
     const archive = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
     const retrievalTool = createRetrievalTool(archive)
     expect(retrievalTool.name).toBe(RETRIEVAL_TOOL_NAME)
+  })
+
+  it('describes itself with examples that no model would copy as a real query or reference', () => {
+    const archive = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
+
+    const description = createRetrievalTool(archive).description
+
+    expect(description).not.toContain('discount rounding')
+    expect(description).not.toContain('toolu_abc')
+    expect(description).toContain('{ reference: "<id from a placeholder>" }')
+    expect(description).toContain('{ query: "<words from the content you need>" }')
   })
 
   it('retrieves full text content', async () => {
@@ -379,5 +392,165 @@ describe('retrieval tool', () => {
       expect(result.status).toBe('error')
       expect((result.content[0] as TextBlock).text).toContain('must be <= line_range.end')
     })
+  })
+})
+
+describe('retrieval tool query', () => {
+  async function archiveWith(entries: Record<string, string>): Promise<Archive> {
+    const archive = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
+    for (const [id, text] of Object.entries(entries)) await archive.store(id, 0, encodeJSON({ text }))
+    return archive
+  }
+
+  it('ranks offloaded content by the query and names each match by its reference', async () => {
+    const archive = await archiveWith({
+      'tu-1': 'invoice totals\nfunction applyDiscount(total) {\n  return round(total * 0.9)\n}',
+      'tu-2': 'build log\nall 42 tests passed',
+      'tu-3': 'discount policy: rounding happens after the discount is applied',
+    })
+
+    const result = await invoke(createRetrievalTool(archive), { query: 'discount rounding' })
+
+    expect(result).toBe(
+      "2 matches for 'discount rounding'. Pass a [ref: <id>] as reference to read one in full.\n\n" +
+        '[ref: tu-3]\n  L1: discount policy: rounding happens after the discount is applied\n\n' +
+        '[ref: tu-1]\n  L3: return round(total * 0.9)'
+    )
+  })
+
+  it('says so when nothing matches', async () => {
+    const archive = await archiveWith({ 'tu-1': 'nothing relevant' })
+    expect(await invoke(createRetrievalTool(archive), { query: 'kubernetes' })).toBe(
+      "No offloaded content matches 'kubernetes'."
+    )
+  })
+
+  it('keeps the result within the query budget', async () => {
+    const line = 'discount '.repeat(20)
+    const entries = Object.fromEntries(
+      Array.from({ length: 8 }, (_, index) => [`tu-${index}`, Array(12).fill(line).join('\n')])
+    )
+    const result = (await invoke(createRetrievalTool(await archiveWith(entries)), { query: 'discount' })) as string
+    expect(result.length).toBeLessThanOrEqual(2_400 * 4 + '\n[truncated]'.length)
+    expect(result).toMatch(/\[truncated\]$/)
+  })
+
+  it('ranks a tool result above a user message that shares the query words', async () => {
+    const archive = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
+    await archive.storeMessage(
+      new Message({ role: 'user', content: [new TextBlock('Fetch the deploy log for run 42 and summarize it')] })
+    )
+    await archive.storeMessage(
+      new Message({
+        role: 'user',
+        content: [
+          new ToolResultBlock({
+            toolUseId: 'tooluse_log',
+            status: 'success',
+            content: [new TextBlock('deploy log\nrun 42 failed at step 3')],
+          }),
+        ],
+      })
+    )
+
+    const result = (await invoke(createRetrievalTool(archive), { query: 'deploy log run 42' })) as string
+
+    expect(result).toContain('2 matches')
+    expect(result.indexOf('[ref: tooluse_log]')).toBeGreaterThan(-1)
+    expect(result.indexOf('[ref: tooluse_log]')).toBeLessThan(result.indexOf('Fetch the deploy log'))
+  })
+
+  it.each([
+    [{ query: 'x', reference: 'tu-1' }, 'pass query on its own'],
+    [{ query: 'x', pattern: 'y' }, 'pass query on its own'],
+    [{ query: '  ' }, 'query is empty'],
+    [{}, 'or a query to search for one'],
+  ])('rejects %j', async (input, message) => {
+    const archive = await archiveWith({ 'tu-1': 'x' })
+    await expect(invoke(createRetrievalTool(archive), input)).rejects.toThrow(message)
+  })
+})
+
+describe('retrieval tool query with a graph', () => {
+  const INVOICE = 'invoice discount rounding happens after tax\nthe total is wrong by one cent'
+
+  function exchange(toolUseId: string, name: string, input: Record<string, string>, text: string): Message[] {
+    return [
+      new Message({ role: 'assistant', content: [new ToolUseBlock({ name, toolUseId, input })] }),
+      new Message({
+        role: 'user',
+        content: [new ToolResultBlock({ toolUseId, status: 'success', content: [new TextBlock(text)] })],
+      }),
+    ]
+  }
+
+  function retrievalOver(...exchanges: Message[][]) {
+    const messages = [
+      new Message({ role: 'user', content: [new TextBlock('Why is the total wrong?')] }),
+      ...exchanges.flat(),
+    ]
+    const graph = new AgentGraph(createMockAgent({ messages }), {})
+    return createRetrievalTool(new Archive(new InMemoryStorage(), 'test-session', 'test-agent'), undefined, graph)
+  }
+
+  const read = exchange('tu-1', 'read', { path: 'invoice.ts' }, INVOICE)
+
+  it('lists a source once when an earlier reference read copied it', async () => {
+    const retrieval = retrievalOver(read, exchange('tu-2', RETRIEVAL_TOOL_NAME, { reference: 'tu-1' }, INVOICE))
+
+    const result = (await invoke(retrieval, { query: 'discount rounding' })) as string
+
+    expect(result).toContain('1 match for')
+    expect(result).toContain('[ref: a-1] read invoice.ts')
+    expect(result).not.toContain('a-1.2')
+  })
+
+  it('leaves out an earlier query result whose text matches', async () => {
+    const earlier = (await invoke(retrievalOver(read), { query: 'discount rounding' })) as string
+    const retrieval = retrievalOver(
+      read,
+      exchange('tu-2', RETRIEVAL_TOOL_NAME, { query: 'discount rounding' }, earlier)
+    )
+
+    const result = (await invoke(retrieval, { query: 'discount rounding' })) as string
+
+    expect(result).toContain('1 match for')
+    expect(result).toContain('[ref: a-1] read invoice.ts')
+    expect(result).not.toContain('a-1.2')
+  })
+
+  it('still returns the content of a source read again by reference', async () => {
+    const retrieval = retrievalOver(read, exchange('tu-2', RETRIEVAL_TOOL_NAME, { reference: 'tu-1' }, INVOICE))
+
+    expect(await invoke(retrieval, { reference: 'tu-1' })).toContain(INVOICE)
+    expect(await invoke(retrieval, { reference: 'a-1' })).toContain(INVOICE)
+  })
+})
+
+describe('retrieval tool reference not found', () => {
+  it('lists the archive refs that exist and no longer says to give up', async () => {
+    const archive = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
+    await archive.storeMessage(new Message({ role: 'user', content: [new TextBlock('a request')] }))
+    for (const id of ['tooluse_a', 'tooluse_b']) await archive.store(id, 0, encodeJSON({ text: id }))
+
+    const failure = invoke(createRetrievalTool(archive), { reference: 'toolu_abc' })
+
+    await expect(failure).rejects.toThrow('reference not found: toolu_abc')
+    await expect(failure).rejects.toThrow('Refs that exist: tooluse_a, tooluse_b.')
+    await expect(failure).rejects.not.toThrow('do not retry')
+  })
+
+  it('lists at most ten refs', async () => {
+    const archive = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
+    for (let index = 0; index < 12; index++) await archive.store(`tooluse_${index}`, 0, encodeJSON({ text: 'x' }))
+
+    const error = (await invoke(createRetrievalTool(archive), { reference: 'nope' }).catch((e: Error) => e)) as Error
+
+    expect(error.message.match(/tooluse_/g)).toHaveLength(10)
+  })
+
+  it('keeps the terminal message when nothing is archived', async () => {
+    const archive = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
+    await expect(invoke(createRetrievalTool(archive), { reference: 'nope' })).rejects.toThrow('do not retry')
   })
 })

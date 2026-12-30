@@ -50,3 +50,26 @@ export type {
 export type { TruncateConfig } from './methods/truncate.js'
 export type { SummarizeConfig } from './strategies/offload/summarize.js'
 export type { StrategyPresetName } from './presets.js'
+
+export type { GraphOffloadConfig } from './strategies/offload/index.js'
+/**
+ * Context graph types. `GraphConfig` and `GraphSource` are the entry points; the rest are the shapes a source sees.
+ *
+ * @experimental The context graph may change in future versions.
+ */
+export type {
+  Card,
+  CardContent,
+  CardKind,
+  Demotion,
+  EntityLinkerConfig,
+  GraphConfig,
+  GraphScoreInput,
+  GraphScorer,
+  GraphSource,
+  GraphView,
+  Link,
+  LinkKind,
+  Resolution,
+} from './graph/index.js'
+export { DEMOTION_LOG_KEY, EntityLinker, LexicalScorer } from './graph/index.js'

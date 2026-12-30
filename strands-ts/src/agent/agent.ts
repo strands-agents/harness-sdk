@@ -3116,7 +3116,9 @@ export class Agent implements LocalAgent, InvokableAgent {
     invocationState: InvocationState,
     invocationContext: InvocationContextImpl
   ): AsyncGenerator<AgentStreamEvent, StreamAggregatedResult, undefined> {
-    messages = fillEmptyAssistantMessages(normalizeToolUseNames(messages))
+    messages = fillEmptyAssistantMessages(
+      normalizeToolUseNames(this.contextManager?.callMessages(this, messages, model) ?? messages)
+    )
     const proxy = new ModelProxy(model, this)
     const streamGenerator = proxy.streamAggregated(messages, streamOptions, invocationContext)
     let streamedMetadata: ModelMetadataEvent | undefined

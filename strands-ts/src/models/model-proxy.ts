@@ -259,7 +259,8 @@ export async function countRequestTokens(agent: LocalAgent, messages: Message[])
   const tools = agent.contextManager?.callTools(agent, registered, agent.model, messages)
   const toolSpecs = tools?.toolSpecs ?? registered
   // The call's tools as the agent passes them; the proxy and the model reshape them as they would to send them.
-  return new ModelProxy(agent.model).countTokens(withToolReferenceSchemas(messages, toolSpecs), {
+  const sent = agent.contextManager?.callMessages(agent, messages, agent.model) ?? messages
+  return new ModelProxy(agent.model).countTokens(withToolReferenceSchemas(sent, toolSpecs), {
     ...(agent.systemPrompt !== undefined && { systemPrompt: agent.systemPrompt }),
     toolSpecs,
     ...(tools?.deferredTools?.size && { deferredTools: tools.deferredTools }),
