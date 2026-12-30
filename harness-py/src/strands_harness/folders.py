@@ -3,7 +3,7 @@
 import os
 
 
-def refuse_linked_folder(kind: str, path: str) -> None:
+def _refuse_linked_folder(kind: str, path: str) -> None:
     """Raise when a symbolic link lies on the way to ``path``, one of the harness's own folders.
 
     The walk starts at the working directory when ``path`` is inside it, because a cloned project there can ship
