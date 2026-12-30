@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Instance } from '#ink'
 import { Message, TextBlock } from '@strands-agents/sdk'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { ChatController, type ChatControllerApi, type DevChatCommand } from '../../src/ui/chat/controller.js'
 import { type ChatConversation, type ChatConversations } from '../../src/agent/types.js'
@@ -17,6 +17,94 @@ import { ConversationManager } from '../../src/ui/chat/conversations.js'
 import { idleBackend } from '../fixtures/chat-backend.js'
 
 describe('runInkChat', () => {
+  /** A chat in a terminal that encodes keys for the mode it was left in, and answers what it is asked late. */
+  async function chatIn(kitty: boolean) {
+    vi.stubEnv('TERM_PROGRAM', '')
+    let release = (): void => {}
+    const cancel = vi.fn(() => release())
+    const prompts: unknown[] = []
+    const controller = new ChatController(
+      idleBackend({
+        cancel,
+        async *stream(prompt) {
+          prompts.push(prompt)
+          yield { type: 'textDelta', text: 'holding' }
+          await new Promise<void>((resolve) => (release = resolve))
+          return { stopReason: 'cancelled' }
+        },
+      })
+    )
+    const input = ttyInput()
+    const output = ttyOutput(80, 24)
+    const lines = captureFrame(output)
+    let written = ''
+    let answered = false
+    output.on('data', (chunk: Buffer) => {
+      written += chunk.toString()
+      if (answered || !written.includes('\u001b]11;?')) return
+      answered = true
+      setTimeout(() => input.write(`${kitty ? '\u001b[?0u' : ''}\u001b]11;rgb:0000/0000/0000\u001b\\`), 300)
+    })
+    const running = runInkChat(controller, {
+      input,
+      output,
+      errorOutput: output,
+      intro: false,
+      renderApp: (node, options) =>
+        render(node, { ...options, patchConsole: false, debug: true, incrementalRendering: false }),
+    })
+    onTestFinished(async () => {
+      vi.unstubAllEnvs()
+      controller.close(0)
+      await running
+    })
+    const count = (sequence: string): number => (written.split('?1049h')[1] ?? '').split(sequence).length
+    const extended = (): boolean => kitty && count('\u001b[>5u') > count('\u001b[<u')
+    const shows = (text: string): Promise<void> => vi.waitFor(() => expect(lines().join('\n')).toContain(text))
+    await shows(`${kitty ? 'Shift+Enter' : 'Enter/Ctrl+J'} for newline`)
+    return {
+      controller,
+      cancel,
+      prompts,
+      running,
+      shows,
+      /** Presses a key given as what the terminal sends without and with the protocol. */
+      press: (legacy: string, kittyKey = legacy): void => void input.write(extended() ? kittyKey : legacy),
+      extended,
+    }
+  }
+
+  // The sequences were recorded from real key presses in a terminal, without the protocol and with flags 5.
+  it.each([true, false])('adds lines and stops with the keys of a terminal (kitty protocol=%s)', async (kitty) => {
+    const chat = await chatIn(kitty)
+    chat.press('one')
+    chat.press('\u001b[27;2;13~', '\u001b[13;2u') // Shift+Enter
+    chat.press('two')
+    chat.press('\u001b\r', '\u001b[13;3u') // Alt+Enter
+    chat.press('three')
+    chat.press('\n', '\u001b[106;5u') // Ctrl+J
+    chat.press('four')
+    await chat.shows('four▌')
+    chat.press('\r')
+    await vi.waitFor(() => expect(chat.prompts).toEqual(['one\ntwo\nthree\nfour']))
+    chat.press('\u0003', '\u001b[99;5u')
+    await vi.waitFor(() => expect(chat.controller.busy).toBe(false))
+    chat.press('\u0003', '\u001b[99;5u')
+    expect(await chat.running).toBe(130)
+  })
+
+  it('stops a turn with Ctrl+C on a Cyrillic layout, also when the terminal does not report the key', async () => {
+    const chat = await chatIn(true)
+    void chat.controller.submit('hold')
+    await chat.shows('holding')
+    chat.press('\u0003', '\u001b[1089;5u')
+    // The chat leaves the protocol, so that the next press is the plain control character.
+    expect(chat.cancel).not.toHaveBeenCalled()
+    await vi.waitFor(() => expect(chat.extended()).toBe(false))
+    chat.press('\u0003', '\u001b[1089;5u')
+    await vi.waitFor(() => expect(chat.cancel).toHaveBeenCalledOnce())
+  })
+
   it('tracks saved names through rename, conversation switches, and clear, then restores the terminal title', async () => {
     let currentSession = 'saved-session'
     const primary = new ChatController(

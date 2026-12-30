@@ -30,7 +30,7 @@ import {
   type SettingsUpdateStatus,
 } from './panel-state.js'
 import { readCliVersion } from '../../package-version.js'
-import { errorMessage, graphemes, sanitizeTerminalText } from '../../terminal/text.js'
+import { errorMessage, graphemes, normalizeLineBreaks, sanitizeTerminalText } from '../../terminal/text.js'
 import { useTerminalSize } from '../terminal-size.js'
 import {
   browsingHistory,
@@ -40,6 +40,7 @@ import {
   submitEditor,
   type EditorState,
 } from '../../terminal/composer.js'
+import { isNewlineKey } from '../../terminal/keyboard.js'
 import {
   parseMouseInput,
   selectScreenText,
@@ -2133,6 +2134,7 @@ export function ChatApp({
         return
       }
       if (key.escape && snapshot.parentAgent && controller.returnToParent?.()) return
+      const newline = isNewlineKey(character, key)
       if (suggestions.length > 0) {
         const current = Math.min(suggestionSelectionRef.current, suggestions.length - 1)
         const next = moveSelection(current, key, suggestions.length, suggestions.length)
@@ -2146,7 +2148,7 @@ export function ChatApp({
           setEditor(completeSuggestion(currentEditor, selected))
           return
         }
-        if (key.return) {
+        if (key.return && !newline) {
           if (selected.replacement && currentEditor.input.trim() !== selected.replacement.trim()) {
             setEditor(completeSuggestion(currentEditor, selected))
             return
@@ -2187,7 +2189,7 @@ export function ChatApp({
         return
       }
 
-      if (key.return && !currentEditor.input.trim()) {
+      if (key.return && !newline && !currentEditor.input.trim()) {
         if (editingQueuedPromptId && controller.updateQueuedPrompt(editingQueuedPromptId, '')) {
           finishQueuedPromptEdit()
           return
@@ -2245,7 +2247,8 @@ export function ChatApp({
     { isActive: updatePromptVersion === undefined }
   )
   usePaste(
-    (text) => {
+    (pasted) => {
+      const text = normalizeLineBreaks(pasted)
       const existing = currentInputQueue()
       if (existing) {
         existing.events.push({ kind: 'paste', text })

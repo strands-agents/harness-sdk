@@ -2,6 +2,7 @@ import type { Key } from '#ink'
 import stringWidth from 'string-width'
 
 import { commandAssistance, type LocalCommandSpec } from '../ui/chat/commands.js'
+import { isNewlineKey } from './keyboard.js'
 import { graphemes, sanitizeTerminalText } from './text.js'
 
 export const MIN_PROMPT_HEIGHT = 4
@@ -65,7 +66,7 @@ export function reduceInput(state: EditorState, character: string, key: Partial<
     return { state, action: 'cancel' }
   }
   const characters = graphemes(state.input)
-  if (character === '\n' || (key.ctrl && character === 'j')) {
+  if (isNewlineKey(character, key)) {
     return edit(state, characters, state.cursor, state.cursor, ['\n'])
   }
   if (key.return) {
@@ -102,13 +103,13 @@ export function reduceInput(state: EditorState, character: string, key: Partial<
       action: 'none',
     }
   }
-  if (key.leftArrow || (key.ctrl && character === 'b')) {
+  if (key.leftArrow || ((key.ctrl || key.meta) && character === 'b')) {
     return moveCursor(
       state,
       key.meta || key.super ? previousWord(characters, state.cursor) : Math.max(0, state.cursor - 1)
     )
   }
-  if (key.rightArrow || (key.ctrl && character === 'f')) {
+  if (key.rightArrow || ((key.ctrl || key.meta) && character === 'f')) {
     return moveCursor(
       state,
       key.meta || key.super ? nextWord(characters, state.cursor) : Math.min(characters.length, state.cursor + 1)

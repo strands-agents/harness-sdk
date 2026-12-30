@@ -7,6 +7,7 @@ import { snapshot } from '../fixtures/chat-snapshot.js'
 import { render, ttyOutput } from '../fixtures/terminal.js'
 
 import { ChatView } from '../../src/ui/chat/view.js'
+import { newlineKeyLabel } from '../../src/terminal/keyboard.js'
 import { useStartupContentRows } from '../../src/ui/startup.js'
 import { FROG_INTRO_DURATION_MS } from '../../src/ui/frog-renderer.js'
 import { TurnView } from '../../src/ui/chat/transcript-turn.js'
@@ -1234,7 +1235,7 @@ describe('ChatView', () => {
     expect(output.indexOf('Enter to send')).toBeLessThan(output.lastIndexOf('bedrock/test'))
     expect(output.split('\n').some((line) => line.trim() === 'hello')).toBe(true)
     expect(output).not.toContain('context ░')
-    expect(output).toContain('Enter to send • Ctrl+J for newline • / for commands')
+    expect(output).toContain(`Enter to send • ${newlineKeyLabel()} for newline • / for commands`)
     const rows = output.trimEnd().split('\n')
     expect(rows.at(-1)).toContain('bedrock/test')
     expect(rows.at(-1)).toContain('/work')

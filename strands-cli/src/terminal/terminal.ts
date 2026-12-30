@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process'
 import { fstatSync, writeSync } from 'node:fs'
 
+import { POP_KEYBOARD_PROTOCOL, popKeyboardProtocol, pushKeyboardProtocol } from './keyboard.js'
 import { sanitizeTerminalText } from './text.js'
 
 const ENTER_ALTERNATE_SCREEN = '\u001b[?1049h\u001b[2J\u001b[H'
-const RESET_KITTY_KEYBOARD = '\u001b[<u'.repeat(16)
+const RESET_KITTY_KEYBOARD = POP_KEYBOARD_PROTOCOL.repeat(16)
 const ENABLE_MOUSE = '\u001b[?1002h\u001b[?1006h'
 const ENABLE_MOUSE_MOTION = '\u001b[?1002l\u001b[?1003h'
 const ENABLE_MOUSE_CLICKS = '\u001b[?1003l\u001b[?1002h'
@@ -68,14 +69,17 @@ export function supportsSgrMouse(): boolean {
 
 export function enterAlternateScreen(output: TerminalOutput = process.stdout): () => void {
   let active = true
-  output.write(`${RESET_KITTY_KEYBOARD}${ENTER_ALTERNATE_SCREEN}${supportsSgrMouse() ? ENABLE_MOUSE : ''}`)
+  output.write(
+    `${RESET_KITTY_KEYBOARD}${ENTER_ALTERNATE_SCREEN}${pushKeyboardProtocol()}${supportsSgrMouse() ? ENABLE_MOUSE : ''}`
+  )
 
   return (): void => {
     if (!active) {
       return
     }
     active = false
-    writeTerminalReset(output, LEAVE_ALTERNATE_SCREEN)
+    // Each screen has its own keyboard protocol stack, so the pop comes before the switch back.
+    writeTerminalReset(output, `${popKeyboardProtocol()}${LEAVE_ALTERNATE_SCREEN}`)
   }
 }
 

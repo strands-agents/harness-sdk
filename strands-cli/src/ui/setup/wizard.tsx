@@ -9,7 +9,7 @@ import {
   type SetStateAction,
 } from 'react'
 import { Box, useStdout, type DOMElement } from '#ink'
-import { useTerminalInput } from '../input.js'
+import { useNewlineKey, useTerminalInput } from '../input.js'
 import { useTerminalSize } from '../terminal-size.js'
 import { DEFAULT_HARNESS_AGENT_CONFIG, supportsWebSearch, type HarnessAgentConfig } from '@strands-agents/harness'
 import stringWidth from 'string-width'
@@ -30,7 +30,8 @@ import type { ChatSettings } from '../chat/types.js'
 import { type SettingsCategory, DEFAULT_SETTINGS_CATEGORY, SETTINGS_CATEGORIES } from '../../config/settings.js'
 import { parseMouseInput, type MouseInput } from '../../terminal/mouse-input.js'
 import { emptyEditor, reduceInputSequence } from '../../terminal/composer.js'
-import { errorMessage, graphemes, sanitizeTerminalText, wrapLines } from '../../terminal/text.js'
+import { isNewlineKey, shortNewlineKey } from '../../terminal/keyboard.js'
+import { errorMessage, graphemes, normalizeLineBreaks, sanitizeTerminalText, wrapLines } from '../../terminal/text.js'
 import { canUseNativePicker, chooseAgentProject, chooseDirectory } from '../../terminal/directory-picker.js'
 import { setTerminalMouseMotion } from '../../terminal/terminal.js'
 import {
@@ -280,6 +281,7 @@ function SetupWizardContent({
   const frogPress = useRef<{ column: number; row: number } | undefined>(undefined)
   const hoverPointer = useRef<MouseInput | undefined>(undefined)
   const pressedElement = useRef<SetupControl | undefined>(undefined)
+  const newlineKey = useNewlineKey()
   const width = Math.max(1, columns)
   const height = Math.max(1, terminalRows)
   const navigationHeight = width < 32 ? 2 : 3
@@ -2408,16 +2410,16 @@ function SetupWizardContent({
           return
         }
       }
+      const multiline = editing.field === 'instructions'
       if (key.tab) {
         leaveEdit()
-      } else if (key.return) {
+      } else if (key.return && !(multiline && isNewlineKey(input, key))) {
         commitEdit()
         return
       } else {
-        const multiline = editing.field === 'instructions'
         const result = reduceInputSequence(
           { ...emptyEditor(), input: editing.value, cursor: editing.cursor ?? graphemes(editing.value).length },
-          multiline ? input : input.replace(/[\r\n]/g, ''),
+          multiline ? normalizeLineBreaks(input) : input.replace(/[\r\n]/g, ''),
           key,
           'idle'
         )
@@ -2677,7 +2679,9 @@ function SetupWizardContent({
     ? [
         width < 32 ? 'Enter save · Tab move' : 'Enter save · Tab/Shift+Tab move',
         editing.field === 'instructions'
-          ? 'Ctrl+J newline · Esc cancel'
+          ? width < 44
+            ? `${shortNewlineKey(newlineKey)} newline · Esc`
+            : `${newlineKey} newline · Esc cancel`
           : width < 60
             ? 'Click focus · Esc cancel'
             : 'Mouse click: switch controls · Ctrl+U: clear · Esc: cancel',

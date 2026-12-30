@@ -1,10 +1,15 @@
 import { LOCAL_COMMANDS, type LocalCommandSpec } from './commands.js'
 import type { ChatBackend } from '../../agent/types.js'
 import type { ChatPanelRow } from './types.js'
+import { newlineKeyLabel } from '../../terminal/keyboard.js'
 
 const CONTROLS = [
   ['Send a message', 'Enter', 'Send your message, or queue it while the harness is working.'],
-  ['Add a line', 'Ctrl+J', 'Ctrl+J inserts a newline without sending.'],
+  [
+    'Add a line',
+    newlineKeyLabel,
+    'Inserts a newline without sending. Shift+Enter needs a terminal that reports it, Option+Enter (Alt+Enter) one that sends Option as Meta, and Ctrl+J works in every terminal.',
+  ],
   [
     'Queued message actions',
     'Tab / Shift+Tab',
@@ -76,7 +81,7 @@ export function helpRows(
   return [
     ...CONTROLS.map(([label, shortcut, description], index) => ({
       label,
-      description: `${shortcut}\n${description}`,
+      description: `${typeof shortcut === 'function' ? shortcut() : shortcut}\n${description}`,
       section: 'Controls',
       filter: 'controls',
       value: `help:detail:control:${index}`,

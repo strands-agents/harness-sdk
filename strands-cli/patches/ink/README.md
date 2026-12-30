@@ -10,6 +10,8 @@ and `npm run test:package-install`.
 What the patch changes, by file in `build/`:
 
 - `components/App.js`: SGR mouse reports reach the CLI's input handler.
+- `parse-keypress.js`: Ctrl shortcuts work on non-Latin keyboard layouts, shifted text is right in WezTerm, and
+  Shift+Enter is read from terminals that send the xterm "modify other keys" form (`CSI 27;2;13~`).
 - `measure-text.js`, `wrap-text.js`: the caches have a limit (`text-cache.js`), so a reply that streams in does not fill
   the memory.
 - `line-update.js`: a changed line whose unchanged start is not ASCII is written whole, because terminals disagree on

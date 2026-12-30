@@ -1182,7 +1182,7 @@ describe('setup presentation', () => {
       expect(nameField()).toContain(DEFAULT_HARNESS_AGENT_CONFIG.name)
       await press('\u001b[Z', 'Navigator', '\u001b[D', '!', '\r')
       expect(frame).toContain('Navigato!r')
-      await press('\u001b[B', '\r', '\u0015', 'Track tasks.', '\r')
+      await press('\u001b[B', '\r', '\u0015', 'Track tasks.', '\u001b[13;2u', 'Report.\rStop.', '\r')
       await continueFromContent()
 
       expect(frame).toContain("Choose your agent's tools")
@@ -1268,7 +1268,7 @@ describe('setup presentation', () => {
       const saved = config.snapshot()
       expect(saved.profile).toMatchObject({
         name: 'Reviewed navigator',
-        instructions: 'Track tasks.',
+        instructions: 'Track tasks.\nReport.\nStop.',
         contextManager: 'agentic',
         caching: true,
         memory: false,

@@ -2,14 +2,20 @@ import { Transform } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
 
 import type { ResolvedColorMode } from '../ui/chat/types.js'
+import { KEYBOARD_QUERY, resetKeyboardSupport, setProtocolSupported } from './keyboard.js'
 import { restoreTerminalModes } from './terminal.js'
 
 const BACKGROUND_QUERY = '\u001b]11;?\u001b\\'
 const BACKGROUND_RESPONSE_PREFIX = '\u001b]11;'
 const BACKGROUND_VALUE = /^(?:rgb|rgba):([\da-f]{1,4})\/([\da-f]{1,4})\/([\da-f]{1,4})(?:\/[\da-f]{1,4})?$/iu
 const COLOR_SCHEME_REPORT_PREFIX = '\u001b[?997;'
+const RESPONSE_PREFIXES = [BACKGROUND_RESPONSE_PREFIX, COLOR_SCHEME_REPORT_PREFIX]
 const COLOR_SCHEME_NOTIFICATIONS = { enable: '\u001b[?2031h', disable: '\u001b[?2031l' } as const
-const THEME_RESPONSE = new RegExp(String.raw`\x1b\[\?997;[12]n|\x1b\]11;[^\x07\x1b]*(?:\x07|\x1b\\)`, 'giu')
+const THEME_RESPONSE = new RegExp(
+  String.raw`\x1b\[\?997;[12]n|\x1b\[\?\d+u|\x1b\]11;[^\x07\x1b]*(?:\x07|\x1b\\)`,
+  'giu'
+)
+const INCOMPLETE_KEYBOARD_RESPONSE = new RegExp(String.raw`^\x1b\[\?\d*$`, 'u')
 const QUERY_TIMEOUT_MS = 100
 let detectedMode: ResolvedColorMode = 'dark'
 let detectedCanvas: string | undefined
@@ -33,6 +39,7 @@ export function observeTerminalColorMode(
   output: NodeJS.WriteStream = process.stdout,
   timeoutMs = QUERY_TIMEOUT_MS
 ): { input: NodeJS.ReadStream; ready: Promise<void>; dispose(): void } {
+  resetKeyboardSupport()
   if (!input.isTTY || !output.isTTY || typeof input.setRawMode !== 'function') {
     setColorMode('dark')
     return { input, ready: Promise.resolve(), dispose: (): void => {} }
@@ -69,6 +76,7 @@ export function observeTerminalColorMode(
           }
         },
         changed: () => output.write(BACKGROUND_QUERY),
+        keyboard: setProtocolSupported,
       })
       pending = result.pending
       if (pending) {
@@ -77,9 +85,7 @@ export function observeTerminalColorMode(
             filtered.push(pending)
             pending = ''
           },
-          pending.startsWith(BACKGROUND_RESPONSE_PREFIX) || pending.startsWith(COLOR_SCHEME_REPORT_PREFIX)
-            ? timeoutMs
-            : 10
+          RESPONSE_PREFIXES.some((prefix) => pending.startsWith(prefix)) ? timeoutMs : 10
         )
       }
       callback(undefined, result.output)
@@ -138,7 +144,8 @@ export function observeTerminalColorMode(
   try {
     input.setRawMode(true)
     input.pipe(filtered)
-    output.write(`${COLOR_SCHEME_NOTIFICATIONS.enable}${BACKGROUND_QUERY}`)
+    // Asked first, so that the answers are in before the background color ends the wait.
+    output.write(`${KEYBOARD_QUERY}${COLOR_SCHEME_NOTIFICATIONS.enable}${BACKGROUND_QUERY}`)
   } catch {
     dispose()
     setColorMode('dark')
@@ -149,11 +156,13 @@ export function observeTerminalColorMode(
 
 function readThemeResponses(
   value: string,
-  onResponse: { background(value: string): void; changed(): void }
+  onResponse: { background(value: string): void; changed(): void; keyboard(): void }
 ): { output: string; pending: string } {
   const output = value.replace(THEME_RESPONSE, (response) => {
     if (response.startsWith(BACKGROUND_RESPONSE_PREFIX)) {
       onResponse.background(response)
+    } else if (response.endsWith('u')) {
+      onResponse.keyboard()
     } else {
       onResponse.changed()
     }
@@ -166,12 +175,13 @@ function readThemeResponses(
 }
 
 function incompleteResponseStart(value: string): number {
-  const started = Math.max(value.lastIndexOf(BACKGROUND_RESPONSE_PREFIX), value.lastIndexOf(COLOR_SCHEME_REPORT_PREFIX))
+  const started = Math.max(...RESPONSE_PREFIXES.map((prefix) => value.lastIndexOf(prefix)))
   if (started >= 0) return started
   const escape = value.lastIndexOf('\u001b')
   if (escape < 0) return -1
   const suffix = value.slice(escape)
-  return BACKGROUND_RESPONSE_PREFIX.startsWith(suffix) || COLOR_SCHEME_REPORT_PREFIX.startsWith(suffix) ? escape : -1
+  if (INCOMPLETE_KEYBOARD_RESPONSE.test(suffix)) return escape
+  return RESPONSE_PREFIXES.some((prefix) => prefix.startsWith(suffix)) ? escape : -1
 }
 
 function parseBackgroundColor(response: string): string | undefined {

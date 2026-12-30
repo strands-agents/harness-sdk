@@ -6,6 +6,7 @@ import { ChatController } from '../../src/ui/chat/controller.js'
 import { sanitizeTerminalText } from '../../src/terminal/text.js'
 import { ChatApp } from '../../src/ui/chat/screen.js'
 import { render, ttyInput, ttyOutput } from '../fixtures/terminal.js'
+import { mountChat } from '../fixtures/chat-app.js'
 import { idleBackend } from '../fixtures/chat-backend.js'
 
 const UP = '\u001b[A'
@@ -41,6 +42,16 @@ describe('prompt history', () => {
       await instance.waitUntilExit()
       await controller.dispose()
     }
+  })
+})
+
+it('keeps the line breaks of a paste that ends its lines with carriage returns', async () => {
+  const stream = vi.fn(idleBackend().stream)
+  const { press } = await mountChat({ backend: idleBackend({ stream }) })
+  await press('\u001b[200~first\rsecond\r\nthird\r\u001b[201~')
+  await vi.waitFor(async () => {
+    await press('\r')
+    expect(stream.mock.calls).toEqual([['first\nsecond\nthird']])
   })
 })
 

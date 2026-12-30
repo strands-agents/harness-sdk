@@ -64,6 +64,11 @@ export function normalizeDetailText(value: string): string {
   return expandTabs(value).replaceAll('\r', '')
 }
 
+/** Terminals paste line breaks as `\r` or `\r\n`, and `sanitizeTerminalText` drops a lone `\r`. */
+export function normalizeLineBreaks(text: string): string {
+  return text.replace(/\r\n?/gu, '\n')
+}
+
 export function sanitizeTerminalText(text: string): string {
   let state: 'text' | 'escape' | 'csi' | 'string' | 'stringEscape' = 'text'
   let result = ''

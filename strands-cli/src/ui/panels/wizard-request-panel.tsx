@@ -178,7 +178,7 @@ const textValue = (text: string): EditorState => ({
 
 // Typed or pasted text; a field holds one line.
 const editText = (value: EditorState, input: string, key: Partial<Key> = {}): EditorState =>
-  reduceInputSequence(value, input.replace(/\r?\n/gu, ' '), key, 'idle').state
+  reduceInputSequence(value, input.replace(/\r\n?|\n/gu, ' '), key, 'idle').state
 
 const TextField = ({
   label,

@@ -191,6 +191,14 @@ describe('WizardRequestPanel', () => {
     await expect(asked).resolves.toEqual({ objective: 'tokens <= 4000' })
   })
 
+  it('shouldJoinTheLinesOfAPasteThatBreaksThemWithCarriageReturns', async () => {
+    const { asked, press } = await panel(question([objective]))
+
+    await press(DOWN, ENTER, '\u001b[200~tokens\r<=\r\n4000\u001b[201~', ENTER, DOWN, ENTER)
+
+    await expect(asked).resolves.toEqual({ objective: 'tokens <= 4000' })
+  })
+
   it('shouldUnpickTheInputRowWhenItsTextIsSavedEmpty', async () => {
     const { asked, press } = await panel(question([{ ...objective, selected: [] } as WizardFieldSpec]))
 
@@ -643,7 +651,7 @@ describe('a finished run’s review in the chat', () => {
     expect(screen()).toContain('○ Apply this change')
     expect(screen()).toContain('○ Leave it as it is')
     expect(screen()).toMatch(/↓ \d+ more/u)
-    expect(row('○ Leave it as it is')).toBeLessThan(row('Enter to send'))
+    expect(row('○ Leave it as it is')).toBeLessThan(row('newline •'))
     expect(lines().length).toBeLessThanOrEqual(rows)
   })
 

@@ -4,6 +4,7 @@ import stringWidth from 'string-width'
 import { describe, expect, it, vi } from 'vitest'
 
 import { ChatController, type ChatPanelRow } from '../../src/ui/chat/controller.js'
+import { newlineKeyLabel } from '../../src/terminal/keyboard.js'
 import { type ChatBackend } from '../../src/agent/types.js'
 import { commandAssistance } from '../../src/ui/chat/commands.js'
 import { detailLines } from '../../src/ui/presentation.js'
@@ -223,8 +224,8 @@ describe('help', () => {
         const send = controls.split('\n').find((line) => line.includes('Send a message'))!
         const newline = controls.split('\n').find((line) => line.includes('Add a line'))!
         expect(send).toMatch(/Send a message {2,10}Enter/)
-        expect(newline).toMatch(/Add a line {2,16}Ctrl\+J/)
-        expect(send.indexOf('Enter')).toBe(newline.indexOf('Ctrl+J'))
+        expect(newline).toMatch(/Add a line {2,16}\S+\+(?:Enter|J)/)
+        expect(send.indexOf('Enter')).toBe(newline.indexOf(newlineKeyLabel()))
       }
       const rows = panel.rows.filter((candidate) => candidate.filter === 'tools')
       const output = renderToString(

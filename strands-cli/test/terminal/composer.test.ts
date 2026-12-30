@@ -2,7 +2,7 @@ import chalk from 'chalk'
 import { createElement } from 'react'
 import { renderToString, type Key } from '#ink'
 import stringWidth from 'string-width'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, onTestFinished } from 'vitest'
 
 import { commandAssistance } from '../../src/ui/chat/commands.js'
 import {
@@ -13,6 +13,7 @@ import {
   submitEditor,
   type EditorState,
 } from '../../src/terminal/composer.js'
+import { pushKeyboardProtocol, resetKeyboardSupport, setProtocolSupported } from '../../src/terminal/keyboard.js'
 import { graphemes } from '../../src/terminal/text.js'
 import { PromptEditor } from '../../src/ui/chat/prompt.js'
 import { EditableText } from '../../src/ui/text-input.js'
@@ -127,11 +128,14 @@ describe('prompt editor input', () => {
   })
 
   it.each([
-    [80, 'Enter to send • Ctrl+J for newline • / for commands'],
-    [50, 'Enter send • Ctrl+J newline • / commands'],
-    [40, 'Enter send • / commands'],
+    [80, 'Enter to send • Shift+Enter for newline • / for commands'],
+    [50, 'Enter send • Shift+Enter newline • / commands'],
+    [40, 'Enter send • Shift+Enter newline'],
     [22, 'Enter send'],
   ])('fits placeholder guidance on one row at %i columns', (width, hint) => {
+    setProtocolSupported()
+    pushKeyboardProtocol()
+    onTestFinished(resetKeyboardSupport)
     const empty = renderToString(createElement(PromptEditor, { input: '', cursor: 0, width }), {
       columns: width,
     })

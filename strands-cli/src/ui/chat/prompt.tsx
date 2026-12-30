@@ -13,6 +13,8 @@ import {
   promptLayout,
   type PromptViewportRow,
 } from '../../terminal/composer.js'
+import { shortNewlineKey } from '../../terminal/keyboard.js'
+import { useNewlineKey } from '../input.js'
 import { mixHexColors } from '../animation.js'
 import { Cursor, InputCursor } from '../text-input.js'
 import { AttachmentPreview, attachmentPreviewRows } from '../media.js'
@@ -151,6 +153,7 @@ export function PromptEditor({
   children?: ReactNode
 }): ReactElement {
   const theme = useTheme()
+  const newlineKey = useNewlineKey()
   const cursorRow = useRef<DOMElement>(null)
   const status = busyStatus ?? panelStatus
   const attachmentRows = children || status ? 0 : attachmentPreviewRows(attachments)
@@ -219,7 +222,9 @@ export function PromptEditor({
         <Box ref={cursorRow} height={1} flexShrink={0}>
           <Text wrap="truncate-end">
             <Cursor />
-            <Text dimColor>{placeholder ?? promptPlaceholder(width - PROMPT_PADDING_WIDTH - 1 - frameSize)}</Text>
+            <Text dimColor>
+              {placeholder ?? promptPlaceholder(width - PROMPT_PADDING_WIDTH - 1 - frameSize, newlineKey)}
+            </Text>
           </Text>
         </Box>
       )}
@@ -231,11 +236,14 @@ export function PromptEditor({
   )
 }
 
-function promptPlaceholder(width: number): string {
+function promptPlaceholder(width: number, newline: string): string {
+  const short = shortNewlineKey(newline)
   return (
     [
-      'Enter to send • Ctrl+J for newline • / for commands',
-      'Enter send • Ctrl+J newline • / commands',
+      `Enter to send • ${newline} for newline • / for commands`,
+      `Enter send • ${newline} newline • / commands`,
+      `Enter send • ${short} newline • / commands`,
+      `Enter send • ${short} newline`,
       'Enter send • / commands',
       'Enter send',
     ].find((hint) => stringWidth(hint) <= width) ?? 'Enter'
