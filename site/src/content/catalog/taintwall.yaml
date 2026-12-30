@@ -1,0 +1,9 @@
+name: taintwall
+description: "Gates tool calls on data flow: once the agent reads outside text, risky tools need a person's approval bound to the exact call. Redacts PII in results."
+integrationType: plugin
+languages:
+  typescript:
+    package: taintwall
+github: https://github.com/avinashgaurav/taintwall
+docsUrl: https://github.com/avinashgaurav/taintwall#adapters
+addedDate: 2026-12-22
