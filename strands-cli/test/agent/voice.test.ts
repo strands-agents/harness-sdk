@@ -591,6 +591,17 @@ function voiceProcess(
 const STAY_OPEN = 'setInterval(() => {}, 1000);'
 
 describe('voice failures', () => {
+  it('says so when the process cannot even be started, and can start again', async () => {
+    const env: NodeJS.ProcessEnv = { BROKEN: '\0' }
+    const session = voiceProcess(`emit({ type: 'connection_start' }); ${STAY_OPEN}`, { env })
+    await expect(session.start()).rejects.toThrow('Voice could not be started.')
+
+    delete env.BROKEN
+    await session.start()
+    expect(session.getSnapshot().status).toBe('listening')
+    await session.dispose()
+  })
+
   it('starts without the Python settings of the project', async () => {
     const session = voiceProcess(
       `if (process.env.PYTHONPATH) process.exit(1); emit({ type: 'connection_start' }); ${STAY_OPEN}`,

@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -537,6 +538,16 @@ class VoiceStartupTests(unittest.TestCase):
                 self.assertEqual(emit.call_args.kwargs["code"], "VoiceProblem")
                 self.assertIn(message, emit.call_args.kwargs["message"])
 
+    def test_uses_the_region_of_the_cli_before_that_of_the_profile(self) -> None:
+        args = SimpleNamespace(provider="bedrock")
+        with (
+            patch.dict(os.environ, {"AWS_REGION": "us-west-2"}),
+            patch.object(sidecar.boto3, "Session", return_value=MagicMock(region_name="eu-west-3")),
+            patch.object(sidecar, "audio_devices", return_value=[{"max_input_channels": 1, "max_output_channels": 1}]),
+        ):
+            sidecar.preflight(args)
+        self.assertEqual(args.region, "us-west-2")
+
     def test_preflight_never_prints_a_malformed_key(self) -> None:
         with (
             patch.object(sys, "argv", ["sidecar.py", "--provider", "openai", *ARGUMENTS]),
@@ -734,6 +745,20 @@ class VoiceFailureTests(unittest.IsolatedAsyncioTestCase):
         ):
             await asyncio.wait_for(model.stop(), timeout=1)
 
+    def test_goes_on_after_openai_cannot_transcribe_the_user(self) -> None:
+        model, _ = model_and_socket()
+        event = {"type": "conversation.item.input_audio_transcription.failed", "error": {"message": "unclear"}}
+        self.assertIsNone(model._convert_openai_event(event, model._session_state))
+
+    async def test_reads_the_text_of_the_cli_in_any_locale(self) -> None:
+        command = {"type": "narrate", "text": "Fixed the \u201cparser\u201d."}
+        line = json.dumps(command, ensure_ascii=False).encode()
+        control = sidecar.SidecarControl()
+        with patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO(line), encoding="cp1252")):
+            await control.start()
+            self.assertEqual(await asyncio.wait_for(control.next(), timeout=1), command)
+            self.assertEqual(await asyncio.wait_for(control.next(), timeout=1), {"type": "stop"})
+
     def test_reports_responses_that_openai_refuses(self) -> None:
         model, _ = model_and_socket()
         refused = {"status": "failed", "status_details": {"error": {"code": "insufficient_quota"}}}
@@ -759,6 +784,13 @@ class VoiceFailureTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("Hello Ada.", restored.setup["systemInstruction"]["parts"][0]["text"])
                 await restored.wait_sent("realtime_input")
                 self.assertIn("All tests passed.", str(await restored.wait_sent("client_content")))
+
+    async def test_repeats_an_update_whose_connection_was_lost_while_it_was_sent(self) -> None:
+        agent = MagicMock(send=AsyncMock(side_effect=[ConnectionError("network changed"), None]))
+        output = MagicMock(wait_until_idle=AsyncMock())
+        conversation = sidecar.VoiceConversation(lambda _: agent, "openai", MagicMock(), output, MagicMock())
+        await conversation.narrate("All tests passed.")
+        self.assertEqual(agent.send.await_count, 2)
 
     async def test_gives_up_when_every_connection_drops_at_once(self) -> None:
         with (

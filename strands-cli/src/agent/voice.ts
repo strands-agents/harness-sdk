@@ -2,6 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 
+import { errorMessage } from '../terminal/text.js'
 import { terminateProcessTree } from '../terminal/process-tree.js'
 import { checkVoiceReadiness, type VoiceReadiness } from './voice-readiness.js'
 import {
@@ -369,7 +370,14 @@ export class PythonVoiceSession implements VoiceInput {
           if (this._snapshot.status === 'error') throw new Error(voiceErrorText(this._snapshot))
           return
         }
-        const attempt = this._startProcess(this._desired.generation)
+        let attempt: VoiceProcess
+        try {
+          attempt = this._startProcess(this._desired.generation)
+        } catch (error) {
+          // Node throws instead of reporting some failures, such as a uv that is being updated.
+          this._fail(START_FAILED, errorMessage(error))
+          continue
+        }
         try {
           await attempt.ready
         } catch (error) {

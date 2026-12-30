@@ -133,6 +133,13 @@ export class WaitingChat implements ChatControllerApi {
     this._wait([...this._waiting, ...messages])
   }
 
+  toggleVoiceMute(): boolean {
+    if (!this._previous?.toggleVoiceMute?.()) return false
+    const { voice } = this._previous.getSnapshot()
+    this.show({ ...this._chat, ...(voice ? { voice } : {}) })
+    return true
+  }
+
   steer(input: string): Promise<undefined> {
     return this.submit(input)
   }

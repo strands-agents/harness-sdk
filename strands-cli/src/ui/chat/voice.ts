@@ -298,6 +298,8 @@ export class ConversationVoice {
     return (): void => {
       const snapshot = controller.getSnapshot()
       const turn = snapshot.activeTurn ?? snapshot.completedTurns.at(-1)
+      // The turns after /clear have the ids of the ones before it.
+      if (!turn) narratedTurnId = undefined
       if (!turn || turn.status === 'running' || narratedTurnId === turn.id) {
         return
       }

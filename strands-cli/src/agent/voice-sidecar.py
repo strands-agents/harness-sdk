@@ -160,7 +160,6 @@ STABLE_CONNECTION_S = 60.0
 # Audio is sent every few milliseconds, so a send that blocks this long means that the network is gone.
 SEND_TIMEOUT_S = 5.0
 NOVA_STOP_TIMEOUT_S = 2.0
-ORPHAN_EXIT_DELAY_S = 5.0
 
 MICROPHONE_DENIED = (
     "This terminal app is not allowed to use the microphone. Turn it on in System Settings > Privacy & Security > "
@@ -487,6 +486,9 @@ class RoutedOpenAIRealtimeModel(WatchedConnection, OpenAIRealtimeModel):
             self._route_result_pending = False
 
     def _convert_openai_event(self, openai_event: dict[str, Any], *args: Any) -> list[BidiOutputEvent] | None:
+        # The model answers from the audio, so it needs no transcript of a cough or an unclear word.
+        if openai_event.get("type") == "conversation.item.input_audio_transcription.failed":
+            return None
         # The SDK logs a refused response, which would leave the user waiting for an answer.
         details = (openai_event.get("response") or {}).get("status_details") or {}
         code = (details.get("error") or {}).get("code")
@@ -780,7 +782,8 @@ class SidecarControl:
         return await self._commands.get()
 
     def _read_lines(self, loop: asyncio.AbstractEventLoop) -> None:
-        for line in sys.stdin:
+        # The text of stdin has the encoding of the system, which on Windows is not UTF-8.
+        for line in sys.stdin.buffer:
             loop.call_soon_threadsafe(self._commands.put_nowait, json.loads(line))
         # The parent is gone.
         loop.call_soon_threadsafe(self._commands.put_nowait, {"type": "stop"})
@@ -1030,7 +1033,8 @@ def preflight(args: argparse.Namespace) -> None:
                     "another provider in /voice."
                 )
             raise VoiceProblem("AWS credentials were not found. Configure Bedrock with /setup, then try again.")
-        args.region = session.region_name or os.getenv("AWS_REGION") or os.getenv("AWS_DEFAULT_REGION") or "us-east-1"
+        # boto3 reads AWS_DEFAULT_REGION and the profile, but not AWS_REGION, in which /setup keeps its choice.
+        args.region = os.getenv("AWS_REGION") or session.region_name or "us-east-1"
     else:
         key, name = API_KEYS[args.provider]
         value = os.getenv(key, "").strip()
@@ -1227,16 +1231,6 @@ async def run_voice(args: argparse.Namespace) -> None:
             loop.remove_signal_handler(signal_number)
 
 
-async def run_and_report(args: argparse.Namespace) -> int:
-    """Run the sidecar, reporting a failure before the event loop closes, which an unanswered connection can block."""
-    try:
-        await run_voice(args)
-    except Exception as error:
-        report_failure(error, args)
-        return 1
-    return 0
-
-
 def main() -> int:
     """Run the voice sidecar."""
     logging.basicConfig(level=logging.WARNING, stream=sys.stderr)
@@ -1244,7 +1238,9 @@ def main() -> int:
 
     try:
         preflight(args)
-        return asyncio.run(run_and_report(args))
+        # asyncio.run also closes the loop, which waits forever for a connection that was lost.
+        asyncio.new_event_loop().run_until_complete(run_voice(args))
+        return 0
     except KeyboardInterrupt:
         return 0
     except Exception as error:
@@ -1253,4 +1249,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    os._exit(main())

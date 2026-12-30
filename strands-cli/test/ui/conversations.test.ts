@@ -10,6 +10,7 @@ import { ConversationManager } from '../../src/ui/chat/conversations.js'
 import { AgentMessaging } from '../../src/agent/messaging.js'
 import type { McpServerInfo } from '../../src/agent/mcp.js'
 import type { ConversationManagerOptions } from '../../src/ui/chat/conversations.js'
+import { changingSnapshot, WaitingChat } from '../../src/ui/chat/waiting-chat.js'
 import * as configWatch from '../../src/config/watch.js'
 import { DEFAULT_CHAT_SETTINGS, type ChatSettings } from '../../src/config/settings.js'
 import * as projectWatch from '../../src/project/watch.js'
@@ -824,6 +825,25 @@ describe('ConversationManager', () => {
     } finally {
       await manager.dispose()
     }
+  })
+
+  it('speaks every answer after /clear', async () => {
+    const answering = backend('primary', async function* (prompt) {
+      yield { type: 'textDelta', text: `Answer to ${prompt}` }
+      return { stopReason: 'endTurn' }
+    })
+    const { manager, voice } = voiceChat({ ...answering, clear: async () => {} }, 'listening')
+    for (const prompt of ['one', '/clear', 'two']) await manager.submit(prompt)
+    expect(voice.narrate.mock.calls).toEqual([['Answer to one'], ['Answer to two']])
+    await manager.dispose()
+  })
+
+  it('mutes the microphone while the agent reloads', async () => {
+    const { manager, voice } = voiceChat(undefined, 'listening')
+    const waiting = new WaitingChat(changingSnapshot(manager, 'Reloading agent...'), () => {}, manager)
+    expect(waiting.toggleVoiceMute()).toBe(true)
+    expect(voice.getSnapshot().muted).toBe(true)
+    expect(waiting.getSnapshot().voice?.status).toBe('muted')
   })
 
   it('returns one completed harness response to the voice agent as grounded narration', async () => {
