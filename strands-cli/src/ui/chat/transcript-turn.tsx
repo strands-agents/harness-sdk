@@ -1,6 +1,6 @@
 import { type ChatEntry, type ChatTurn } from '../../agent/types.js'
 import { type ChatSnapshot } from './controller.js'
-import { memo, type ReactElement } from 'react'
+import { memo, useMemo, type ComponentProps, type ReactElement } from 'react'
 import { Box, type DOMElement } from '#ink'
 import { Markdown } from '../markdown.js'
 import { MediaView, ToolResultContentView, AttachmentPreview } from '../media.js'
@@ -61,6 +61,10 @@ const TOOL_ACTIVITY_BY_STATUS: Record<ToolStatus, ToolActivity> = {
   error: 'failed',
   cancelled: 'cancelled',
 }
+
+/** Only a running call shows the spinner; its frames must not redraw the finished ones. */
+const entrySpinner = (entry: ChatEntry, spinner: string): string =>
+  entry.type === 'tool' && entry.status === 'running' ? spinner : ''
 
 const isPendingQuestion = (entry: ChatEntry): boolean =>
   entry.type === 'tool' && entry.status === 'running' && isOnScreenQuestionTool(entry.name)
@@ -178,7 +182,7 @@ export function TurnView({
           <ToolActivityGroup
             key={entry.id}
             entries={entry.entries}
-            spinner={spinner}
+            spinner={entry.entries.some(({ status }) => status === 'running') ? spinner : ''}
             {...(awaitingApproval ? { approvalToolName } : {})}
             settings={settings}
             agentName={turn.agentName}
@@ -191,7 +195,7 @@ export function TurnView({
           <EntryView
             key={entry.id}
             entry={entry}
-            spinner={spinner}
+            spinner={entrySpinner(entry, spinner)}
             {...(awaitingApproval ? { approvalToolName } : {})}
             settings={settings}
             agentName={turn.agentName}
@@ -280,7 +284,12 @@ function groupToolEntries(entries: readonly ChatEntry[]): TranscriptEntry[] {
   return grouped
 }
 
-function ToolActivityGroup({
+type ToolGroupProps = Omit<ComponentProps<typeof EntryView>, 'entry'> & {
+  entries: readonly ToolEntry[]
+  expanded: boolean
+}
+
+const ToolActivityGroup = memo(function ToolActivityGroup({
   entries,
   spinner,
   settings,
@@ -290,11 +299,9 @@ function ToolActivityGroup({
   expanded,
   followsReasoning,
   onElement,
-}: Omit<Parameters<typeof EntryView>[0], 'entry'> & {
-  entries: readonly ToolEntry[]
-  expanded: boolean
-}): ReactElement {
+}: ToolGroupProps): ReactElement {
   const theme = useTheme()
+  const entrySettings = useMemo(() => ({ ...settings, transcriptSpacing: 'compact' as const }), [settings])
   const id = entries[0]!.id
   const running = entries.filter((entry) => entry.status === 'running')
   const previewed = running.filter((entry) => !isOnScreenQuestionTool(entry.name))
@@ -333,9 +340,9 @@ function ToolActivityGroup({
         <Box key={entry.id} paddingLeft={2} flexDirection="column">
           <EntryView
             entry={entry}
-            spinner={spinner}
+            spinner={entrySpinner(entry, spinner)}
             {...(approvalToolName !== undefined ? { approvalToolName } : {})}
-            settings={{ ...settings, transcriptSpacing: 'compact' }}
+            settings={entrySettings}
             agentName={agentName}
             forceFullResult={forceFullResult}
           />
@@ -343,9 +350,21 @@ function ToolActivityGroup({
       ))}
     </Box>
   )
+}, sameToolGroup)
+
+/** Every render groups the entries of the turn into new arrays, so the group compares what is in them. */
+function sameToolGroup(previous: ToolGroupProps, next: ToolGroupProps): boolean {
+  const { entries: previousEntries, ...previousProps } = previous
+  const { entries: nextEntries, ...nextProps } = next
+  const names = Object.keys({ ...previousProps, ...nextProps }) as (keyof typeof nextProps)[]
+  return (
+    previousEntries.length === nextEntries.length &&
+    previousEntries.every((entry, index) => entry === nextEntries[index]) &&
+    names.every((name) => previousProps[name] === nextProps[name])
+  )
 }
 
-function EntryView({
+const EntryView = memo(function EntryView({
   entry,
   spinner,
   settings,
@@ -533,4 +552,4 @@ function EntryView({
       ) : null}
     </Box>
   )
-}
+})

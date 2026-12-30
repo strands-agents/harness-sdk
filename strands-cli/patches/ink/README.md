@@ -14,13 +14,16 @@ What the patch changes, by file in `build/`:
   Shift+Enter is read from terminals that send the xterm "modify other keys" form (`CSI 27;2;13~`).
 - `colorize.js`: on 256-color terminals, as in tmux or over SSH, hex colors use the closest palette entry
   (`ansi256.js`). Chalk turns near-black backgrounds bright green, teal, or gray.
-- `measure-text.js`, `wrap-text.js`: the caches have a limit (`text-cache.js`), so a reply that streams in does not fill
-  the memory.
+- `measure-text.js`, `wrap-text.js`: the global caches are gone, because they hold thousands of versions of a reply that
+  streams in.
 - `line-update.js`: a changed line whose unchanged start is not ASCII is written whole, because terminals disagree on
   its width.
 - `ink.js`: a resize draws one frame, after the components have measured themselves, and replaces a fullscreen frame row
-  by row, so the screen is never blank.
-- `output.js`: text outside the viewport is skipped. This is from
-  [Ink #1043](https://github.com/vadimdemedes/ink/pull/1043), which is newer than 8.0.0.
+  by row, so the screen is never blank. `throttle` comes from its own es-toolkit file, because the `compat` index loads
+  about 400 modules.
+- `dom.js`, `render-node-to-output.js`: the text of a node is wrapped and measured once until it changes
+  (`node-text.js`).
+- `output.js`: rows that did not change are not parsed again (`row-cache.js`), and text outside the viewport is skipped.
+  The second is from [Ink #1043](https://github.com/vadimdemedes/ink/pull/1043), which is newer than 8.0.0.
 
 `element-text.js` is not part of Ink. It reads the rows that an element paints, for copying a selection.

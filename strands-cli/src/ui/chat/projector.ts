@@ -20,26 +20,22 @@ import type {
 } from '../../agent/types.js'
 import type { FailedTurn } from './types.js'
 
-type MutableTextEntry = Extract<ChatEntry, { type: 'reasoning' | 'assistant' }>
+type TextEntry = Extract<ChatEntry, { type: 'reasoning' | 'assistant' }>
+type ToolEntry = Extract<ChatEntry, { type: 'tool' }>
 
 const RESTORED_FAILED_TURN_HINT = 'The conversation does not include this message. Send it again to retry.'
 
-interface MutableToolEntry extends Omit<Extract<ChatEntry, { type: 'tool' }>, 'result'> {
-  result?: ChatToolResultContent[]
-  streamedOutputBytes?: number
-  streamedOutputLimited?: boolean
-}
-
-type MutableChatEntry = Exclude<ChatEntry, { type: 'tool' }> | MutableToolEntry
-
 interface MutableChatTurn extends Omit<ChatTurn, 'entries'> {
-  entries: MutableChatEntry[]
+  /** An entry is replaced when it changes, so snapshots share the others and the transcript can skip them. */
+  entries: ChatEntry[]
   nextEntry: number
 }
 
 export class TurnProjector {
   private readonly _turn: MutableChatTurn
   private readonly _startedAt = Date.now()
+  /** Shell output streamed so far, by the id of its entry. */
+  private readonly _streamedOutput = new Map<string, { bytes: number; limited: boolean }>()
 
   constructor(
     id: string,
@@ -192,7 +188,7 @@ export class TurnProjector {
       agentName: this._turn.agentName,
       ...(this._turn.source ? { source: this._turn.source } : {}),
       ...(this._turn.peer ? { peer: { ...this._turn.peer } } : {}),
-      entries: this._turn.entries.map(cloneChatEntry),
+      entries: [...this._turn.entries],
       status: this._turn.status,
       ...(this._turn.responseDelayed ? { responseDelayed: true } : {}),
       ...(this._turn.durationMs !== undefined ? { durationMs: this._turn.durationMs } : {}),
@@ -207,21 +203,13 @@ export class TurnProjector {
     this._turn.durationMs ??= Math.max(0, Date.now() - this._startedAt)
   }
 
-  private _reconcileFinalText(type: MutableTextEntry['type'], text: string): void {
+  private _reconcileFinalText(type: TextEntry['type'], text: string): void {
     const clean = sanitizeTerminalText(text)
-    let lastTool = -1
-    for (let index = this._turn.entries.length - 1; index >= 0; index--) {
-      if (this._turn.entries[index]?.type === 'tool') {
-        lastTool = index
-        break
-      }
-    }
-    const candidates = this._turn.entries
-      .slice(lastTool + 1)
-      .filter((entry): entry is MutableTextEntry => entry.type === type)
+    const lastTool = this._turn.entries.map((entry) => entry.type).lastIndexOf('tool')
+    const candidates = this._turn.entries.slice(lastTool + 1).filter((entry): entry is TextEntry => entry.type === type)
 
     if (candidates.length === 1) {
-      candidates[0]!.text = clean
+      this._replace(candidates[0]!, { ...candidates[0]!, text: clean })
     } else if (candidates.length === 0 && clean) {
       this._turn.entries.push({ id: this._entryId(), type, text: clean })
     }
@@ -230,29 +218,21 @@ export class TurnProjector {
   private _startTool(event: Extract<ChatEvent, { type: 'toolStart' }>): void {
     const toolUseId = sanitizeTerminalText(event.toolUseId)
     const existing = this._findTool(toolUseId)
-    if (existing) {
-      existing.name = sanitizeTerminalText(event.name)
-      existing.input = sanitizeTerminalValue(event.input)
-      existing.status = 'running'
-      if (event.background === true) {
-        existing.background = true
-      }
-      delete existing.result
-      delete existing.error
-      delete existing.streamedOutputBytes
-      delete existing.streamedOutputLimited
-      return
-    }
-
-    this._turn.entries.push({
-      id: this._entryId(),
+    const tool: ToolEntry = {
+      id: existing?.id ?? this._entryId(),
       type: 'tool',
       toolUseId,
       name: sanitizeTerminalText(event.name),
       input: sanitizeTerminalValue(event.input),
       status: 'running',
-      ...(event.background === true ? { background: true } : {}),
-    })
+      ...(event.background === true || existing?.background ? { background: true } : {}),
+    }
+    if (existing) {
+      this._streamedOutput.delete(existing.id)
+      this._replace(existing, tool)
+    } else {
+      this._turn.entries.push(tool)
+    }
   }
 
   private _appendToolOutput(event: Extract<ChatEvent, { type: 'toolOutputDelta' }>): void {
@@ -264,37 +244,38 @@ export class TurnProjector {
     const output = reportsOutputLimit ? text.slice(0, -SHELL_OUTPUT_LIMIT_NOTICE.length) : text
     const toolUseId = sanitizeTerminalText(event.toolUseId)
     const tool = this._findTool(toolUseId) ?? this._missingTool(toolUseId, 'shell')
-    if (tool.streamedOutputLimited) {
+    const streamed = this._streamedOutput.get(tool.id) ?? { bytes: 0, limited: false }
+    if (streamed.limited) {
       return
     }
-    const limited = limitShellOutputChunk(output, tool.streamedOutputBytes ?? 0)
-    tool.streamedOutputBytes = (tool.streamedOutputBytes ?? 0) + limited.bytes
-    tool.streamedOutputLimited = limited.truncated || reportsOutputLimit
-    const visible = tool.streamedOutputLimited ? `${limited.text}${SHELL_OUTPUT_LIMIT_NOTICE}` : limited.text
-    const previous = tool.result?.at(-1)
-    if (previous?.type === 'text') {
-      previous.text += visible
-      return
-    }
-    tool.result ??= []
-    tool.result.push({ type: 'text', text: visible })
+    const added = limitShellOutputChunk(output, streamed.bytes)
+    const limited = added.truncated || reportsOutputLimit
+    this._streamedOutput.set(tool.id, { bytes: streamed.bytes + added.bytes, limited })
+    const visible = limited ? `${added.text}${SHELL_OUTPUT_LIMIT_NOTICE}` : added.text
+    const result = tool.result ?? []
+    const previous = result.at(-1)
+    this._replace(tool, {
+      ...tool,
+      result:
+        previous?.type === 'text'
+          ? [...result.slice(0, -1), { type: 'text', text: previous.text + visible }]
+          : [...result, { type: 'text', text: visible }],
+    })
   }
 
   private _finishTool(event: Extract<ChatEvent, { type: 'toolResult' }>): void {
     const toolUseId = sanitizeTerminalText(event.toolUseId)
     const tool = this._findTool(toolUseId) ?? this._missingTool(toolUseId, 'tool')
-
-    tool.status = event.status
-    if (event.content.length > 0) {
-      tool.result = event.content.map(ownToolResultContent)
-    }
-    if (event.error) {
-      tool.error = sanitizeTerminalText(event.error)
-    }
+    this._replace(tool, {
+      ...tool,
+      status: event.status,
+      ...(event.content.length > 0 ? { result: event.content.map(ownToolResultContent) } : {}),
+      ...(event.error ? { error: sanitizeTerminalText(event.error) } : {}),
+    })
   }
 
-  private _missingTool(toolUseId: string, name: string): MutableToolEntry {
-    const tool: MutableToolEntry = {
+  private _missingTool(toolUseId: string, name: string): ToolEntry {
+    const tool: ToolEntry = {
       id: this._entryId(),
       type: 'tool',
       toolUseId,
@@ -306,22 +287,20 @@ export class TurnProjector {
     return tool
   }
 
-  private _findTool(toolUseId: string): MutableToolEntry | undefined {
+  private _findTool(toolUseId: string): ToolEntry | undefined {
     return this._turn.entries.find(
-      (entry): entry is MutableToolEntry => entry.type === 'tool' && entry.toolUseId === toolUseId
+      (entry): entry is ToolEntry => entry.type === 'tool' && entry.toolUseId === toolUseId
     )
   }
 
   private _settleRunningTools(status: 'error' | 'cancelled', error?: string): void {
-    for (const entry of this._turn.entries) {
-      if (entry.type !== 'tool' || entry.status !== 'running') {
-        continue
-      }
-      entry.status = status
-      if (error) {
-        entry.error = error
-      }
-    }
+    this._turn.entries = this._turn.entries.map((entry) =>
+      entry.type === 'tool' && entry.status === 'running' ? { ...entry, status, ...(error ? { error } : {}) } : entry
+    )
+  }
+
+  private _replace(entry: ChatEntry, next: ChatEntry): void {
+    this._turn.entries[this._turn.entries.indexOf(entry)] = next
   }
 
   private _entryId(): string {
@@ -514,7 +493,7 @@ function restoredDocumentName(name: string, format: string, context?: string): s
 
 function appendText(
   turn: { id: string; entries: ChatEntry[]; nextEntry: number },
-  type: MutableTextEntry['type'],
+  type: TextEntry['type'],
   text: string
 ): void {
   const clean = sanitizeTerminalText(text)
@@ -523,7 +502,7 @@ function appendText(
   }
   const previous = turn.entries.at(-1)
   if (previous?.type === type) {
-    previous.text += clean
+    turn.entries[turn.entries.length - 1] = { ...previous, text: previous.text + clean }
   } else {
     turn.entries.push({ id: `${turn.id}:${turn.nextEntry++}`, type, text: clean })
   }
@@ -538,29 +517,6 @@ function appendUser(turn: { entries: ChatEntry[] }, id: string, text: string, pe
     text: clean,
     ...(peer ? { peer: { id: sanitizeTerminalText(peer.id), name: sanitizeTerminalText(peer.name) } } : {}),
   })
-}
-
-function cloneChatEntry(entry: MutableChatEntry): ChatEntry {
-  switch (entry.type) {
-    case 'user':
-    case 'reasoning':
-    case 'assistant':
-      return { ...entry }
-    case 'media':
-      return { id: entry.id, type: 'media', content: cloneMediaContent(entry.content) }
-    case 'tool':
-      return {
-        id: entry.id,
-        type: 'tool',
-        toolUseId: sanitizeTerminalText(entry.toolUseId),
-        name: entry.name,
-        input: sanitizeTerminalValue(entry.input),
-        status: entry.status,
-        ...(entry.background === true ? { background: true } : {}),
-        ...(entry.result ? { result: entry.result.map(cloneToolResultContent) } : {}),
-        ...(entry.error !== undefined ? { error: entry.error } : {}),
-      }
-  }
 }
 
 function cloneToolResultContent(content: ChatToolResultContent): ChatToolResultContent {

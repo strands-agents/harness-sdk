@@ -1,4 +1,4 @@
-import { createContext, memo, useContext, type ReactElement, type ReactNode } from 'react'
+import { createContext, memo, useContext, useRef, type ReactElement, type ReactNode } from 'react'
 import { URL } from 'node:url'
 import { Box, Transform } from '#ink'
 import chalk from 'chalk'
@@ -6,6 +6,7 @@ import { marked, type Token, type Tokens } from 'marked'
 import stringWidth from 'string-width'
 
 import { layoutDiagram, NO_BREAK_SPACE, unfencedDiagram } from './markdown-diagram.js'
+import { parseMarkdown, type ParsedMarkdown } from './markdown-parse.js'
 import { layoutTable, withoutPartialRow, type Span, type SpanStyle } from './markdown-table.js'
 import { Text, useTheme, type Theme } from './theme.js'
 import { expandTabs } from '../terminal/text.js'
@@ -24,21 +25,22 @@ export const Markdown = memo(function Markdown({
   /** Whether more text is on its way, so a table row at the end can be incomplete. */
   streaming?: boolean
 }): ReactElement {
-  const theme = useTheme()
   const width = useContext(MarkdownWidthContext)
-  const tokens = marked.lexer(streaming ? withoutPartialRow(children) : children)
-  const definitions = JSON.stringify(tokens.links)
+  const parsed = useRef<ParsedMarkdown>(undefined)
+  parsed.current = parseMarkdown(streaming ? withoutPartialRow(children) : children, parsed.current)
+  const { tokens, definitions } = parsed.current
   return (
     <Box flexDirection="column">
-      {tokens.map((token, index) =>
-        token.type === 'space' ? (
-          <Box key={`block-${index}`} height={1} />
-        ) : (
-          renderBlock(token, `block-${index}`, { theme, width, definitions })
-        )
-      )}
+      {tokens.map((token, index) => (
+        <Block key={`block-${index}`} token={token} width={width} definitions={definitions} />
+      ))}
     </Box>
   )
+})
+
+const Block = memo(function Block({ token, ...context }: { token: Token } & Omit<BlockContext, 'theme'>): ReactNode {
+  const theme = useTheme()
+  return token.type === 'space' ? <Box height={1} /> : renderBlock(token, 'block', { theme, ...context })
 })
 
 interface BlockContext {

@@ -27,14 +27,16 @@ export interface TranscriptLayoutPlan {
  * measured so far. An `undefined` height marks a turn that has not been measured yet; such turns are
  * always mounted so the next measurement can fill them in. A zero viewport height means nothing has
  * been measured at all, so every turn mounts. `top` is clamped only once every height is known: an unmeasured turn
- * counts as empty, and clamping to that would move the view.
+ * counts as empty, and clamping to that would move the view. `margin` rows mount beyond both ends of the viewport, for
+ * a render whose heights are about to change.
  */
 export function planTranscriptLayout(
   heights: readonly (number | undefined)[],
   rootHeight: number,
   activeHeight: number,
   viewportHeight: number,
-  top: number | undefined
+  top: number | undefined,
+  margin = 0
 ): TranscriptLayoutPlan {
   const known = heights.map((height) => Math.max(0, height ?? 0))
   const contentHeight = rootHeight + known.reduce((sum, height) => sum + height, 0) + activeHeight
@@ -48,7 +50,8 @@ export function planTranscriptLayout(
   const firstUnmeasured = heights.findIndex((height) => height === undefined)
   const bounded = top === undefined || firstUnmeasured !== -1 ? top : Math.min(top, maximum)
   const visibleStart = bounded ?? maximum
-  const window = transcriptWindow(known, visibleStart - rootHeight, visibleStart + viewportHeight - rootHeight)
+  const contentStart = visibleStart - rootHeight
+  const window = transcriptWindow(known, contentStart - margin, contentStart + viewportHeight + margin)
   if (firstUnmeasured !== -1) {
     const lastUnmeasured = [...heights].lastIndexOf(undefined)
     window.start = Math.min(window.start, firstUnmeasured)
@@ -100,11 +103,15 @@ export function transcriptWindow(
 const EMPTY_TOOL_GROUPS: ReadonlySet<string> = new Set()
 
 interface TranscriptMeasurementCache {
-  completed: Map<string, { turn: ChatTurn; noticesKey: string; height: number }>
+  completed: Map<string, { turn: ChatTurn; heightKey: string; height: number }>
   rootHeight: number
   activeTurnId: string | undefined
   activeHeight: number
+  /** The tool output that was open in the active turn when it was measured. */
+  activeExpandedKey: string
   viewportHeight: number
+  /** The `rows` of the measured render. */
+  rows: number | undefined
 }
 
 /**
@@ -122,9 +129,18 @@ function noticesKey(notices: readonly ChatNotice[]): string {
     .join('\u001e')
 }
 
-function measuredHeight(cache: TranscriptMeasurementCache, turn: ChatTurn, noticesKey: string): number | undefined {
+/** The tool output opened in one turn, so opening some leaves the measured heights of the other turns in place. */
+function expandedKey({ entries }: ChatTurn, expanded: ReadonlySet<string>): string {
+  if (expanded.size === 0) return ''
+  return entries
+    .flatMap(({ id }) => [id, `${id}:output`])
+    .filter((id) => expanded.has(id))
+    .join('\u001f')
+}
+
+function measuredHeight(cache: TranscriptMeasurementCache, turn: ChatTurn, heightKey: string): number | undefined {
   const measurement = cache.completed.get(turn.id)
-  return measurement?.turn === turn && measurement.noticesKey === noticesKey ? measurement.height : undefined
+  return measurement?.turn === turn && measurement.heightKey === heightKey ? measurement.height : undefined
 }
 
 export const TranscriptViewport = memo(function TranscriptViewport({
@@ -136,6 +152,7 @@ export const TranscriptViewport = memo(function TranscriptViewport({
   held = false,
   selection,
   layoutKey,
+  rows,
   coveredBottomRows = 0,
   noticesAboveTurns = false,
   onElement,
@@ -158,7 +175,10 @@ export const TranscriptViewport = memo(function TranscriptViewport({
   held?: boolean
   /** Selected text, in content rows. */
   selection?: readonly ScreenSelectionSegment[]
+  /** Names what the height of every turn depends on, such as the width. */
   layoutKey: string
+  /** The rows the viewport gets in this render. */
+  rows?: number
   coveredBottomRows?: number
   noticesAboveTurns?: boolean
   onElement?: (element: DOMElement | null) => void
@@ -181,14 +201,16 @@ export const TranscriptViewport = memo(function TranscriptViewport({
   const renderedPlanRef = useRef<TranscriptLayoutPlan | undefined>(undefined)
   const measurementRenders = useRef({ inputs: [] as unknown[], count: 0 })
   const [, setMeasurementVersion] = useState(0)
-  const measurementKey = `${layoutKey}:${settings.transcriptSpacing}:${settings.showReasoning}:${settings.toolOutput}:${[...expandedToolGroups].join(',')}`
+  const measurementKey = `${layoutKey}:${settings.transcriptSpacing}:${settings.showReasoning}:${settings.toolOutput}`
   const cache = useMemo<TranscriptMeasurementCache>(
     () => ({
       completed: new Map(),
       rootHeight: 0,
       activeTurnId: undefined,
       activeHeight: 0,
+      activeExpandedKey: '',
       viewportHeight: 0,
+      rows: undefined,
     }),
     [measurementKey]
   )
@@ -214,24 +236,31 @@ export const TranscriptViewport = memo(function TranscriptViewport({
     () =>
       turns.map((turn) => {
         const grouped = noticesByTurn.get(turn.id)
-        return { turn, notices: grouped?.notices ?? [], noticesKey: grouped?.key ?? '' }
+        const heightKey = `${grouped?.key ?? ''}\u001d${expandedKey(turn, expandedToolGroups)}`
+        return { turn, notices: grouped?.notices ?? [], heightKey }
       }),
-    [noticesByTurn, turns]
+    [expandedToolGroups, noticesByTurn, turns]
   )
   const activeNotices = useMemo(
     () => (activeTurn ? notices.filter((notice) => notice.afterTurnId === activeTurn.id) : []),
     [activeTurn, notices]
   )
+  const activeExpandedKey = activeTurn ? expandedKey(activeTurn, expandedToolGroups) : ''
+  // Other rows can change the height of the header too, by less than a screen. Closed output can shrink the active turn
+  // by all it has.
+  const margin =
+    (cache.rows === rows ? 0 : (rows ?? 0)) + (cache.activeExpandedKey === activeExpandedKey ? 0 : cache.activeHeight)
   const plan = planTranscriptLayout(
-    completedUnits.map((unit) => measuredHeight(cache, unit.turn, unit.noticesKey)),
+    completedUnits.map((unit) => measuredHeight(cache, unit.turn, unit.heightKey)),
     cache.rootHeight,
     cache.activeTurnId === activeTurn?.id ? cache.activeHeight : 0,
     cache.viewportHeight,
-    top
+    top,
+    margin
   )
   renderedPlanRef.current = plan
   const visibleUnits = completedUnits.slice(plan.window.start, plan.window.end)
-  const inputs = [cache, completedUnits, activeTurn, top, header, settings]
+  const inputs = [cache, completedUnits, activeTurn, activeExpandedKey, top, rows, header, settings]
   if (inputs.some((input, index) => input !== measurementRenders.current.inputs[index])) {
     measurementRenders.current = { inputs, count: 0 }
   }
@@ -272,7 +301,7 @@ export const TranscriptViewport = memo(function TranscriptViewport({
       if (element) {
         cache.completed.set(unit.turn.id, {
           turn: unit.turn,
-          noticesKey: unit.noticesKey,
+          heightKey: unit.heightKey,
           height: measureElement(element).height,
         })
       }
@@ -283,7 +312,9 @@ export const TranscriptViewport = memo(function TranscriptViewport({
     )
     cache.activeTurnId = activeTurn?.id
     cache.activeHeight = activeTurnRef.current ? measureElement(activeTurnRef.current).height : 0
+    cache.activeExpandedKey = activeExpandedKey
     cache.viewportHeight = measureElement(viewportRef.current).height
+    cache.rows = rows
     const maximum = Math.max(0, measureElement(contentRef.current).height - cache.viewportHeight)
     const shift = anchorShift(contentRef.current)
     if (maximum !== maximumRef.current || shift !== 0) {
@@ -291,7 +322,7 @@ export const TranscriptViewport = memo(function TranscriptViewport({
       onMeasure?.(maximum, shift)
     }
     const next = planTranscriptLayout(
-      completedUnits.map((unit) => measuredHeight(cache, unit.turn, unit.noticesKey)),
+      completedUnits.map((unit) => measuredHeight(cache, unit.turn, unit.heightKey)),
       cache.rootHeight,
       cache.activeHeight,
       cache.viewportHeight,
@@ -350,6 +381,7 @@ export const TranscriptViewport = memo(function TranscriptViewport({
               registerElement(completedTurnRefs.current, turn.id, element)
             }}
             flexDirection="column"
+            flexShrink={0}
           >
             <CompletedTurnView
               turn={turn}
@@ -364,7 +396,7 @@ export const TranscriptViewport = memo(function TranscriptViewport({
         ))}
         {plan.window.after > 0 ? <Box height={plan.window.after} flexShrink={0} /> : null}
         {activeTurn ? (
-          <Box ref={activeTurnRef} flexDirection="column">
+          <Box ref={activeTurnRef} flexDirection="column" flexShrink={0}>
             <TurnView
               turn={activeTurn}
               settings={settings}

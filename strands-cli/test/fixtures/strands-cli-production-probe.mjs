@@ -25,7 +25,8 @@ while (!ready) {
 const initialRenders = renders
 for (let index = 0; index < 20; index++) {
   process.stdin.push(Buffer.from(index % 2 ? '\u001b[A' : '\u001b[B'))
-  await delay(20)
+  // Longer than a frame, or Down and Up cancel out before either is drawn.
+  await delay(50)
 }
 assert.ok(renders > initialRenders)
 assert.equal(process.env.NODE_ENV, environment)

@@ -229,6 +229,7 @@ export class ChatController implements ChatControllerApi {
   private readonly _mcpDetails = new Map<string, McpServerInfo>()
   private _mcpStartup: ChatMcpStartup | undefined
   private _stopWatchingMcpStartup: (() => void) | undefined
+  /** Replaced when a setting changes, never mutated, because every snapshot shares it. */
   private _settings: ChatSettings
   private readonly _streamPresentation: StreamPresentationOptions | undefined
   private readonly _setSettings: ((settings: Partial<ChatSettings>) => Promise<void>) | undefined
@@ -1719,7 +1720,7 @@ export class ChatController implements ChatControllerApi {
       runtime: cloneRuntime(this._runtime),
       ...(this._permissionMode ? { permissionMode: this._permissionMode } : {}),
       ...(this._permissionPreset ? { permissionPreset: this._permissionPreset } : {}),
-      settings: globalThis.structuredClone(this._settings),
+      settings: this._settings,
       ...(devJobs.length > 0 ? { devJobs } : {}),
       ...(this._exitCode !== undefined ? { exitCode: this._exitCode } : {}),
     }

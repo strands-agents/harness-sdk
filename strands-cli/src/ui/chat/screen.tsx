@@ -1,5 +1,4 @@
 import {
-  createElement,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -8,7 +7,8 @@ import {
   useSyncExternalStore,
   type ReactElement,
 } from 'react'
-import { renderToString, useApp, usePaste, useStdout, type DOMElement, type Key } from '#ink'
+import { useApp, usePaste, useStdout, type DOMElement, type Key } from '#ink'
+import elementText from '#ink/element-text'
 import { useTerminalInput } from '../input.js'
 
 import type {
@@ -237,6 +237,8 @@ export function ChatApp({
   const selectionDragRef = useRef<{ anchor: Pick<MouseInput, 'column' | 'row'>; lines: readonly string[] } | undefined>(
     undefined
   )
+  const screenRef = useRef<DOMElement>(null)
+  const overlayRef = useRef<DOMElement>(null)
   const panelSliderDraggingRef = useRef(false)
   const panelSliderValueRef = useRef<string | undefined>(undefined)
   const mouseMoveStateRef = useRef<MouseMoveState>({
@@ -1151,16 +1153,9 @@ export function ChatApp({
             ? undefined
             : {
                 anchor: mouse,
-                lines: sanitizeTerminalText(
-                  renderToString(
-                    createElement(ChatView, {
-                      ...viewPropsRef.current,
-                      input: currentEditor.input,
-                      cursor: currentEditor.cursor,
-                    }),
-                    { columns: terminalWidth }
-                  )
-                ).split('\n'),
+                lines: screenRef.current
+                  ? sanitizeTerminalText(elementText(screenRef.current, overlayRef.current)).split('\n')
+                  : [],
               }
         setPressedMetadata(metadataTarget)
         setPressedPanelFilter(panelFilterId)
@@ -1826,6 +1821,8 @@ export function ChatApp({
         ? { introStartedAt: restartedIntroAt.current ?? introStartedAt }
         : {})}
       snapshot={viewProps.snapshot}
+      screenRef={screenRef}
+      overlayRef={overlayRef}
       onActionElement={registerFooterElement}
       {...(hoveredAction !== undefined ? { hoveredAction } : {})}
       {...(installableUpdate ? { availableUpdate: installableUpdate } : {})}

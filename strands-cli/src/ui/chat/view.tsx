@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useSyncExternalStore, type ReactElement, type ReactNode } from 'react'
+import { useCallback, useMemo, useSyncExternalStore, type ReactElement, type ReactNode, type Ref } from 'react'
 import type { DOMElement } from '#ink'
 import stringWidth from 'string-width'
 import { isRecord } from '../../values.js'
@@ -111,6 +111,8 @@ function ChatViewContent({
   cursor,
   terminalWidth = 80,
   terminalHeight = 24,
+  screenRef,
+  overlayRef,
   commandAssistance,
   suggestions,
   actionableCommandToken,
@@ -196,6 +198,9 @@ function ChatViewContent({
   cursor: number
   terminalWidth?: number
   terminalHeight?: number
+  screenRef?: Ref<DOMElement>
+  /** What is drawn over the screen for a moment; a selection takes the text below it. */
+  overlayRef?: Ref<DOMElement>
   commandAssistance?: CommandAssistance
   suggestions?: readonly LocalCommandSpec[]
   actionableCommandToken?: string
@@ -492,7 +497,7 @@ function ChatViewContent({
     const { columns, capacity } = agentGridLayout(terminalWidth, terminalHeight)
     const start = clampAgentGridViewport(panelViewportStart, rows.length, capacity, columns)
     return (
-      <Box width={terminalWidth} height={terminalHeight} overflow="hidden" position="relative">
+      <Box ref={screenRef} width={terminalWidth} height={terminalHeight} overflow="hidden" position="relative">
         <PanelHelpContext value={{ panel: snapshot.panel, hints: keyHints }}>
           <AgentsPanel
             panel={snapshot.panel}
@@ -512,17 +517,9 @@ function ChatViewContent({
             {...(clipboardNotice ? { clipboardNotice: clipboardNoticeText(clipboardNotice) } : {})}
           />
         </PanelHelpContext>
-        {selection?.map((segment) => (
-          <Box
-            key={`${segment.row}:${segment.column}`}
-            position="absolute"
-            marginLeft={segment.column}
-            marginTop={segment.row}
-            aria-hidden
-          >
-            <Text>{`\u001b[7m${segment.text}\u001b[27m`}</Text>
-          </Box>
-        ))}
+        <Box ref={overlayRef} position="absolute" width="100%" height={terminalHeight}>
+          <SelectionOverlay segments={selection} />
+        </Box>
       </Box>
     )
   }
@@ -566,6 +563,7 @@ function ChatViewContent({
     ) : null
   return (
     <Box
+      ref={screenRef}
       flexDirection="column"
       width={Math.max(1, terminalWidth)}
       height={Math.max(1, terminalHeight)}
@@ -596,7 +594,8 @@ function ChatViewContent({
                   {...(transcriptTop !== undefined ? { top: transcriptTop } : {})}
                   held={transcriptHeld}
                   {...(transcriptSelection ? { selection: transcriptSelection } : {})}
-                  layoutKey={`${terminalWidth}:${terminalHeight}:${reservedDeckHeight}:${transcriptReservedRightWidth}`}
+                  layoutKey={`${terminalWidth}:${transcriptReservedRightWidth}`}
+                  rows={terminalHeight - reservedDeckHeight}
                   {...(snapshot.runtime.devWorkspace
                     ? {
                         noticesAboveTurns: true,
@@ -874,29 +873,6 @@ function ChatViewContent({
           theme={snapshot.settings.frogTheme}
         />
       ) : null}
-      {frog && onFrogComplete ? (
-        <FrogEasterEgg
-          key={frog.id}
-          animationId={frog.id}
-          variant={frog.variant}
-          width={terminalWidth - 2}
-          top={terminalHeight - commandDeckHeight - FROG_ANIMATION_HEIGHT}
-          animate={snapshot.settings.animations}
-          theme={snapshot.settings.frogTheme}
-          onComplete={onFrogComplete}
-        />
-      ) : null}
-      {selection?.map((segment) => (
-        <Box
-          key={`${segment.row}:${segment.column}`}
-          position="absolute"
-          marginLeft={segment.column - 1}
-          marginTop={segment.row}
-          aria-hidden
-        >
-          <Text>{`\u001b[7m${segment.text}\u001b[27m`}</Text>
-        </Box>
-      ))}
       {hasActivity && transcriptTop !== undefined && !transcriptHeld && !snapshot.panel ? (
         <Box
           position="absolute"
@@ -914,17 +890,32 @@ function ChatViewContent({
           </Box>
         </Box>
       ) : null}
-      {clipboardNotice ? (
-        <Box
-          position="absolute"
-          width="100%"
-          marginTop={Math.max(0, terminalHeight - expandedCommandDeckHeight - 1)}
-          paddingRight={1}
-          justifyContent="flex-end"
-        >
-          <Text dimColor>{clipboardNoticeText(clipboardNotice)}</Text>
-        </Box>
-      ) : null}
+      <Box ref={overlayRef} position="absolute" width="100%" height={terminalHeight}>
+        {frog && onFrogComplete ? (
+          <FrogEasterEgg
+            key={frog.id}
+            animationId={frog.id}
+            variant={frog.variant}
+            width={terminalWidth - 2}
+            top={terminalHeight - commandDeckHeight - FROG_ANIMATION_HEIGHT}
+            animate={snapshot.settings.animations}
+            theme={snapshot.settings.frogTheme}
+            onComplete={onFrogComplete}
+          />
+        ) : null}
+        <SelectionOverlay segments={selection} offset={-1} />
+        {clipboardNotice ? (
+          <Box
+            position="absolute"
+            width="100%"
+            marginTop={Math.max(0, terminalHeight - expandedCommandDeckHeight - 1)}
+            paddingRight={1}
+            justifyContent="flex-end"
+          >
+            <Text dimColor>{clipboardNoticeText(clipboardNotice)}</Text>
+          </Box>
+        ) : null}
+      </Box>
     </Box>
   )
 }

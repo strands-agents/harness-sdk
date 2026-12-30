@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, cpSync, readFileSync } from 'node:fs'
+import { copyFileSync, cpSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath, URL } from 'node:url'
@@ -12,9 +12,13 @@ const patch = join(patches, 'ink.patch')
 const manifest = JSON.parse(readFileSync(join(stock, 'package.json'), 'utf8'))
 assert.equal(manifest.version, '8.0.0')
 const { dependencies } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
-for (const [name, range] of Object.entries(manifest.dependencies)) assert.equal(dependencies[name], range, name)
+// Only the types of Ink and the code that the patch removes need these.
+const unused = ['ansi-styles', 'quick-lru', 'type-fest']
+for (const [name, range] of Object.entries(manifest.dependencies)) {
+  if (!unused.includes(name)) assert.equal(dependencies[name], range, name)
+}
 
-cpSync(join(stock, 'build'), join(target, 'build'), { recursive: true, filter: (path) => !path.endsWith('.map') })
+cpSync(join(stock, 'build'), join(target, 'build'), { recursive: true, filter: (path) => !/\.(map|d\.ts)$/.test(path) })
 for (const file of ['package.json', 'license']) copyFileSync(join(stock, file), join(target, file))
 execFileSync('git', ['apply', patch], {
   cwd: target,
@@ -24,5 +28,6 @@ execFileSync('git', ['apply', patch], {
 for (const [, file] of readFileSync(patch, 'utf8').matchAll(/^\+\+\+ b\/(.+)$/gm)) {
   assert.ok(!readFileSync(join(target, file)).equals(readFileSync(join(stock, file))), `Unpatched Ink file: ${file}`)
 }
-for (const file of ['ansi256.js', 'text-cache.js', 'text-cache.d.ts', 'element-text.js', 'element-text.d.ts'])
+for (const file of readdirSync(patches).filter((name) => name.endsWith('.js'))) {
   copyFileSync(join(patches, file), join(target, 'build', file))
+}
