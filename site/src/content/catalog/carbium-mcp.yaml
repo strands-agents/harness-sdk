@@ -1,0 +1,9 @@
+name: carbium-mcp
+description: MCP server giving Strands agents Solana swap quotes, token data, DCA reads and docs search with no API key, and swaps left unsigned for the user's own wallet.
+integrationType: tool
+languages:
+  python: {}
+  typescript: {}
+github: https://github.com/carbium-sh/carbium-js
+docsUrl: https://github.com/carbium-sh/carbium-js/blob/main/packages/mcp/README.md#strands-agents
+addedDate: 2026-12-30
