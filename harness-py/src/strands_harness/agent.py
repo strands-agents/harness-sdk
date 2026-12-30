@@ -21,6 +21,7 @@ from strands.vended_plugins.skills import AgentSkills, SkillSources
 from strands.vended_tools import make_shell
 
 from strands_harness import defaults
+from strands_harness.folders import _refuse_linked_folder
 from strands_harness.interventions import InterventionsOption, resolve_interventions
 from strands_harness.memory import resolve_memory
 from strands_harness.models import (
@@ -483,7 +484,9 @@ def create_harness(
         elif session_option is not None:
             session_id = session_option.get("id")
             resolved_id = _sanitize_session_id(session_id) if session_id else uuid.uuid4().hex[:8]
-            session_storage = LocalFileStorage(session_option.get("dir") or defaults.DEFAULT_SESSION_DIR)
+            session_dir = session_option.get("dir") or defaults.DEFAULT_SESSION_DIR
+            _refuse_linked_folder("session", session_dir)
+            session_storage = LocalFileStorage(session_dir)
             session_manager = SnapshotSessionManager(resolved_id, storage=session_storage, save_latest_on="message")
             # The context manager's archive goes to files, not into the snapshot rewritten on every message.
             # Sharing the session's root is safe because storage namespaces each subsystem (``session/``,

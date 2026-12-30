@@ -55,21 +55,6 @@ mod direct_tools {
     // --8<-- [end:direct_tool_calling]
 }
 
-mod conversation {
-    // --8<-- [start:conversation_manager]
-    use strands::Agent;
-    use strands::conversation_manager::{SlidingWindowConversationManager, SlidingWindowConversationManagerConfig};
-
-    fn agent() -> strands::Result<Agent> {
-        let manager = SlidingWindowConversationManager::new(SlidingWindowConversationManagerConfig {
-            window_size: Some(10),
-            ..Default::default()
-        })?;
-        Agent::builder().conversation_manager(manager).build()
-    }
-    // --8<-- [end:conversation_manager]
-}
-
 mod app_state {
     // --8<-- [start:agent_state_basic]
     use strands::{Agent, JsonObject};

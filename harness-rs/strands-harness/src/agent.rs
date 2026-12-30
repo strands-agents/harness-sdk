@@ -8,7 +8,6 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 use strands::background_tasks::BackgroundTasksConfig;
 use strands::context_manager::ContextManagerStrategy;
-use strands::conversation_manager::ConversationManager;
 use strands::hooks::InitializedEvent;
 use strands::interventions::InterventionHandler;
 use strands::memory::{MemoryManager, MemoryManagerSource};
@@ -341,8 +340,6 @@ pub struct HarnessAgentOptions {
     pub tool_executor: Option<ToolExecutorStrategy>,
     /// See [`AgentConfig::sort_tools`].
     pub sort_tools: Option<bool>,
-    /// See [`AgentConfig::conversation_manager`].
-    pub conversation_manager: Option<Arc<dyn ConversationManager>>,
     /// See [`AgentConfig::trace_attributes`].
     pub trace_attributes: Option<BTreeMap<String, AttributeValue>>,
     /// See [`AgentConfig::baggage_attributes`].
@@ -774,7 +771,6 @@ pub(crate) async fn assemble_with(
         id,
         tool_executor,
         sort_tools,
-        conversation_manager,
         trace_attributes,
         baggage_attributes,
         sandbox,
@@ -930,6 +926,11 @@ pub(crate) async fn assemble_with(
 
     let mut agent_tools = builtin_sources;
     agent_tools.extend(consumer);
+    // The rest default: the harness also builds against a published `strands`, whose `AgentConfig`
+    // still carries the `conversation_manager` field this crate no longer passes. Spell the fields
+    // out again once a release drops it, since until then an `AgentConfig` field added upstream
+    // defaults here rather than failing the build until the harness forwards it.
+    #[allow(clippy::needless_update)]
     let config = AgentConfig {
         tools: agent_tools,
         plugins,
@@ -948,7 +949,6 @@ pub(crate) async fn assemble_with(
         id,
         tool_executor,
         sort_tools,
-        conversation_manager,
         context_manager: Some(context_manager.unwrap_or(ContextManagerStrategy::Auto)),
         background_tasks: Some(background_tasks),
         trace_attributes,
@@ -957,6 +957,7 @@ pub(crate) async fn assemble_with(
         storage,
         session_manager,
         memory_manager,
+        ..Default::default()
     };
     Ok(Assembly {
         config,

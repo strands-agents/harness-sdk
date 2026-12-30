@@ -9,7 +9,7 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 | In-scope spec files | 218 |
 | Out-of-scope spec files | 91 |
 | TS cases in in-scope rows | 5611 (5329 unit, 282 integ) |
-| Ported cases | 4650 (4602 unit, 48 integ) |
+| Ported cases | 4528 (4481 unit, 47 integ) |
 | `it(...)`/`test(...)` call sites in in-scope specs | 5662 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
@@ -206,12 +206,13 @@ won't have, with the reason. The format is in [TESTING.md](TESTING.md#parity-map
 ### `test/integ/models/bedrock.test.ts`, `bedrock.test.node.ts`
 
 - Rust tests: `strands/tests/live_bedrock.rs`
-- Ported / total: 11 / 33
+- Ported / total: 10 / 33
 - Won't port:
   - the 9 guardrail cases (they create a guardrail; the live tests create no AWS resources)
   - the six region cases, audio transcription, the leading cache point, "accepts a cache point after a %s document",
     and the TTL normalization and automatic injection variants (unit tests cover them instead)
-  - "throws ContextWindowOverflowError with NullConversationManager" (cost)
+  - "the agent with a sliding window conversation manager" and "throws ContextWindowOverflowError with
+    NullConversationManager" (Rust has no `conversation_manager` parameter)
   - the explicit `anthropic` cache strategy for application inference profiles (needs a profile resource)
 
 ### `src/retry/__tests__/backoff-strategy.test.ts`
@@ -378,8 +379,10 @@ won't have, with the reason. The format is in [TESTING.md](TESTING.md#parity-map
 
 ### `src/agent/__tests__/agent.stateful-model.test.ts`
 
-- Rust tests: `strands/tests/agent_stateful_model.rs`, `strands/src/conversation_manager/tests.rs`
-- Ported / total: 12 / 12
+- Rust tests: `strands/tests/agent_stateful_model.rs`, `strands/src/context_manager/context_manager/agent_tests.rs`
+- Ported / total: 10 / 12
+- Won't port: "throws when a conversationManager is supplied alongside a stateful model" and "uses the caller-provided
+  conversationManager" (Rust has no `conversation_manager` parameter)
 
 ### `src/agent/__tests__/agent.continuation.test.ts`
 
@@ -439,38 +442,46 @@ won't have, with the reason. The format is in [TESTING.md](TESTING.md#parity-map
 
 ### `src/conversation-manager/__tests__/conversation-manager.test.ts`
 
-- Rust tests: `strands/src/conversation_manager/tests.rs`
-- Ported / total: 19 / 19
+- Rust tests: none
+- Ported / total: 0 / 19
+- Won't port: all 19 cases (Rust has no conversation managers; an agent with no `context_manager` falls back to
+  emergency truncation, covered by `agent.context-manager.test.ts`)
 
 ### `src/conversation-manager/__tests__/null-conversation-manager.test.ts`
 
-- Rust tests: `strands/src/conversation_manager/tests.rs`
-- Ported / total: 4 / 4
+- Rust tests: none
+- Ported / total: 0 / 4
+- Won't port: all 4 cases (Rust has no `NullConversationManager`; no reduction is `ContextManagerStrategy::Disabled`)
 
 ### `src/conversation-manager/__tests__/sliding-window-conversation-manager.test.ts`
 
-- Rust tests: `strands/src/conversation_manager/tests.rs`
-- Ported / total: 66 / 66
+- Rust tests: none
+- Ported / total: 0 / 66
+- Won't port: all 66 cases (Rust has no `SlidingWindowConversationManager`; a message count is a `preserve_recent`
+  condition on an `Offload` strategy)
 
 ### `src/conversation-manager/__tests__/summarizing-conversation-manager.test.ts`
 
-- Rust tests: `strands/src/conversation_manager/tests.rs`
-- Ported / total: 20 / 21
-- Won't port: "wraps non-Error throw values" (JS-only; Rust errors are values)
+- Rust tests: none
+- Ported / total: 0 / 21
+- Won't port: all 21 cases (Rust has no `SummarizingConversationManager`; summarization is the `ContextManager`'s
+  `Offload::summarize` strategy)
 
 ### `src/conversation-manager/__tests__/context-compression.test.ts`
 
-- Rust tests: `strands/src/conversation_manager/tests.rs`
-- Ported / total: 32 / 32
+- Rust tests: `strands/src/context_manager/compression/tests.rs`
+- Ported / total: 30 / 32
+- Won't port: the 2 `partitionPinned` cases (its only caller is the summarizing manager, which Rust doesn't have)
 
 ### `src/conversation-manager/__tests__/pin.test.ts`
 
-- Rust tests: `strands/src/conversation_manager/tests.rs`
+- Rust tests: `strands/src/context_manager/compression/tests.rs`
 - Ported / total: 16 / 16
 
 ### `src/conversation-manager/__tests__/token-usage-middleware.test.ts`
 
-- Rust tests: `strands/src/conversation_manager/tests.rs`, `strands/src/context_manager/context_manager/agent_tests.rs`
+- Rust tests: `strands/src/context_manager/compression/tests.rs`,
+  `strands/src/context_manager/context_manager/agent_tests.rs`
 - Ported / total: 15 / 15
 
 ### `src/conversation-manager/__tests__/agentic-context.test.ts`
@@ -589,15 +600,21 @@ won't have, with the reason. The format is in [TESTING.md](TESTING.md#parity-map
 
 - Rust tests: `strands/src/context_manager/context_manager/agent_tests.rs`,
   `strands/src/context_manager/context_manager/tests.rs`
-- Ported / total: 20 / 21
+- Ported / total: 12 / 21
 - Not ported yet: "runs an agent tool named %s, which is not the loader of %s"
+- Won't port:
+  - "ignores user-provided conversationManager" and "uses user-provided conversationManager" (no
+    `conversation_manager` parameter)
+  - the four "uses NullConversationManager" cases and "uses SlidingWindowConversationManager" (no conversation
+    managers)
+  - "does not set contextManager" when `contextManager` is undefined (an unset `context_manager` falls back to
+    emergency truncation)
 
 ### `src/agent/__tests__/agent.conversation-manager-deprecation.test.ts`
 
 - Rust tests: none
 - Ported / total: 0 / 4
-- Not ported yet: "warns when a conversation manager is provided", "stays silent for the internally constructed
-  default", "stays silent when contextManager is used instead", "stays silent when context management is disabled"
+- Won't port: all 4 cases (Rust has no conversation manager to deprecate)
 
 ### `src/vended-plugins/context-offloader/**`
 
