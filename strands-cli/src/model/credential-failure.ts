@@ -1,6 +1,18 @@
+import { errorMessage } from '../terminal/text.js'
+
 const MODEL_CREDENTIAL_FAILURE =
   /credentials?|expiredtoken|security token|sso.*expired|authentication method|incorrect api key|api key not valid|api key is required|api_key environment variable is missing/i
 const EXPIRED = /expired/i
+const MISSING_ANTHROPIC_CREDENTIALS = /could not resolve authentication method.*authToken/is
+
+/** The Anthropic client names its own options instead of the environment variable that is missing. */
+export const modelErrorMessage = (error: unknown): string => {
+  const message = errorMessage(error)
+  return MISSING_ANTHROPIC_CREDENTIALS.test(message)
+    ? 'Anthropic credentials are missing. Set the ANTHROPIC_API_KEY environment variable, ' +
+        'or run "strands --setup" to add a key.'
+    : message
+}
 
 export const isModelCredentialFailure = (message: string): boolean => MODEL_CREDENTIAL_FAILURE.test(message)
 

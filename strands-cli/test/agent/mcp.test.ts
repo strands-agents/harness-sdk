@@ -15,7 +15,7 @@ import { startRemoteMcpServer } from '../fixtures/remote-mcp.js'
 import { temporaryDirectory } from '../fixtures/tempdir.js'
 
 const stdioTransports = vi.hoisted(() => [] as Record<string, unknown>[])
-const stdioClientConfigs = vi.hoisted(() => [] as { prefix?: string; applicationName?: string }[])
+const stdioClientConfigs = vi.hoisted(() => [] as ConstructorParameters<typeof McpClient>[0][])
 
 vi.mock('@strands-agents/sdk', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@strands-agents/sdk')>()
@@ -67,8 +67,8 @@ describe('loadMcp', () => {
     await loaded.dispose()
   })
 
-  describe('SDK that keeps its rebuild state in _buildTransport', () => {
-    // The published SDK keeps it in `_urlConfig`; this reshapes the loaded clients like the newer SDK, with no real connection.
+  describe('transport that the SDK rebuilds', () => {
+    // Gives each loaded client its own builder and no real connection.
     function reshapeClients(transport?: () => unknown): ReturnType<typeof vi.fn>[] {
       const loadServers = McpClient.loadServers.bind(McpClient)
       const builders: ReturnType<typeof vi.fn>[] = []
@@ -77,7 +77,6 @@ describe('loadMcp', () => {
         for (const client of clients) {
           const buildTransport = vi.fn(transport)
           builders.push(buildTransport)
-          Reflect.deleteProperty(client, '_urlConfig')
           Reflect.set(client, '_buildTransport', buildTransport)
           if (transport) Reflect.set(client, '_transport', undefined)
           client.connect = async (): Promise<void> => {
@@ -92,7 +91,7 @@ describe('loadMcp', () => {
       return builders
     }
 
-    it('accepts a client that has _buildTransport instead of _urlConfig', async () => {
+    it('accepts a client that can rebuild its transport', async () => {
       reshapeClients()
       const loaded = await loadMcp({
         paths: [],
@@ -104,12 +103,11 @@ describe('loadMcp', () => {
       await loaded.dispose()
     })
 
-    it('rejects a client that has neither _urlConfig nor _buildTransport', async () => {
+    it('rejects a client that cannot rebuild its transport', async () => {
       const loadServers = McpClient.loadServers.bind(McpClient)
       vi.spyOn(McpClient, 'loadServers').mockImplementation(async (...args) => {
         const clients = await loadServers(...args)
         for (const client of clients) {
-          Reflect.deleteProperty(client, '_urlConfig')
           Reflect.deleteProperty(client, '_buildTransport')
         }
         return clients
@@ -147,7 +145,6 @@ describe('loadMcp', () => {
 
         expect(builders).toHaveLength(2)
         expect(Reflect.get(client, '_buildTransport')).toBe(builders[1])
-        expect('_urlConfig' in client).toBe(false)
       } finally {
         await loaded.dispose()
       }
@@ -231,6 +228,35 @@ describe('loadMcp', () => {
       await loaded.dispose()
     }
   })
+
+  it.each([
+    [undefined, 120_000, 60_000],
+    [5_000, 5_000, 5_000],
+  ])(
+    'starts servers whose startupTimeout is %s within %s ms (local) and %s ms (remote)',
+    async (own, local, remote) => {
+      const limits: Record<string, unknown> = {}
+      const loadServers = McpClient.loadServers.bind(McpClient)
+      vi.spyOn(McpClient, 'loadServers').mockImplementation(async (...args) => {
+        const clients = await loadServers(...args)
+        for (const client of clients) limits[client.clientName] = Reflect.get(client, '_startupTimeoutMs')
+        return clients
+      })
+      const configured = own === undefined ? {} : { startupTimeout: own }
+      const loaded = await loadMcp({
+        paths: [],
+        servers: {
+          local: { command: 'node', ...configured },
+          http: { url: 'https://example.com/mcp', ...configured },
+          sse: { url: 'https://example.com/sse', transport: 'sse', ...configured },
+        },
+      })
+
+      expect(stdioClientConfigs).toMatchObject([{ applicationName: 'local', startupTimeout: local }])
+      expect(limits).toEqual({ http: remote, sse: remote })
+      await loaded.dispose()
+    }
+  )
 
   it('discovers conventional user and project configuration locations in stable precedence order', () => {
     const posix = (path: string): string => path.replaceAll(sep, '/')
@@ -328,6 +354,7 @@ describe('loadMcp', () => {
         clientId: '${env:MCP_CLIENT_ID}',
         clientSecret: '${MCP_CLIENT_SECRET}',
         scopes: ['tools:read', '${env:MCP_SCOPE}'],
+        issuer: 'https://login.example.com',
       }
       const servers = {
         authenticated: {
@@ -336,6 +363,7 @@ describe('loadMcp', () => {
           auth,
           http_headers: { 'X-Account': 'example' },
           toolFilters: { allowed: ['^read_'], rejected: ['^read_secret$'] },
+          startupTimeout: 60_000,
           tasksConfig: { requestTimeout: 2_000, pollTimeout: 10_000, pollInterval: 100, ttl: 1_000 },
           continueOnError: false,
         },
@@ -352,6 +380,7 @@ describe('loadMcp', () => {
             headers: { 'X-Account': 'example' },
             auth,
             toolFilters: servers.authenticated.toolFilters,
+            startupTimeout: 60_000,
             tasksConfig: servers.authenticated.tasksConfig,
             continueOnError: false,
           },
@@ -616,36 +645,41 @@ describe('loadMcp', () => {
   })
 
   it('delivers background-connected tools to per-consumer listeners and drops a consumer that left', async () => {
-    type ToolsChanged = (oldTools: string[], newTools: unknown[]) => void
-    // The mocked McpClient is a recording subclass; loadServers builds the SDK's own class.
-    const prototype = Object.getPrototypeOf(McpClient.prototype) as Record<string, unknown>
-    const published = typeof prototype.addToolsChangedListener !== 'function'
-    if (published) {
-      prototype.addToolsChangedListener = (): void => {}
-      prototype.removeConsumer = async (): Promise<void> => {}
-    }
     const server = await startRemoteMcpServer('http', {}, { toolNames: ['probe'] })
     const loaded = await loadMcp({ paths: [], servers: { remote: { url: server.url } }, backgroundConnect: true })
-    const client = loaded.clients[0]! as unknown as {
-      addToolsChangedListener(consumerId: string, listener: ToolsChanged): void
-      removeConsumer(consumerId: string): Promise<void>
-    }
+    const client = loaded.clients[0]!
     const kept = vi.fn()
     const left = vi.fn()
     try {
       client.addToolsChangedListener('kept', kept)
       client.addToolsChangedListener('left', left)
       await client.removeConsumer('left')
-      await loaded.clients[0]!.listTools()
+      await client.listTools()
       await vi.waitFor(() => expect(kept).toHaveBeenCalledWith([], [expect.objectContaining({ name: 'remote_probe' })]))
       expect(left).not.toHaveBeenCalled()
     } finally {
       await loaded.dispose()
       await server.close()
-      if (published) {
-        delete prototype.addToolsChangedListener
-        delete prototype.removeConsumer
-      }
+    }
+  })
+
+  it('reconnects a dropped session between two tool calls', async () => {
+    const server = await startRemoteMcpServer('http', {}, { toolNames: ['probe'] })
+    const loaded = await loadMcp({
+      paths: [],
+      servers: { remote: { url: server.url, autoReconnect: true } },
+      backgroundConnect: true,
+    })
+    const client = loaded.clients[0]!
+    try {
+      await client.connect()
+      const [probe] = await client.listTools()
+      await expect(client.callTool(probe!, {})).resolves.toMatchObject({ content: [{ type: 'text' }] })
+      server.dropSessions()
+      await expect(client.callTool(probe!, {})).resolves.toMatchObject({ content: [{ type: 'text' }] })
+    } finally {
+      await loaded.dispose()
+      await server.close()
     }
   })
 
@@ -1139,6 +1173,8 @@ describe('loadMcp', () => {
         expect.not.objectContaining({ applicationName: expect.anything() }), // named per server by the SDK
         { prefixWithServerName: true }
       )
+      const { transport } = stdioClientConfigs[0]!
+      if (typeof transport === 'function') await transport()
       expect(stdioTransports).toEqual([
         { command: 'node', args: ['server.js'], env: { MODE: 'test' }, stderr: 'ignore' },
       ])

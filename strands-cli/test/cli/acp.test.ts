@@ -41,6 +41,7 @@ import type { ChatRunResult } from '../../src/agent/types.js'
 import { CliConfigStore } from '../../src/config/store.js'
 import { runPythonAcpServer } from '../../src/cli/acp-python.js'
 import { PythonBackend } from '../../src/project/python.js'
+import { fakeShutdown } from '../fixtures/fake-shutdown.js'
 import { startRemoteMcpServer } from '../fixtures/remote-mcp.js'
 
 function event(value: unknown): AgentStreamEvent {
@@ -99,7 +100,7 @@ describe('ACP server', () => {
     const fakeAgent = {
       addHook: vi.fn(),
       cancel,
-      shutdown: Agent.prototype.shutdown,
+      shutdown: fakeShutdown,
       initialize,
       messages: [],
       model: new BedrockModel({ contextWindowLimit: 1_000 }),
@@ -259,7 +260,7 @@ describe('ACP server', () => {
     const initialize = vi.fn(async () => undefined)
     const fakeAgent = {
       cancel: vi.fn(),
-      shutdown: Agent.prototype.shutdown,
+      shutdown: fakeShutdown,
       initialize,
       sessionManager: { sessionId },
       messages: [
@@ -597,7 +598,7 @@ describe('ACP server', () => {
       return {
         sessionManager: { sessionId: id },
         cancel: vi.fn(),
-        shutdown: Agent.prototype.shutdown,
+        shutdown: fakeShutdown,
         initialize,
         messages: [],
       } as unknown as Agent
@@ -647,7 +648,7 @@ describe('ACP server', () => {
         if (stage === 'construction') await wait()
         return {
           cancel,
-          shutdown: Agent.prototype.shutdown,
+          shutdown: fakeShutdown,
           initialize,
           messages: [],
           memoryManager: { flush },
@@ -701,7 +702,7 @@ describe('ACP server', () => {
     const fakeAgentValue = {
       addHook: vi.fn(),
       cancel,
-      shutdown: Agent.prototype.shutdown,
+      shutdown: fakeShutdown,
       initialize: vi.fn(async () => undefined),
       messages: [],
       appState: { get: () => [] },

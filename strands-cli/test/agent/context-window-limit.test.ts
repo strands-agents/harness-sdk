@@ -101,6 +101,24 @@ describe('context window limit at run time', () => {
     })
   })
 
+  it('keeps the limit for every later agent, bounded by a smaller model', async () => {
+    const model = 'bedrock/us.amazon.nova-2-lite-v1:0'
+    await open({ model, contextWindowLimit: 200_000 }, async ({ runtime }) => {
+      const limits = [contextWindowLimit(runtime.agent.model)]
+      const { model: first } = runtime.agent
+      await runtime.setEffort('low')
+      await runtime.prepareInvocation()
+      expect(runtime.agent.model).not.toBe(first)
+      limits.push(contextWindowLimit(runtime.agent.model))
+      await runtime.restart('bedrock/amazon.nova-micro-v1:0')
+      limits.push(contextWindowLimit(runtime.agent.model))
+      await runtime.restart(model)
+      await runtime.clear()
+      limits.push(contextWindowLimit(runtime.agent.model))
+      expect(limits).toEqual([200_000, 200_000, 128_000, 200_000])
+    })
+  })
+
   it('leaves a model object that the user built alone, and limits the model that /model takes instead', async () => {
     const model = new BedrockModel({ modelId: 'amazon.nova-pro-v1:0' })
     await open({ contextWindowLimit: 64_000, model }, async ({ runtime }) => {

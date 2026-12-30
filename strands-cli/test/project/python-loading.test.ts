@@ -190,6 +190,17 @@ ${(name === 'memory store'
     30_000
   )
 
+  it('gives the MCP servers their own time to start', { timeout: 30_000 }, async () => {
+    const timers = vi.spyOn(globalThis, 'setTimeout')
+    const server = { url: 'http://127.0.0.1:9/mcp', continue_on_error: true }
+    await open(factorySource, {
+      mcpServers: { slow: { ...server, startup_timeout: 90 }, other: server },
+    })
+    const delays = timers.mock.calls.map(([, delay]) => delay)
+    timers.mockRestore()
+    expect(delays).toContain(150_000)
+  })
+
   it('shouldLeaveTheDevWorkspaceOutOfExportsWhenItIsInsideTheProject', { timeout: 30_000 }, async () => {
     const entrypoint = join(root, 'agent.py')
     await writeFile(entrypoint, factorySource)

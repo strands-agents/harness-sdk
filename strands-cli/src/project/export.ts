@@ -12,6 +12,7 @@ import { FileMemoryStore } from '@strands-agents/sdk/vended-memory-stores/file-m
 import { unzipSync } from 'fflate'
 import { ZipFile } from 'yazl'
 
+import { contextArchive } from '../agent/context.js'
 import { resolveSkillPaths } from '../agent/skills.js'
 import { webFetchModelId } from '../agent/tools.js'
 import { PROVIDER_PACKAGES } from '../model/packages.js'
@@ -325,7 +326,7 @@ export function agentPrivatePaths(agent: Agent): string[] | null {
       return null
     }
   }
-  const stash = agent.contextManager?.stash
+  const stash = contextArchive(agent)
   const stashStorage: unknown = stash && Reflect.get(stash, '_baseStorage')
   if (stash && !('_storage' in stash)) return null
   if (stash && stashStorage instanceof LocalFileStorage) {

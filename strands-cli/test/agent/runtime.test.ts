@@ -60,6 +60,7 @@ import * as providerDiscovery from '../../src/model/discovery.js'
 import * as projectWatch from '../../src/project/watch.js'
 import { parse, stringify } from 'smol-toml'
 
+import { fakeShutdown } from '../fixtures/fake-shutdown.js'
 import { SystemPromptRecordingModel, writeSessionWithSavedSystemPrompt } from '../fixtures/saved-system-prompt.js'
 
 let testSessionRoot = ''
@@ -276,7 +277,7 @@ describe('interactive runtime lifecycle', () => {
       }
       expect(contextManager.strategies).toMatchObject([
         { _conditions: { blockThreshold: { value: 2_500 } } },
-        { _conditions: { contextUtilization: { value: 85 } } },
+        { _conditions: { contextUtilization: { value: 0.85 } } },
       ])
     } finally {
       await controller.dispose()
@@ -591,6 +592,19 @@ describe('interactive runtime lifecycle', () => {
     }
   })
 
+  // A project can install an SDK that names the store `stash`.
+  it.each(['archive', 'stash'])('copies the offloaded results of a conversation into its fork (%s)', async (store) => {
+    const offloaded = { 'call-1_0': 'a long result' }
+    const loadSnapshot = vi.fn()
+    const source = Object.assign(fakeAgent('a'), { contextManager: { [store]: { takeSnapshot: () => offloaded } } })
+    const fork = Object.assign(fakeAgent('b'), { contextManager: { [store]: { loadSnapshot } } })
+    mocks.createHarness.mockResolvedValueOnce(source).mockResolvedValueOnce(fork)
+    const chat = await createInteractiveChat()
+    await chat.submit('/fork')
+    expect(loadSnapshot).toHaveBeenCalledExactlyOnceWith(offloaded)
+    await chat.dispose()
+  })
+
   it('keeps the speed of each conversation across a reload', async () => {
     const options = { config: CliConfigStore.memory(), agentOptions: { model: 'openai/gpt-6.2-astra' } }
     let agents = 0
@@ -884,7 +898,8 @@ describe('interactive runtime lifecycle', () => {
         session: expect.objectContaining({ id: expect.stringMatching(/^\d{8}t\d{6}z-[0-9a-f]{8}$/) }),
       })
     )
-    expect(flush).toHaveBeenCalledOnce()
+    // The replaced agent saves its memory before the next one is built, and again as it shuts down.
+    expect(flush).toHaveBeenCalledTimes(operation === 'close' ? 1 : 2)
     expect(nextFlush).toHaveBeenCalledTimes(operation === 'close' ? 0 : 1)
   })
 
@@ -2058,7 +2073,7 @@ function fakeAgent(modelId: string, id = `agent-${modelId}`, memoryManager?: { f
       delete: vi.fn(),
     },
     cancel: vi.fn(),
-    shutdown: Agent.prototype.shutdown,
+    shutdown: fakeShutdown,
     initialize: vi.fn(async () => {}),
     takeSnapshot: vi.fn(() => snapshot),
     loadSnapshot: vi.fn(),

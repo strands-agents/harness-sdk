@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-import { Agent } from '@strands-agents/sdk'
 import { AcpService } from '../../src/cli/acp.js'
 
 let markStarted
@@ -10,7 +9,9 @@ const started = new Promise((resolve) => {
 const agent = {
   addHook() {},
   cancel() {},
-  shutdown: Agent.prototype.shutdown,
+  async shutdown() {
+    await this.memoryManager.flush()
+  },
   async initialize() {},
   messages: [],
   model: { modelInfo: {}, getConfig: () => ({}) },

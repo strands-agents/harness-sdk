@@ -7,7 +7,7 @@ import { Readable, Writable } from 'node:stream'
 
 import { hasReadyBackgroundResults, interactiveBackgroundTasks, readBackgroundTasks } from '../agent/background.js'
 import { projectAgentEvent, projectAgentResult } from '../agent/events.js'
-import { loadMcp } from '../agent/mcp.js'
+import { loadMcp, MCP_START_TIMEOUT_MS } from '../agent/mcp.js'
 import { requireBedrockRegion } from '../model/aws-config.js'
 import { buildWithContextWindowLimit } from '../model/context-window.js'
 import { HARNESS_VERSION, readCliVersion } from '../package-version.js'
@@ -18,6 +18,8 @@ import {
 } from '../session/agent-definition.js'
 import { upgradeDesktopAgentProfileMessages } from '../session/desktop-profile.js'
 import { DEFAULT_SESSION_DIR, hasSavedSession, sessionDir, sessionSettings, withSession } from '../session/sessions.js'
+import { modelErrorMessage } from '../model/credential-failure.js'
+import { errorMessage } from '../terminal/text.js'
 import { latestRootModelUsage, RunUsage } from '../usage.js'
 import {
   backgroundTaskUpdate,
@@ -177,7 +179,8 @@ export class AcpService {
     } catch (error) {
       const iterator: AsyncIterator<unknown, unknown> = stream
       await iterator.return?.().catch(() => undefined)
-      throw error
+      const message = modelErrorMessage(error)
+      throw message === errorMessage(error) ? error : new Error(message, { cause: error })
     } finally {
       settlePrompt!()
       delete session.activePrompt
@@ -365,12 +368,14 @@ async function loadAcpMcpClients(servers: readonly acp.McpServer[]): Promise<Mcp
         command: server.command,
         args: [...server.args],
         env: Object.fromEntries(server.env.map((item) => [item.name, item.value])),
+        startupTimeout: MCP_START_TIMEOUT_MS.local,
       }
     } else if (server.type === 'http' || server.type === 'sse') {
       definitions[server.name] = {
         url: server.url,
         transport: server.type === 'sse' ? 'sse' : 'streamable-http',
         headers: Object.fromEntries(server.headers.map((item) => [item.name, item.value])),
+        startupTimeout: MCP_START_TIMEOUT_MS.remote,
       }
     } else {
       throw new Error(`ACP-transport MCP servers are not supported: MCP server ${server.name}.`)

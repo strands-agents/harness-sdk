@@ -173,9 +173,10 @@ export async function pythonInvocationOptions(
   settings: { skillDiscovery: boolean },
   mcp: ResolvedMcpConfig
 ): Promise<import('../project/python.js').PythonOptions> {
-  const [{ readMcpDefinitions }, { resolveSkillPaths }] = await Promise.all([
+  const [{ readMcpDefinitions }, { resolveSkillPaths }, { pythonMcpServer }] = await Promise.all([
     import('../agent/mcp.js'),
     import('../agent/skills.js'),
+    import('../project/python-mcp.js'),
   ])
   const overrides = projectConfigOverrides({ ...args, session: undefined, memory: undefined, sessionId: undefined })
   if (overrides.agentConfig && Object.hasOwn(overrides.agentConfig, 'contextWindowLimit')) {
@@ -190,6 +191,9 @@ export async function pythonInvocationOptions(
     strictPaths: mcp.strictPaths,
     ...(mcp.expectedDigests ? { expectedDigests: mcp.expectedDigests } : {}),
   })
+  const pythonServers = (servers: object): Record<string, Record<string, unknown>> =>
+    Object.fromEntries(Object.entries(servers).map(([name, server]) => [name, pythonMcpServer(server as object)]))
+  if (isRecord(overrides.mcpServers)) Object.assign(overrides, { mcpServers: pythonServers(overrides.mcpServers) })
   return {
     cwd,
     ...(args.dev?.workspace ? { devWorkspace: args.dev.workspace } : {}),
@@ -197,7 +201,7 @@ export async function pythonInvocationOptions(
     overrides,
     assignments: args.configSet,
     configFlags: { session: args.session, memory: args.memory, sessionId: args.sessionId },
-    mcpServers: definitions,
+    mcpServers: pythonServers(definitions),
     skillPaths: resolveSkillPaths(undefined, cwd, settings.skillDiscovery),
   }
 }

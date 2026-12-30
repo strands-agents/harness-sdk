@@ -763,6 +763,13 @@ missing-credential failure leaves that server unavailable without blocking start
 own files stops startup; a problem in another tool's file skips that server or file and is listed under `/mcp`. Stdio
 servers run with their stderr discarded, so server diagnostics never print over the terminal UI.
 
+A server with a `command` has 120 seconds to start, one with a `url` has 60, and any server of a Python agent has 30.
+Set `startupTimeout`, in milliseconds, to change this.
+
+Set `"autoReconnect": true` for a streamable HTTP server that drops its session, for example when it restarts. The tool
+call that finds the session gone is then sent again and can run twice, so leave this off for tools that are not safe to
+repeat.
+
 In `/mcp`, select a server and press **→** for its full error, configuration source, and recovery steps. **Enter**
 enables or disables it; the switch shows whether the server is enabled, while the status shows whether it connected.
 Press **Ctrl+R** to retry a failed connection with the loaded settings. Use **/** to search.

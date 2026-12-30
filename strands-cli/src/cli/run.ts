@@ -5,6 +5,7 @@ import { stdin, stdout } from 'node:process'
 import { confirmWorkspaceMcp, resolveMcpConfig } from '../config/trust.js'
 import { initLogging } from '../logging.js'
 import { buildWithContextWindowLimit } from '../model/context-window.js'
+import { modelErrorMessage } from '../model/credential-failure.js'
 import { rethrowWithProviderHint } from '../model/packages.js'
 import { importAgentProject } from '../project/import.js'
 import { initializeAgentDefinition } from '../session/agent-definition.js'
@@ -250,7 +251,7 @@ async function runConsole(
       await runPlainChat(agent, request)
     }
   } catch (err) {
-    process.stderr.write(`error: ${args.dev ? await devLoadFailure(err, args) : errorMessage(err)}\n`)
+    process.stderr.write(`error: ${args.dev ? await devLoadFailure(err, args) : modelErrorMessage(err)}\n`)
     process.exitCode = 1
   } finally {
     // Cleanup failure must not fail a completed turn or skip MCP teardown.

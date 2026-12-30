@@ -29,6 +29,12 @@ interface CapturedContext {
   outputTokens: number
 }
 
+/** The store of the offloaded context. A project can install an SDK that names it `stash`. */
+export const contextArchive = ({
+  contextManager,
+}: Pick<Agent, 'contextManager'>): NonNullable<Agent['contextManager']>['archive'] =>
+  contextManager?.archive ?? contextManager?.stash
+
 /** Observes effective model inputs after prompt middleware, retaining only token estimates. */
 export class ContextBreakdownCapture {
   private _agent: Agent | undefined

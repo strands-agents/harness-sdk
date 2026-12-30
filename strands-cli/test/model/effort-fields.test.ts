@@ -117,11 +117,11 @@ describe('modelEffort', () => {
   })
 
   it('shouldNameTheProviderErrorWhenNoLevelCanBeRead', async () => {
-    vi.stubEnv('ANTHROPIC_API_KEY', '')
+    vi.stubEnv('OPENAI_API_KEY', '')
 
     await expect(
-      modelEffort({ className: 'AnthropicModel', python: false, modelId: 'claude-sonnet-4-5', fields: undefined })
-    ).rejects.toThrow(/^strands dev could not read the reasoning settings for anthropic\/claude-sonnet-4-5: .*API key/u)
+      modelEffort({ className: 'OpenAIModel', python: false, modelId: 'gpt-5.5', fields: undefined })
+    ).rejects.toThrow(/^strands dev could not read the reasoning settings for openai\/gpt-5\.5: .*API key/u)
   })
 
   it('shouldRefuseALevelTheModelDoesNotSupport', async () => {

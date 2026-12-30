@@ -5,6 +5,7 @@ import { modelContextWindow, profileContextWindowLimit, withContextWindowLimit }
 import { resolveModelTarget } from '../model/selection.js'
 import { isRecord } from '../values.js'
 import type { AgentProjectLanguage } from './import.js'
+import { pythonMcpServer } from './python-mcp.js'
 
 export type AgentEntrypointPlacement = 'agent-folder' | 'project-root'
 
@@ -373,26 +374,7 @@ function mcpServersForSource(
         typeof server.command === 'string' &&
         /^(?:node|python(?:\d+(?:\.\d+)*)?|(?:ba|da|z)?sh)(?:\.exe)?$/iu.test(server.command)
       const configured = localRunner && server.cwd === undefined ? { ...server, cwd: '.' } : server
-      if (!python) return [name, configured]
-      return [
-        name,
-        Object.fromEntries(
-          Object.entries(configured).map(([key, value]) => {
-            if (key === 'continueOnError') return ['continue_on_error', value]
-            if (key === 'toolFilters') return ['tool_filters', value]
-            if (key !== 'auth' || !isRecord(value)) return [key, value]
-            return [
-              key,
-              Object.fromEntries(
-                Object.entries(value).map(([key, value]) => [
-                  key === 'clientId' ? 'client_id' : key === 'clientSecret' ? 'client_secret' : key,
-                  value,
-                ])
-              ),
-            ]
-          })
-        ),
-      ]
+      return [name, python ? pythonMcpServer(configured) : configured]
     })
   )
 }

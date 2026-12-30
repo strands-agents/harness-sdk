@@ -30,6 +30,7 @@ import {
   withSession,
 } from '../session/sessions.js'
 import { graphemes } from '../terminal/text.js'
+import { contextArchive } from './context.js'
 import { StrandsChatBackend } from './backend.js'
 import {
   BACKGROUND_TASK_INSTRUCTIONS,
@@ -429,7 +430,7 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
         agent.messages = [...request.seed.messages]
         // The fork has its own session id, so the `[ref: …]` in the copied messages resolve only against a
         // copy of the source's stash.
-        if (request.seed.stash) await agent.contextManager?.stash?.loadSnapshot(request.seed.stash)
+        if (request.seed.stash) await contextArchive(agent)?.loadSnapshot(request.seed.stash)
         await agent.sessionManager?.saveSnapshot({
           target: agent,
           isLatest: true,
@@ -513,6 +514,8 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
                   throw error
                 }
                 releaseAgent(previousAgent)
+                // Only now: a tool provider can close when the last agent that uses it leaves.
+                await Promise.allSettled([previousAgent.shutdown()])
                 agent = nextAgent
                 return nextAgent
               },

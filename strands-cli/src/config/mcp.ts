@@ -201,6 +201,12 @@ function validateServer(path: string, name: string, value: Record<string, unknow
     ...(value.continueOnError !== undefined
       ? { continueOnError: booleanValue(value.continueOnError, path, name, 'continueOnError') }
       : { continueOnError: true }),
+    ...(value.startupTimeout !== undefined
+      ? { startupTimeout: positiveNumber(value.startupTimeout, path, name, 'startupTimeout') }
+      : {}),
+    ...(value.autoReconnect !== undefined
+      ? { autoReconnect: booleanValue(value.autoReconnect, path, name, 'autoReconnect') }
+      : {}),
     ...(toolFilters ? { toolFilters } : {}),
     ...(isRecord(tasksConfig)
       ? {
@@ -338,6 +344,7 @@ function mcpAuth(value: unknown, path: string, name: string): NonNullable<McpSer
     clientId: stringValue(value.clientId, path, name, 'auth.clientId'),
     clientSecret: stringValue(value.clientSecret, path, name, 'auth.clientSecret'),
     ...(value.scopes !== undefined ? { scopes: stringArray(value.scopes, path, name, 'auth.scopes') } : {}),
+    ...(value.issuer !== undefined ? { issuer: requiredString(value.issuer, path, name, 'auth.issuer') } : {}),
   }
 }
 

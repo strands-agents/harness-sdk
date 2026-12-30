@@ -37,6 +37,15 @@ describe('file change previews', () => {
     )
   })
 
+  it('shows replacement text that contains $ patterns as it is written', async () => {
+    const text = "cost: $& $1 $$ $` $'"
+    const preview = await buildFileChangePreview(
+      toolEvent('edit', { path: '/workspace/file.txt', old_str: 'beta', new_str: text }, async () => 'alpha\nbeta\n')
+    )
+
+    expect(preview?.lines).toContainEqual(expect.objectContaining({ kind: 'add', text }))
+  })
+
   it('omits an edit preview when the replacement is not uniquely applicable', async () => {
     const preview = await buildFileChangePreview(
       toolEvent(

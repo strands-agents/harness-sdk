@@ -14,12 +14,14 @@ import type { Agent } from '@strands-agents/sdk'
 import { AgentSkills, Skill } from '@strands-agents/sdk/vended-plugins/skills'
 
 import { main, runPlainChat, selectRunMode } from '../../src/cli/run.js'
+import { pythonInvocationOptions } from '../../src/cli/invocation.js'
 import { agentConfig, parseArgs, shouldPersistModelChanges } from '../../src/cli/arguments.js'
 import { invocationAgentForRun, withDiscoveredSkills } from '../../src/cli/invocation.js'
 import * as mcp from '../../src/agent/mcp.js'
 import * as mcpConfig from '../../src/config/mcp.js'
 import { resolveMcpConfig } from '../../src/config/trust.js'
 import { applyProviderEnvironmentValues, CliConfigStore } from '../../src/config/store.js'
+import { temporaryDirectory } from '../fixtures/tempdir.js'
 
 import {
   harnessSystemPrompt,
@@ -262,6 +264,27 @@ describe('agentConfig', () => {
     } else {
       expect(config.modelModule).toBeNull()
     }
+  })
+
+  it('gives a Python agent its MCP servers with the names and units that Python reads', async () => {
+    const directory = await temporaryDirectory('strands-python-mcp-')
+    const path = join(directory, 'mcp.json')
+    const url = 'https://example.com/mcp'
+    const toolFilters = { rejected: ['^delete_'] }
+    const server = { url, startupTimeout: 90_000, toolFilters }
+    const expected = { url, startup_timeout: 90, tool_filters: toolFilters }
+    await writeFile(path, JSON.stringify({ mcpServers: { remote: server } }))
+    const settings = { skillDiscovery: false }
+
+    const saved = await pythonInvocationOptions(parseArgs(['--agent', 'agent.py']), directory, settings, {
+      paths: [path],
+      strictPaths: [path],
+    })
+    expect(saved.mcpServers).toMatchObject({ remote: expected })
+
+    const args = parseArgs(['--agent', 'agent.py', '--set', `mcpServers.remote=${JSON.stringify(server)}`])
+    const launch = await pythonInvocationOptions(args, directory, settings, { paths: [], strictPaths: [] })
+    expect(launch.overrides?.mcpServers).toEqual({ remote: expected })
   })
 
   it('starts with an unusable context window limit that is already saved', () => {

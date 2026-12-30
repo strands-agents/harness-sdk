@@ -46,6 +46,7 @@ import {
 } from '../model/selection.js'
 import { terminateProcessTree } from '../terminal/process-tree.js'
 import { errorMessage, sanitizeTerminalText } from '../terminal/text.js'
+import { isRecord } from '../values.js'
 import { prepareArchiveDependencies } from './archive.js'
 import type { ImportedAgentProject } from './import.js'
 import { preparePythonRuntime } from './python-runtime.js'
@@ -215,7 +216,15 @@ export class PythonBackend implements ChatBackend {
     )
     const cancel = (): void => backend._fail(new Error('Python agent loading cancelled.'))
     signal?.addEventListener('abort', cancel, { once: true })
-    const timeout = setTimeout(() => backend._fail(new Error('Python agent loading timed out.')), 60_000)
+    // The servers start one after another, each within its own limit.
+    let serverSeconds = 0
+    for (const server of Object.values(options.mcpServers ?? {})) {
+      if (isRecord(server)) serverSeconds += Number(server.startup_timeout ?? 0)
+    }
+    const timeout = setTimeout(
+      () => backend._fail(new Error('Python agent loading timed out.')),
+      60_000 + serverSeconds * 1000
+    )
     try {
       signal?.throwIfAborted()
       await backend._request({

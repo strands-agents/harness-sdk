@@ -15,7 +15,7 @@ import { sanitizeTerminalText } from '../terminal/text.js'
 import { latestRootModelUsage, RunUsage } from '../usage.js'
 import type { BackgroundAgentActivity, BackgroundAgentActivityStore } from './background.js'
 import { FinishedTasks, hasReadyBackgroundResults, isBackgroundTaskTool, readBackgroundTasks } from './background.js'
-import { ContextBreakdownCapture } from './context.js'
+import { ContextBreakdownCapture, contextArchive } from './context.js'
 import { projectAgentEvent, projectAgentResult } from './events.js'
 import { InputKeptError, peerMessage, type LiveSteering, type PeerMessage, type SteeringInput } from './messaging.js'
 import type { CedarPermissions, ToolPermissionBroker } from './permissions.js'
@@ -236,7 +236,7 @@ export class StrandsChatBackend implements ChatBackend {
   }
 
   async forkStash(): Promise<Record<string, JSONValue> | undefined> {
-    return this._runtime.agent.contextManager?.stash?.takeSnapshot()
+    return contextArchive(this._runtime.agent)?.takeSnapshot()
   }
 
   async captureConversation(): Promise<Snapshot> {

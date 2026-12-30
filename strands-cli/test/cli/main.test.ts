@@ -2,8 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Agent } from '@strands-agents/sdk'
-import type { AgentStreamEvent } from '@strands-agents/sdk'
+import type { Agent, AgentStreamEvent } from '@strands-agents/sdk'
 import { BedrockModel } from '@strands-agents/sdk/models/bedrock'
 import { CliConfigStore } from '../../src/config/store.js'
 import type { runInkChat } from '../../src/ui/run.js'
@@ -31,7 +30,7 @@ function fakeAgent(): { sent: string[] } & {
     yield textEvent
     return { metrics: { accumulatedUsage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } } }
   }
-  return { sent, stream, addHook: vi.fn(), shutdown: Agent.prototype.shutdown }
+  return { sent, stream, addHook: vi.fn(), shutdown: async () => undefined }
 }
 
 const textEvent = {

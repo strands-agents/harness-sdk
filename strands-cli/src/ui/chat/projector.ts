@@ -1,9 +1,10 @@
 import type { ContentBlock, Message } from '@strands-agents/sdk'
 
 import { readPeerMessageMetadata, type PeerMessage } from '../../agent/messaging.js'
+import { modelErrorMessage } from '../../model/credential-failure.js'
 import { visibleDesktopPrompt } from '../../session/desktop-profile.js'
 import { limitShellOutputChunk, SHELL_OUTPUT_LIMIT_NOTICE } from '../../terminal/shell-output.js'
-import { errorMessage, sanitizeTerminalText, sanitizeTerminalValue } from '../../terminal/text.js'
+import { sanitizeTerminalText, sanitizeTerminalValue } from '../../terminal/text.js'
 import { projectMediaContent, projectS3Location, projectToolResultContent } from '../../agent/events.js'
 import type {
   ChatDocumentSource,
@@ -155,7 +156,7 @@ export class TurnProjector {
       return
     }
     this._turn.status = 'error'
-    this._turn.error = errorMessage(error)
+    this._turn.error = modelErrorMessage(error)
     if (recoveryHint) {
       this._turn.recoveryHint = sanitizeTerminalText(recoveryHint)
     } else {
