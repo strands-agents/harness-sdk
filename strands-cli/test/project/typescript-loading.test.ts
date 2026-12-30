@@ -723,6 +723,21 @@ export const agent = await createHarness({ ...${JSON.stringify(defaults)}, model
     expect(backend.modelChangeMode('bedrock/us.openai.gpt-5.5')).toBe(mode)
   })
 
+  it('keeps an own model object after /clear, in a fork and in an opened session', async () => {
+    await writeFile(
+      project().entrypoint,
+      `import { createHarness } from '@strands-agents/harness'
+import { ScriptedToolModel } from ${SCRIPTED_MODEL}
+export const agent = await createHarness({ ...${JSON.stringify(defaults)}, effort: 'high', model: new ScriptedToolModel() })
+`
+    )
+    const cleared = await open()
+    await cleared.clear()
+    const forked = await open({ freshSession: true, seed: await cleared.captureFork() })
+    const opened = await open({ selection: cleared.modelSelection(), restoreSeedMessages: false })
+    for (const backend of [cleared, forked, opened]) expect(await answer(backend, 'hello')).toContain('hello')
+  }, 30_000)
+
   it('replaces complete source generations and preserves binary messages without loading them in the parent', async () => {
     await writeFile(join(root, 'value.ts'), "export const value = 'v0'\n")
     const authored = source()

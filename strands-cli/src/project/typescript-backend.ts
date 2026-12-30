@@ -35,6 +35,8 @@ import {
   effortDisplayLabel,
   effortOptions,
   effortValue,
+  ModelControlError,
+  OWN_MODEL_EFFORT,
   validateEffortSelection,
   type EffortInput,
 } from '../model/selection.js'
@@ -672,7 +674,8 @@ export class TypescriptBackend implements ChatBackend {
     return this.state.currentModel
   }
   listEfforts(): ReturnType<NonNullable<ChatBackend['listEfforts']>> {
-    return effortOptions(this.state.selection.model, this.modelSelection().thinking)
+    const { model = this.state.currentModel, thinking } = this.modelSelection()
+    return effortOptions(model, thinking)
   }
   async setEffort(effort: string): Promise<string> {
     validateEffortSelection(effort, this.listEfforts())
@@ -681,6 +684,7 @@ export class TypescriptBackend implements ChatBackend {
       this._thinking = undefined
       return effort
     }
+    if (!this.state.selection.model) throw new ModelControlError(OWN_MODEL_EFFORT)
     this._thinking = effort
     return effort
   }

@@ -19,7 +19,7 @@ import type { ChatEvent, ChatRunResult } from '../agent/types.js'
 import { invocationAgentForRun } from '../cli/invocation.js'
 import type { RuntimeConfig } from '../config/store.js'
 import type { DevStateManager } from '../dev/runtime.js'
-import { effortForModel, effortOptions, validateEffortSelection } from '../model/selection.js'
+import { effortForModel } from '../model/selection.js'
 import { DEFAULT_SESSION_DIR, sessionSettings } from '../session/sessions.js'
 import { errorMessage } from '../terminal/text.js'
 import { isRecord } from '../values.js'
@@ -329,9 +329,6 @@ async function prepareRotation(
     return { selection, seed: { ...(await captureFork(request.preserveReasoning)), ...selection } }
   }
   const selection = { ...runtime.forkConfiguration(), thinking: input.thinking }
-  if (typeof input.thinking === 'string') {
-    validateEffortSelection(input.thinking, effortOptions(selection.model, runtime.thinking))
-  }
   if (input.kind === 'clear') {
     if (managedSession) {
       throw new Error('The custom session manager owns this session. Start a new session in the agent configuration.')

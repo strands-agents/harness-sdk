@@ -630,6 +630,46 @@ describe('interactive runtime lifecycle', () => {
     }
   })
 
+  it('keeps the model object that the user built after /clear, /fork and /sessions', async () => {
+    const { createHarness } = await vi.importActual<typeof import('@strands-agents/harness')>('@strands-agents/harness')
+    mocks.createHarness.mockImplementation(createHarness)
+    const model = new SystemPromptRecordingModel()
+    const chat = await createInteractiveChat({ cwd: dirname(testSessionRoot), agentOptions: { model } })
+    try {
+      await chat.submit('first')
+      for (const command of ['/clear', '/fork', '/sessions']) {
+        const { backend } = chat
+        await chat.submit(command)
+        const saved = chat.getSnapshot().panel?.rows.find(({ description }) => description === 'first')
+        if (saved) expect(await chat.activatePanelRow(saved)).toBe(true)
+        if (command !== '/clear') expect(chat.backend).not.toBe(backend)
+        expect((chat.backend as StrandsChatBackend).agent.model).toBe(model)
+      }
+    } finally {
+      await chat.dispose()
+    }
+  })
+
+  it('changes the model of a fork alone with /model when the user built the model object', async () => {
+    vi.spyOn(providerDiscovery, 'discoverProviderModels').mockResolvedValue({
+      available: true,
+      models: [{ id: 'us.openai.gpt-5.5', name: 'New model' }],
+    })
+    mocks.createHarness.mockImplementation(async ({ model }) =>
+      typeof model === 'string' ? fakeAgent(model.split('/')[1]!) : new Agent({ model, printer: false })
+    )
+    const model = new BedrockModel({ modelId: 'us.openai.gpt-5.4', region: 'us-east-1' })
+    const chat = await createInteractiveChat({ agentOptions: { model } })
+    try {
+      await chat.submit('/fork')
+      await chat.submit('/model bedrock/us.openai.gpt-5.5')
+      expect(chat.getSnapshot().runtime.model).toBe('us.openai.gpt-5.5')
+      expect(model.modelId).toBe('us.openai.gpt-5.4')
+    } finally {
+      await chat.dispose()
+    }
+  })
+
   // A project can install an SDK that names the store `stash`.
   it.each(['archive', 'stash'])('copies the offloaded results of a conversation into its fork (%s)', async (store) => {
     const offloaded = { 'call-1_0': 'a long result' }

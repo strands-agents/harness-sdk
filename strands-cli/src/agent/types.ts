@@ -310,7 +310,8 @@ export interface ChatConversations {
 export interface ChatForkState {
   messages: readonly Message[]
   stash?: Record<string, JSONValue>
-  model: string
+  /** Left out while the agent runs on the user's own model object. */
+  model?: string
   thinking: string | boolean | null
   ultrafast?: boolean
 }

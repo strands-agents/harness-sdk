@@ -16,7 +16,7 @@ import { requireBedrockRegion } from '../model/aws-config.js'
 import { takeContextWindowLimit, withContextWindowLimit } from '../model/context-window.js'
 import { discoverContextWindow, discoverProviderModels } from '../model/discovery.js'
 import { rethrowWithProviderHint } from '../model/packages.js'
-import { AgentModelRuntime, type UltrafastPreference } from '../model/runtime.js'
+import { AgentModelRuntime, type AgentBuildRequest, type UltrafastPreference } from '../model/runtime.js'
 import { profileEffort } from '../model/selection.js'
 import type { ImportedAgentProject } from '../project/import.js'
 import type { AgentFactory } from '../project/typescript.js'
@@ -298,7 +298,7 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
         ? sourceSelection.selected
         : request.selection
     const selectedAgentOptions = selection
-      ? { ...portableAgentOptions, model: selection.model, effort: profileEffort(selection.thinking) }
+      ? { ...portableAgentOptions, ...modelOptions(selection) }
       : portableAgentOptions
     const backgroundInbox = new BackgroundAgentInbox()
     const backgroundActivity = new BackgroundAgentActivityStore(backgroundInbox)
@@ -402,7 +402,7 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
     })
     const controllerOptions: HarnessAgentOptions = {
       ...withSession(baseAgentOptions, { id: sessionId, dir: sessionDirectory }),
-      ...(request.seed ? { model: request.seed.model, effort: profileEffort(request.seed.thinking) } : {}),
+      ...(request.seed ? modelOptions(request.seed) : {}),
       ...(request.sessionManager !== undefined ? { sessionManager: request.sessionManager } : {}),
       sandbox,
     }
@@ -466,12 +466,17 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
       if (disposed) throw new Error('Runtime was disposed while building an agent.')
 
       const runtime = new AgentModelRuntime(agent, {
-        ...(typeof controllerOptions.model === 'string' ? { initialModel: controllerOptions.model } : {}),
+        ...(typeof controllerOptions.model === 'object'
+          ? {}
+          : { initialModel: controllerOptions.model ?? agent.model.modelId }),
         providers: configSnapshot.providers.enabled,
         providerEnvironment: config.providerEnvironment(),
         discoverProviderModels,
         discoverContextWindow,
         thinking: controllerOptions.effort,
+        // Only the user's own model object: the harness builds one for each agent from a name.
+        modelShared: (): boolean =>
+          [...runtimes].some((other) => other !== runtime && other.agent.model === runtime.agent.model),
         ...(options.ultrafast && !options.project ? { ultrafast: options.ultrafast } : {}),
         ...(ultrafastEnabled === undefined ? {} : { ultrafastEnabled }),
         ...(contextWindowLimit !== undefined ? { contextWindowLimit } : {}),
@@ -502,8 +507,7 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
                 try {
                   await previousAgent.memoryManager?.flush()
                   const overrides: Partial<HarnessAgentOptions> = {
-                    model: restartRequest.model,
-                    effort: profileEffort(restartRequest.thinking),
+                    ...modelOptions(restartRequest),
                     ...(restartRequest.sessionId !== undefined || restartRequest.sessionDir
                       ? {
                           session: withSession(controllerOptions, {
@@ -613,6 +617,14 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
   }
 
   return { createBackend, setContextWindowLimit, dispose }
+}
+
+/** Without a model, the authored one stays. Its key must be absent, as an exported agent takes any key as an override. */
+function modelOptions({
+  model,
+  thinking,
+}: Pick<AgentBuildRequest, 'model' | 'thinking'>): Pick<HarnessAgentOptions, 'model' | 'effort'> {
+  return { ...(model ? { model } : {}), effort: profileEffort(thinking) }
 }
 
 function withContextOffloadThreshold(

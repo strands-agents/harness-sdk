@@ -13,6 +13,7 @@ import {
   effortOptions,
   effortValue,
   ModelControlError,
+  OWN_MODEL_EFFORT,
   profileEffort,
   resolveModelTarget,
   supportsUltrafast,
@@ -26,7 +27,8 @@ import {
 
 /** @internal */
 export interface AgentBuildRequest {
-  model: string
+  /** Left out to keep the agent on the model object that the user built. */
+  model?: string
   thinking: EffortInput
   sessionId?: string | null
   sessionDir?: string
@@ -48,13 +50,15 @@ interface AgentModelRuntimeOptions {
   discoverContextWindow?: typeof discoverContextWindow
   providers?: readonly ProviderId[]
   providerEnvironment?: DetectedProviderEnvironment
-  initialModel?: string
+  initialModel?: string | undefined
   thinking?: EffortInput
   /** The saved limit, or null for the model's own window. Omitted when the CLI does not control the window. */
   contextWindowLimit?: number | null
   sessionId?: string
   sessionDir?: string
   restartAgent?: AgentModelFactory
+  /** Whether another conversation runs on the same model object, which a live switch would change for both. */
+  modelShared?: () => boolean
   newSessionId?: () => string
   onModelChange?: (change: { model: string; effort: ProfileEffort }) => Promise<void> | void
   ultrafast?: UltrafastPreference
@@ -69,6 +73,7 @@ function reasoningProvider(modelId: string): string | undefined {
 export class AgentModelRuntime {
   private _sessionId: string | undefined
   private _sessionDirectory: string
+  /** Unset while the agent runs on the user's own model object as they built it. */
   private _target: ModelTarget | undefined
   private _thinking: Exclude<EffortInput, undefined>
   private _appliedThinking: Exclude<EffortInput, undefined>
@@ -83,11 +88,12 @@ export class AgentModelRuntime {
   private readonly _providers: readonly ProviderId[]
   private readonly _providerEnvironment: DetectedProviderEnvironment
   private readonly _restartAgent: AgentModelFactory | undefined
+  private readonly _modelShared: AgentModelRuntimeOptions['modelShared']
   private readonly _newSessionId: (() => string) | undefined
   private readonly _onModelChange: AgentModelRuntimeOptions['onModelChange']
   private readonly _ultrafastPreference: UltrafastPreference | undefined
   private _ultrafastEnabled: boolean
-  /** A model object that the user built. A live switch keeps it, and a rebuilt agent no longer has it. */
+  /** A model object that the user built. A live switch keeps it. */
   private readonly _ownModel: Model | undefined
 
   constructor(
@@ -104,6 +110,7 @@ export class AgentModelRuntime {
     this._providers = options.providers ?? []
     this._providerEnvironment = options.providerEnvironment ?? {}
     this._restartAgent = options.restartAgent
+    this._modelShared = options.modelShared
     this._newSessionId = options.newSessionId
     this._onModelChange = options.onModelChange
     this._ultrafastPreference = options.ultrafast
@@ -248,6 +255,7 @@ export class AgentModelRuntime {
   }
 
   changeMode(modelId: string): 'live' | 'restart' {
+    if (this._modelShared?.() && resolveModelTarget(modelId).modelId !== this.current) return 'restart'
     return modelChangeMode(this.current, this.provider, modelId, this.keptEfforts)
   }
 
@@ -286,7 +294,7 @@ export class AgentModelRuntime {
     return this.current
   }
 
-  async prepareRestart(modelId: string): Promise<AgentBuildRequest> {
+  async prepareRestart(modelId: string): Promise<AgentBuildRequest & { model: string }> {
     const target = resolveModelTarget(modelId)
     if (!this._isActive(modelId)) {
       await validateModelSelection(modelId, this._discoverProviderModels, this._providerEnvironment)
@@ -311,6 +319,7 @@ export class AgentModelRuntime {
     if (!this._restartAgent && effortValue(this._appliedThinking) !== effortValue(effort)) {
       throw new Error('This runtime cannot rebuild the agent.')
     }
+    if (!this._target) throw new ModelControlError(OWN_MODEL_EFFORT)
     this._thinking = effort
     await this._notifyModelChange()
     return effort
@@ -351,11 +360,10 @@ export class AgentModelRuntime {
     if (!this._restartAgent) {
       throw new Error('This runtime cannot rebuild the agent.')
     }
-    const target = resolveModelTarget(this._target?.specifier ?? this.current)
     const sessionId = this._newSessionId?.()
     this._agent = await this._restartAgent(
       {
-        model: target.specifier,
+        ...(this._target ? { model: this._target.specifier } : {}),
         thinking: this._thinking,
         sessionId: sessionId ?? null,
         sessionDir: this._sessionDirectory,
@@ -365,18 +373,16 @@ export class AgentModelRuntime {
     )
     this._appliedThinking = this._thinking
     this._sessionId = sessionId
-    this._target = target
     this._applyModelSettings()
   }
 
   forkConfiguration(): {
-    model: string
+    model?: string
     thinking: Exclude<EffortInput, undefined>
     ultrafast?: boolean
   } {
-    const target = resolveModelTarget(this._target?.specifier ?? this.current)
     return {
-      model: target.specifier,
+      ...(this._target ? { model: this._target.specifier } : {}),
       thinking: this._thinking,
       ...(this._ultrafastPreference ? { ultrafast: this._ultrafastEnabled } : {}),
     }
@@ -396,10 +402,9 @@ export class AgentModelRuntime {
     if (!this._restartAgent) {
       throw new Error('This runtime cannot rebuild the agent.')
     }
-    const target = resolveModelTarget(this._target?.specifier ?? this.current)
     this._agent = await this._restartAgent(
       {
-        model: target.specifier,
+        ...(this._target ? { model: this._target.specifier } : {}),
         thinking: this._thinking,
         ...(this._sessionId ? { sessionId: this._sessionId } : {}),
         sessionDir: this._sessionDirectory,
@@ -408,7 +413,6 @@ export class AgentModelRuntime {
       this._agent
     )
     this._appliedThinking = this._thinking
-    this._target = target
     this._applyModelSettings()
   }
 

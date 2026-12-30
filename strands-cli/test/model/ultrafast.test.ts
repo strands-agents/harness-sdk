@@ -1,4 +1,5 @@
 import { createHarness } from '@strands-agents/harness'
+import { BedrockModel } from '@strands-agents/sdk/models/bedrock'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { profileEffort, resolveModelTarget, supportsUltrafast } from '../../src/model/selection.js'
@@ -84,5 +85,21 @@ describe('Ultrafast', () => {
 
     await runtime.setUltrafast(true)
     expect([runtime.ultrafast, other.ultrafast, ultrafast.enabled]).toEqual([true, false, true])
+  })
+
+  it("does not touch the user's own model, nor raise its price once another one replaces it", async () => {
+    const own = { service_tier, top_k: 1 }
+    const model = new BedrockModel({ modelId: 'us.openai.gpt-6-astra', additionalRequestFields: own })
+    const agent = await createHarness({ model, session: false, tools: [], printer: false })
+    const ultrafast = { enabled: false, save: async () => {} }
+    const kept = new AgentModelRuntime(agent, { ultrafast })
+    await kept.switch('bedrock/us.openai.gpt-6.1-sol')
+    expect(requestFields(kept)).toEqual(own)
+
+    ultrafast.enabled = true
+    const runtime = new AgentModelRuntime(agent, { restartAgent: buildAgent, ultrafast })
+    await expect(runtime.setEffort('low')).rejects.toThrow('builds this model')
+    await runtime.restart('bedrock/us.openai.gpt-6-astra')
+    expect(requestFields(runtime)).not.toHaveProperty('service_tier')
   })
 })

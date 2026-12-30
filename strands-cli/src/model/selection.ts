@@ -108,6 +108,9 @@ export async function validateModelSelection(
   }
 }
 
+/** The harness applies an effort only to a model that it builds. */
+export const OWN_MODEL_EFFORT = "The agent's code builds this model, so set its reasoning effort there."
+
 export function validateEffortSelection(effort: string, options: readonly ChatEffortOption[]): void {
   const supported = [...options.map((option) => option.id), 'auto', 'off']
   if (!supported.includes(effort)) {
