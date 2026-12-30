@@ -663,12 +663,21 @@ async def test_start_raises_when_session_is_rejected(model, connection):
     with pytest.raises(RuntimeError, match=f"OpenAI Realtime rejected the session: {message}"):
         await model.start(messages=[{"role": "user", "content": [{"text": "Earlier"}]}])
     assert sent_types(connection) == ["session.update"]
-    with pytest.raises(RuntimeError, match="call stop before starting again"):
-        await model.start()
+    connection.close.assert_awaited_once()
 
     connection.session.update.side_effect = apply_session
-    await model.stop()
+    await model.start()
+
+
+@pytest.mark.asyncio
+async def test_start_failure_closes_connection(model, connection):
+    connection.conversation.item.create.side_effect = ConnectionError("closed")
+
+    with pytest.raises(ConnectionError, match="closed"):
+        await model.start(messages=[{"role": "user", "content": [{"text": "Earlier"}]}])
     connection.close.assert_awaited_once()
+
+    connection.conversation.item.create.side_effect = None
     await model.start()
 
 
