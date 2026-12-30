@@ -31,6 +31,7 @@ import { PythonVoiceSession } from '../../agent/voice.js'
 import { importAgentProject, type ImportedAgentProject } from '../../project/import.js'
 import { PythonBackend, type PythonOptions } from '../../project/python.js'
 import { TypescriptBackend, type TypescriptInit } from '../../project/typescript-backend.js'
+import type { ProjectWatch } from '../../project/watch.js'
 import type { AgentExtensionHost } from '../../agent/extension.js'
 import type { profileBaseCliChat } from '../../dev/base-cli.js'
 import type { EvalsAgentFacts } from '../../dev/evals/host.js'
@@ -169,7 +170,8 @@ export async function createTypescriptChat(
   signal: AbortSignal,
   requestSetup: RequestSetup,
   conversations?: ChatConversations,
-  conversationId = conversations?.activeId
+  conversationId = conversations?.activeId,
+  projectWatch?: ProjectWatch
 ): Promise<ConversationManager> {
   const project = importAgentProject(path)
   let devAgent = (): EvalsAgentFacts => ({})
@@ -382,6 +384,7 @@ export async function createTypescriptChat(
                 ...nestedWorkspace(project, devWorkspace),
               ].map((path) => resolve(backend.cwd, path))
             }),
+        ...(projectWatch ? { projectWatch } : {}),
         reloadProject: (conversationId): void => requestSetup({ agentProject: project.entrypoint, conversationId }),
         ...dev?.manager,
       }
@@ -400,7 +403,8 @@ export async function createPythonChat(
   signal: AbortSignal,
   requestSetup: RequestSetup,
   conversations?: ChatConversations,
-  conversationId = conversations?.activeId
+  conversationId = conversations?.activeId,
+  projectWatch?: ProjectWatch
 ): Promise<ConversationManager> {
   const project = importAgentProject(path)
   let devAgent = (): EvalsAgentFacts => ({})
@@ -457,6 +461,10 @@ export async function createPythonChat(
       configurationSource: () => configurationSource(config.snapshot().profile, project),
     })
     backend.onAppearance = (input): Promise<string> => controller.changeAppearance(input)
+    controller.subscribe(() => {
+      const change = controller.busy ? undefined : backend.takeReloadRequest()
+      if (change) requestSetup(change)
+    })
     return controller
   }
   const openController = async (
@@ -534,6 +542,7 @@ export async function createPythonChat(
         project,
         projectPrivatePaths:
           privatePaths === null ? null : [...privatePaths, ...nestedWorkspace(project, devWorkspace)],
+        ...(projectWatch ? { projectWatch } : {}),
         reloadProject: (conversationId): void => requestSetup({ agentProject: project.entrypoint, conversationId }),
         ...dev?.manager,
       }

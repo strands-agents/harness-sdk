@@ -32,6 +32,7 @@ import type { ProfileEffort } from '../../config/store.js'
 import type { ContextWindowSetting } from '../../model/context-window.js'
 import type { AgentProjectOutput } from '../../project/export.js'
 import type { ImportedAgentProject } from '../../project/import.js'
+import type { LoadedSources } from '../../project/watch.js'
 import type { ChatSessionRuntime, ResumeSession } from '../../session/sessions.js'
 import type { LocalCommandSpec } from './commands.js'
 import type { CommandAssistance } from './commands.js'
@@ -473,6 +474,10 @@ export interface ChatControllerApi {
   notify?(status: ChatNotice['status'], text: string): void
   markReloaded?(paths: readonly string[]): void
   clearReloadStatus?(): void
+  /** Collects the edits of the agent's files until `allowReload`, because a reload cannot start now. */
+  holdReload?(): void
+  /** Reloads now, or as soon as nothing runs, if files changed after the agent read them. */
+  allowReload?(loaded: LoadedSources): void
   /** The screen registers how it opens a file in an editor; the returned function removes it. */
   attachFileOpener?(open: (path: string) => Promise<void>): () => void
   /** The screen registers how a command gets the terminal; the returned function removes it. */

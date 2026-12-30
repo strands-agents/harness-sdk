@@ -7,6 +7,7 @@ import type { ChatControllerApi } from './chat/controller.js'
 import type { ChatConversations, ChatConfigurationProject } from '../agent/types.js'
 import type { CliConfigStore } from '../config/store.js'
 import { configurationFromStore, type RequestSetup, type WorkspaceAction } from '../agent/configuration.js'
+import { LoadedSources } from '../project/watch.js'
 import { hardExitProcessTree } from '../terminal/process-tree.js'
 import { openAgentProject } from '../terminal/open-editor.js'
 import { runTerminalCommand } from '../terminal/run-command.js'
@@ -149,6 +150,7 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
   }
   let controller: ChatControllerApi | undefined
   let reloading: ChatControllerApi | undefined
+  const loadedSources = new LoadedSources()
   let controllerFactory: ChatControllerFactory | undefined
   let instance: Instance | undefined
   const startTasks: Promise<void>[] = []
@@ -186,6 +188,7 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
     const previous = controller
     if (!previous || !options.onWorkspaceAction) return
     const resumeVoice = previous.pauseVoiceInput?.()
+    previous.holdReload?.()
     controller = undefined
     stopWatchingTitle()
     renderChat()
@@ -221,6 +224,7 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
       if (!cleanedUp) {
         watchTerminalTitle(previous)
         renderChat()
+        previous.allowReload?.(loadedSources)
       }
     }
   }
@@ -243,6 +247,7 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
     if (exitCode === 0 && changed && controller && controllerFactory && instance && !replacementTask) {
       const previousController = controller
       previousController.clearReloadStatus?.()
+      previousController.holdReload?.()
       const resumeVoiceInput = previousController.pauseVoiceInput?.(launch?.configuration !== undefined)
       controller = undefined
       reloading = reloadingController(previousController, closeForExit)
@@ -363,8 +368,9 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
     controller?.close(pendingExitCode)
     instance?.unmount()
   }
+  const shownChat = (): ChatControllerApi | undefined => controller ?? reloading
   const chatRoot = (): ReactElement => {
-    const shown = controller ?? reloading
+    const shown = shownChat()
     return createElement(ChatSession, {
       ...(shown ? { controller: shown } : {}),
       intro: options.intro !== false,
@@ -569,6 +575,7 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
     }
     if (options.exitAfterInitialization) return 0
     startTasks.push(controller.start(options.firstRequest))
+    controller.allowReload?.(loadedSources)
     await instance!.waitUntilExit()
     return pendingExitCode ?? controller?.getSnapshot().exitCode ?? 0
   } finally {

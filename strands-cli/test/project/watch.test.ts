@@ -1,8 +1,10 @@
+import { execFileSync } from 'node:child_process'
 import { watch, type FSWatcher } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 
-import { isAgentSourceFile, watchAgentProject } from '../../src/project/watch.js'
+import { isAgentSourceFile, LoadedSources, ProjectWatch, watchAgentProject } from '../../src/project/watch.js'
+import { temporaryDirectory } from '../fixtures/tempdir.js'
 
 vi.mock('node:fs', async (importOriginal) => ({
   ...(await importOriginal<typeof import('node:fs')>()),
@@ -64,40 +66,34 @@ it('shouldCollectUniqueChangedFilesWhenSavesShareTheDebounceWindow', () => {
   }
 })
 
-it.each([
-  ['ADevChat', isAgentSourceFile, []],
-  ['APlainChat', undefined, [[['agent.log', join('data', 'results.json'), join('logs', 'run.jsonl')]]]],
-] as const)('shouldReloadOnlyForAgentSourceWhenTheAgentWritesLogsDataOrOutputIn%s', (_chat, watched, early) => {
+it('reloads for every file that the agent is started from, also when it changed before the agent had loaded', () => {
   vi.useFakeTimers()
-  const watcher = { on: vi.fn(), close: vi.fn() }
-  vi.mocked(watch).mockReturnValue(watcher as unknown as FSWatcher)
-  const changed = vi.fn()
+  vi.mocked(watch).mockReturnValue({ on: vi.fn(), close: vi.fn() } as unknown as FSWatcher)
   const root = resolve('project')
-  const stop = watchAgentProject(
-    { root, entrypoint: join(root, 'agent.ts'), language: 'typescript' },
-    changed,
-    vi.fn(),
-    [],
-    watched
-  )
+  const project = { root, entrypoint: join(root, 'dist', 'agent.js'), language: 'typescript' } as const
+  const changed = vi.fn()
   try {
+    const started = new ProjectWatch(project, [join(root, 'servers.json')])
     const notify = vi.mocked(watch).mock.calls.at(-1)!.at(-1) as (event: string, filename: string) => void
-    notify('change', 'agent.log')
-    notify('change', join('logs', 'run.jsonl'))
-    notify('change', join('data', 'results.json'))
+    const sources = [join('dist', 'agent.js'), 'servers.json']
+    for (const path of [...sources, join('dist', 'other.js'), 'results.json', join('state', 'memory.md')]) {
+      notify('rename', path)
+    }
+    watchAgentProject(project, changed, vi.fn(), ['state'], started)
     vi.advanceTimersByTime(250)
-
-    expect(changed.mock.calls).toEqual(early)
-
-    notify('change', 'agent.ts')
-    vi.advanceTimersByTime(250)
-
-    expect(changed).toHaveBeenLastCalledWith(['agent.ts'])
+    expect(changed).toHaveBeenCalledExactlyOnceWith(sources)
   } finally {
-    stop()
     vi.useRealTimers()
     vi.restoreAllMocks()
   }
+})
+
+it.skipIf(process.platform === 'win32')('does not read a named pipe that changed, which would block', async () => {
+  const pipe = join(await temporaryDirectory('strands-loaded-'), '.env')
+  execFileSync('mkfifo', [pipe])
+  const loaded = new LoadedSources()
+  loaded.remember([pipe])
+  expect(loaded.check([pipe])).toBe('current')
 })
 
 describe('isAgentSourceFile', () => {

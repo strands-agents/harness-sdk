@@ -287,11 +287,8 @@ binding cannot point into its own `tmp/`. Dev never changes the global CLI defau
 
 The dev session always runs the bound persistent agent. Editing its configuration changes that agent, not a temporary
 copy. Runtime state stays separate from the agent source. The existing watcher reloads the bound project when its source
-changes. After a successful reload, the status shows `↻ agent.ts reloaded · session kept` (or the Python filename). Dev
-reloads the agent only when one of its source files changes. Source files are code, instruction text (`.md` and `.txt`),
-configuration (`.yaml`, `.yml`, `.toml`), Cedar policies, skill files, MCP configuration, and dependency manifests. A
-change to another file, for example a log, a `.json` data file, or a `.jsonl` file, does not reload the agent. Files in
-`.agent/` and `.strands/` do not reload the agent, but skill files in their `skills/` folders do. Reload waits for
+changes. After a successful reload, the status shows `↻ agent.ts reloaded · session kept` (or the Python filename). The
+same files reload the agent as with `strands --agent`; see [Import and export](#import-and-export). Reload waits for
 active work to finish. A failed replacement keeps the previous agent and conversation active without showing a success
 message. Legacy `.strands/config.json` agents remain in place. Startup creates a `.config` binding without moving or
 rewriting their source. For the old `strands-dev/base-cli/` layout, select Base CLI and type the folder that contains
@@ -681,6 +678,12 @@ included. TypeScript projects include `npm run build` for compiling code to impo
 In interactive mode, each TypeScript conversation runs in its own process. Reloading or rebuilding its agent evaluates
 the source again, so module globals reset and are not shared between conversations. Model changes and reloads keep the
 conversation; `/clear` starts fresh.
+
+In an open chat, the agent reloads when one of its source files changes: code, dependency manifests, instruction text
+and templates (such as `.md`, `.txt`, and `.jinja`), configuration (`.yaml`, `.yml`, `.toml`, `.env`), Cedar policies,
+MCP configuration, and everything in a `skills/` folder. Other files, such as logs and `.json` data, do not reload it;
+save the agent file to load new data. Files in dependency and build folders do not count, and in `.agent/` and
+`.strands/` only skills do.
 
 Run `strands --agent ./agent.zip` directly: the CLI extracts the project into its cache and installs its declared
 dependencies on first launch. For an existing source folder, install its dependencies (`npm install`, or create `.venv`

@@ -2,12 +2,15 @@ import { createHarness, harnessAgentOptionsFromConfig } from '@strands-agents/ha
 import { CommanderError } from 'commander'
 import { stdin, stdout } from 'node:process'
 
+import { buildWithApprovals } from '../agent/interventions.js'
+import { projectMcpPaths } from '../config/mcp.js'
 import { confirmWorkspaceMcp, resolveMcpConfig } from '../config/trust.js'
 import { initLogging } from '../logging.js'
 import { buildWithContextWindowLimit } from '../model/context-window.js'
 import { modelErrorMessage } from '../model/credential-failure.js'
 import { rethrowWithProviderHint } from '../model/packages.js'
 import { importAgentProject } from '../project/import.js'
+import { ProjectWatch } from '../project/watch.js'
 import { initializeAgentDefinition } from '../session/agent-definition.js'
 import { errorMessage } from '../terminal/text.js'
 import {
@@ -17,7 +20,6 @@ import {
   type CliRunMode,
   type ParsedArgs,
 } from './arguments.js'
-import { buildWithApprovals } from '../agent/interventions.js'
 import { approvalNeeded, ConsoleApprover, runPlainChat, runTurn } from './console.js'
 import { invocationAgentForRun, pythonInvocationOptions, withDiscoveredSkills } from './invocation.js'
 import { buildTelemetryPing, sendTelemetryPing, telemetryEnabled } from './telemetry.js'
@@ -262,6 +264,19 @@ async function runConsole(
   }
 }
 
+/** Opens a chat that owns `projectWatch`, or stops the watch when the chat does not open. */
+async function openWatched<Chat>(
+  projectWatch: ProjectWatch,
+  open: (projectWatch: ProjectWatch) => Promise<Chat>
+): Promise<Chat> {
+  try {
+    return await open(projectWatch)
+  } catch (error) {
+    projectWatch.stop()
+    throw error
+  }
+}
+
 async function runInteractive(
   args: ParsedArgs,
   request: string | undefined,
@@ -348,7 +363,11 @@ async function runInteractive(
         if (args.dev && !projectPath) throw new Error('The dev workspace has no harness entrypoint.')
         const project = projectPath ? importAgentProject(projectPath) : undefined
         const devWorkspace = args.dev?.workspace
-        const openProjectChat = async <Chat extends DevChat>(create: () => Promise<Chat>): Promise<Chat> => {
+        const openProjectChat = async <Chat extends DevChat>(
+          createWatched: (projectWatch: ProjectWatch) => Promise<Chat>
+        ): Promise<Chat> => {
+          const sources = [...initialMcp.paths, ...projectMcpPaths(initialWorkspace)]
+          const create = (): Promise<Chat> => openWatched(new ProjectWatch(project!, sources), createWatched)
           if (!devWorkspace) return create()
           const { openDevChat } = await import('../dev/project-setup.js')
           return openDevChat(
@@ -367,7 +386,7 @@ async function runInteractive(
         if (project?.language === 'python') {
           const { createPythonChat } = await import('../ui/chat/runtime.js')
           return keepOpened(
-            await openProjectChat(async () =>
+            await openProjectChat(async (projectWatch) =>
               createPythonChat(
                 project.entrypoint,
                 config,
@@ -375,7 +394,8 @@ async function runInteractive(
                 signal,
                 requestSetup,
                 conversations,
-                launch?.conversationId
+                launch?.conversationId,
+                projectWatch
               )
             )
           )
@@ -383,7 +403,7 @@ async function runInteractive(
         if (project?.language === 'typescript') {
           const { createTypescriptChat } = await import('../ui/chat/runtime.js')
           return keepOpened(
-            await openProjectChat(() =>
+            await openProjectChat((projectWatch) =>
               createTypescriptChat(
                 project.entrypoint,
                 config,
@@ -398,7 +418,8 @@ async function runInteractive(
                 signal,
                 requestSetup,
                 conversations,
-                launch?.conversationId
+                launch?.conversationId,
+                projectWatch
               )
             )
           )

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import type { Agent, AgentStreamEvent } from '@strands-agents/sdk'
 import { BedrockModel } from '@strands-agents/sdk/models/bedrock'
 import { CliConfigStore } from '../../src/config/store.js'
+import { ProjectWatch } from '../../src/project/watch.js'
 import type { runInkChat } from '../../src/ui/run.js'
 
 const createHarness = vi.hoisted(() => vi.fn())
@@ -100,7 +101,8 @@ describe('main', () => {
           signal,
           requestSetup,
           undefined,
-          undefined
+          undefined,
+          expect.any(ProjectWatch)
         )
         expect(errWrites.join('')).not.toContain('Authored source must not execute')
       } finally {
