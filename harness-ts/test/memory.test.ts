@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { existsSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { MemoryManager, ModelRouter, type MemoryEntry, type MemoryStore } from '@strands-agents/sdk'
@@ -66,6 +66,25 @@ describe('resolveMemory', () => {
     await store.add?.('# Stack\nThe user works in TypeScript.')
     expect(existsSync(join(dir, 'stack.md'))).toBe(true)
     expect(readFileSync(join(dir, 'stack.md'), 'utf8')).toContain('TypeScript')
+  })
+
+  it('refuses a link on the way to the memory folder only inside the working directory', async () => {
+    const root = makeTempDir()
+    const outside = join(root, 'outside')
+    mkdirSync(join(root, 'project'), { recursive: true })
+    mkdirSync(outside)
+    symlinkSync(outside, join(root, 'project', '.agent'))
+    symlinkSync(outside, join(root, 'chosen'))
+    const cwd = process.cwd()
+    process.chdir(join(root, 'project'))
+    try {
+      await expect(resolveMemory({ model: DEFAULT })).rejects.toThrow(
+        `Refusing to use memory folder ./.agent/memory: ${join(process.cwd(), '.agent')} is a symbolic link.`
+      )
+      await expect(resolveMemory({ model: DEFAULT, dir: join(root, 'chosen') })).resolves.toBeInstanceOf(MemoryManager)
+    } finally {
+      process.chdir(cwd)
+    }
   })
 
   it('extracts on an explicit web_fetch.model override when one is set', async () => {

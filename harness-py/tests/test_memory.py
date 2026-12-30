@@ -8,6 +8,8 @@ actionable message rather than a cryptic ``None`` downstream.
 
 from __future__ import annotations
 
+import os
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -98,6 +100,22 @@ class TestResolveMemory:
         assert isinstance(store, FileMemoryStore)
         assert store.name == "memory"
         assert store.writable is True
+
+    @pytest.mark.skipif(os.name == "nt", reason="symbolic links need extra privileges on Windows")
+    def test_refuses_a_link_on_the_way_to_the_memory_folder_only_inside_the_working_directory(
+        self, monkeypatch, tmp_path
+    ):
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (tmp_path / "project").mkdir()
+        (tmp_path / "project" / ".agent").symlink_to(outside)
+        (tmp_path / "chosen").symlink_to(outside)
+        monkeypatch.chdir(tmp_path / "project")
+
+        link = os.path.join(os.getcwd(), ".agent")
+        with pytest.raises(ValueError, match=re.escape(f"memory folder ./.agent/memory: {link} is a symbolic link.")):
+            resolve_memory(model=DEFAULT_MODEL)
+        assert isinstance(resolve_memory(model=DEFAULT_MODEL, memory_dir=str(tmp_path / "chosen")), MemoryManager)
 
     def test_exposes_search_but_no_add_tool(self, tmp_path):
         manager = resolve_memory(model=DEFAULT_MODEL, memory_dir=str(tmp_path))

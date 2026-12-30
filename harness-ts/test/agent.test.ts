@@ -852,7 +852,7 @@ describe('createHarness', () => {
       })
 
       await expect(agent.initialize()).rejects.toThrow(
-        `Refusing to use session folder ${join(dir, 'linked')}: it is a symbolic link.`
+        `Refusing to use session folder ${join(dir, 'linked')}: ${join(dir, 'linked')} is a symbolic link.`
       )
       expect(readdirSync(outside)).toEqual([])
     })
