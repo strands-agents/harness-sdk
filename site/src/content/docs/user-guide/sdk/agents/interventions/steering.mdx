@@ -67,7 +67,7 @@ The handler returns one of three actions:
 
 - **`Proceed`**: tool executes immediately
 - **`Guide`**: tool is cancelled, agent receives contextual feedback
-- **`Interrupt`**: tool execution pauses for human input
+- **`Interrupt`**: tool execution pauses for human input. Each raised `interrupt.reason` dict contains `message`, `tool_name`, `tool_use_id`, and `input`. An approval UI must display `tool_name` and `input` arguments to the reviewer, and treat `LLMSteeringHandler`'s `message` as model-written.
 
 </Tab>
 <Tab label="TypeScript">
