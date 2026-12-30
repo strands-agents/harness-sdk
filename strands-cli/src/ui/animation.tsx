@@ -8,7 +8,7 @@ import {
   type ReactElement,
   type ReactNode,
 } from 'react'
-import { useStdout } from 'ink'
+import { useStdout } from '#ink'
 
 const FadeContext = createContext<{ background: string; progress: number } | undefined>(undefined)
 const FADE_DURATION_MS = 400
@@ -34,6 +34,12 @@ export function Fade({
   return <FadeContext value={fade}>{children}</FadeContext>
 }
 
+/** Nothing moves in output that is not a terminal. */
+export function useMotion(animate: boolean): boolean {
+  const { stdout } = useStdout()
+  return animate && 'isTTY' in stdout && stdout.isTTY === true
+}
+
 export function FadeIn({
   animate,
   background,
@@ -43,8 +49,7 @@ export function FadeIn({
   background: string
   children: ReactNode
 }): ReactElement {
-  const { stdout } = useStdout()
-  const enabled = animate && stdout.isTTY
+  const enabled = useMotion(animate)
   const [progress, setProgress] = useState(0)
   const progressRef = useRef(0)
   useEffect(() => {
@@ -82,8 +87,7 @@ export function useFadeTransition(animate: boolean): {
   transitioning: boolean
   transition(change: () => void): void
 } {
-  const { stdout } = useStdout()
-  const enabled = animate && stdout.isTTY
+  const enabled = useMotion(animate)
   const timer = useRef<ReturnType<typeof setInterval> | undefined>(undefined)
   const transitioningRef = useRef(false)
   const [progress, setProgress] = useState(1)

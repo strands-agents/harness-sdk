@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { createElement } from 'react'
-import { renderToString } from 'ink'
+import { renderToString } from '#ink'
 import {
   DocumentBlock,
   ImageBlock,

@@ -83,7 +83,7 @@ strands-dev          # builds on first run and whenever source changes
 Run the checks (from `strands-cli/`, or via `-w strands-cli` from the root):
 
 ```bash
-npm run build        # tsc build
+npm run build        # tsc build and the patched Ink that the tests import
 npm run type-check   # tsc --noEmit
 npm run lint         # eslint
 npm test             # vitest

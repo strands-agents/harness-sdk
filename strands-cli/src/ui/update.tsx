@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react'
-import { Box, useStdout, type DOMElement } from 'ink'
+import { Box, useStdout, type DOMElement } from '#ink'
 import { useTerminalInput } from './input.js'
 
 import { parseMouseInput } from '../terminal/mouse-input.js'

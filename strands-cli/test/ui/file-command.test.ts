@@ -2,7 +2,7 @@ import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createElement } from 'react'
 
-import { type Instance } from 'ink'
+import { type Instance } from '#ink'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { ChatController, type ChatControllerApi } from '../../src/ui/chat/controller.js'

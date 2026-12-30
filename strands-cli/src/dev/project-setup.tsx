@@ -1,6 +1,6 @@
 import { setImmediate } from 'node:timers'
 import { createElement, useState, type ReactElement } from 'react'
-import { Box, useStdout } from 'ink'
+import { Box, useStdout } from '#ink'
 import { useInput } from '../ui/input.js'
 
 import type { RequestSetup, SetupChange } from '../agent/configuration.js'

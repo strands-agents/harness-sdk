@@ -21,12 +21,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { spawnSync } from 'node:child_process'
 
 const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const BUILD_INPUT_DIRECTORIES = ['strands-cli/src']
+const BUILD_INPUT_DIRECTORIES = ['strands-cli/src', 'strands-cli/patches/ink']
 const BUILD_INPUT_FILES = [
   'package.json',
   'package-lock.json',
   'strands-cli/package.json',
   'strands-cli/scripts/copy-python-runtime.js',
+  'strands-cli/scripts/patch-ink.mjs',
   'strands-cli/scripts/setup-source.js',
   'strands-cli/tsconfig.base.json',
   'strands-cli/src/tsconfig.json',

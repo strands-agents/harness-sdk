@@ -1,5 +1,5 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react'
-import { Box, measureElement, type DOMElement } from 'ink'
+import { Box, measureElement, type DOMElement } from '#ink'
 import { type ChatNotice, type ChatSnapshot } from './controller.js'
 import { type ChatTurn } from '../../agent/types.js'
 import { CompletedTurnView, TurnView } from './transcript-turn.js'

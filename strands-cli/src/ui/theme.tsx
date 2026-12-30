@@ -7,7 +7,7 @@ import {
   type ReactElement,
   type ReactNode,
 } from 'react'
-import { Box as InkBox, Text as InkText } from 'ink'
+import { Box as InkBox, Text as InkText } from '#ink'
 
 import {
   DEFAULT_CHAT_SETTINGS,

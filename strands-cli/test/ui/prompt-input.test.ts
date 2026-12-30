@@ -1,5 +1,5 @@
 import { createElement } from 'react'
-import type { Instance } from 'ink'
+import type { Instance } from '#ink'
 import { describe, expect, it, vi } from 'vitest'
 
 import { ChatController } from '../../src/ui/chat/controller.js'

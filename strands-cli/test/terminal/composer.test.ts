@@ -1,6 +1,6 @@
 import chalk from 'chalk'
 import { createElement } from 'react'
-import { renderToString, type Key } from 'ink'
+import { renderToString, type Key } from '#ink'
 import stringWidth from 'string-width'
 import { describe, expect, it } from 'vitest'
 

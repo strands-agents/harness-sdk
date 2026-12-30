@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useSyncExternalStore, type ReactElement, type ReactNode } from 'react'
-import type { DOMElement } from 'ink'
+import type { DOMElement } from '#ink'
 import { isRecord } from '../../values.js'
 
 import type { ChatAttachmentSummary, ChatConfigurationLanguage, ChatTask } from '../../agent/types.js'
@@ -631,7 +631,6 @@ function ChatViewContent({
                 </Text>
               </Box>
             ) : null}
-            {/* Ink uses the innermost clip, so status rows leave clipping to this viewport. */}
             <Box
               ref={onStatusElement}
               height={statusLayout.viewportHeight}

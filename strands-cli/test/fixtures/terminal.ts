@@ -1,6 +1,6 @@
 import { PassThrough } from 'node:stream'
 import type { ReactNode } from 'react'
-import { render as inkRender, type Instance, type RenderOptions } from 'ink'
+import { render as inkRender, type Instance, type RenderOptions } from '#ink'
 import { afterEach, vi } from 'vitest'
 
 import { sanitizeTerminalText } from '../../src/terminal/text.js'
@@ -24,10 +24,6 @@ export function render(node: ReactNode, options: RenderOptions): Instance {
     exitOnCtrlC: false,
     ...options,
   })
-  // Ink registers a beforeExit listener even when waitUntilExit is first called after unmount.
-  const exited = instance.waitUntilExit()
-  void exited.catch(() => {})
-  instance.waitUntilExit = () => exited
   instances.push(instance)
   return instance
 }

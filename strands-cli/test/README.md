@@ -18,6 +18,8 @@ Run commands from `strands-cli/`:
 | `npm run test:voice`                | `voice.test.py`: offline Python voice adapters                                                    | `uv`, Python 3.13, and PortAudio                                             |
 | `npm run test:package-install`      | Installed CLI in print and terminal modes: real file, shell, and web-fetch tools; bundled sidecar | npm, Python 3; ConPTY on Windows                                             |
 
+`npm test` and `npm run test:tui-integration` import the patched Ink in `dist/ink`, so run `npm run build` first.
+
 `npm run check` runs lint, formatting, source/test types, and default test coverage. It does not run the five
 dedicated commands below `npm test` in the table.
 

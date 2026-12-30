@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { Text } from 'ink'
+import { Text } from '#ink'
 import { createElement } from 'react'
 
 import { TerminalScreen } from './terminal-screen.mjs'

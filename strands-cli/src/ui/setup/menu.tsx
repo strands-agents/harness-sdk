@@ -1,5 +1,5 @@
 import { type ReactElement, useEffect, useRef, useState } from 'react'
-import { type DOMElement, useStdout } from 'ink'
+import { type DOMElement, useStdout } from '#ink'
 import { Box, Text, useTheme } from '../theme.js'
 import { FadeIn } from '../animation.js'
 import { OPENING_CHOICES } from './steps.js'
@@ -221,7 +221,7 @@ export function SetupProgress({
   const target = Math.max(0, Math.min(1, current / Math.max(1, total)))
   const progressRef = useRef(target)
   const [progress, setProgress] = useState(target)
-  const enabled = animate && stdout.isTTY
+  const enabled = animate && 'isTTY' in stdout && stdout.isTTY === true
 
   useEffect(() => {
     if (!enabled) {

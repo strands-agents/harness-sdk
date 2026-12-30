@@ -1,5 +1,5 @@
 import { sanitizeTerminalText, wrapLines } from '../terminal/text.js'
-import { type DOMElement, type Key } from 'ink'
+import { type DOMElement, type Key } from '#ink'
 import {
   type ChatControllerApi,
   type ChatModelPanel,

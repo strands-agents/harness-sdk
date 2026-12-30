@@ -1,5 +1,5 @@
 import { createContext, Fragment, useContext, type ReactElement } from 'react'
-import { Box, type DOMElement } from 'ink'
+import { Box, type DOMElement } from '#ink'
 import type { ChatPanel, ChatPanelRow, ChatSnapshot } from './chat/types.js'
 import type { MetadataTarget } from './interaction.js'
 import { contextColor, metadataPlacements } from './presentation.js'

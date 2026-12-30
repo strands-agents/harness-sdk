@@ -1,0 +1,20 @@
+# Ink 8 patch for Strands
+
+`npm run build` copies the pinned `ink` dev dependency to `dist/ink`, applies `ink.patch`, and adds the `.js` files of
+this folder. The CLI imports the result as `#ink` and ships it.
+
+To upgrade Ink, pin the new version in `package.json` and `scripts/patch-ink.mjs`, match the CLI's dependency ranges to
+Ink's, and drop each change below that the new version has. Then run `npm run build`, `npm run test:tui-integration`,
+and `npm run test:package-install`.
+
+What the patch changes, by file in `build/`:
+
+- `components/App.js`: SGR mouse reports reach the CLI's input handler.
+- `measure-text.js`, `wrap-text.js`: the caches have a limit (`text-cache.js`), so a reply that streams in does not fill
+  the memory.
+- `line-update.js`: a changed line whose unchanged start is not ASCII is written whole, because terminals disagree on
+  its width.
+- `ink.js`: a resize draws one frame, after the components have measured themselves, and replaces a fullscreen frame row
+  by row, so the screen is never blank.
+- `output.js`: text outside the viewport is skipped. This is from
+  [Ink #1043](https://github.com/vadimdemedes/ink/pull/1043), which is newer than 8.0.0.
