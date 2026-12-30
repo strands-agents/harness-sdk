@@ -211,6 +211,23 @@ def test__init__structured_output_defaults_to_none(mock_metrics, simple_message:
     assert result.structured_output is None
 
 
+@pytest.mark.parametrize("content", [[], [{"text": "Intermediate answer"}]])
+def test_structured_output_text_survives_repeated_round_trips(mock_metrics, content):
+    verdict = StructuredOutputModel(name="manual", value=42)
+    result = AgentResult(
+        stop_reason="tool_use",
+        message={"role": "assistant", "content": content},
+        metrics=mock_metrics,
+        state={},
+        structured_output=verdict,
+    )
+
+    for _ in range(2):
+        result = AgentResult.from_dict(json.loads(json.dumps(result.to_dict())))
+        assert str(result) == verdict.model_dump_json()
+        assert result.message["content"] == content
+
+
 def test__str__with_structured_output(mock_metrics, simple_message: Message):
     """Test that str() returns structured output JSON when structured_output is present."""
     structured_output = StructuredOutputModel(name="test", value=42)

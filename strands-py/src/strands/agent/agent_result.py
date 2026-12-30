@@ -49,6 +49,13 @@ class AgentResult:
     checkpoint: Checkpoint | None = None
     invocation_context: "InvocationContext | None" = field(default=None, repr=False, compare=False)
 
+    _restored_output_json: str | None = field(default=None, init=False, repr=False, compare=False)
+
+    def _structured_output_json(self) -> str | None:
+        if self.structured_output is not None:
+            return self.structured_output.model_dump_json()
+        return self._restored_output_json
+
     @property
     def context_size(self) -> int | None:
         """Most recent context size in tokens from the last LLM call.
@@ -83,8 +90,9 @@ class AgentResult:
         if self.interrupts:
             return str([interrupt.to_dict() for interrupt in self.interrupts])
 
-        if self.structured_output:
-            return self.structured_output.model_dump_json()
+        output_json = self._structured_output_json()
+        if output_json is not None:
+            return output_json
 
         content_array = self.message.get("content", [])
         result = ""
@@ -122,13 +130,18 @@ class AgentResult:
         checkpoint_data = data.get("checkpoint")
         checkpoint = Checkpoint.from_dict(checkpoint_data) if checkpoint_data else None
 
-        return cls(
+        result = cls(
             message=message,
             stop_reason=stop_reason,
             metrics=EventLoopMetrics(),
             state={},
             checkpoint=checkpoint,
         )
+
+        output_json = data.get("structured_output_json")
+        if isinstance(output_json, str):
+            result._restored_output_json = output_json
+        return result
 
     def to_dict(self) -> dict[str, Any]:
         """Convert this AgentResult to JSON-serializable dictionary.
@@ -139,9 +152,13 @@ class AgentResult:
         Returns:
             Dictionary containing serialized AgentResult data
         """
-        return {
+        data: dict[str, Any] = {
             "type": "agent_result",
             "message": encode_bytes_values(self.message),
             "stop_reason": self.stop_reason,
             "checkpoint": self.checkpoint.to_dict() if self.checkpoint else None,
         }
+        output_json = self._structured_output_json()
+        if output_json is not None:
+            data["structured_output_json"] = output_json
+        return data
