@@ -442,10 +442,10 @@ export class ConversationManager implements ChatControllerApi {
     return this._active.controller.activatePanelRow(row)
   }
 
-  openModelPanel(): Promise<void> {
+  openModelPanel(focusModels?: string): Promise<void> {
     if (this._taskOwnerId && !this.dismissPanel()) return Promise.resolve()
     this._panel = undefined
-    return this._active.controller.openModelPanel()
+    return this._active.controller.openModelPanel(focusModels)
   }
 
   openContextPanel(): void {

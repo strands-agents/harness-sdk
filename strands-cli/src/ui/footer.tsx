@@ -3,6 +3,7 @@ import { Box, type DOMElement } from '#ink'
 import type { ChatPanel, ChatPanelRow, ChatSnapshot } from './chat/types.js'
 import type { MetadataTarget } from './interaction.js'
 import { contextColor, metadataPlacements } from './presentation.js'
+import { panelHintLine, type PanelHint } from './panel-navigation.js'
 import { Text, useTheme } from './theme.js'
 
 export const PanelHelpContext = createContext<ChatPanel | undefined>(undefined)
@@ -13,21 +14,27 @@ export function panelModelId(panel: ChatPanel | undefined, row?: ChatPanelRow): 
   return row?.value || panel.body?.split('\n', 2)[1] || undefined
 }
 
+const PANEL_MODEL_ID_WIDTH = 24
+
 export function PanelHelpFooter({
   width,
   centered = false,
   modelId,
+  hints,
   scrollable = false,
 }: {
   width: number
   centered?: boolean
   modelId?: string
+  hints?: readonly PanelHint[]
   scrollable?: boolean
 }): ReactElement | null {
   const panel = useContext(PanelHelpContext)
   if (!panel) return null
   const displayedModelId = width >= 80 ? (modelId ?? panelModelId(panel)) : undefined
-  const keys = panelHelpKeys(panel, width, scrollable)
+  const keys = hints
+    ? panelHintLine(hints, width - (displayedModelId ? PANEL_MODEL_ID_WIDTH : 0))
+    : panelHelpKeys(panel, width, scrollable)
   return (
     <Box
       width={Math.max(1, width)}
@@ -90,10 +97,7 @@ function panelHelpKeys(panel: ChatPanel, width: number, scrollable: boolean): st
   if (panel.kind === 'effort') {
     return width < 53 ? '←→ · Enter done · Esc close' : '←→ change · Enter done · Esc close'
   }
-  if (panel.kind === 'models' && panel.awsProfile?.open) {
-    return width < 53 ? 'Tab · ↑↓ · Enter · Esc' : 'Tab section · ↑↓ · Enter choose · Esc back'
-  }
-  if (!panel.rows.some((row) => row.value !== undefined) && !(panel.kind === 'models' && panel.awsProfile)) {
+  if (!panel.rows.some((row) => row.value !== undefined)) {
     return 'Esc close'
   }
   switch (panel.kind) {
@@ -106,10 +110,6 @@ function panelHelpKeys(panel: ChatPanel, width: number, scrollable: boolean): st
       return width < 53
         ? 'Tab · / search · ↑↓ · Enter · Esc'
         : 'Tab section · / search · ↑↓ · Enter open/run · Esc back'
-    case 'models':
-      return width < 53
-        ? 'Ctrl+Y · Tab · / · ↑↓ · Enter · Esc'
-        : 'Ctrl+Y copy ID · Tab section · / search in models · ↑↓ · Enter choose · Esc back'
     case 'sessions':
       return width < 53 ? 'Tab · / · ↑↓ · Enter · Esc' : 'Tab section · / search sessions · ↑↓ · Enter open · Esc back'
     case 'export':

@@ -247,6 +247,8 @@ function SetupWizardContent({
   const [modelQuery, setModelQuery] = useState('')
   const [modelSearchFocused, setModelSearchFocused] = useState(false)
   const [providerDetailSection, setProviderDetailSection] = useState<'models' | 'options'>('models')
+  /** The models of a chosen AWS profile get the focus once its credentials prove ready, unless a key comes first. */
+  const modelsFocusPending = useRef(false)
   const providerSectionSelections = useRef<Partial<Record<ProviderSetupSection, string>>>({})
   const previousModelOffset = useRef<number | undefined>(undefined)
   const [deselectedModel, setDeselectedModel] = useState<string>()
@@ -1465,7 +1467,11 @@ function SetupWizardContent({
   }
 
   function focusNextProviderField(field: ProviderEnvironmentKey): void {
-    if (field === 'AWS_PROFILE') return
+    if (field === 'AWS_PROFILE') {
+      modelsFocusPending.current = true
+      focusProviderSectionTarget('models')
+      return
+    }
     const current = rows.findIndex((row) => row.field === field)
     const next = rows.findIndex((row, index) => index > current && !row.disabled)
     if (next >= 0) {
@@ -2046,6 +2052,12 @@ function SetupWizardContent({
     selectWizardRow,
   ])
 
+  useEffect(() => {
+    if (!modelPanelVisible || !modelsFocusPending.current) return
+    modelsFocusPending.current = false
+    focusProviderSectionTarget('models')
+  }, [modelPanelVisible])
+
   useProviderDiscoveryEffects(discovery, isProviderSetup, quickstartProvider)
 
   useEffect(() => {
@@ -2109,6 +2121,7 @@ function SetupWizardContent({
   useTerminalInput((input, key) => {
     if (panelTransition.transitioning) return
     const mouse = parseMouseInput(input)
+    if (mouse?.action !== 'move') modelsFocusPending.current = false
     if (mouse) {
       hoverPointer.current = mouse
       const scroll = mouseScrollDirection(mouse)
@@ -2637,7 +2650,8 @@ function SetupWizardContent({
     } else if (key.downArrow || key.rightArrow) {
       moveRow(1)
     } else if (key.return || input === ' ') {
-      activateRow(selection)
+      if (modelPanelVisible && selection < PROVIDER_IDS.length) focusProviderSectionTarget('models')
+      else activateRow(selection)
     } else if (
       rows[selection]?.field &&
       rows[selection]?.input !== false &&

@@ -261,6 +261,8 @@ export type NewChatPanel =
       kind: 'models'
       /** Models are still being discovered. */
       loading?: boolean
+      /** Opens on the models of this provider filter instead of the providers. */
+      focusModels?: string
       awsProfile?: {
         value: string
         options: readonly { value: string; label: string }[]
@@ -463,7 +465,7 @@ export interface ChatControllerApi {
   openSkillDetail(name: string): boolean
   openMcpDetail(name: string): boolean
   retryMcpServer(name: string): Promise<boolean>
-  openModelPanel(): Promise<void>
+  openModelPanel(focusModels?: string): Promise<void>
   openContextPanel(): void
   openDevCommand?(name: string, opening?: DevPanelOpening): boolean
 }

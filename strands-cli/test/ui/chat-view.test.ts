@@ -2786,7 +2786,7 @@ describe('ChatView', () => {
         })
       )
       const modelLines = render({ snapshot: snapshot({ panel: models }), panelRows: models.rows })
-      const model = envelope(modelLines, 'Tab section')
+      const model = envelope(modelLines, '↑↓ model · Enter use')
       const commandHeight = command.bottom - command.top + 1
 
       expect(loading.bottom - loading.top + 1).toBe(model.bottom - model.top + 1)

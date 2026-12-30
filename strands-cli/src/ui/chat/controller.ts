@@ -138,6 +138,13 @@ const EXPORT_SAVE_CUSTOM_PREFIX = 'export:save-custom:'
 
 type SessionList = Awaited<ReturnType<ChatSessionRuntime['list']>>
 
+/** A panel that is covered comes back without the profile list open, so the next Enter cannot choose from it. */
+function closedProfileList(panel: ChatPanel): ChatPanel {
+  return panel.kind === 'models' && panel.awsProfile?.open
+    ? { ...panel, awsProfile: { ...panel.awsProfile, open: false } }
+    : panel
+}
+
 type TurnFailure = 'expiredCredentials' | 'modelSetup' | 'credentials' | 'other'
 
 const TURN_FAILURE_GUIDANCE: Record<TurnFailure, string> = {
@@ -1310,7 +1317,7 @@ export class ChatController implements ChatControllerApi {
       case 'effort':
       case 'models':
         if (row.value.startsWith('aws-profile:')) {
-          return this._selectAwsProfile(row.value)
+          return this._selectAwsProfile(row.value, row.filter)
         }
         return row.value.startsWith('effort:')
           ? this._selectEffort(row.value.slice('effort:'.length))
@@ -1791,7 +1798,7 @@ export class ChatController implements ChatControllerApi {
     return true
   }
 
-  private _selectAwsProfile(value: string): boolean {
+  private _selectAwsProfile(value: string, filter = 'all'): boolean {
     const panel = this._panel
     if (panel?.kind !== 'models' || !panel.awsProfile || !this._awsProfile) return false
     const profile = panel.awsProfile
@@ -1804,6 +1811,9 @@ export class ChatController implements ChatControllerApi {
       (option) => value === `aws-profile:select:${encodeURIComponent(option.value)}`
     )
     if (!selected) return false
+    // Choosing can reload the agent, which keeps this panel on screen, so its list closes first.
+    this._panel = { ...panel, focusModels: filter, awsProfile: { ...profile, open: false } }
+    this._emit()
     if (selected.value !== profile.value) {
       if (this.busy || this._hasUnresolvedBackgroundTasks()) {
         this._openError('AWS profile change blocked', selected.label, 'Finish or cancel running work first.')
@@ -1816,12 +1826,10 @@ export class ChatController implements ChatControllerApi {
         return false
       }
     }
-    this._panel = { ...panel, awsProfile: { ...profile, open: false } }
-    this._emit()
     return true
   }
 
-  async openModelPanel(): Promise<void> {
+  async openModelPanel(focusModels?: string): Promise<void> {
     if (!this._backend.listModels) {
       this._openError('models unavailable', this._runtime.model, 'This backend does not expose model selection.')
       return
@@ -1842,6 +1850,7 @@ export class ChatController implements ChatControllerApi {
           this._backend.protocol
         ),
         body: `${modelDisplayName(this._runtime.model)}\n${this._runtime.model}`,
+        ...(focusModels ? { focusModels } : {}),
         ...(this._awsProfile ? { awsProfile: this._awsProfile.get() } : {}),
       })
     } catch (error) {
@@ -3373,7 +3382,7 @@ export class ChatController implements ChatControllerApi {
 
   private _pushPanel(input: NewChatPanel): ChatPanel {
     if (this._panel) {
-      this._panelStack.push(this._panel)
+      this._panelStack.push(closedProfileList(this._panel))
     }
     const panel = this._makePanel(input)
     this._panel = panel

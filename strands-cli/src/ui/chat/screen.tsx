@@ -76,14 +76,12 @@ import {
   errorPanelText,
   activateMetadataTarget,
   adjacentSliderOption,
-  awsProfileItems,
   composerPanelContentHeight,
   composerPanelHeight,
   composerStatusLayout,
   configurationDockCodeSize,
   configurationDockHeight,
   configurationDockWidth,
-  cycleModelPanelFocus,
   cycleMultiColumnPanelSelection,
   cyclePanelFilter,
   detailPageSize,
@@ -121,6 +119,8 @@ import {
 import type { ChatPanel, ChatPanelRow, ChatPanelSlider } from './types.js'
 import { ThemeProvider } from '../theme.js'
 import { DevPanelClicks } from '../panels/dev.js'
+import { AWS_PROFILE_TOGGLE, handleModelPanelKey, modelListFocus } from '../panels/model-navigation.js'
+import { queryEdit } from '../panel-navigation.js'
 import { UpdatePrompt } from '../update.js'
 
 type PendingInput = { kind: 'key'; text: string; key: Key } | { kind: 'paste'; text: string }
@@ -406,22 +406,32 @@ export function ChatApp({
         row = { ...row, value: `rename:save:${encodeURIComponent(agentNameEditor.input)}` }
       }
       return controller.activatePanelRow(row).then((activated) => {
-        if (
-          panelKind === 'models' &&
-          !row.value?.startsWith('aws-profile:') &&
-          activated &&
-          controller.getSnapshot().panel?.kind === 'models'
-        ) {
+        if (panelKind === 'models' && activated && controller.getSnapshot().panel?.kind === 'models') {
           controller.dismissPanel()
-        }
-        if (activated && row.value?.startsWith('aws-profile:')) {
-          setModelPanelFocus('profiles')
-          setModelProfileSelection(0)
         }
         return activated
       })
     },
     [agentNameEditor.input, controller, installableUpdate, rememberDetailParent, setEditor]
+  )
+  /** Opens or closes the `/model` AWS profile list, or chooses from it and moves on to the models. */
+  const activateProfile = useCallback(
+    (value: string): void => {
+      const panel = controller.getSnapshot().panel
+      if (panel?.kind !== 'models' || !panel.awsProfile) return
+      const { options, value: current } = panel.awsProfile
+      setModelProfileSelection(
+        Math.max(
+          0,
+          options.findIndex((option) => option.value === current)
+        )
+      )
+      setModelPanelFocus(
+        value === AWS_PROFILE_TOGGLE ? 'profiles' : modelListFocus(viewPropsRef.current.panelRows ?? [])
+      )
+      void controller.activatePanelRow({ label: '', description: '', value, filter: panelFilter })
+    },
+    [controller, panelFilter]
   )
   const finishQueuedPromptEdit = useCallback((): void => {
     const draft = queuedPromptDraftRef.current
@@ -859,14 +869,16 @@ export function ChatApp({
     setModelProfileSelection(0)
     setPanelFilter(initialPanelFilter(snapshot.panel))
     setModelPanelFocus(
-      snapshot.panel?.kind === 'permissions'
-        ? 'providers'
-        : (snapshot.panel?.kind === 'models' ||
-              snapshot.panel?.kind === 'sessions' ||
-              snapshot.panel?.kind === 'help') &&
-            snapshot.panel.filters?.length
+      snapshot.panel?.kind === 'models' && snapshot.panel.focusModels
+        ? 'models'
+        : snapshot.panel?.kind === 'permissions'
           ? 'providers'
-          : 'models'
+          : (snapshot.panel?.kind === 'models' ||
+                snapshot.panel?.kind === 'sessions' ||
+                snapshot.panel?.kind === 'help') &&
+              snapshot.panel.filters?.length
+            ? 'providers'
+            : 'models'
     )
     const detailReturn = detailReturnRef.current
     if (snapshot.panel && snapshot.panel.id === detailReturn?.id) {
@@ -896,7 +908,7 @@ export function ChatApp({
     setDetailScroll(0)
     panelSliderDraggingRef.current = false
     panelSliderValueRef.current = activeSliderOption(snapshot.panel)
-  }, [snapshot.panel?.id, resetPanelPosition, resetHover])
+  }, [controller, snapshot.panel?.id, resetPanelPosition, resetHover])
 
   useEffect(() => {
     if (!snapshot.activeTurn && snapshot.completedTurns.length === 0) {
@@ -1074,7 +1086,7 @@ export function ChatApp({
           snapshot.panel.awsProfile?.open &&
           elementAtMouse(panelFilterElements, mouse)?.startsWith('aws-profile:')
         ) {
-          const total = awsProfileItems(snapshot.panel, viewPropsRef.current.panelFilter).length
+          const total = snapshot.panel.awsProfile.options.length
           setModelPanelFocus('profiles')
           setModelProfileSelection((selected) => Math.max(0, Math.min(total - 1, selected + scroll)))
         } else if (snapshot.panel?.kind === 'dev' && snapshot.panel.sticky) {
@@ -1239,6 +1251,7 @@ export function ChatApp({
         setFocusedQueuedPrompt(undefined)
         if (!backgroundTaskHit && !devJobsHit) setFocusedStatus(undefined)
         if (searchHit) {
+          if (snapshot.panel?.kind === 'models' && snapshot.panel.awsProfile?.open) activateProfile(AWS_PROFILE_TOGGLE)
           setModelPanelFocus('search')
         } else if (sliderHit && snapshot.panel?.kind === 'permissions') {
           setModelPanelFocus('providers')
@@ -1358,7 +1371,7 @@ export function ChatApp({
         transcript.follow()
       } else if (panelFilterId) {
         if (snapshot.panel?.kind === 'models' && panelFilterId.startsWith('aws-profile:')) {
-          void activateRow({ label: '', description: '', value: panelFilterId })
+          activateProfile(panelFilterId)
         } else if (snapshot.panel?.kind === 'settings' && snapshot.panel.settingsCategory) {
           void activateRow({ label: '', description: '', value: panelFilterId })
         } else if (!snapshot.panel && (panelFilterId === 'typescript' || panelFilterId === 'python')) {
@@ -1366,8 +1379,8 @@ export function ChatApp({
           setDockScroll(undefined)
         } else {
           if (snapshot.panel?.kind === 'models' && snapshot.panel.awsProfile?.open) {
-            void controller.activatePanelRow({ label: '', description: '', value: 'aws-profile:toggle' })
-            setModelProfileSelection(0)
+            activateProfile(AWS_PROFILE_TOGGLE)
+            setModelPanelFocus('providers')
           }
           setPanelFilter(panelFilterId)
           setDetailScroll(0)
@@ -1444,6 +1457,7 @@ export function ChatApp({
       }
     },
     [
+      activateProfile,
       activateRow,
       activateQueuedPrompt,
       attachmentElements,
@@ -1703,18 +1717,13 @@ export function ChatApp({
           }
           return
         }
-        if (key.escape) {
+        if (key.escape && snapshot.panel.kind !== 'models') {
           if (snapshot.panel.kind === 'settings' && settingDraftRef.current) {
             setSettingDraft(undefined)
             return
           }
-          if (snapshot.panel.kind === 'models' && snapshot.panel.awsProfile?.open) {
-            void activateRow({ label: '', description: '', value: 'aws-profile:toggle' })
-            return
-          }
           if (
-            (snapshot.panel.kind === 'models' ||
-              snapshot.panel.kind === 'sessions' ||
+            (snapshot.panel.kind === 'sessions' ||
               snapshot.panel.kind === 'help' ||
               snapshot.panel.kind === 'tasks' ||
               snapshot.panel.kind === 'permissions' ||
@@ -1734,6 +1743,39 @@ export function ChatApp({
         const copyableModelId = panelModelId(snapshot.panel, rows[hoveredPanelRow ?? panelSelectionRef.current])
         if (copyableModelId && isCopyShortcut(character, key)) {
           copyText(copyableModelId)
+          return
+        }
+        if (snapshot.panel.kind === 'models') {
+          handleModelPanelKey(
+            character,
+            key,
+            {
+              panel: snapshot.panel,
+              rows,
+              query: panelQuery,
+              filter: panelFilter,
+              focus: modelPanelFocus,
+              profileSelected: modelProfileSelection,
+              rowSelected: panelSelectionRef.current,
+              pageSize: rowCapacity,
+            },
+            {
+              focus: setModelPanelFocus,
+              setFilter: (filter): void => {
+                setPanelFilter(filter)
+                resetPanelPosition()
+              },
+              setQuery: (edit): void => {
+                setPanelQuery(edit)
+                resetPanelPosition()
+              },
+              selectProfile: setModelProfileSelection,
+              selectRow: (index): void => selectPanelRow(index, rowCapacity, rows.length),
+              activateRow: (row): void => void activateRow(row),
+              activateProfile,
+              close: (): void => void controller.dismissPanel(),
+            }
+          )
           return
         }
         if (snapshot.panel.kind === 'mcp') {
@@ -1857,39 +1899,15 @@ export function ChatApp({
           }
           return
         }
-        if (snapshot.panel.kind === 'models' || snapshot.panel.kind === 'sessions' || snapshot.panel.kind === 'help') {
-          if (snapshot.panel.kind === 'models' && snapshot.panel.awsProfile?.open && (key.tab || character === '/')) {
-            void controller.activatePanelRow({ label: '', description: '', value: 'aws-profile:toggle' })
-            setModelProfileSelection(0)
-          }
+        if (snapshot.panel.kind === 'sessions' || snapshot.panel.kind === 'help') {
           if (snapshot.panel.kind === 'help' && character === '/' && modelPanelFocus !== 'search') {
             setModelPanelFocus('search')
             return
           }
           if (key.tab) {
             setModelPanelFocus(
-              snapshot.panel.kind === 'models'
-                ? cycleModelPanelFocus(modelPanelFocus, snapshot.panel, key.shift ? -1 : 1, panelFilter)
-                : modelPanelFocus === 'providers'
-                  ? 'models'
-                  : modelPanelFocus === 'models'
-                    ? 'providers'
-                    : 'models'
+              modelPanelFocus === 'providers' ? 'models' : modelPanelFocus === 'models' ? 'providers' : 'models'
             )
-            return
-          }
-          if (snapshot.panel.kind === 'models' && modelPanelFocus === 'profiles') {
-            const items = awsProfileItems(snapshot.panel, panelFilter)
-            if (key.return && items[modelProfileSelection]) {
-              void activateRow({ label: '', description: '', value: items[modelProfileSelection]!.id })
-            } else if (key.upArrow && modelProfileSelection === 0) {
-              setModelPanelFocus('providers')
-            } else if (character === '/') {
-              setModelPanelFocus('search')
-            } else {
-              const next = moveSelection(modelProfileSelection, key, items.length, rowCapacity)
-              if (next !== undefined) setModelProfileSelection(next)
-            }
             return
           }
           if (modelPanelFocus === 'search' && (key.downArrow || key.return)) {
@@ -1901,18 +1919,6 @@ export function ChatApp({
             return
           }
           if (modelPanelFocus === 'providers' && snapshot.panel.filters?.length && (key.upArrow || key.downArrow)) {
-            if (snapshot.panel.kind === 'models' && awsProfileItems(snapshot.panel, panelFilter).length) {
-              const index = snapshot.panel.filters.findIndex((item) => item.id === panelFilter)
-              if ((key.downArrow && index === snapshot.panel.filters.length - 1) || (key.upArrow && index === 0)) {
-                setModelPanelFocus('profiles')
-                setModelProfileSelection(key.upArrow ? awsProfileItems(snapshot.panel, panelFilter).length - 1 : 0)
-                return
-              }
-              if (snapshot.panel.awsProfile?.open) {
-                void controller.activatePanelRow({ label: '', description: '', value: 'aws-profile:toggle' })
-                setModelProfileSelection(0)
-              }
-            }
             setPanelFilter(cyclePanelFilter(snapshot.panel.filters, panelFilter, key.upArrow ? -1 : 1))
             resetPanelPosition()
             return
@@ -2278,6 +2284,7 @@ export function ChatApp({
       }
     },
     [
+      activateProfile,
       activateRow,
       activateQueuedPrompt,
       attachmentElements,
@@ -2522,17 +2529,6 @@ function parseQueuedPromptTarget(target: QueuedPromptTarget): { id: string; acti
     return undefined
   }
   return { id, action }
-}
-
-/** The change a key makes to a single-line panel query, or `undefined` when the key does not edit it. */
-function queryEdit(character: string, key: Key, newline = ''): ((query: string) => string) | undefined {
-  if (key.backspace || key.delete || character === '\u007f') {
-    return (query) => graphemes(query).slice(0, -1).join('')
-  }
-  if (key.ctrl && character === 'u') return (): string => ''
-  if (key.ctrl || key.meta || key.super || !character) return undefined
-  const clean = sanitizeTerminalText(character).replaceAll('\n', newline)
-  return clean ? (query): string => query + clean : undefined
 }
 
 /**

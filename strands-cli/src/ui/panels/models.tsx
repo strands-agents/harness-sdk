@@ -1,4 +1,4 @@
-import { type ReactElement } from 'react'
+import { type ReactElement, type ReactNode } from 'react'
 import { type DOMElement } from '#ink'
 import { type ChatModelPanel, type ChatPanelRow, type ChatPanelSlider } from '../chat/controller.js'
 import {
@@ -79,8 +79,11 @@ export function ModelPicker({
     capacity,
     filters.length
   )
-  const profileCapacity = Math.max(1, capacity - 1)
-  const profileStart = trailingWindowStart(profileSelected, profileCapacity, profiles.length)
+  const [profileToggle, ...profileOptions] = profiles
+  // The heading and the closed box take a row each.
+  const profileCapacity = Math.max(1, capacity - 2)
+  const profileStart = trailingWindowStart(profileSelected, profileCapacity, profileOptions.length)
+  const profilesFocused = focus === 'profiles'
   const emptyMessage = query.trim()
     ? 'No matching models'
     : filter === 'all' || filter === 'current'
@@ -90,8 +93,8 @@ export function ModelPicker({
     <Box flexGrow={1} height={height} overflow="hidden">
       {profiles.length ? (
         <PanelSection
-          header={<Text dimColor>Providers</Text>}
-          focused={focus === 'providers' || focus === 'profiles'}
+          header={<AreaTitle focused={focus === 'providers'}>Providers</AreaTitle>}
+          focused={focus === 'providers' || profilesFocused}
           width={sidebarWidth}
           height={height}
         >
@@ -111,13 +114,17 @@ export function ModelPicker({
               />
             </Box>
             <Box width={profileWidth} flexShrink={0} flexDirection="column">
-              <Text dimColor wrap="truncate-end">
+              <AreaTitle focused={profilesFocused}>
                 AWS profile
-              </Text>
+                {profileOptions.length > profileCapacity ? ` ${profileSelected + 1}/${profileOptions.length}` : ''}
+              </AreaTitle>
               <ProviderList
-                items={profiles.slice(profileStart, profileStart + profileCapacity)}
-                selected={profiles[profileSelected]?.id ?? 'aws-profile:toggle'}
-                focused={focus === 'profiles'}
+                items={[
+                  ...(profileToggle && (capacity > 2 || !profileOptions.length) ? [profileToggle] : []),
+                  ...profileOptions.slice(profileStart, profileStart + profileCapacity),
+                ]}
+                selected={profilesFocused ? ((profileOptions[profileSelected] ?? profileToggle)?.id ?? '') : ''}
+                focused={profilesFocused}
                 width={profileWidth}
                 {...(pressedFilter ? { pressed: pressedFilter } : {})}
                 {...(hoveredFilter ? { hovered: hoveredFilter } : {})}
@@ -168,6 +175,15 @@ export function ModelPicker({
         />
       </PanelSection>
     </Box>
+  )
+}
+
+function AreaTitle({ focused, children }: { focused: boolean; children: ReactNode }): ReactElement {
+  const { accent } = useTheme()
+  return (
+    <Text {...(focused ? { color: accent } : { dimColor: true })} bold={focused} wrap="truncate-end">
+      {children}
+    </Text>
   )
 }
 

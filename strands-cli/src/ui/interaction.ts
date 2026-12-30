@@ -358,6 +358,7 @@ export function filterPanelRows(
   return filtered
 }
 
+/** The AWS profile dropdown's items: the closed box first, then its options while it is open. */
 export function awsProfileItems(panel: ChatModelPanel, filter: string): { id: string; label: string }[] {
   const profile = panel.awsProfile
   const provider =
@@ -401,6 +402,7 @@ export function initialPanelFilter(panel: ChatPanel | undefined): string {
     return `settings:${panel.settingsCategory}`
   }
   if (panel?.kind === 'models') {
+    if (panel.filters?.some((filter) => filter.id === panel.focusModels)) return panel.focusModels!
     const current = panel.rows.find((row) => row.badge?.text === 'current')?.filter
     if (current && panel.filters?.some((filter) => filter.id === current)) {
       return current
@@ -421,23 +423,6 @@ export function cyclePanelFilter(filters: readonly { id: string }[], current: st
     filters.findIndex((filter) => filter.id === current)
   )
   return filters[(index + direction + filters.length) % filters.length]!.id
-}
-
-/** Tab order between the `/model` provider and model sections. */
-export function cycleModelPanelFocus(
-  current: ModelPanelFocus,
-  panel: ChatModelPanel,
-  direction: number,
-  filter: string
-): ModelPanelFocus {
-  const sections: ModelPanelFocus[] = [
-    ...(panel.filters?.length ? (['providers'] as const) : []),
-    ...(awsProfileItems(panel, filter).length ? (['profiles'] as const) : []),
-    'models',
-  ]
-  const section = current === 'search' ? 'models' : current
-  const index = Math.max(0, sections.indexOf(section))
-  return sections[(index + (direction < 0 ? -1 : 1) + sections.length) % sections.length]!
 }
 
 export function cycleMultiColumnPanelSelection(

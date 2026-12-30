@@ -62,7 +62,15 @@ type ChatControllerSource = ChatControllerApi | ChatControllerFactory
 
 /** Keeps the previous chat on screen, read-only, while its replacement starts. */
 function reloadingController(previous: ChatControllerApi, close: (exitCode: number) => void): ChatControllerApi {
-  const snapshot = { ...previous.getSnapshot(), composerStatus: 'Reloading agent...' }
+  const current = previous.getSnapshot()
+  const snapshot = {
+    ...current,
+    // An AWS profile chosen in `/model` lists that profile's models once the agent is back.
+    ...(current.panel?.kind === 'models' && current.panel.focusModels
+      ? { panel: { ...current.panel, loading: true } }
+      : {}),
+    composerStatus: 'Reloading agent...',
+  }
   return {
     subscribe: () => () => {},
     getSnapshot: () => snapshot,
@@ -244,6 +252,7 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
         const replacement = await initializeController(launch, conversations)
         if (launch?.reloadedFiles && conversations) replacement.markReloaded?.(launch.reloadedFiles)
         if (panel?.kind === 'dev') replacement.openDevCommand?.(panel.command, { restore: true })
+        if (panel?.kind === 'models' && panel.focusModels) void replacement.openModelPanel(panel.focusModels)
         await Promise.allSettled([previousController.dispose()])
         if (pendingExitCode !== undefined) {
           replacement.close(pendingExitCode)

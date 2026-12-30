@@ -310,6 +310,9 @@ describe('setup presentation', () => {
         for (const label of ['Bedrock', 'Mantle', 'Anthropic', 'OpenAI', 'Gemini', 'Ollama', 'LiteLLM']) {
           expect(frame).toContain(`● ${label}`)
         }
+        await press('\r')
+        await press('\u001b[Z')
+        await press('\u001b[Z')
         await press('\t')
         await press('\r')
         expect(frame).toContain('› Default')
@@ -335,6 +338,8 @@ describe('setup presentation', () => {
           expect(vi.mocked(discoverAwsCredentials).mock.lastCall![0]!.AWS_PROFILE?.value).toBe('default')
         )
         expect(vi.mocked(discoverAwsCredentials).mock.lastCall![0]!.AWS_BEARER_TOKEN_BEDROCK).toBeUndefined()
+        // Choosing moved on to the models, so Shift+Tab is what goes back to the profile.
+        await press('\u001b[Z')
         await press('\r')
         await press('\u001b[B')
         await press('\u001b[B')

@@ -20,6 +20,7 @@ import {
 } from '../interaction.js'
 import { detailLines } from '../presentation.js'
 import { ContextPanel } from './context.js'
+import { modelPanelHints } from './model-navigation.js'
 import { EffortPanel, ModelPicker } from './models.js'
 import { ExportPanel } from './export.js'
 import { HelpPanel } from './help.js'
@@ -487,7 +488,13 @@ export function ResourcePanel({
             {...(onControlElement ? { onControlElement } : {})}
           />
         )}
-        <PanelHelpFooter width={width} {...(modelId ? { modelId } : {})} />
+        <PanelHelpFooter
+          width={width}
+          {...(modelId ? { modelId } : {})}
+          {...(panel.kind === 'models'
+            ? { hints: modelPanelHints({ panel, filter, focus: modelPanelFocus, query, rows }) }
+            : {})}
+        />
       </Box>
     )
   }

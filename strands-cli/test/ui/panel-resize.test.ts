@@ -390,7 +390,7 @@ describe('mounted panel resizing', () => {
       await vi.waitFor(() => {
         view.fits()
         expect(view.screen()).toContain('Model 08')
-        expect(view.screen()).toMatch(/Enter(?: choose)? · Esc(?: back)?/)
+        expect(view.screen()).toMatch(/↑↓(?: model)? · Enter(?: use)? · .*Esc(?: close)?/)
         expect(view.screen()).not.toContain('/help')
         if (width >= 80) {
           for (const provider of ['All', 'Amazon Bedrock', 'Anthropic', 'OpenAI', 'Google', 'Ollama', 'LiteLLM']) {
