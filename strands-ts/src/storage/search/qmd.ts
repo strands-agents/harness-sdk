@@ -85,6 +85,11 @@ export class QmdSearchStrategy implements SearchStrategy<LocalFileStorage> {
    * a prefixed search asks for every match and filters here, giving up the early stop FTS5 can make
    * when it knows how many rows the caller wants.
    *
+   * The index is still the one over `storage.baseDir`, and the re-index above still covers all of it,
+   * so a prefix bounds the results and not the work: searching one subtree of a large storage root
+   * indexes and syncs the whole root. Point the strategy at the directory worth indexing, and use a
+   * prefix to select within it.
+   *
    * @param storage - A LocalFileStorage instance (reads `baseDir` for the index path)
    * @param query - Natural-language search query
    * @param options - Narrows the search to a key prefix
