@@ -103,33 +103,34 @@ class Tracer:
     Both attributes are controlled by including "gen_ai_latest_experimental", "gen_ai_tool_definitions",
     or "gen_ai_use_latest_invocation_tokens", respectively, in the OTEL_SEMCONV_STABILITY_OPT_IN environment variable.
 
-    Including "gen_ai_usage_on_model_spans_only" records `gen_ai.usage.*` only on model invocation (`chat`) spans
-    and leaves it off the agent span, so each model call's tokens appear once in a trace. Use it with backends that
-    total token usage by summing every span (such as Opik and Datadog), where the agent span's accumulated usage
-    would otherwise count the same tokens twice. It takes precedence over "gen_ai_use_latest_invocation_tokens".
-    Python sets usage on no other container span today; one that adds it must respect this value too, as the
-    TypeScript multi-agent and node spans do.
+    Including "gen_ai_usage_on_model_spans_only" records `gen_ai.usage.*` only on model invocation (`chat`) spans,
+    not on the agent span. Each model call's tokens then appear once in a trace. Use it with backends that total token
+    usage by summing every span, such as Opik and Datadog. On those backends, the agent span's accumulated usage would
+    otherwise count the same tokens twice. It takes precedence over "gen_ai_use_latest_invocation_tokens". Today,
+    Python sets usage on no other container span. A container span that adds usage must also respect this value, as
+    the TypeScript multi-agent and node spans do.
 
-    Including "gen_ai_span_attributes_only" records message content directly as span attributes instead of
-    span events, for backends that cannot read span events. This applies to the aggregated content events
-    (latest-convention "gen_ai.*" messages and the "memory.query"/"memory.content" events); the legacy
-    per-message events are always emitted as events. The default (token absent, non-Langfuse) emits span
-    events for backward compatibility. Independent of this token, tool spans under the latest
-    conventions additionally record `gen_ai.tool.call.arguments` and `gen_ai.tool.call.result` as
-    span attributes per the execute_tool span convention.
+    Including "gen_ai_span_attributes_only" records message content as span attributes instead of span events, for
+    backends that cannot read span events. This applies to the aggregated content events: the latest-convention
+    "gen_ai.*" messages, and the "memory.query" and "memory.content" events. The legacy per-message events are always
+    emitted as events. The default (no token, and not Langfuse) emits span events, for backward compatibility.
+    Separately from this token, tool spans under the latest conventions also record `gen_ai.tool.call.arguments` and
+    `gen_ai.tool.call.result` as span attributes, per the execute_tool span convention.
 
-    Span attribute redaction is opt-in via the `gen_ai_unredacted_attributes=<list>` token in the same
-    environment variable. The list uses `;` as a separator and supports trailing-`*` glob patterns.
-    When the token is absent, all attributes are emitted unredacted (backward compatible).
+    Span attribute redaction is opt-in, through the `gen_ai_unredacted_attributes=<list>` token in the same
+    environment variable. The list uses `;` as a separator and supports glob patterns that end in `*`. When the token
+    is absent, all attributes are emitted unredacted, for backward compatibility.
 
     Note: only a single trailing `*` is honored (e.g. `gen_ai.output.*`). A mid-string wildcard such
     as `gen_ai.*.messages` will not match anything at the moment — it is treated as an exact name.
 
-    Sensitive attributes subject to the redaction policy are: `gen_ai.input.messages` (user messages
-    and tool inputs/results being fed into the model), `gen_ai.output.messages` (agent/model responses
-    and tool call responses), `gen_ai.system_instructions` (system prompts), and, on execute_tool
-    spans under the latest conventions, `gen_ai.tool.call.arguments` and `gen_ai.tool.call.result`
-    (tool inputs/outputs).
+    The redaction policy applies to these sensitive attributes:
+
+    - `gen_ai.input.messages`: user messages, and the tool inputs and results fed into the model.
+    - `gen_ai.output.messages`: agent and model responses, and tool call responses.
+    - `gen_ai.system_instructions`: system prompts.
+    - `gen_ai.tool.call.arguments` and `gen_ai.tool.call.result`, on execute_tool spans under the latest conventions:
+      tool inputs and outputs.
     """
 
     def __init__(self) -> None:

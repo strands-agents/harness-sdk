@@ -359,17 +359,18 @@ class AnthropicModel(Model):
             cache_tools: Caches the tool definitions (deprecated, use CacheConfig(tools_ttl=...)). Superseded
                 by an explicitly set cache_config.tools_ttl.
             max_tokens: Maximum number of tokens to generate. Defaults to the model's output limit from the
-                model info (``model_info.limits.max_output_tokens``), which can move when the shared model
-                info is updated; set it explicitly to pin it. Falls back to 64000, with a one-time warning,
-                when the model info has no output limit for the model.
+                model info (``model_info.limits.max_output_tokens``). That limit can change when the shared model
+                info is updated, so set max_tokens explicitly to pin it. If the model info has no output limit
+                for the model, falls back to 64000 with a one-time warning.
             model_id: Claude model ID (e.g., "claude-sonnet-4-6").
                 For a complete list of supported models, see
                 https://docs.anthropic.com/en/docs/about-claude/models/all-models.
             params: Additional model parameters (e.g., metadata, stop_sequences).
                 For a complete list of supported parameters, see https://docs.anthropic.com/en/api/messages.
-                Sampling parameters (temperature, top_k, top_p) are rejected from API version 2026-10-21 on;
-                pin 2023-06-01 with client_args={"default_headers": {"anthropic-version": "2023-06-01"}}
-                (or the same default_headers on a client passed as client=).
+                Sampling parameters (temperature, top_k, top_p) are rejected from API version 2026-10-21 on.
+                To keep using them, pin version 2023-06-01 with
+                ``client_args={"default_headers": {"anthropic-version": "2023-06-01"}}``, or set the same
+                ``default_headers`` on a client passed as ``client=``.
             anthropic_tools: Anthropic-specific server-side tools that are not function tools
                 (e.g., web_search, web_fetch, code_execution). Appended alongside the agent's function tools.
                 Use the standard tools interface for function calling tools.

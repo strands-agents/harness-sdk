@@ -66,27 +66,26 @@ class ConversationManager(ABC, HookProvider):
     [migration guide](https://strandsagents.com/docs/user-guide/sdk/context-management/#migrating-to-the-strategy-api)
     for migration steps.
 
-    This class provides an interface for implementing conversation management strategies to control the size of message
-    arrays/conversation histories, helping to:
+    This class is an interface for conversation management strategies. A strategy controls the size of the
+    conversation history (the message array), which helps to:
 
     - Manage memory usage
     - Control context length
     - Maintain relevant conversation state
 
-    ConversationManager implements the HookProvider protocol, allowing derived classes to register hooks for agent
-    lifecycle events. Derived classes that override register_hooks must call the base implementation to ensure proper
-    hook registration chain.
+    ConversationManager implements the HookProvider protocol, so derived classes can register hooks for agent
+    lifecycle events. A derived class that overrides register_hooks must call the base implementation, to keep the
+    hook registration chain intact.
 
-    The primary responsibility of a ConversationManager is overflow recovery: when the model encounters a context
-    window overflow, :meth:`reduce_context` is called with ``e`` set and MUST make progress reducing the history
-    or re-raise; the agent retries the model call and calls it again while the overflow persists. Each retry
-    nests one level deeper, so each call should remove a substantial amount, not one small piece.
+    The primary responsibility of a ConversationManager is overflow recovery. When the model hits a context window
+    overflow, :meth:`reduce_context` is called with ``e`` set. It MUST make progress in reducing the history, or
+    re-raise. The agent then retries the model call, and calls :meth:`reduce_context` again while the overflow
+    persists. Each retry nests one level deeper, so each call should remove a substantial amount, not one small piece.
 
     Subclasses can enable proactive compression by passing ``proactive_compression`` in the constructor.
-    When enabled, the base class registers a ``BeforeModelCallEvent`` hook that checks projected input tokens
-    against the model's context window limit and calls :meth:`reduce_context` (without ``e``) when the
-    threshold is exceeded. This is a best-effort operation — errors are swallowed so the model call can
-    still proceed.
+    When enabled, the base class registers a ``BeforeModelCallEvent`` hook. The hook compares the projected input
+    tokens with the model's context window limit. When the threshold is exceeded, it calls :meth:`reduce_context`
+    without ``e``. This is best effort: errors are swallowed, so the model call can still proceed.
 
     Example:
         ```python
