@@ -172,7 +172,7 @@ type TurnFailure = 'expiredCredentials' | 'modelSetup' | 'credentials' | 'other'
 
 const TURN_FAILURE_GUIDANCE: Record<TurnFailure, string> = {
   expiredCredentials: 'Refresh your credentials, then restart Strands so that it loads them.',
-  modelSetup: 'Press s to choose a model provider, then resend your message.',
+  modelSetup: 'Press Ctrl+S to choose a model provider, then resend your message.',
   credentials: 'Refresh your credentials, then resend your message.',
   other: 'Check your connection and provider, then resend your message.',
 }

@@ -9,6 +9,7 @@ import {
   SPEED_ULTRAFAST,
   VOICE_CHECK,
 } from '../chat/panel-state.js'
+import { oneLine, truncateText } from '../../terminal/text.js'
 import { isCopyShortcut } from '../clipboard.js'
 import {
   adjacentSliderOption,
@@ -73,6 +74,11 @@ const letter =
   (expected: string) =>
   (character: string, key: Partial<Key>): boolean =>
     character.toLowerCase() === expected && !key.ctrl && !key.meta && !key.super
+
+const control =
+  (expected: string) =>
+  (character: string, key: Partial<Key>): boolean =>
+    key.ctrl === true && character === expected
 
 function panelCapacity({ snapshot, terminalWidth, terminalHeight, composerHeight }: PanelView): number {
   const panel = snapshot.panel!
@@ -232,13 +238,13 @@ const deleteKey: PanelShortcut = {
   run: close.run,
 }
 const setUpKey: PanelShortcut = {
-  hint: { keys: 's', label: 'set up a model', short: 'set up' },
-  matches: letter('s'),
+  hint: { keys: 'Ctrl+S', label: 'set up a model', short: 'set up' },
+  matches: control('s'),
   run: (actions) => actions.setUpModel(),
 }
 const fixKey: PanelShortcut = {
-  hint: { keys: 'f', label: 'fix with Strands', short: 'fix' },
-  matches: letter('f'),
+  hint: { keys: 'Ctrl+F', label: 'fix with Strands', short: 'fix' },
+  matches: control('f'),
   run: (actions) => actions.fixError(),
 }
 const copyKey: PanelShortcut = {
@@ -247,16 +253,19 @@ const copyKey: PanelShortcut = {
   run: (actions) => actions.copyError(),
 }
 
-const errorKeys = ({ panel }: ViewOf<'error'>): PanelKeys =>
-  oneArea({
+/** What the user types goes to the message box, which the panel covers, so the hint of Enter shows the text. */
+function errorKeys({ panel, input }: ViewOf<'error'>): PanelKeys {
+  const label = `send "${truncateText(oneLine(input), 30, true)}"`
+  return oneArea({
     ...textKeys,
+    otherHints: [...(input.trim() ? [{ keys: 'Enter', label, short: label }] : []), ...textKeys.otherHints!],
     shortcuts: [
       ...(panel.modelSetup ? [setUpKey] : []),
       ...(panel.fixDirectory ? [fixKey] : []),
       ...(panel.copyable ? [copyKey] : []),
-      deleteKey,
     ],
   })
+}
 
 /** What the user types while a list loads already searches it. */
 const loadingKeys = ({ panelQuery: query, modelPanelFocus: focus }: PanelView): PanelKeys => ({
@@ -457,7 +466,7 @@ function mcpKeys(view: ViewOf<'mcp'>): PanelKeys {
   const details = (actions: PanelActions): void => actions.openDetails(name!)
   const retry: PanelShortcut = {
     hint: { keys: 'Ctrl+R', label: 'retry' },
-    matches: (character, key) => key.ctrl === true && character === 'r',
+    matches: control('r'),
     run: (actions) => actions.retryMcpServer(name!),
   }
   return searchableList(view, {

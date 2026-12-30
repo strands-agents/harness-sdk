@@ -1953,7 +1953,7 @@ describe('ChatController', () => {
     })
     expect(panel).not.toHaveProperty('fixDirectory')
     expect(controller.getSnapshot().completedTurns[0]?.recoveryHint).toContain(
-      'Press s to choose a model provider, then resend your message.'
+      'Press Ctrl+S to choose a model provider, then resend your message.'
     )
     await controller.dispose()
   })

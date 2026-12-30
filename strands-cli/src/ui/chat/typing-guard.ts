@@ -27,14 +27,20 @@ export function isTypedText(character: string, key: Partial<Key>): boolean {
 export class TypingGuard {
   private _until = -Infinity
   private _answered = -Infinity
-  private _drafting = false
+  private _typedOver = false
   private _entered = -Infinity
   private _repeat = false
 
   constructor(private readonly _now: () => number = () => performance.now()) {}
 
-  get drafting(): boolean {
-    return this._drafting
+  /** Whether the user still types as they did when a panel opened over the message, and may not have seen it. */
+  typingOn(): boolean {
+    this._typedOver &&= this.typing
+    return this._typedOver
+  }
+
+  panelOpened(): void {
+    this._typedOver = this.typing
   }
 
   /** Whether the user typed so recently that a letter still belongs to the message. */
@@ -43,8 +49,7 @@ export class TypingGuard {
   }
 
   questionOpened(drafting: boolean): void {
-    this._drafting = drafting
-    if (this._drafting && this._now() - this._answered > EXPECTED_MS) this._hold(TYPING_MS)
+    if (drafting && this._now() - this._answered > EXPECTED_MS) this._hold(TYPING_MS)
   }
 
   typed(): void {

@@ -206,7 +206,7 @@ describe('dev error panel fix', () => {
       'restart',
     ],
   ] as const)(
-    'shouldOpenStrandsInANewTabWhenFIsPressedOnAReloadFailureIn%s',
+    'shouldOpenStrandsInANewTabWhenCtrlFIsPressedOnAReloadFailureIn%s',
     async (_, wrap, sourceWatching, retry) => {
       const open = vi
         .spyOn(fix, 'fixInNewTab')
@@ -219,9 +219,11 @@ describe('dev error panel fix', () => {
       const { input, frame } = renderChat(chat, [chat, controller])
       await vi.waitFor(() => expect(frame().join('\n')).toContain('/settings'))
       chat.showError?.('Agent reload failed', 'SyntaxError: unexpected token', { fixDirectory: '/project' })
-      await vi.waitFor(() => expect(frame().join('\n')).toContain('f fix with Strands · Ctrl+Y copy error · Esc close'))
+      await vi.waitFor(() =>
+        expect(frame().join('\n')).toContain('Ctrl+F fix with Strands · Ctrl+Y copy error · Esc close')
+      )
 
-      input.write('f')
+      input.write('\u0006')
 
       await vi.waitFor(() => expect(frame().join('\n')).toContain('Opened Strands in a new tmux window.'))
       expect(open).toHaveBeenCalledOnce()
@@ -234,7 +236,7 @@ describe('dev error panel fix', () => {
     }
   )
 
-  it('shouldOpenModelSetupWhenSIsPressedOnACredentialFailure', async () => {
+  it('shouldOpenModelSetupWhenCtrlSIsPressedOnACredentialFailure', async () => {
     const requestSetup = vi.fn()
     const controller = new ChatController(
       idleBackend({
@@ -248,9 +250,11 @@ describe('dev error panel fix', () => {
     const { input, frame } = renderChat(controller)
     await vi.waitFor(() => expect(frame().join('\n')).toContain('/settings'))
     await controller.submit('hello')
-    await vi.waitFor(() => expect(frame().join('\n')).toContain('s set up a model · Ctrl+Y copy error · Esc close'))
+    await vi.waitFor(() =>
+      expect(frame().join('\n')).toContain('Ctrl+S set up a model · Ctrl+Y copy error · Esc close')
+    )
 
-    input.write('s')
+    input.write('\u0013')
 
     await vi.waitFor(() => expect(requestSetup).toHaveBeenCalledOnce())
     expect(controller.getSnapshot().panel).toBeUndefined()
@@ -266,16 +270,16 @@ describe('dev error panel fix', () => {
     await vi.waitFor(() => expect(frame().join('\n')).toContain('/settings'))
     controller.showError('unknown command', '/foo is not a command')
     await vi.waitFor(() => expect(frame().join('\n')).toContain('Ctrl+Y copy error · Esc close'))
-    expect(frame().join('\n')).not.toContain('f fix')
+    expect(frame().join('\n')).not.toContain('fix with Strands')
 
-    input.write('f')
+    input.write('\u0006')
 
     await instance.waitUntilRenderFlush()
     expect(open).not.toHaveBeenCalled()
     expect(controller.getSnapshot().panel?.kind).toBe('error')
   })
 
-  it('shouldIgnoreFWhileTheAgentReloads', async () => {
+  it('shouldIgnoreCtrlFWhileTheAgentReloads', async () => {
     const open = vi.spyOn(fix, 'fixInNewTab')
     const controller = new ChatController(idleBackend(), {
       settings: { animations: false },
@@ -285,7 +289,7 @@ describe('dev error panel fix', () => {
     const { input, frame, instance } = renderChat(reloading(controller), [controller])
     await vi.waitFor(() => expect(frame().join('\n')).toContain('SyntaxError: unexpected token'))
 
-    input.write('f')
+    input.write('\u0006')
 
     await instance.waitUntilRenderFlush()
     expect(open).not.toHaveBeenCalled()

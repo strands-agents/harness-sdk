@@ -851,8 +851,10 @@ export function ChatApp({
     shownPanelRef.current = snapshot.panel
     if (left?.kind === 'permission') {
       permissionReturnRef.current = { id: left.id, selection: panelSelectionRef.current }
-    } else if (snapshot.panel?.kind === 'permission' || snapshot.panel?.kind === 'error') {
+    } else if (snapshot.panel?.kind === 'permission') {
       composer.questionOpened()
+    } else if (snapshot.panel && !left) {
+      composer.guard.panelOpened()
     }
     setPermissionNotice(undefined)
     const typedOverSetup = left?.kind === 'voice-setup' && panelSelectionRef.current > 0
@@ -1526,11 +1528,12 @@ export function ChatApp({
       const { guard } = composer
       const typed = isTypedText(character, key)
       const enter = key.return && !typed
-      const asked = panel === 'permission' || (panel === 'error' && guard.drafting && guard.typing)
       guard.pressed(enter)
-      if (typed && (asked || panel !== 'error')) guard.typed()
+      const covered = panel !== undefined && panel !== 'dev' && panel !== 'error' && guard.typingOn()
+      const asked = panel === 'permission' || (covered && (typed || enter))
+      if (typed) guard.typed()
       if (!asked) {
-        if (enter) guard.textUsed()
+        if (enter || covered) guard.textUsed()
         return false
       }
       const refusal = enter ? guard.refusal() : undefined
@@ -1545,7 +1548,9 @@ export function ChatApp({
 
   const handleInput = useCallback(
     (character: string, key: Key): void => {
-      const { snapshot, terminalHeight, suggestions } = viewPropsRef.current
+      const { snapshot, terminalHeight } = viewPropsRef.current
+      // An error covers them.
+      const suggestions = snapshot.panel?.kind === 'error' ? [] : viewPropsRef.current.suggestions
       const currentEditor = composer.editor
       const mouse = parseMouseInput(character)
       if (mouse) {
@@ -1571,9 +1576,17 @@ export function ChatApp({
       const scrollPage = Math.max(3, terminalHeight - 8)
       const asked = snapshot.panel?.kind === 'permission'
       if (asked && key.ctrl && transcript.scrollKey(key, scrollPage)) return
+      // Beside an error, the input has the keys that type and the Enter that sends the text.
+      const error = snapshot.panel?.kind === 'error'
+      const typed = isTypedText(character, key)
+      const sends = error && key.return && !typed && currentEditor.input.trim() !== ''
+      if (sends && !composer.guard.typingOn()) controller.dismissPanel()
       if (keepTyping(character, key, snapshot.panel?.kind)) return
       // A sticky panel can hand the keyboard to the input; Tab takes it back.
-      const inputHasKeyboard = snapshot.panel?.kind === 'dev' && snapshot.panel.sticky === true && !panelKeyboard
+      const inputHasKeyboard =
+        sends ||
+        (error && typed) ||
+        (snapshot.panel?.kind === 'dev' && snapshot.panel.sticky === true && !panelKeyboard)
       if (snapshot.panel?.kind === 'dev') {
         if (!inputHasKeyboard) return
         // ↑ with nothing typed returns to the question; from the status line it comes back to the input first.
@@ -1652,7 +1665,11 @@ export function ChatApp({
         }
         if (key.escape) return
       }
-      if (focusedStatus) {
+      if (typed) {
+        setFocusedStatus(undefined)
+        setFocusedQueuedPrompt(undefined)
+      }
+      if (focusedStatus && !typed) {
         if (key.escape || key.upArrow) {
           setFocusedStatus(undefined)
         } else if (key.return) {
@@ -1665,7 +1682,7 @@ export function ChatApp({
         }
         return
       }
-      if (focusedQueuedPrompt) {
+      if (focusedQueuedPrompt && !typed) {
         if (key.escape) setFocusedQueuedPrompt(undefined)
         else if (key.return) activateQueuedPrompt(focusedQueuedPrompt)
         return

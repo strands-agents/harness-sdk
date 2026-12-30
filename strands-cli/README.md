@@ -213,7 +213,7 @@ redacted.
 
 `f` opens the Strands CLI in a new terminal tab to fix the project. The first message has the error, the project folder,
 and how dev loads agents. In a dev chat, a failed turn opens the **Agent turn failed** panel. That panel and the **Agent
-reload failed** panel have the same key. The new tab uses the built-in agent, not a saved default agent.
+reload failed** panel do the same with `Ctrl+F`. The new tab uses the built-in agent, not a saved default agent.
 
 A turn that fails because the model credentials expired opens no panel. The failed turn tells you to refresh the
 credentials and restart.

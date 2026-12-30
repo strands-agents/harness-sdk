@@ -119,3 +119,11 @@ it('shows what a tool call does above a long reason of an intervention', async (
   await ask(request)
   expect(screen()).toContain('danger')
 })
+
+it('sends what is typed beside an error with Enter', async () => {
+  const { controller, type, press, sent } = await openChat()
+  controller.showError('Agent reload failed', 'SyntaxError', { fixDirectory: '/project' })
+  await type('fix the file')
+  await press(ENTER)
+  await vi.waitFor(() => expect(sent).toEqual(['fix the file']))
+})
