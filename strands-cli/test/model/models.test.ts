@@ -333,6 +333,9 @@ describe('AgentModelRuntime thinking controls', () => {
 
   it.each([
     ['google/gemini-4-argon', ['low', 'medium', 'high']],
+    ['google/gemini-4-neon', ['low', 'medium', 'high', 'xhigh']],
+    ['google/gemini-4-hydrogen', ['low', 'medium', 'high', 'xhigh']],
+    ['google/gemini-helium', ['minimal', 'low', 'medium', 'high', 'xhigh']],
     ['google/gemini-3.6-flash', ['minimal', 'low', 'medium', 'high']],
     ['google/gemini-3.1-flash-lite-image', ['minimal', 'high']],
     ['bedrock-mantle/google.gemma-4-31b', ['none', 'high']],
