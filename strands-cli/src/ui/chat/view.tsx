@@ -49,7 +49,7 @@ import {
   useBrandAnimation,
   useIntroPlaying,
 } from '../startup.js'
-import { TranscriptViewport } from './transcript.js'
+import { SelectionOverlay, TranscriptViewport } from './transcript.js'
 import { MarkdownWidthContext } from '../markdown.js'
 import { PARTY_FRAME_INTERVAL_MS, usePartyFrame, useSpinner, FadeIn } from '../animation.js'
 import { Box, Text, ThemeProvider, useTheme } from '../theme.js'
@@ -123,9 +123,13 @@ function ChatViewContent({
   detailScroll = 0,
   dockLanguage,
   dockScroll,
-  transcriptScroll = 0,
+  transcriptTop,
+  transcriptHeld = false,
+  transcriptSelection,
   statusScroll = 0,
-  onMaxTranscriptScroll,
+  onTranscriptElement,
+  onTranscriptMeasure,
+  onDeckElement,
   pressedMetadata,
   hoveredMetadata,
   hoveredAction,
@@ -205,9 +209,16 @@ function ChatViewContent({
   detailScroll?: number
   dockLanguage?: ChatConfigurationLanguage
   dockScroll?: number
-  transcriptScroll?: number
+  /** The first transcript row on screen; without it the transcript follows its end. */
+  transcriptTop?: number
+  /** A selection drag keeps the transcript still. */
+  transcriptHeld?: boolean
+  transcriptSelection?: readonly ScreenSelectionSegment[]
   statusScroll?: number
-  onMaxTranscriptScroll?: (maximum: number) => void
+  onTranscriptElement?: (element: DOMElement | null) => void
+  onTranscriptMeasure?: (maximum: number, shift: number) => void
+  /** The composer and what rises from it, which can cover the end of the transcript. */
+  onDeckElement?: (element: DOMElement | null) => void
   pressedMetadata?: MetadataTarget
   hoveredMetadata?: MetadataTarget
   hoveredAction?: FooterAction
@@ -357,6 +368,8 @@ function ChatViewContent({
   const commandDeckHeight = composerStatusRows + restingEditorHeight + 2 + devPanelRows
   // A composer panel opens at full size and fades in; its contents carry the only animation.
   const expandedCommandDeckHeight = composerStatusRows + suggestionRows + editorHeight + 2 + devPanelRows
+  // An approval waits on the reader, so the chat ends above it instead of continuing underneath.
+  const reservedDeckHeight = composerPanel?.kind === 'permission' ? expandedCommandDeckHeight : commandDeckHeight
   // The dock stays up after a configuration turn ends, until the next prompt starts a turn.
   const configurationTurn = (snapshot.activeTurn ?? snapshot.completedTurns.at(-1))?.entries.some(
     (entry) =>
@@ -559,17 +572,20 @@ function ChatViewContent({
                     : {})}
                   notices={snapshot.notices}
                   settings={snapshot.settings}
-                  scrollOffset={transcriptScroll}
-                  layoutKey={`${terminalWidth}:${terminalHeight}:${commandDeckHeight}:${transcriptReservedRightWidth}`}
+                  {...(transcriptTop !== undefined ? { top: transcriptTop } : {})}
+                  held={transcriptHeld}
+                  {...(transcriptSelection ? { selection: transcriptSelection } : {})}
+                  layoutKey={`${terminalWidth}:${terminalHeight}:${reservedDeckHeight}:${transcriptReservedRightWidth}`}
                   {...(snapshot.runtime.devWorkspace
                     ? {
                         noticesAboveTurns: true,
-                        coveredBottomRows: Math.max(0, expandedCommandDeckHeight - commandDeckHeight),
+                        coveredBottomRows: Math.max(0, expandedCommandDeckHeight - reservedDeckHeight),
                       }
                     : {})}
                   {...(expandedToolGroups ? { expandedToolGroups } : {})}
                   {...(onToolGroupElement ? { onToolGroupElement } : {})}
-                  {...(onMaxTranscriptScroll ? { onMaxScrollChange: onMaxTranscriptScroll } : {})}
+                  {...(onTranscriptElement ? { onElement: onTranscriptElement } : {})}
+                  {...(onTranscriptMeasure ? { onMeasure: onTranscriptMeasure } : {})}
                   {...(snapshot.activeTurn ? { activeTurn: snapshot.activeTurn } : {})}
                 />
               </MarkdownWidthContext>
@@ -633,9 +649,10 @@ function ChatViewContent({
           </Box>
         ) : null}
       </Box>
-      <Box height={commandDeckHeight} flexShrink={0} />
+      <Box height={reservedDeckHeight} flexShrink={0} />
       <FadeIn animate={settings.animations && entranceFade} background={canvas}>
         <Box
+          {...(onDeckElement ? { ref: onDeckElement } : {})}
           position="absolute"
           display={startupContent ? 'none' : 'flex'}
           marginTop={Math.max(0, terminalHeight - expandedCommandDeckHeight)}
@@ -859,7 +876,7 @@ function ChatViewContent({
           <Text>{`\u001b[7m${segment.text}\u001b[27m`}</Text>
         </Box>
       ))}
-      {hasActivity && transcriptScroll > 0 && !snapshot.panel ? (
+      {hasActivity && transcriptTop !== undefined && !transcriptHeld && !snapshot.panel ? (
         <Box
           position="absolute"
           width="100%"

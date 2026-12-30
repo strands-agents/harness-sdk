@@ -45,11 +45,15 @@ const CONTROLS = [
     '↑↓ / PgUp / PgDn',
     '↑/↓ or the mouse wheel scrolls; Page Up/Down scrolls a page, Home/End jumps to the ends. Esc, Enter, or Backspace goes back.',
   ],
-  ['Copy text', 'Click and drag', 'Click and drag across visible text, then release to copy.'],
+  [
+    'Copy text',
+    'Click and drag',
+    'Click and drag across text, then release to copy. Hold at the top or bottom edge, or turn the wheel, to reach more of the conversation.',
+  ],
   [
     'Scroll conversation',
     'Wheel / PgUp / PgDn',
-    'Use the mouse wheel or Page Up/Down. Ctrl+↑/↓ scrolls, and Ctrl+Home/End jumps to the ends.',
+    'Use the mouse wheel or Page Up/Down. Ctrl+↑/↓ scrolls, and Ctrl+Home/End jumps to the ends; Home/End does too while the prompt is empty.',
   ],
 ] as const
 

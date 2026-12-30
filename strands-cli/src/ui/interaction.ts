@@ -325,11 +325,6 @@ export function revealPanelSelection(selected: number, start: number, capacity: 
   return boundedStart
 }
 
-export function scrollTranscript(current: number, direction: -1 | 1, maximum: number, step = 3): number {
-  const bounded = Math.max(0, Math.min(current, maximum))
-  return Math.max(0, Math.min(maximum, bounded - direction * step))
-}
-
 export function scrollDetail(
   current: number,
   direction: -1 | 1,
@@ -337,9 +332,8 @@ export function scrollDetail(
   followTail: boolean,
   step = 3
 ): number {
-  return followTail
-    ? scrollTranscript(current, direction, maximum, step)
-    : Math.max(0, Math.min(maximum, current + direction * step))
+  const next = followTail ? Math.max(0, Math.min(current, maximum)) - direction * step : current + direction * step
+  return Math.max(0, Math.min(maximum, next))
 }
 
 export function filterPanelRows(
@@ -625,7 +619,9 @@ export function elementContainsMouse(element: DOMElement, mouse: MouseInput): bo
   )
 }
 
-function elementBounds(element: DOMElement): { left: number; top: number; width: number; height: number } | undefined {
+export function elementBounds(
+  element: DOMElement
+): { left: number; top: number; width: number; height: number } | undefined {
   let current = element
   let left = 0
   let top = 0

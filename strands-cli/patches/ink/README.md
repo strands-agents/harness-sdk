@@ -22,3 +22,5 @@ What the patch changes, by file in `build/`:
   by row, so the screen is never blank.
 - `output.js`: text outside the viewport is skipped. This is from
   [Ink #1043](https://github.com/vadimdemedes/ink/pull/1043), which is newer than 8.0.0.
+
+`element-text.js` is not part of Ink. It reads the rows that an element paints, for copying a selection.

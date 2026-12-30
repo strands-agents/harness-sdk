@@ -133,6 +133,10 @@
     "#ink": {
       "types": "ink",
       "default": "./dist/ink/build/index.js"
+    },
+    "#ink/element-text": {
+      "types": "./patches/ink/element-text.d.ts",
+      "default": "./dist/ink/build/element-text.js"
     }
   }
 }

@@ -1180,7 +1180,7 @@ describe('ChatView', () => {
   })
 
   it('offers a jump to the bottom just above the composer only while the transcript is scrolled up', () => {
-    const render = (transcriptScroll: number): string[] =>
+    const render = (transcriptTop?: number): string[] =>
       sanitizeTerminalText(
         renderView({
           snapshot: snapshot({
@@ -1202,11 +1202,11 @@ describe('ChatView', () => {
           }),
           terminalWidth: 80,
           terminalHeight: 24,
-          transcriptScroll,
+          ...(transcriptTop !== undefined ? { transcriptTop } : {}),
         })
       ).split('\n')
 
-    expect(render(0).join('\n')).not.toContain('Jump to bottom')
+    expect(render().join('\n')).not.toContain('Jump to bottom')
     const scrolled = render(5)
     const jumpRow = scrolled.findIndex((line) => line.includes('Jump to bottom ↓'))
     expect(jumpRow).toBeGreaterThanOrEqual(0)

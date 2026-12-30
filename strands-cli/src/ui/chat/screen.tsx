@@ -63,6 +63,7 @@ import {
   type QueuedPromptAction,
   type QueuedPromptTarget,
 } from './view.js'
+import { useTranscriptScroll } from './transcript-scroll.js'
 import {
   agentGridLayout,
   moveAgentGridSelection,
@@ -102,7 +103,6 @@ import {
   revealPanelSelection,
   scrollDetail,
   scrollPanelViewport,
-  scrollTranscript,
   settingArrowValue,
   shouldToggleVoiceMute,
   sliderOptionAtMouse,
@@ -193,10 +193,7 @@ export function ChatApp({
   }, [])
   const [panelViewportStart, setPanelViewportStart] = useState(0)
   const [detailScroll, setDetailScroll] = useState(0)
-  const [transcriptScroll, setTranscriptScroll] = useState(0)
   const [statusScroll, setStatusScroll] = useState(0)
-  // A ref, not state: the maximum changes on every streamed line and only clamps scroll input.
-  const maxTranscriptScrollRef = useRef(0)
   const [pressedMetadata, setPressedMetadata] = useState<MetadataTarget>()
   const [hoveredMetadata, setHoveredMetadata] = useState<MetadataTarget>()
   const [pressedPanelFilter, setPressedPanelFilter] = useState<string>()
@@ -223,6 +220,11 @@ export function ChatApp({
   const [editingQueuedPromptId, setEditingQueuedPromptId] = useState<string>()
   const [screenSelection, setScreenSelection] = useState<readonly ScreenSelectionSegment[]>([])
   const { copyText, clipboardNotice } = useClipboard()
+  const [transcript, transcriptState] = useTranscriptScroll(
+    copyText,
+    [width, height, snapshot.conversationId, snapshot.panel?.id],
+    [snapshot.activeTurn, snapshot.completedTurns.length, snapshot.notices.length]
+  )
   const [frog, setFrog] = useState<{ id: number; variant: FrogVariant }>()
   const [frogBrandAnimationId, setFrogBrandAnimationId] = useState<number>()
   const [party, setParty] = useState(false)
@@ -316,8 +318,8 @@ export function ChatApp({
     const draft = conversationDrafts.current.get(snapshot.conversationId)
     setEditor(draft?.editor ?? emptyEditor())
     setAttachments(draft?.attachments ?? [])
-    setTranscriptScroll(0)
-  }, [snapshot.conversationId, setEditor, setAttachments])
+    transcript.follow()
+  }, [snapshot.conversationId, setEditor, setAttachments, transcript])
   const clearAttachments = useCallback((): void => {
     attachmentWorkRef.current = { pending: Promise.resolve() }
     setAttachments([])
@@ -589,7 +591,9 @@ export function ChatApp({
     detailScroll,
     ...(dockLanguage ? { dockLanguage } : {}),
     ...(dockScroll !== undefined ? { dockScroll } : {}),
-    transcriptScroll,
+    ...(transcriptState.top !== undefined ? { transcriptTop: transcriptState.top } : {}),
+    transcriptHeld: transcriptState.held,
+    transcriptSelection: transcriptState.selection,
     statusScroll,
     ...(actionableCommandToken ? { actionableCommandToken } : {}),
     ...(assistance ? { commandAssistance: assistance } : {}),
@@ -634,10 +638,6 @@ export function ChatApp({
   }, [])
   const registerJumpToBottomElement = useCallback((element: DOMElement | null): void => {
     jumpToBottomElement.current = element ?? undefined
-  }, [])
-  const updateMaxTranscriptScroll = useCallback((maximum: number): void => {
-    maxTranscriptScrollRef.current = maximum
-    setTranscriptScroll((value) => Math.min(value, maximum))
   }, [])
   const removeAttachment = useCallback(
     (path: string): void => {
@@ -925,9 +925,14 @@ export function ChatApp({
     panelSliderValueRef.current = activeSliderValue
   }, [activeSliderValue])
 
+  // A turn that the user starts comes into view. A queued message, a peer, or a background result does not move them.
+  const wasIdleRef = useRef(true)
   useEffect(() => {
-    setTranscriptScroll(0)
-  }, [snapshot.activeTurn?.id])
+    if (snapshot.activeTurn && snapshot.activeTurn.source === undefined && wasIdleRef.current) transcript.follow()
+  }, [snapshot.activeTurn?.id, transcript])
+  useEffect(() => {
+    wasIdleRef.current = snapshot.activeTurn === undefined && snapshot.queuedPrompts.length === 0
+  }, [snapshot.activeTurn, snapshot.queuedPrompts.length])
 
   useEffect(() => {
     if (!installableUpdate || consideredStartupUpdate.current === installableUpdate) return
@@ -962,6 +967,11 @@ export function ChatApp({
 
   const handleMouse = useCallback(
     (mouse: MouseInput): void => {
+      if (transcript.handleMouse(mouse)) {
+        if (mouse.action !== 'press') resetPressed()
+        if (!transcript.dragging) leftMouseDownRef.current = false
+        return
+      }
       if (!shouldProcessMouseInput(mouse, mouseMoveStateRef.current)) {
         return
       }
@@ -978,13 +988,18 @@ export function ChatApp({
         toolGroupPressRef.current = undefined
         selectionDragRef.current = undefined
         setScreenSelection([])
+        transcript.clearSelection()
         panelSliderDraggingRef.current = false
         setPressedPanelRow(undefined)
         setPressedPanelControl(undefined)
         setPressedSuggestion(undefined)
-        if (statusElement.current && elementContainsMouse(statusElement.current, mouse)) {
-          const { maxScroll } = composerStatusLayout(snapshot, terminalHeight)
-          setStatusScroll((value) => scrollDetail(value, scroll, maxScroll, false, 3))
+        const statusRows = composerStatusLayout(snapshot, terminalHeight).maxScroll
+        const overPanel = panelElement.current !== undefined && elementContainsMouse(panelElement.current, mouse)
+        if (statusRows > 0 && statusElement.current && elementContainsMouse(statusElement.current, mouse)) {
+          setStatusScroll((value) => scrollDetail(value, scroll, statusRows, false, 3))
+        } else if (snapshot.panel?.kind === 'permission' && !overPanel && transcript.contains(mouse)) {
+          // An approval sits under the chat that explains it, and the agent waits on it.
+          transcript.scroll(scroll)
         } else if (
           snapshot.panel?.kind === 'detail' ||
           snapshot.panel?.kind === 'help-detail' ||
@@ -1064,9 +1079,8 @@ export function ChatApp({
           setModelProfileSelection((selected) => Math.max(0, Math.min(total - 1, selected + scroll)))
         } else if (snapshot.panel?.kind === 'dev' && snapshot.panel.sticky) {
           // A question sits beside the chat: the wheel scrolls what is under it, the question's own text or the chat.
-          if (panelElement.current && elementContainsMouse(panelElement.current, mouse))
-            devPanelClicks.wheelAt(mouse)?.(scroll)
-          else setTranscriptScroll((value) => scrollTranscript(value, scroll, maxTranscriptScrollRef.current))
+          if (overPanel) devPanelClicks.wheelAt(mouse)?.(scroll)
+          else transcript.scroll(scroll)
         } else if (snapshot.panel) {
           const rows = panelRows ?? []
           const capacity = panelRowCapacity(
@@ -1106,7 +1120,7 @@ export function ChatApp({
             setSuggestionSelection(nextSelection)
           }
         } else {
-          setTranscriptScroll((value) => scrollTranscript(value, scroll, maxTranscriptScrollRef.current))
+          transcript.scroll(scroll)
         }
         return
       }
@@ -1117,7 +1131,7 @@ export function ChatApp({
       const footerAction =
         !snapshot.panel || footerTarget === 'settings' || footerTarget === 'setup' ? footerTarget : undefined
       const jumpToBottomHit =
-        !snapshot.panel && viewPropsRef.current.transcriptScroll > 0 && jumpToBottomElement.current
+        !snapshot.panel && viewPropsRef.current.transcriptTop !== undefined && jumpToBottomElement.current
           ? elementContainsMouse(jumpToBottomElement.current, mouse)
           : false
       const panelRowIndex = snapshot.panel ? elementAtMouse(panelRowElements, mouse) : undefined
@@ -1186,15 +1200,22 @@ export function ChatApp({
         attachmentPressRef.current = attachmentTarget
         setFocusedAttachment(undefined)
         setScreenSelection([])
-        selectionDragRef.current =
+        transcript.clearSelection()
+        const overControl =
           sliderHit ||
-          panelControlTarget ||
-          toolGroupTarget ||
-          queuedPromptTarget ||
-          attachmentTarget ||
+          panelControlTarget !== undefined ||
+          toolGroupTarget !== undefined ||
+          queuedPromptTarget !== undefined ||
+          attachmentTarget !== undefined ||
           backgroundTaskHit ||
           devJobsHit ||
           jumpToBottomHit
+        const transcriptOnScreen =
+          !snapshot.panel || snapshot.panel.kind === 'dev' || isComposerPanel(snapshot.panel.kind)
+        const overTranscript = !overControl && transcriptOnScreen && !panelHit && transcript.contains(mouse)
+        if (overTranscript) transcript.press(mouse)
+        selectionDragRef.current =
+          overControl || overTranscript
             ? undefined
             : {
                 anchor: mouse,
@@ -1334,7 +1355,7 @@ export function ChatApp({
         setPanelKeyboard(true)
         devPanelClick()
       } else if (jumpToBottomHit) {
-        setTranscriptScroll(0)
+        transcript.follow()
       } else if (panelFilterId) {
         if (snapshot.panel?.kind === 'models' && panelFilterId.startsWith('aws-profile:')) {
           void activateRow({ label: '', description: '', value: panelFilterId })
@@ -1445,6 +1466,7 @@ export function ChatApp({
       setEditor,
       suggestionElements,
       toolGroupElements,
+      transcript,
     ]
   )
 
@@ -1470,6 +1492,8 @@ export function ChatApp({
         handleMouse(mouse)
         return
       }
+      const stoppedDrag = transcript.dragging
+      transcript.cancel()
       selectionDragRef.current = undefined
       setScreenSelection([])
       resetHover()
@@ -1485,6 +1509,9 @@ export function ChatApp({
         handleExit(character === 'c' ? 130 : 0)
         return
       }
+      if (stoppedDrag && key.escape) return
+      const scrollPage = Math.max(3, terminalHeight - 8)
+      if (snapshot.panel?.kind === 'permission' && key.ctrl && transcript.scrollKey(key, scrollPage)) return
       // A sticky panel can hand the keyboard to the input; Tab takes it back.
       const inputHasKeyboard = snapshot.panel?.kind === 'dev' && snapshot.panel.sticky === true && !panelKeyboard
       if (snapshot.panel?.kind === 'dev') {
@@ -1501,6 +1528,7 @@ export function ChatApp({
       }
 
       if (snapshot.composerStatus) {
+        if (!snapshot.panel) transcript.scrollKey(key, scrollPage, true)
         return
       }
 
@@ -2105,6 +2133,13 @@ export function ChatApp({
         if (prompts[next]) editQueuedPrompt(prompts[next].id)
         return
       }
+      if (
+        (suggestions.length === 0 || key.ctrl) &&
+        transcript.scrollKey(key, scrollPage, currentEditor.input.length === 0)
+      ) {
+        return
+      }
+
       const statuses = statusTargets(snapshot)
       if (
         key.tab &&
@@ -2217,27 +2252,6 @@ export function ChatApp({
         }
       }
 
-      if (key.pageUp || key.pageDown || (key.ctrl && (key.upArrow || key.downArrow || key.home || key.end))) {
-        if (key.ctrl && key.home) {
-          setTranscriptScroll(maxTranscriptScrollRef.current)
-          return
-        }
-        if (key.ctrl && key.end) {
-          setTranscriptScroll(0)
-          return
-        }
-        const direction = key.pageUp || key.upArrow ? -1 : 1
-        setTranscriptScroll((value) =>
-          scrollTranscript(
-            value,
-            direction,
-            maxTranscriptScrollRef.current,
-            key.pageUp || key.pageDown ? Math.max(3, terminalHeight - 8) : 3
-          )
-        )
-        return
-      }
-
       if (shouldToggleVoiceMute(character, key, currentEditor.input, snapshot.voice?.status)) {
         controller.toggleVoiceMute?.()
         return
@@ -2290,6 +2304,7 @@ export function ChatApp({
       queuedPromptElements,
       selectPanelRow,
       setEditor,
+      transcript,
     ]
   )
   const inputHandlerRef = useRef({ handleInput, editingQueuedPromptId, currentInputQueue })
@@ -2393,7 +2408,9 @@ export function ChatApp({
       {...(installableUpdate ? { availableUpdate: installableUpdate } : {})}
       {...(hoveredMetadata ? { hoveredMetadata } : {})}
       {...(controller.voice ? { voice: controller.voice } : {})}
-      onMaxTranscriptScroll={updateMaxTranscriptScroll}
+      onTranscriptElement={transcript.setViewport}
+      onTranscriptMeasure={transcript.measured}
+      onDeckElement={transcript.setDeck}
       onMetadataElement={registerMetadataElement}
       onPanelElement={registerPanelElement}
       onDockElement={registerDockElement}

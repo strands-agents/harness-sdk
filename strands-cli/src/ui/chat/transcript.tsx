@@ -6,6 +6,8 @@ import { CompletedTurnView, TurnView } from './transcript-turn.js'
 import { registerElement } from '../interaction.js'
 import { Text, useTheme } from '../theme.js'
 import { hyperlinkEscapes } from '../../terminal/terminal.js'
+import type { ScreenSelectionSegment } from '../../terminal/mouse-input.js'
+import { anchorsAtRow, rowWithin, type RowAnchor } from './transcript-scroll.js'
 
 export interface TranscriptWindow {
   start: number
@@ -16,35 +18,37 @@ export interface TranscriptWindow {
 
 export interface TranscriptLayoutPlan {
   window: TranscriptWindow
-  /** The scroll offset after clamping to the measured content, in rows. */
-  scrollOffset: number
+  /** The first content row to show, or `undefined` to follow the end. */
+  top: number | undefined
 }
 
 /**
  * Decide which completed turns to mount and how far to scroll the transcript from the heights
  * measured so far. An `undefined` height marks a turn that has not been measured yet; such turns are
  * always mounted so the next measurement can fill them in. A zero viewport height means nothing has
- * been measured at all, so every turn mounts.
+ * been measured at all, so every turn mounts. `top` is clamped only once every height is known: an unmeasured turn
+ * counts as empty, and clamping to that would move the view.
  */
 export function planTranscriptLayout(
   heights: readonly (number | undefined)[],
   rootHeight: number,
   activeHeight: number,
   viewportHeight: number,
-  scrollOffset: number
+  top: number | undefined
 ): TranscriptLayoutPlan {
   const known = heights.map((height) => Math.max(0, height ?? 0))
   const contentHeight = rootHeight + known.reduce((sum, height) => sum + height, 0) + activeHeight
-  const bounded = Math.max(0, Math.min(scrollOffset, contentHeight - viewportHeight))
   if (viewportHeight <= 0) {
     return {
       window: { start: 0, end: heights.length, before: 0, after: 0 },
-      scrollOffset: bounded,
+      top,
     }
   }
-  const visibleStart = Math.max(0, contentHeight - viewportHeight - bounded)
-  const window = transcriptWindow(known, visibleStart - rootHeight, visibleStart + viewportHeight - rootHeight)
+  const maximum = Math.max(0, contentHeight - viewportHeight)
   const firstUnmeasured = heights.findIndex((height) => height === undefined)
+  const bounded = top === undefined || firstUnmeasured !== -1 ? top : Math.min(top, maximum)
+  const visibleStart = bounded ?? maximum
+  const window = transcriptWindow(known, visibleStart - rootHeight, visibleStart + viewportHeight - rootHeight)
   if (firstUnmeasured !== -1) {
     const lastUnmeasured = [...heights].lastIndexOf(undefined)
     window.start = Math.min(window.start, firstUnmeasured)
@@ -52,12 +56,12 @@ export function planTranscriptLayout(
     window.before = known.slice(0, window.start).reduce((sum, height) => sum + height, 0)
     window.after = known.slice(window.end).reduce((sum, height) => sum + height, 0)
   }
-  return { window, scrollOffset: bounded }
+  return { window, top: bounded }
 }
 
 export function sameTranscriptLayoutPlan(previous: TranscriptLayoutPlan, next: TranscriptLayoutPlan): boolean {
   return (
-    previous.scrollOffset === next.scrollOffset &&
+    previous.top === next.top &&
     previous.window.start === next.window.start &&
     previous.window.end === next.window.end &&
     previous.window.before === next.window.before &&
@@ -125,19 +129,20 @@ function measuredHeight(cache: TranscriptMeasurementCache, turn: ChatTurn, notic
 
 export const TranscriptViewport = memo(function TranscriptViewport({
   header,
-  turns,
-  activeTurn,
   approvalToolName,
   interruptKey,
-  notices,
   settings,
-  scrollOffset,
+  top,
+  held = false,
+  selection,
   layoutKey,
   coveredBottomRows = 0,
   noticesAboveTurns = false,
-  onMaxScrollChange,
+  onElement,
+  onMeasure,
   expandedToolGroups = EMPTY_TOOL_GROUPS,
   onToolGroupElement,
+  ...content
 }: {
   header?: ReactElement
   turns: readonly ChatTurn[]
@@ -147,21 +152,32 @@ export const TranscriptViewport = memo(function TranscriptViewport({
   interruptKey?: string
   notices: readonly ChatNotice[]
   settings: ChatSnapshot['settings']
-  scrollOffset: number
+  /** The first content row to show; without it the view follows the end. */
+  top?: number
+  /** Keeps showing the turns of the last render, so output that arrives does not move text being selected. */
+  held?: boolean
+  /** Selected text, in content rows. */
+  selection?: readonly ScreenSelectionSegment[]
   layoutKey: string
   coveredBottomRows?: number
   noticesAboveTurns?: boolean
-  onMaxScrollChange?: (maximum: number) => void
+  onElement?: (element: DOMElement | null) => void
+  /** The furthest `top`, and the rows by which the text at `top` moved because something above it changed height. */
+  onMeasure?: (maximum: number, shift: number) => void
   expandedToolGroups?: ReadonlySet<string>
   onToolGroupElement?: (id: string, element: DOMElement | null) => void
 }): ReactElement {
+  const shownContent = useRef(content)
+  if (!held) shownContent.current = content
+  const { turns, activeTurn, notices } = shownContent.current
   const viewportRef = useRef<DOMElement>(null)
+  const anchorRef = useRef<{ top: number; anchors: readonly RowAnchor[] } | undefined>(undefined)
   const contentRef = useRef<DOMElement>(null)
   const headerRef = useRef<DOMElement>(null)
   const rootNoticesRef = useRef<DOMElement>(null)
   const activeTurnRef = useRef<DOMElement>(null)
   const completedTurnRefs = useRef(new Map<string, DOMElement>())
-  const maximumRef = useRef(0)
+  const maximumRef = useRef<number | undefined>(undefined)
   const renderedPlanRef = useRef<TranscriptLayoutPlan | undefined>(undefined)
   const measurementRenders = useRef({ inputs: [] as unknown[], count: 0 })
   const [, setMeasurementVersion] = useState(0)
@@ -211,13 +227,31 @@ export const TranscriptViewport = memo(function TranscriptViewport({
     cache.rootHeight,
     cache.activeTurnId === activeTurn?.id ? cache.activeHeight : 0,
     cache.viewportHeight,
-    scrollOffset
+    top
   )
   renderedPlanRef.current = plan
   const visibleUnits = completedUnits.slice(plan.window.start, plan.window.end)
-  const inputs = [cache, completedUnits, activeTurn, scrollOffset, header, settings]
+  const inputs = [cache, completedUnits, activeTurn, top, header, settings]
   if (inputs.some((input, index) => input !== measurementRenders.current.inputs[index])) {
     measurementRenders.current = { inputs, count: 0 }
+  }
+
+  const anchorShift = (contentElement: DOMElement): number => {
+    if (top === undefined) {
+      anchorRef.current = undefined
+      return 0
+    }
+    const { anchors, top: anchoredTop } = anchorRef.current ?? {}
+    // An element that is gone, such as hidden reasoning, leaves its place to the one around it.
+    const mounted =
+      anchoredTop === top ? anchors?.find(({ element }) => rowWithin(element, contentElement) !== undefined) : undefined
+    if (mounted) {
+      const { element, row } = mounted
+      const shift = rowWithin(element, contentElement)! + Math.min(row, measureElement(element).height - 1) - top
+      if (shift !== 0 || mounted === anchors![0]) return shift
+    }
+    anchorRef.current = { top, anchors: anchorsAtRow(contentElement, top) }
+    return 0
   }
 
   // Yoga computes layout before effects run, so measuring here reads the committed frame. Nothing
@@ -251,16 +285,17 @@ export const TranscriptViewport = memo(function TranscriptViewport({
     cache.activeHeight = activeTurnRef.current ? measureElement(activeTurnRef.current).height : 0
     cache.viewportHeight = measureElement(viewportRef.current).height
     const maximum = Math.max(0, measureElement(contentRef.current).height - cache.viewportHeight)
-    if (maximum !== maximumRef.current) {
+    const shift = anchorShift(contentRef.current)
+    if (maximum !== maximumRef.current || shift !== 0) {
       maximumRef.current = maximum
-      onMaxScrollChange?.(maximum)
+      onMeasure?.(maximum, shift)
     }
     const next = planTranscriptLayout(
       completedUnits.map((unit) => measuredHeight(cache, unit.turn, unit.noticesKey)),
       cache.rootHeight,
       cache.activeHeight,
       cache.viewportHeight,
-      scrollOffset
+      top
     )
     if (
       sameTranscriptLayoutPlan(renderedPlanRef.current!, next) ||
@@ -273,11 +308,20 @@ export const TranscriptViewport = memo(function TranscriptViewport({
   }
   useLayoutEffect(measureLayout)
 
-  // Flexbox keeps short content at the top and overflowing content on the bottom edge, so a frame
-  // rendered before measurement (a just-completed turn, a fresh mount) stays anchored.
+  // Flexbox pins the edge that must not move: the top while scrolled up, the bottom while following. A frame rendered
+  // before measurement (a streamed chunk, a just-completed turn, a fresh mount) is then already in place.
   return (
-    <Box ref={viewportRef} flexDirection="column" flexGrow={1} overflowY="hidden" justifyContent="flex-end">
-      <Box ref={contentRef} flexDirection="column" flexShrink={0} minHeight="100%" marginBottom={-plan.scrollOffset}>
+    <Box
+      ref={(element) => {
+        viewportRef.current = element
+        onElement?.(element)
+      }}
+      flexDirection="column"
+      flexGrow={1}
+      overflowY="hidden"
+      justifyContent={plan.top === undefined ? 'flex-end' : 'flex-start'}
+    >
+      <Box ref={contentRef} flexDirection="column" flexShrink={0} minHeight="100%" marginTop={-(plan.top ?? 0)}>
         {noticesAboveTurns ? (
           <>
             <Box ref={headerRef} flexDirection="column">
@@ -338,10 +382,37 @@ export const TranscriptViewport = memo(function TranscriptViewport({
         {coveredBottomRows > 0 ? (
           <Box flexGrow={COVERED_ROWS_GROW} flexBasis={0} maxHeight={coveredBottomRows} />
         ) : null}
+        <SelectionOverlay segments={selection} />
       </Box>
     </Box>
   )
 })
+
+/** Selected text in reverse video, over the text it covers. `offset` is where column 0 of the segments is drawn. */
+export function SelectionOverlay({
+  segments,
+  offset = 0,
+}: {
+  segments: readonly ScreenSelectionSegment[] | undefined
+  offset?: number
+}): ReactElement | undefined {
+  if (!segments) return undefined
+  return (
+    <>
+      {segments.map((segment) => (
+        <Box
+          key={`${segment.row}:${segment.column}`}
+          position="absolute"
+          marginLeft={segment.column + offset}
+          marginTop={segment.row}
+          aria-hidden
+        >
+          <Text>{`\u001b[7m${segment.text}\u001b[27m`}</Text>
+        </Box>
+      ))}
+    </>
+  )
+}
 
 function NoticeView({ notice }: { notice: ChatNotice }): ReactElement {
   const theme = useTheme()

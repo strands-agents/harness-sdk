@@ -16,7 +16,6 @@ import {
   revealPanelSelection,
   scrollDetail,
   scrollPanelViewport,
-  scrollTranscript,
   shouldToggleVoiceMute,
 } from '../../src/ui/interaction.js'
 import { planTranscriptLayout, transcriptWindow } from '../../src/ui/chat/transcript.js'
@@ -408,22 +407,29 @@ describe('panel helpers', () => {
     expect(moveSelection(8, { pageDown: true }, 2, 5)).toBe(1)
   })
 
-  it('clamps the scroll offset to the measured overflow', () => {
-    expect(planTranscriptLayout([4, 6, 3], 2, 5, 8, 0)).toMatchObject({ scrollOffset: 0 })
-    expect(planTranscriptLayout([4, 6, 3], 2, 5, 8, 5)).toMatchObject({ scrollOffset: 5 })
-    expect(planTranscriptLayout([4, 6, 3], 2, 5, 8, 99)).toMatchObject({ scrollOffset: 12 })
-    expect(planTranscriptLayout([1, 1], 0, 2, 8, 3)).toMatchObject({ scrollOffset: 0 })
+  it('clamps the first shown row to the measured overflow', () => {
+    expect(planTranscriptLayout([4, 6, 3], 2, 5, 8, undefined).top).toBeUndefined()
+    expect(planTranscriptLayout([4, 6, 3], 2, 5, 8, 5).top).toBe(5)
+    expect(planTranscriptLayout([4, 6, 3], 2, 5, 8, 99).top).toBe(12)
+    expect(planTranscriptLayout([1, 1], 0, 2, 8, 3).top).toBe(0)
+    // An unmeasured turn counts as empty, so its content is not a limit yet.
+    expect(planTranscriptLayout([4, undefined, 3], 2, 5, 8, 99).top).toBe(99)
   })
 
   it('mounts every turn until the viewport is measured and always mounts unmeasured turns', () => {
-    expect(planTranscriptLayout([4, undefined, 3], 0, 0, 0, 0).window).toEqual({
+    expect(planTranscriptLayout([4, undefined, 3], 0, 0, 0, undefined).window).toEqual({
       start: 0,
       end: 3,
       before: 0,
       after: 0,
     })
-    expect(planTranscriptLayout([4, 6, 3, 5], 0, 0, 6, 0).window).toEqual({ start: 2, end: 4, before: 10, after: 0 })
-    expect(planTranscriptLayout([4, undefined, 3, 5], 0, 0, 6, 0).window).toEqual({
+    expect(planTranscriptLayout([4, 6, 3, 5], 0, 0, 6, undefined).window).toEqual({
+      start: 2,
+      end: 4,
+      before: 10,
+      after: 0,
+    })
+    expect(planTranscriptLayout([4, undefined, 3, 5], 0, 0, 6, undefined).window).toEqual({
       start: 1,
       end: 4,
       before: 4,
@@ -431,12 +437,11 @@ describe('panel helpers', () => {
     })
   })
 
-  it('scrolls the transcript without exceeding the viewport', () => {
-    expect(scrollTranscript(0, -1, 12)).toBe(3)
-    expect(scrollTranscript(3, 1, 12)).toBe(0)
-    expect(scrollTranscript(10, -1, 12)).toBe(12)
-    expect(scrollTranscript(2, 1, 12, 8)).toBe(0)
+  it('scrolls the text of a panel without exceeding the viewport', () => {
     expect(scrollDetail(0, -1, 12, true)).toBe(3)
+    expect(scrollDetail(3, 1, 12, true)).toBe(0)
+    expect(scrollDetail(10, -1, 12, true)).toBe(12)
+    expect(scrollDetail(2, 1, 12, true, 8)).toBe(0)
     expect(scrollDetail(0, 1, 12, false)).toBe(3)
     expect(scrollDetail(3, -1, 12, false)).toBe(0)
   })

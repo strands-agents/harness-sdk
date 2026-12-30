@@ -31,8 +31,14 @@ export async function mountElement(element: ReactElement, columns = 100, rows = 
       await instance.waitUntilRenderFlush()
     }
   }
+  const resize = async (nextColumns: number, nextRows: number): Promise<void> => {
+    output.columns = nextColumns
+    output.rows = nextRows
+    output.emit('resize')
+    await instance.waitUntilRenderFlush()
+  }
   const row = (text: string): number => frame().findIndex((line) => line.includes(text))
-  return { instance, press, row, lines: frame, screen: (): string => frame().join('\n') }
+  return { instance, press, resize, row, lines: frame, screen: (): string => frame().join('\n') }
 }
 
 /** The chat on a terminal of `columns` by `rows`. */
