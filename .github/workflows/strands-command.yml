@@ -73,7 +73,6 @@ jobs:
       # These both are needed to add the `strands-running` label to issues and prs
       issues: write
       pull-requests: write
-    # Finalize acts on these. Job outputs can't be changed by the agent job; the artifact can.
     outputs:
       issue_id: ${{ steps.parse.outputs.issue_id }}
       mode: ${{ steps.parse.outputs.mode }}
