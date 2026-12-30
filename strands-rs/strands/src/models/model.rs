@@ -295,7 +295,7 @@ pub trait Model: Send + Sync + 'static {
     /// the agent can react: [`ModelThrottledError`](crate::ModelThrottledError) and
     /// [`ModelNetworkError`](crate::ModelNetworkError) are retried by the default retry strategy,
     /// and [`ContextWindowOverflowError`](crate::ContextWindowOverflowError) makes the
-    /// conversation manager reduce the context. Keep the provider's error as the source.
+    /// context manager reduce the context. Keep the provider's error as the source.
     fn stream(&self, request: ModelRequest) -> BoxStream<'static, Result<ModelStreamEvent>>;
 
     /// Streams the response with content blocks and the final message assembled.

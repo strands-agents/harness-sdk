@@ -134,7 +134,8 @@ impl LocalAgent {
         self.context_manager = context_manager;
     }
 
-    /// The resolved context manager, when a preset, configuration or instance was given.
+    /// The resolved context manager: the one a preset, configuration or instance built, or the
+    /// overflow-only fallback when `AgentConfig::context_manager` was unset.
     pub(crate) fn context_manager(&self) -> Option<&ContextManager> {
         self.context_manager.as_ref()
     }
