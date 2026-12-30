@@ -25,6 +25,28 @@ describe('KeywordSearchStrategy', () => {
     expect(results).toStrictEqual([{ key: 'notes/dark-mode.md', score: 2, data }])
   })
 
+  it('scores only the entries under a prefix', async () => {
+    const storage = new InMemoryStorage()
+    await storage.write('notes/dark-mode.md', new TextEncoder().encode('enable dark mode'))
+    await storage.write('logs/dark-mode.md', new TextEncoder().encode('enable dark mode'))
+
+    const results = await KeywordSearchStrategy.search(storage, 'dark mode', { prefix: 'notes/' })
+
+    expect(results.map((result) => result.key)).toStrictEqual(['notes/dark-mode.md'])
+  })
+
+  it('does not read the entries a prefix excludes', async () => {
+    const storage = new InMemoryStorage()
+    await storage.write('notes/a.md', new TextEncoder().encode('dark mode'))
+    await storage.write('logs/b.md', new TextEncoder().encode('dark mode'))
+    using readSpy = vi.spyOn(storage, 'read')
+
+    await KeywordSearchStrategy.search(storage, 'dark mode', { prefix: 'notes/' })
+
+    // The scan reads what it lists, so a prefix has to narrow the listing to be worth anything.
+    expect(readSpy.mock.calls.map(([key]) => key)).toStrictEqual(['notes/a.md'])
+  })
+
   it('skips entries whose read throws', async () => {
     const storage = new InMemoryStorage()
     await storage.write('good.md', new TextEncoder().encode('dark mode'))

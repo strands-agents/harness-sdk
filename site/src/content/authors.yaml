@@ -272,6 +272,11 @@
   role: "Principal Developer Advocate, AWS"
   bio: Morgan Willis is a Principal Developer Advocate at AWS working on agents.
 
+- id: hatim-kagalwala
+  name: Hatim Kagalwala
+  role: "Senior Applied Scientist, Amazon"
+  bio: Senior Applied Scientist at Amazon
+
 - id: mackenzie-zastrow
   name: Mackenzie Zastrow
   role: "Senior Software Engineer, AWS"

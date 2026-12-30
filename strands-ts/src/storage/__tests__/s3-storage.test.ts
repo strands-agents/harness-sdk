@@ -131,8 +131,23 @@ describe('S3Storage', () => {
 
       const results = await storage.search!('hello')
 
-      expect(mockStrategy.search).toHaveBeenCalledWith(storage, 'hello')
+      expect(mockStrategy.search).toHaveBeenCalledWith(storage, 'hello', undefined)
       expect(results).toEqual([{ key: 'found.md', score: 1 }])
+    })
+
+    it('drops results outside the prefix from a strategy that ignores it', async () => {
+      const mockStrategy = {
+        search: vi.fn().mockResolvedValue([
+          { key: 'notes/a.md', score: 1 },
+          { key: 'logs/b.md', score: 1 },
+        ]),
+      }
+      const storage = new S3Storage('my-bucket', { searchStrategy: mockStrategy })
+
+      const results = await storage.search!('hello', { prefix: '/notes//' })
+
+      expect(mockStrategy.search).toHaveBeenCalledWith(storage, 'hello', { prefix: 'notes/' })
+      expect(results).toEqual([{ key: 'notes/a.md', score: 1 }])
     })
 
     it('calls strategy.index on write when present', async () => {
@@ -345,7 +360,7 @@ describe('S3Storage', () => {
       await scoped.search('query')
 
       expect(strategy.index).toHaveBeenCalledWith(scoped, 'deploy.md', expect.any(Uint8Array))
-      expect(strategy.search).toHaveBeenCalledWith(scoped, 'query')
+      expect(strategy.search).toHaveBeenCalledWith(scoped, 'query', undefined)
     })
   })
 })

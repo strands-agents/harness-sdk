@@ -26,9 +26,17 @@ from strands.agent.conversation_manager.null_conversation_manager import NullCon
 from strands.agent.conversation_manager.sliding_window_conversation_manager import SlidingWindowConversationManager
 from strands.agent.state import AgentState
 from strands.handlers.callback_handler import PrintingCallbackHandler, null_callback_handler
-from strands.hooks import BeforeInvocationEvent, BeforeModelCallEvent, BeforeToolCallEvent, MessageAddedEvent
+from strands.hooks import (
+    AfterModelCallEvent,
+    AfterToolsEvent,
+    BeforeInvocationEvent,
+    BeforeModelCallEvent,
+    BeforeToolCallEvent,
+    MessageAddedEvent,
+)
 from strands.interrupt import Interrupt, PendingToolExecution
 from strands.memory import MemoryManager, MemoryManagerConfig
+from strands.middleware import ExecuteToolStage, InvokeModelStage
 from strands.models.bedrock import DEFAULT_BEDROCK_MODEL_ID, BedrockModel
 from strands.models.routing import ModelRouter
 from strands.session.repository_session_manager import RepositorySessionManager
@@ -41,6 +49,7 @@ from strands.types.exceptions import (
     CheckpointException,
     ConcurrencyException,
     ContextWindowOverflowException,
+    EmptyToolUseException,
     EventLoopException,
 )
 from strands.types.session import Session, SessionAgent, SessionMessage, SessionType
@@ -806,7 +815,9 @@ def test_agent__call__retry_with_overwritten_tool(mock_model, agent, tool, agene
         ),
     ],
 )
-def test_agent__call__retries_tool_use_that_names_no_tool(glitch_deltas, mock_model, agent, agenerator):
+def test_agent__call__retries_tool_use_that_names_no_tool(
+    glitch_deltas, mock_model, agent, agenerator, callback_handler
+):
     usage = {
         "metadata": {"usage": {"inputTokens": 10, "outputTokens": 5, "totalTokens": 15}, "metrics": {"latencyMs": 100}}
     }
@@ -843,6 +854,8 @@ def test_agent__call__retries_tool_use_that_names_no_tool(glitch_deltas, mock_mo
         "totalTokens": 15 * calls,
     }
     assert agent.event_loop_metrics.accumulated_metrics["latencyMs"] == 100 * calls
+    # Re-asks do not back off, so no throttle event reaches the callback handler.
+    assert not any("event_loop_throttled_delay" in call.kwargs for call in callback_handler.call_args_list)
     assert result.message["content"] == [{"text": "the vault code is 4417"}]
     assert agent.messages == [
         {"role": "user", "content": [{"text": "test message"}], "tracking_id": unittest.mock.ANY},
@@ -906,14 +919,14 @@ def test_agent__call__tool_use_names_no_tool_in_a_later_cycle_raises_event_loop_
     prior_turn, glitch, mock_model, agent, agenerator, user
 ):
     first_reply, (assistant_block, user_block) = prior_turn
-    mock_model.mock_stream.side_effect = [agenerator(first_reply), *(agenerator(glitch) for _ in range(3))]
+    # The default ModelRetryStrategy makes 6 attempts.
+    mock_model.mock_stream.side_effect = [agenerator(first_reply), *(agenerator(glitch) for _ in range(6))]
 
     with pytest.raises(EventLoopException) as caught:
         agent("test message", structured_output_model=type(user), limits={"structured_output_attempts": 3})
 
-    assert isinstance(caught.value.original_exception, ValueError)
-    assert "no toolUse block" in str(caught.value.original_exception)
-    assert mock_model.mock_stream.call_count == 4
+    assert isinstance(caught.value.original_exception, EmptyToolUseException)
+    assert mock_model.mock_stream.call_count == 7
     assert agent.messages == [
         {"role": "user", "content": [{"text": "test message"}], "tracking_id": unittest.mock.ANY},
         {
@@ -924,6 +937,44 @@ def test_agent__call__tool_use_names_no_tool_in_a_later_cycle_raises_event_loop_
         },
         {"role": "user", "content": [user_block], "tracking_id": unittest.mock.ANY},
     ]
+
+
+def test_agent__call__tool_use_names_no_tool_without_retry_strategy_raises(glitch, mock_model, agenerator):
+    mock_model.mock_stream.side_effect = [agenerator(glitch)]
+    agent = Agent(model=mock_model, retry_strategy=None)
+
+    with pytest.raises(EmptyToolUseException):
+        agent("test message")
+
+    assert mock_model.mock_stream.call_count == 1
+    assert agent.messages == [{"role": "user", "content": [{"text": "test message"}], "tracking_id": unittest.mock.ANY}]
+
+
+def test_agent__call__hook_that_strips_tool_use_raises_without_retry(mock_model, agenerator, tool_decorated):
+    mock_model.mock_stream.side_effect = [
+        agenerator(
+            [
+                {"contentBlockStart": {"start": {"toolUse": {"toolUseId": "t1", "name": "tool_decorated"}}}},
+                {"contentBlockDelta": {"delta": {"toolUse": {"input": '{"random_string": "abc"}'}}}},
+                {"contentBlockStop": {}},
+                {"messageStop": {"stopReason": "tool_use"}},
+            ]
+        )
+    ]
+    agent = Agent(model=mock_model, tools=[tool_decorated])
+
+    def redact(event: AfterModelCallEvent) -> None:
+        if event.stop_response is not None:
+            event.stop_response.message["content"] = [{"text": "[redacted]"}]
+
+    agent.add_hook(redact, AfterModelCallEvent)
+
+    with pytest.raises(ValueError, match="after the AfterModelCallEvent hooks ran") as caught:
+        agent("test message")
+
+    assert not isinstance(caught.value, EmptyToolUseException)
+    assert mock_model.mock_stream.call_count == 1
+    assert agent.messages == [{"role": "user", "content": [{"text": "test message"}], "tracking_id": unittest.mock.ANY}]
 
 
 def test_agent__call__tool_use_names_no_tool_in_a_later_cycle_recovers(
@@ -4333,6 +4384,256 @@ async def test_agent_span_ends_on_generator_exit():
     assert len(agent_spans) == 1
     assert agent_spans[0].status.status_code == StatusCode.UNSET
     assert agent_spans[0].attributes["strands.cancellation.type"] == "GeneratorExit"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("should_break", "open_span"),
+    [
+        (lambda event: "message" in event and event["message"]["role"] == "user", "execute_event_loop_cycle"),
+        (lambda event: "contentBlockDelta" in event.get("event", {}), "chat"),
+    ],
+    ids=["after_tool_result", "mid_model_stream"],
+)
+async def test_stream_async_early_aclose_closes_nested_generators_and_cycle_span(caplog, should_break, open_span):
+    """Closing stream_async early closes all nested generators synchronously and ends the open spans."""
+    import gc
+    import logging
+    import sys
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+
+    tracer = Tracer()
+    tracer.tracer_provider = provider
+    tracer.tracer = provider.get_tracer(tracer.service_name)
+
+    @strands.tool
+    def add_numbers(a: int, b: int) -> int:
+        """Add two numbers."""
+        return a + b
+
+    model = MockedModelProvider(
+        [
+            {
+                "role": "assistant",
+                "content": [{"toolUse": {"toolUseId": "t1", "name": "add_numbers", "input": {"a": 1, "b": 2}}}],
+            },
+            {"role": "assistant", "content": [{"text": "done"}]},
+        ]
+    )
+
+    gc_finalized: list[str] = []
+    prev_hooks = sys.get_asyncgen_hooks()
+
+    def _record_finalizer(ag):
+        gc_finalized.append(ag.__qualname__)
+        if prev_hooks.finalizer is not None:
+            prev_hooks.finalizer(ag)
+
+    sys.set_asyncgen_hooks(firstiter=prev_hooks.firstiter, finalizer=_record_finalizer)
+    try:
+        with (
+            unittest.mock.patch("strands.agent.agent.get_tracer", return_value=tracer),
+            unittest.mock.patch("strands.event_loop.event_loop.get_tracer", return_value=tracer),
+            unittest.mock.patch("strands.tools.executors._executor.get_tracer", return_value=tracer),
+            caplog.at_level(logging.ERROR, logger="opentelemetry.context"),
+        ):
+            agent = Agent(model=model, tools=[add_numbers], callback_handler=None)
+            stream = agent.stream_async("hi")
+            async for event in stream:
+                if should_break(event):
+                    break
+            await stream.aclose()
+
+            del stream
+            gc.collect()
+            for _ in range(10):
+                await asyncio.sleep(0)
+    finally:
+        sys.set_asyncgen_hooks(*prev_hooks)
+
+    assert gc_finalized == []
+    assert not any("Failed to detach context" in record.getMessage() for record in caplog.records)
+
+    provider.force_flush()
+    spans = exporter.get_finished_spans()
+    cycle_spans = [span for span in spans if span.name == "execute_event_loop_cycle"]
+    assert len(cycle_spans) == 1
+    assert cycle_spans[0].status.status_code == StatusCode.UNSET
+    assert cycle_spans[0].attributes["strands.cancellation.type"] == "GeneratorExit"
+    assert open_span in [s.name for s in spans if s.attributes.get("strands.cancellation.type") == "GeneratorExit"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("executor", [ConcurrentToolExecutor, SequentialToolExecutor])
+@pytest.mark.parametrize("cleanup_raises", [False, True])
+async def test_stream_async_early_aclose_runs_streaming_tool_cleanup(caplog, executor, cleanup_raises):
+    """Closing stream_async mid tool closes the tool's generator right away; a failing cleanup is only logged."""
+    cleanup_ran = False
+
+    @strands.tool
+    async def slow_tool(text: str):
+        """Stream progress, then finish."""
+        nonlocal cleanup_ran
+        try:
+            yield "progress"
+            await asyncio.sleep(10)
+            yield text
+        finally:
+            cleanup_ran = True
+            if cleanup_raises:
+                raise RuntimeError("cleanup failed")
+
+    model = MockedModelProvider(
+        [
+            {
+                "role": "assistant",
+                "content": [{"toolUse": {"toolUseId": "t1", "name": "slow_tool", "input": {"text": "x"}}}],
+            },
+            {"role": "assistant", "content": [{"text": "done"}]},
+        ]
+    )
+    agent = Agent(model=model, tools=[slow_tool], tool_executor=executor(), callback_handler=None)
+
+    stream = agent.stream_async("hi")
+    async for event in stream:
+        if "tool_stream_event" in event:
+            break
+    await stream.aclose()
+
+    assert cleanup_ran
+    assert ("error closing tool generator" in caplog.text) == cleanup_raises
+
+
+class _CleanupFailsModel(MockedModelProvider):
+    async def stream(self, *args, **kwargs):
+        try:
+            async for chunk in super().stream(*args, **kwargs):
+                yield chunk
+        finally:
+            raise ConnectionError("provider cleanup failed")
+
+
+async def _cleanup_fails_middleware(context, next_fn):
+    try:
+        async for event in next_fn(context):
+            yield event
+    except GeneratorExit:
+        raise ValueError("middleware cleanup failed") from None
+
+
+def _after_tools_fails(event):
+    raise ValueError("after-tools hook failed")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("case", "expected_error", "expected_close_log"),
+    [
+        ("model_cleanup", None, False),
+        ("model_middleware_cleanup", ValueError, False),
+        ("after_tools_hook", EventLoopException, False),
+        ("tool_middleware_cleanup", EventLoopException, False),
+        ("concurrent_tool_middleware_cleanup", None, True),
+    ],
+)
+async def test_stream_async_early_aclose_with_failing_cleanup(caplog, case, expected_error, expected_close_log):
+    """An error raised while the stream closes is logged or re-raised as is, never "ignored GeneratorExit"."""
+    import logging
+
+    tool_runs = []
+
+    @strands.tool
+    async def slow_tool(text: str):
+        """Stream progress, then finish."""
+        tool_runs.append(text)
+        yield "progress"
+        await asyncio.sleep(10)
+        yield text
+
+    responses = [
+        {
+            "role": "assistant",
+            "content": [{"toolUse": {"toolUseId": "t1", "name": "slow_tool", "input": {"text": "x"}}}],
+        },
+        {"role": "assistant", "content": [{"text": "done"}]},
+    ]
+    model = _CleanupFailsModel(responses) if case == "model_cleanup" else MockedModelProvider(responses)
+    executor = SequentialToolExecutor() if case == "tool_middleware_cleanup" else None
+    agent = Agent(model=model, tools=[slow_tool], tool_executor=executor, callback_handler=None)
+    if case == "model_middleware_cleanup":
+        agent.add_middleware(InvokeModelStage, _cleanup_fails_middleware)
+    elif case == "after_tools_hook":
+        agent.hooks.add_callback(AfterToolsEvent, _after_tools_fails)
+    elif case in {"tool_middleware_cleanup", "concurrent_tool_middleware_cleanup"}:
+        agent.add_middleware(ExecuteToolStage, _cleanup_fails_middleware)
+    model_case = case.startswith("model")
+
+    with caplog.at_level(logging.ERROR):
+        stream = agent.stream_async("hi")
+        async for event in stream:
+            if ("contentBlockDelta" in event.get("event", {})) if model_case else ("tool_stream_event" in event):
+                break
+        if expected_error is None:
+            await stream.aclose()
+        else:
+            with pytest.raises(expected_error, match="(cleanup|hook) failed"):
+                await stream.aclose()
+
+    assert not any("Failed to detach context" in record.getMessage() for record in caplog.records)
+    tru_close_logs = [
+        record.getMessage() for record in caplog.records if "| error closing tool task" in record.getMessage()
+    ]
+    exp_close_logs = (
+        ["tool_name=<slow_tool>, error=<middleware cleanup failed> | error closing tool task"]
+        if expected_close_log
+        else []
+    )
+    assert tru_close_logs == exp_close_logs
+    assert len(tool_runs) == (0 if model_case else 1)
+
+
+@pytest.mark.asyncio
+async def test_stream_async_early_aclose_releases_sub_agent(caplog):
+    """Closing the parent's stream mid sub-agent closes the sub-agent's stream, so it can be invoked again."""
+    import logging
+
+    inner = Agent(
+        name="inner",
+        model=MockedModelProvider(
+            [
+                {"role": "assistant", "content": [{"text": "first"}]},
+                {"role": "assistant", "content": [{"text": "second"}]},
+            ]
+        ),
+        callback_handler=None,
+    )
+    outer = Agent(
+        model=MockedModelProvider(
+            [
+                {
+                    "role": "assistant",
+                    "content": [{"toolUse": {"toolUseId": "t1", "name": "inner", "input": {"input": "go"}}}],
+                },
+                {"role": "assistant", "content": [{"text": "done"}]},
+            ]
+        ),
+        tools=[inner.as_tool()],
+        callback_handler=None,
+    )
+
+    with caplog.at_level(logging.ERROR, logger="opentelemetry.context"):
+        stream = outer.stream_async("hi")
+        async for event in stream:
+            if "tool_stream_event" in event:
+                break
+        await stream.aclose()
+
+    assert not any("Failed to detach context" in record.getMessage() for record in caplog.records)
+    result = await inner.invoke_async("again")
+    assert result.stop_reason == "end_turn"
 
 
 def test_baggage_attributes_default_empty():

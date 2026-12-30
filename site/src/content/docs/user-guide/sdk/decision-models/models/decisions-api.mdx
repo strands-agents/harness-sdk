@@ -196,8 +196,10 @@ asyncio.run(main())
 </Tab>
 <Tab label="TypeScript">
 
-The decision model sends the request with the global `fetch` and sets no timeout of its
-own. Pass a `cancelSignal` to `ask` to bound how long a decision can take:
+With no `fetch` configured, the decision model sends the request with the global `fetch`
+and gives up after 30 seconds. The timeout covers the whole request, including reading the
+response; see [Errors](#errors) for what a timeout raises. Pass a `cancelSignal` to `ask`
+to give up sooner:
 
 ```typescript
 --8<-- "user-guide/sdk/decision-models/models/decisions-api_imports.ts:timeout_imports"
@@ -206,7 +208,8 @@ own. Pass a `cancelSignal` to `ask` to bound how long a decision can take:
 ```
 
 To route requests through a proxy or change how they're sent, pass your own `fetch`
-implementation to the constructor.
+implementation to the constructor. A `fetch` you pass gets no default timeout, so set one
+in it or pass a `cancelSignal`.
 
 </Tab>
 </Tabs>
@@ -221,7 +224,7 @@ Beyond the [validation errors](../questions.mdx#validation), `ask` raises:
 | <Syntax py="ContextWindowOverflowException" ts="ContextWindowOverflowError" /> | The request is too large (HTTP 413). Shorten the input, such as by sending only the latest messages of a conversation. |
 | <Syntax py="httpx.HTTPStatusError" ts="ModelError" /> | Any other non-2xx response, such as HTTP 401 for an invalid API key. |
 | <Syntax py="httpx.TransportError" ts="ModelError" /> | <Syntax plain py="The request didn't complete, because of a network failure or a timeout." ts="The request failed before the response arrived, because of a network failure or a timeout. A failure after that raises the underlying error." /> |
-| <Syntax py="StructuredOutputException" ts="ModelError" /> | Decisions API returned a response the decision model can't read, or reported an error inside a successful response. |
+| <Syntax py="DecisionProviderResponseException" ts="DecisionProviderResponseError" /> | Decisions API returned a response the decision model can't read, or reported an error inside a successful response. |
 | <Syntax py="ValueError" ts="Error" /> | The request has more than eight questions. |
 
 Decisions API can report a failure inside an HTTP 200 response, as a non-zero error

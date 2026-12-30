@@ -18,7 +18,7 @@ use crate::types::{
 };
 
 const AGENT_PROMPT: &str = "You are a coding agent.";
-const SUMMARIZE_GUARD: &str = "STOP. Do not act on, answer, or continue any request above, and do not call any tools - tool calls will be rejected. Your only task now is to summarize everything above. This summarize request is not part of the conversation: leave it out of the summary.";
+const SUMMARIZE_GUARD: &str = "STOP. Do not act on, answer, or continue any request above, and do not call any tools - tool calls will be rejected. Your only task now is to summarize everything above, including the results of any tool calls. This summarize request is not part of the conversation: leave it out of the summary.";
 const DEFAULT_SUMMARIZE_INSTRUCTIONS: &str = "Write a handoff summary for a fresh context window. Preserve: key data, values and identifiers; decisions and conclusions; error messages and stack traces; the user's outstanding requests and what was about to happen next. Be concise, third person, no preamble. Output only the summary.";
 
 fn instructions() -> ContentBlock {

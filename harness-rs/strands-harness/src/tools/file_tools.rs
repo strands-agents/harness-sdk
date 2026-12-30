@@ -300,12 +300,24 @@ async fn read(input: &JsonValue, context: &ToolContext, media: bool) -> Result<J
     }
 
     let content = sandbox.read_text(path).await?;
-    Ok(numbered_window(&content, offset, limit).into())
+    let lines = split_lines(&content);
+    if lines.is_empty() {
+        return Ok(format!("[File {path} is empty.]").into());
+    }
+    Ok(numbered_window(&lines, offset, limit).into())
+}
+
+/// A trailing newline terminates the last line; it does not start another one (`cat -n` semantics).
+fn split_lines(content: &str) -> Vec<&str> {
+    let mut lines: Vec<&str> = content.split('\n').collect();
+    if lines.last() == Some(&"") {
+        lines.pop();
+    }
+    lines
 }
 
 #[allow(clippy::cast_precision_loss, reason = "line counts are far below 2^53")]
-fn numbered_window(content: &str, offset: Option<f64>, limit: Option<f64>) -> String {
-    let lines: Vec<&str> = content.split('\n').collect();
+fn numbered_window(lines: &[&str], offset: Option<f64>, limit: Option<f64>) -> String {
     let start_f = offset
         .filter(|offset| *offset != 0.0 && !offset.is_nan())
         .map_or(0.0, |offset| (offset - 1.0).max(0.0));
@@ -342,21 +354,12 @@ async fn write(input: &JsonValue, context: &ToolContext) -> Result<JsonValue, To
     let content = string_field(input, "content")?;
     validate_path(path)?;
     context.agent().sandbox().write_text(path, content).await?;
-    let line_count = if content.is_empty() {
-        0
-    } else {
-        content.split('\n').count()
-    };
-    Ok(format!("Wrote {line_count} lines to {path}.").into())
+    Ok(format!("Wrote {} lines to {path}.", split_lines(content).len()).into())
 }
 
-/// How many times `old` occurs in `content`; an empty `old` counts the gaps between UTF-16 code
-/// units (one less than their number).
+/// How many non-overlapping times `old` occurs in `content`.
 #[allow(clippy::cast_possible_wrap, reason = "file sizes are far below i64::MAX")]
 fn occurrences(content: &str, old: &str) -> i64 {
-    if old.is_empty() {
-        return content.encode_utf16().count() as i64 - 1;
-    }
     content.matches(old).count() as i64
 }
 
@@ -365,6 +368,9 @@ async fn edit(input: &JsonValue, context: &ToolContext) -> Result<JsonValue, Too
     let old = string_field(input, "old_str")?;
     let new = string_field(input, "new_str")?;
     validate_path(path)?;
+    if old.is_empty() {
+        return Err(ToolError::msg("old_str must not be empty."));
+    }
     let sandbox = context.agent().sandbox();
     let content = sandbox.read_text(path).await?;
     let count = occurrences(&content, old);

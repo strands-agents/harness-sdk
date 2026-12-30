@@ -203,11 +203,14 @@ impl OffloadCore {
         if !self.matcher.matches_all() {
             return self.apply_per_block(behavior, context).await;
         }
-        let acted = behavior.apply_per_message(self, context).await?;
-        if acted {
+        let before = tracking_ids(context.agent.messages());
+        let acted = behavior.apply_per_message(self, context).await;
+        // Repair alternation even when an error interrupts a multi-run pass after an earlier run was
+        // spliced out, which would otherwise leave consecutive same-role messages behind.
+        if tracking_ids(context.agent.messages()) != before {
             repair_alternation(context.agent.messages_mut());
         }
-        Ok(acted)
+        acted
     }
 
     /// Per-block execution: walk each message and replace individual blocks above the threshold.
@@ -376,9 +379,9 @@ impl OffloadCore {
                 continue;
             }
             let measured = count_block_tokens(agent, message.role, block).await?;
-            // The token heuristic counts media as 0, so unmeasured media is never treated as within
-            // the threshold.
-            if threshold.is_some_and(|threshold| measured <= threshold) && !(measured == 0 && holds_media(block)) {
+            // Only deferred strategies exempt unmeasured media from the size threshold.
+            let exempt_from_threshold = measured == 0 && !self.runs_eagerly && holds_media(block);
+            if threshold.is_some_and(|threshold| measured <= threshold) && !exempt_from_threshold {
                 continue;
             }
             let archive_ref = match archive {
@@ -421,6 +424,15 @@ impl OffloadCore {
         }
         Ok(acted)
     }
+}
+
+/// The history's shape, so a pass that spliced messages out before failing is told apart from one
+/// that left the history alone.
+fn tracking_ids(messages: &[Message]) -> Vec<String> {
+    messages
+        .iter()
+        .map(|message| message.tracking_id().to_owned())
+        .collect()
 }
 
 /// Whether a block is media, or a tool result holding media.

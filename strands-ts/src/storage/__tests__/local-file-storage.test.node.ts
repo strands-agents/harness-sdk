@@ -19,6 +19,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     ...actual,
     lstat: vi.fn(actual.lstat),
     mkdir: vi.fn(actual.mkdir),
+    stat: vi.fn(actual.stat),
     writeFile: vi.fn(actual.writeFile),
   }
 })
@@ -146,6 +147,45 @@ describe('LocalFileStorage', () => {
       await storage.write('key.txt', data)
 
       expect(await mode(rootDir)).toBe(0o755)
+    })
+
+    it.each([
+      ['group', 0o750],
+      ['others', 0o705],
+    ])('warns once when an existing storage root is accessible by %s', async (_, rootMode) => {
+      const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      await mkdir(rootDir, { recursive: true })
+      await chmod(rootDir, rootMode)
+      const views = [storage.namespace('a'), storage.namespace('b')]
+
+      await storage.read('missing.txt')
+      for (const target of [...views, storage]) {
+        await target.write('key.txt', data)
+      }
+      const rootStats = vi.mocked(stat).mock.calls.filter(([path]) => path === rootDir)
+      await new LocalFileStorage(rootDir).write('key.txt', data)
+
+      expect(warn.mock.calls).toEqual([
+        [
+          `path=<${rootDir}>, mode=<${rootMode.toString(8)}> | storage directory is accessible by group or others | restrict it with chmod 700`,
+        ],
+      ])
+      expect(rootStats).toHaveLength(1)
+      expect(await mode(rootDir)).toBe(rootMode)
+    })
+
+    it.each(['private', 'missing', 'sandbox-bound'])('does not warn when the storage root is %s', async (root) => {
+      const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      if (root !== 'missing') {
+        await mkdir(rootDir, { recursive: true })
+        await chmod(rootDir, root === 'private' ? 0o700 : 0o755)
+      }
+      const target =
+        root === 'sandbox-bound' ? storage.forSandbox(new NotASandboxLocalEnvironment()) : new LocalFileStorage(rootDir)
+
+      await target.write('key.txt', data)
+
+      expect(warn).not.toHaveBeenCalled()
     })
 
     it('refuses to read through a symbolic link swapped in after the check', async () => {
@@ -388,7 +428,21 @@ describe('LocalFileStorage', () => {
       await configured.write('a.txt', new Uint8Array([1]))
       expect(strategy.index).toHaveBeenCalledWith(configured, 'a.txt', new Uint8Array([1]))
       expect(await configured.search('query')).toEqual([{ key: 'hit.txt', score: 1 }])
-      expect(strategy.search).toHaveBeenCalledWith(configured, 'query')
+      expect(strategy.search).toHaveBeenCalledWith(configured, 'query', undefined)
+    })
+
+    it('drops results outside the prefix from a strategy that ignores it', async () => {
+      const strategy = fakeStrategy()
+      strategy.search.mockResolvedValue([
+        { key: 'notes/a.txt', score: 1 },
+        { key: 'logs/b.txt', score: 1 },
+      ])
+      const configured = new LocalFileStorage(baseDir, { searchStrategy: strategy })
+
+      const results = await configured.search('query', { prefix: '/notes//' })
+
+      expect(strategy.search).toHaveBeenCalledWith(configured, 'query', { prefix: 'notes/' })
+      expect(results).toEqual([{ key: 'notes/a.txt', score: 1 }])
     })
 
     it('routes I/O through a sandbox from config', async () => {

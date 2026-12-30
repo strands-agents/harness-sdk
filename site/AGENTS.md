@@ -83,6 +83,8 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 │   │   ├── ProductContent.astro  # Project-filtered video and blog cards for product pages
 │   │   ├── ProductContentPlaceholder.astro # Accent-aware fallback artwork for product article cards
 │   │   ├── ProductLanding.astro  # Shared hero, example layout, and capability cards
+│   │   ├── SearchFacets.astro    # Tags a page with its product and languages for the search filters
+│   │   ├── SiteSearch.astro      # Site-wide search dialog with product and language filters
 │   │   ├── SingleExampleLanding.astro # Product landing page with one highlighted example
 │   │   ├── SiteHead.astro        # Shared metadata, scripts, and analytics for standalone pages
 │   │   ├── SocialMeta.astro      # Shared Open Graph and Twitter preview tags
@@ -100,6 +102,7 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 │   │   ├── changelog-curated/    # Hand-written release highlights and notes; generated release files live on the data/changelog branch (see .github/workflows/CHANGELOG-SYNC.md)
 │   │   ├── courses/              # Course metadata (one YAML per course, zod-validated)
 │   │   ├── events/               # Community event entries (one YAML per event, zod-validated)
+│   │   ├── jobs/                 # Open roles listed on /careers/ (one YAML per amazon.jobs posting, zod-validated)
 │   │   └── docs/                 # Documentation content (Markdown/MDX)
 │   │       ├── api/
 │   │       │   ├── python/
@@ -122,6 +125,7 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 │   ├── layouts/                  # Custom layouts, including the shared standalone product shell
 │   ├── pages/                    # Astro pages, including generated /examples routes
 │   │   ├── box.astro             # Standalone Box product landing page
+│   │   ├── careers.astro         # Standalone careers page listing the jobs collection
 │   │   ├── box/index.md.ts       # Machine-readable Box landing endpoint
 │   │   ├── decider.astro         # Standalone Decider product landing page
 │   │   ├── decider/index.md.ts   # Machine-readable Decider landing endpoint

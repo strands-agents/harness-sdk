@@ -34,9 +34,9 @@ This disables only the auto-injected system point; tool and message caching are
 unaffected. A cache point you place by hand anywhere in the system prompt is
 honored as-is, and Strands does not add a second point.
 
-The auto-injected system cache point inherits the TTL you configured, so setting one `ttl` gives every cache point in the request the same duration. Bedrock requires TTLs to be non-increasing across the tool definitions, the system prompt, and the messages, and rejects a request where a longer TTL follows a shorter one. In Python, TypeScript, and Rust, Strands keeps the order valid for you and logs a warning when it does: a section that inherits `ttl` (or the default) takes on a longer TTL set on a later section, so a 1-hour messages TTL alone caches the tool definitions and the system prompt for an hour too (at the 1-hour write price), and a shorter TTL set on an earlier section lowers the inherited ones. Two TTLs you set yourself in the wrong order, such as a 5-minute tools TTL and a 1-hour messages TTL, raise an error before any request is sent.
+The auto-injected system cache point inherits the TTL you configured, so setting one `ttl` gives every cache point in the request the same duration. Bedrock requires TTLs to be non-increasing across the tool definitions, the system prompt, and the messages, and rejects a request where a longer TTL follows a shorter one. In Python, TypeScript, and Rust, Strands keeps the order valid for you and logs a warning when it does: a section that inherits `ttl` (or the default) takes on a longer TTL set on a later section, so a 1-hour messages TTL alone caches the tool definitions and the system prompt for an hour too (at the 1-hour write price), and a shorter TTL set on an earlier section lowers the inherited ones. If you never set a tools TTL, raising the tool definitions' TTL is logged at debug level instead, since there is nothing for you to change. Two TTLs you set yourself in the wrong order, such as a 5-minute tools TTL and a 1-hour messages TTL, raise an error before any request is sent.
 
-Bedrock accepts four cache points per request, across the tool definitions, the system prompt, and the messages. Hand-placed system cache points alongside the automatic tool and message points can go over that. In Python and TypeScript, Strands then drops the earliest points and logs a warning. It always keeps the last point ahead of the conversation, the last one in it, and the last point with a 1-hour TTL, so a 1-hour TTL you set is not lost. Each dropped point's content is still cached by a later point.
+Bedrock accepts four cache points per request, across the tool definitions, the system prompt, and the messages. Hand-placed system cache points alongside the automatic tool and message points can go over that. In Python, TypeScript, and Rust, Strands then drops the earliest points and logs a warning, or a debug line when the only point dropped is the tools point you never configured. It always keeps the last point ahead of the conversation, the last one in it, and the last point with a 1-hour TTL, so a 1-hour TTL you set is not lost. Each dropped point's content is still cached by a later point.
 
 The example below places the cache point by hand for fine-grained control. With
 <Syntax py="cache_config" ts="cacheConfig" rs="cache_config" /> you do not need to: the point is added for you.
@@ -93,20 +93,21 @@ Tool caching allows you to reuse a cached tool definition across multiple reques
 <Tabs>
 <Tab label="Python">
 
-Cache the tool definitions with `CacheConfig(tools_ttl=...)`: pass `True` to
-use the provider default TTL, or a string such as `"1h"` to set the duration.
-The model-level `cache_tools` parameter is deprecated in favor of `tools_ttl`
-and still works for existing configurations.
+Setting `cache_config` caches the tool definitions along with the system prompt
+and the conversation. Set `tools_ttl` to a string such as `"1h"` to give the
+tools their own duration, or to `False` to leave them uncached. The model-level
+`cache_tools` parameter is deprecated in favor of `tools_ttl`; while `tools_ttl`
+is unset, `cache_tools` still decides tool caching for existing configurations.
 
 ```python
 from strands import Agent, tool
 from strands.models import BedrockModel, CacheConfig
 from strands.vended_tools import notebook
 
-# Cache the tool definitions with CacheConfig(tools_ttl=...)
+# CacheConfig() caches the tool definitions, the system prompt, and the conversation
 bedrock_model = BedrockModel(
     model_id="global.anthropic.claude-sonnet-5",
-    cache_config=CacheConfig(tools_ttl=True)
+    cache_config=CacheConfig()
 )
 
 # Create an agent with the model and tools
@@ -251,7 +252,7 @@ conversation cache points differently:
 
 **Option B: Manual Cache Points**
 
-Place cache points explicitly at specific locations in your conversation when you need fine-grained control over cache placement based on your workload characteristics. This is useful for static use cases with repeated query patterns where you want to cache only up to a specific point. For agent loops or multi-turn conversations with manual cache control, use [Hooks](https://strandsagents.com/latest/documentation/docs/api-reference/python/hooks/events/) to dynamically control cache points based on specific events.
+Place cache points explicitly at specific locations in your conversation when you need fine-grained control over cache placement based on your workload characteristics. This is useful for static use cases with repeated query patterns where you want to cache only up to a specific point. For agent loops or multi-turn conversations with manual cache control, use [Hooks](@api/python/strands.hooks.events) to dynamically control cache points based on specific events.
 
 <Tabs>
 <Tab label="Python">

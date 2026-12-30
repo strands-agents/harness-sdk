@@ -1516,6 +1516,114 @@ async def test_structured_output_container_non_throttling_error_raises_value_err
         await alist(model.structured_output(TestOutputModel, messages))
 
 
+class _Person(pydantic.BaseModel):
+    name: str
+    age: int
+
+
+def _model_returning_content(endpoint_config, content):
+    # A real client, so the provider's `except self.client.exceptions...` clause is valid
+    model = SageMakerAIModel(
+        endpoint_config=endpoint_config,
+        payload_config={"max_tokens": 10, "stream": False},
+        boto_session=boto3.Session(region_name="us-east-1"),
+    )
+    response = {"choices": [{"message": {"content": content}, "finish_reason": "stop"}]}
+    model._invoke_endpoint = unittest.mock.Mock(return_value=response)
+    return model
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("content", "document_count"),
+    [
+        ('{"name":"John","age":30}\n{"name":"John","age":30}', 2),
+        (' {"name": "John", "age": 30} {"age":30,"name":"John"}\n{"name":"John","age":30}\n', 3),
+    ],
+)
+async def test_structured_output_repeated_document(endpoint_config, messages, alist, caplog, content, document_count):
+    """Regression test for https://github.com/strands-agents/harness-sdk/issues/7322."""
+    with caplog.at_level("WARNING", logger="strands.models.sagemaker"):
+        model = _model_returning_content(endpoint_config, content)
+        events = await alist(model.structured_output(_Person, messages))
+
+    assert events[-1] == {"output": _Person(name="John", age=30)}
+    assert [record.getMessage() for record in caplog.records] == [
+        f"document_count=<{document_count}> | SageMaker returned the structured output repeated"
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "content",
+    [
+        '{"name":"John","age":30}\n{"name":"Jane","age":31}',
+        '{"name":"John","age":30} trailing',
+        '{"name":"John","age":30}\n{"name":"John","age":30}\n{"name":"Jo',
+        pytest.param('{"name":"John","age":30}\n' + "[" * 100_000 + "]" * 100_000, id="deeply-nested"),
+        pytest.param('{"name":"John","age":30}\n' + "1" * 4301, id="int-too-long"),
+    ],
+)
+async def test_structured_output_invalid_content_raises(endpoint_config, messages, content):
+    model = _model_returning_content(endpoint_config, content)
+
+    with pytest.raises(ValueError, match="Failed to parse structured output: Extra data") as raised:
+        await anext(model.structured_output(_Person, messages))
+
+    assert isinstance(raised.value.__cause__, json.JSONDecodeError)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        (None, "No content found in SageMaker response"),
+        ("", "No content found in SageMaker response"),
+        ("   ", "Failed to parse structured output: Expecting value"),
+    ],
+)
+async def test_structured_output_missing_content_raises(endpoint_config, messages, content, message):
+    model = _model_returning_content(endpoint_config, content)
+
+    with pytest.raises(ValueError, match=message):
+        await anext(model.structured_output(_Person, messages))
+
+
+@pytest.mark.asyncio
+async def test_structured_output_deeply_nested_document_raises(endpoint_config, messages):
+    content = '[[{"name":"John","age":30}]]'
+    model = _model_returning_content(endpoint_config, content)
+    loads = json.loads
+
+    def loads_overflowing_on_content(text, *args, **kwargs):
+        if text == content:
+            raise RecursionError
+        return loads(text, *args, **kwargs)
+
+    # the depth at which json.loads overflows depends on the platform's stack size
+    with unittest.mock.patch.object(json, "loads", side_effect=loads_overflowing_on_content):
+        with pytest.raises(ValueError, match="Failed to parse structured output") as raised:
+            await anext(model.structured_output(_Person, messages))
+
+    assert isinstance(raised.value.__cause__, RecursionError)
+
+
+@pytest.mark.asyncio
+async def test_structured_output_repeated_invalid_document_raises(endpoint_config, messages, caplog):
+    """Regression test for https://github.com/strands-agents/harness-sdk/issues/7322."""
+    document = '{"name":"John","age":"thirty"}'
+
+    with caplog.at_level("WARNING", logger="strands.models.sagemaker"):
+        model = _model_returning_content(endpoint_config, f"{document}\n{document}")
+        with pytest.raises(ValueError, match="Failed to parse structured output: 1 validation error") as raised:
+            await anext(model.structured_output(_Person, messages))
+
+    with pytest.raises(pydantic.ValidationError) as expected:
+        _Person(**json.loads(document))
+    assert raised.value.__cause__.errors() == expected.value.errors()
+    assert caplog.records == []
+
+
 @pytest.mark.asyncio
 async def test_stream_preserves_utf8_payload_boundaries(sagemaker_client, model, messages, alist):
     event = {"choices": [{"delta": {"content": "你好🙂 café"}, "finish_reason": "stop"}]}

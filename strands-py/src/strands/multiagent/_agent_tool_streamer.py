@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import copy
 import logging
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from typing import TYPE_CHECKING, Any, Protocol, cast
 from urllib.parse import quote
 
@@ -174,15 +174,20 @@ class _AgentToolStreamer:
         adapter: _ChildAdapter,
         child: Any,
         events: AsyncIterator[dict[str, Any]],
-    ) -> AsyncIterator[dict[str, Any]]:
+    ) -> AsyncGenerator[dict[str, Any], None]:
         """Yield child progress events and retain terminal state for the tool."""
-        async for event in events:
-            # Other events can carry a caller's "result" key merged in from invocation_state.
-            if isinstance(event.get("result"), (AgentResult, MultiAgentResult)):
-                self.result = event["result"]
-                self._outcome = adapter.classify(child, self.result)
-                continue
-            yield event
+        try:
+            async for event in events:
+                # Other events can carry a caller's "result" key merged in from invocation_state.
+                if isinstance(event.get("result"), (AgentResult, MultiAgentResult)):
+                    self.result = event["result"]
+                    self._outcome = adapter.classify(child, self.result)
+                    continue
+                yield event
+        finally:
+            # Close the child's stream in this context when this generator is closed early.
+            if isinstance(events, AsyncGenerator):
+                await events.aclose()
 
         outcome = self._outcome
         if self.result is None:

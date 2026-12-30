@@ -29,8 +29,8 @@ pub use callbacks::{
     McpProgressCallback, ToolsChangedCallback,
 };
 pub use client::{
-    DEFAULT_CLIENT_NAME, McpCallToolOptions, McpClient, McpClientConfig, McpClientOptions, McpConnectionState,
-    McpListOptions, McpListToolsOptions,
+    DEFAULT_CLIENT_NAME, DEFAULT_STARTUP_TIMEOUT, McpCallToolOptions, McpClient, McpClientConfig, McpClientOptions,
+    McpConnectionState, McpListOptions, McpListToolsOptions,
 };
 pub use config::{
     McpLoadServersOptions, McpServerConfig, McpServerTransport, McpServersSource, SerializableMcpToolFilters,

@@ -1,3 +1,5 @@
+import type { SearchStrategy } from './search/types.js'
+
 import { StorageError } from '../errors.js'
 
 /**
@@ -93,6 +95,23 @@ export interface StorageSearchResult {
   data?: Uint8Array
 }
 
+/** Options narrowing a {@link Storage.search} call. */
+export interface StorageSearchOptions {
+  /**
+   * Search only keys starting with this prefix, empty or absent for every key. It narrows which
+   * keys are searched, so results keep it and stay relative to the storage.
+   *
+   * A backend scopes the query it issues where its index can express a prefix, and filters what
+   * comes back where it cannot (S3 Vectors and QMD scope by vector or document metadata, which a
+   * key prefix is not). A filtering backend has to ask for a wider result set to fill a narrow
+   * prefix, so it may still return fewer results than match.
+   *
+   * Normalized as a `/`-separated path, the same as {@link Storage.list} normalizes its prefix, so
+   * that a backend's scan and its filter cannot disagree on which keys the prefix covers.
+   */
+  prefix?: string
+}
+
 /**
  * A backend for storing and retrieving raw bytes under string keys.
  *
@@ -182,9 +201,10 @@ export interface Storage<ListQuery = string, SearchQuery = string> {
    * Optional — when absent, consumers fall back to client-side search.
    *
    * @param query - A string query or backend-specific query object
+   * @param options - Narrows the search to a key prefix. See {@link StorageSearchOptions}.
    * @returns Matched keys with relevance scores, ranked best-first
    */
-  search?(query: SearchQuery): Promise<StorageSearchResult[]>
+  search?(query: SearchQuery, options?: StorageSearchOptions): Promise<StorageSearchResult[]>
 }
 
 /**
@@ -227,14 +247,45 @@ export function namespace(storage: Storage, prefix: string): Storage {
     ;(view as unknown as Record<symbol, boolean>)[HOST_INDEXED] = true
   }
   if (storage.search) {
-    view.search = (query: string): Promise<StorageSearchResult[]> =>
-      storage.search!(query).then((results) =>
+    // Pushed down so a backend narrows its own scan or index to the namespace instead of searching
+    // the whole backend, and still filtered because one written against `search(query)` alone
+    // ignores the options it is handed.
+    view.search = (query: string, options?: StorageSearchOptions): Promise<StorageSearchResult[]> => {
+      const scope = `${p}${normalizePrefix(options?.prefix ?? '')}`
+      return storage.search!(query, { ...options, prefix: scope }).then((results) =>
         results
-          .filter((result) => result.key.startsWith(p))
+          .filter((result) => result.key.startsWith(scope))
           .map((result) => ({ ...result, key: result.key.slice(p.length) }))
       )
+    }
   }
   return view
+}
+
+/**
+ * Runs `strategy` over `storage`, scoped to `options.prefix`.
+ *
+ * Normalizes the prefix so a strategy that narrows its own scan or index and the filter below agree
+ * on which keys it covers, and filters the results because a strategy written against
+ * `search(query)` alone ignores the options it is handed.
+ *
+ * @internal
+ * @param storage - The storage to search over, passed through to the strategy
+ * @param strategy - The strategy to run
+ * @param query - Natural-language search query
+ * @param options - Narrows the search to a key prefix
+ * @returns Matched keys, ranked best-first, with any outside the prefix dropped
+ */
+export async function searchWithStrategy<S extends Storage>(
+  storage: S,
+  strategy: SearchStrategy<S>,
+  query: string,
+  options?: StorageSearchOptions
+): Promise<StorageSearchResult[]> {
+  const prefix = normalizePrefix(options?.prefix ?? '')
+  const results = await strategy.search(storage, query, options && { ...options, prefix })
+  if (!prefix) return results
+  return results.filter((result) => result.key.startsWith(prefix))
 }
 
 /**

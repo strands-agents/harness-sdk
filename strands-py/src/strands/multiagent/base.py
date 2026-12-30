@@ -452,3 +452,8 @@ def _accumulate_cache_usage(target: Usage, source: Usage) -> None:
         target["cacheReadInputTokens"] = target.get("cacheReadInputTokens", 0) + source["cacheReadInputTokens"]
     if "cacheWriteInputTokens" in source:
         target["cacheWriteInputTokens"] = target.get("cacheWriteInputTokens", 0) + source["cacheWriteInputTokens"]
+
+
+def _is_interrupt_resume(task: MultiAgentInput) -> bool:
+    """Whether ``task`` is a list of interrupt responses rather than a new task."""
+    return isinstance(task, list) and bool(task) and "interruptResponse" in task[0]

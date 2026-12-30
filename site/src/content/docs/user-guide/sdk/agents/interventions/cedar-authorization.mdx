@@ -146,7 +146,7 @@ successful tool calls increment the counter. When an agent is loaded from a
 saved session, the handler uses the stored counts as-is, without checking them,
 because session state is trusted input. Do not load sessions from sources you do
 not control; see [Session persistence best practices](../session-management#session-persistence-best-practices).
-To start a fresh budget, call <Syntax py="cedar.reset_call_counts(agent)" ts="cedar.resetCallCounts(agent)" rs="cedar.reset_call_counts(agent.app_state())" /> on the handler.
+To start a fresh budget, call <Syntax py="cedar.reset_call_counts(agent)" ts="cedar.resetCallCounts(agent)" rs="cedar.reset_call_counts(Some(agent.app_state()))" /> on the handler, or omit the argument (<Syntax py="cedar.reset_call_counts()" ts="cedar.resetCallCounts()" rs="cedar.reset_call_counts(None)" />) to clear every agent the handler has seen.
 Counts are tracked per agent, so
 when several agents share one handler, each has its own budget. By default,
 agents created through delegation tools share the intervention handlers of the

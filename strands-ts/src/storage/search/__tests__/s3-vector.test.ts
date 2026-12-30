@@ -216,6 +216,23 @@ describe('S3VectorSearchStrategy', () => {
       expect(results).toEqual([{ key: 'doc.md', score: 1 / 1.5 }])
     })
 
+    it.each(['notes/', '/notes/', 'notes//'])(
+      'narrows to a prefix (%j) within the storage, leaving keys relative to the storage',
+      async (prefix) => {
+        mockSend.mockResolvedValue({
+          vectors: [
+            { key: 'tenant-a/logs/b.md', distance: 0 },
+            { key: 'tenant-a/notes/a.md', distance: 0.5 },
+          ],
+        })
+        const strategy = new S3VectorSearchStrategy({ ...target, embedder: fakeEmbedder })
+
+        const results = await strategy.search(new S3Storage('b', { prefix: 'tenant-a/' }), 'q', { prefix })
+
+        expect(results).toEqual([{ key: 'notes/a.md', score: 1 / 1.5 }])
+      }
+    )
+
     it('keys vectors by the namespace prefix and strips it on search', async () => {
       mockSend.mockResolvedValue({})
       const strategy = new S3VectorSearchStrategy({ ...target, embedder: fakeEmbedder })

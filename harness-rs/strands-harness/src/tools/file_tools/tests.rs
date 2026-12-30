@@ -164,19 +164,81 @@ async fn rejects_an_edit_whose_old_str_is_not_unique() {
     assert!(error.contains("appears 2 times"), "{error}");
 }
 
-#[tokio::test]
-async fn edit_inserts_the_replacement_literally() {
+async fn edit_file(content: &str, edits: &[(&str, &str)]) -> String {
     let dir = TempDir::new().unwrap();
     let mut agent = agent();
-    let file = path(&dir, "run.sh");
-    ok_text(&mut agent, "write", json!({"path": file, "content": "echo PID\n"})).await;
-    ok_text(
-        &mut agent,
-        "edit",
-        json!({"path": file, "old_str": "PID", "new_str": "$$ $& $'"}),
-    )
-    .await;
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "echo $$ $& $'\n");
+    let file = path(&dir, "f.txt");
+    ok_text(&mut agent, "write", json!({"path": file, "content": content})).await;
+    for (old, new) in edits {
+        ok_text(
+            &mut agent,
+            "edit",
+            json!({"path": file, "old_str": old, "new_str": new}),
+        )
+        .await;
+    }
+    std::fs::read_to_string(&file).unwrap()
+}
+
+#[tokio::test]
+async fn edit_inserts_the_replacement_literally() {
+    for replacement in ["$$", "$&", "$`", "$'", "$1", "$$ $& $` $' $1"] {
+        assert_eq!(
+            edit_file("echo PID\n", &[("PID", replacement)]).await,
+            format!("echo {replacement}\n")
+        );
+    }
+}
+
+#[tokio::test]
+async fn edit_handles_regex_metacharacters_multiline_backslashes_and_unicode_literally() {
+    assert_eq!(
+        edit_file(
+            "line1 [a-z]+ (foo)\nline2 café 🚀\n",
+            &[("[a-z]+ (foo)\nline2 café", "$$1 .* \\n\nline2 日本語")]
+        )
+        .await,
+        "line1 $$1 .* \\n\nline2 日本語 🚀\n"
+    );
+}
+
+#[tokio::test]
+async fn rejects_an_empty_old_str_and_leaves_the_file_untouched() {
+    let dir = TempDir::new().unwrap();
+    let mut agent = agent();
+    let file = path(&dir, "f.txt");
+    ok_text(&mut agent, "write", json!({"path": file, "content": "hello\n"})).await;
+    let error = err_text(&mut agent, "edit", json!({"path": file, "old_str": "", "new_str": "x"})).await;
+    assert!(error.contains("old_str must not be empty"), "{error}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "hello\n");
+}
+
+#[tokio::test]
+async fn edit_deletes_the_match_when_new_str_is_empty() {
+    assert_eq!(
+        edit_file("keep\nremove-me\nkeep\n", &[("remove-me\n", "")]).await,
+        "keep\nkeep\n"
+    );
+}
+
+#[tokio::test]
+async fn edit_replaces_content_at_the_beginning_and_end_of_a_file() {
+    assert_eq!(
+        edit_file("START middle END", &[("START", "$$HEAD")]).await,
+        "$$HEAD middle END"
+    );
+    assert_eq!(
+        edit_file("START middle END", &[("START", "$$HEAD"), ("END", "$&TAIL$'")]).await,
+        "$$HEAD middle $&TAIL$'"
+    );
+}
+
+#[tokio::test]
+async fn edit_preserves_crlf_line_endings() {
+    assert_eq!(
+        edit_file("first\r\ntarget\r\nlast\r\n", &[("target", "$$\\r\\n$&")]).await,
+        "first\r\n$$\\r\\n$&\r\nlast\r\n"
+    );
 }
 
 #[tokio::test]
@@ -421,10 +483,99 @@ async fn leaves_text_reads_untouched_when_media_is_off() {
 #[test]
 fn reports_an_offset_past_the_end_and_the_write_line_count() {
     assert_eq!(
-        numbered_window("a\nb", Some(5.0), None),
+        numbered_window(&["a", "b"], Some(5.0), None),
         "[File has 2 lines; offset 5 is past the end.]"
     );
-    assert_eq!(numbered_window("a\nb", None, None), "     1\ta\n     2\tb");
+    assert_eq!(numbered_window(&["a", "b"], None, None), "     1\ta\n     2\tb");
+}
+
+#[tokio::test]
+async fn does_not_count_a_trailing_newline_as_an_extra_line() {
+    let dir = TempDir::new().unwrap();
+    let mut agent = agent();
+    let file = path(&dir, "f.txt");
+    let content: String = (1..=71).map(|i| format!("line{i}\n")).collect();
+    assert_eq!(
+        ok_text(&mut agent, "write", json!({"path": file, "content": content})).await,
+        format!("Wrote 71 lines to {file}.")
+    );
+    assert!(
+        ok_text(&mut agent, "read", json!({"path": file}))
+            .await
+            .ends_with("\n    71\tline71")
+    );
+    assert!(
+        ok_text(&mut agent, "read", json!({"path": file, "limit": 1}))
+            .await
+            .contains("Showing lines 1-1 of 71")
+    );
+    assert_eq!(
+        ok_text(&mut agent, "read", json!({"path": file, "offset": 72})).await,
+        "[File has 71 lines; offset 72 is past the end.]"
+    );
+}
+
+#[tokio::test]
+async fn fits_a_2000_line_file_in_the_default_limit() {
+    let dir = TempDir::new().unwrap();
+    let mut agent = agent();
+    let file = path(&dir, "f.txt");
+    ok_text(
+        &mut agent,
+        "write",
+        json!({"path": file, "content": "x\n".repeat(2000)}),
+    )
+    .await;
+    let out = ok_text(&mut agent, "read", json!({"path": file})).await;
+    assert!(!out.contains("Showing lines"));
+    assert!(out.ends_with("\n  2000\tx"));
+}
+
+#[tokio::test]
+async fn keeps_genuine_blank_lines() {
+    let dir = TempDir::new().unwrap();
+    let mut agent = agent();
+    let file = path(&dir, "f.txt");
+    ok_text(&mut agent, "write", json!({"path": file, "content": "a\n\nb\n\n"})).await;
+    assert_eq!(
+        ok_text(&mut agent, "read", json!({"path": file})).await,
+        "     1\ta\n     2\t\n     3\tb\n     4\t"
+    );
+}
+
+#[tokio::test]
+async fn reports_the_write_line_count_without_altering_bytes() {
+    let dir = TempDir::new().unwrap();
+    let mut agent = agent();
+    let file = path(&dir, "f.txt");
+    for (content, expected) in [
+        ("", 0),
+        ("a", 1),
+        ("a\n", 1),
+        ("\n", 1),
+        ("a\nb", 2),
+        ("a\n\n", 2),
+        ("a\r\nb\r\n", 2),
+    ] {
+        assert_eq!(
+            ok_text(&mut agent, "write", json!({"path": file, "content": content})).await,
+            format!("Wrote {expected} lines to {file}."),
+            "{content:?}"
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), content.as_bytes(), "{content:?}");
+    }
+}
+
+#[tokio::test]
+async fn reports_an_empty_file() {
+    let dir = TempDir::new().unwrap();
+    let mut agent = agent();
+    let file = path(&dir, "f.txt");
+    ok_text(&mut agent, "write", json!({"path": file, "content": ""})).await;
+    assert_eq!(
+        ok_text(&mut agent, "read", json!({"path": file})).await,
+        format!("[File {file} is empty.]")
+    );
 }
 
 #[test]

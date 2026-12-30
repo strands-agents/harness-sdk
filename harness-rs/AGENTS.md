@@ -41,9 +41,10 @@ harness-rs/
   harness sets up.
 - `HarnessAgentOptions` carries every harness-ts field plus `AgentConfig` passthrough. An explicit value wins over the
   harness default it corresponds to.
-- Model strings: `bedrock/`, `bedrock-mantle/`, `anthropic/`, `openai/`, and a bare id means Bedrock. A provider whose
-  cargo feature is disabled, or that Rust does not support yet, fails with a clear error. `bedrock-mantle/` needs the
-  `mantle` feature, which turns on `openai`.
+- Model strings: `bedrock/`, `bedrock-mantle/`, `anthropic/`, `openai/`, `ollama/`, `litellm/`, and a bare id means
+  Bedrock. A provider whose cargo feature is disabled, or that Rust does not support yet, fails with a clear error.
+  `bedrock-mantle/` needs the `mantle` feature, which turns on `openai`; `ollama/` and `litellm/` run `OpenAIModel` on
+  the Chat API and need `openai`.
 - `build.rs` embeds `shared/model-info.json` (the output-token ceiling and `defaultEffort` the harness reads), as
   `strands/build.rs` does; copy it to `harness-rs/strands-harness/model-info.json` before packaging.
 - Default sessions are written through `LocalFileStorage::new("./.agent").namespace("sessions")` so the on-disk paths

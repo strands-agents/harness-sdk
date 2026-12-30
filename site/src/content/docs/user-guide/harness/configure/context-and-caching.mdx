@@ -135,6 +135,7 @@ How caching reaches the provider depends on the provider:
       key when a session is active. On GPT-5.6+ models listed in the SDK model
       info, it also places cache points ahead of the per-turn memory, todo, and
       environment context.
+    - LiteLLM caches automatically. Ollama does not support prompt caching.
   </Tab>
 </Tabs>
 
@@ -182,7 +183,7 @@ Disable caching to turn off what Strands harness configures:
 
         bedrock_model = BedrockModel(
             model_id="global.anthropic.claude-sonnet-5",
-            cache_config=CacheConfig(tools_ttl=True),
+            cache_config=CacheConfig(),
         )
         agent = Agent(model=bedrock_model)
         ```
