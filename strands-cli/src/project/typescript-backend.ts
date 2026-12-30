@@ -120,6 +120,7 @@ export interface TypescriptCalls {
   drainSteering: { input: void; result: string[] }
   steer: { input: { id: number; prompt: string }; result: boolean }
   listModels: { input: void; result: Awaited<ReturnType<NonNullable<ChatBackend['listModels']>>> }
+  contextWindowInfo: { input: void; result: Awaited<ReturnType<NonNullable<ChatBackend['contextWindowInfo']>>> }
   switchModel: { input: string; result: string | void }
   setEffort: { input: string; result: string }
   prepareRotation: {
@@ -622,6 +623,9 @@ export class TypescriptBackend implements ChatBackend {
   }
   modelChangeMode(modelId: string): 'live' | 'restart' {
     return modelChangeMode(this.state.currentModel, this.state.provider, modelId)
+  }
+  contextWindowInfo(): Promise<TypescriptCalls['contextWindowInfo']['result']> {
+    return this._connection.call('contextWindowInfo', undefined)
   }
   switchModel(modelId: string): Promise<string | void> {
     return this._connection.call('switchModel', modelId)

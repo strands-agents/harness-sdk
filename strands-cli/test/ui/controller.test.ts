@@ -2559,7 +2559,7 @@ describe('ChatController', () => {
     expect(controller.getSnapshot().runtime.model).toBe(latestId)
     expect(controller.getSnapshot().notices[1]).toMatchObject({
       status: 'delivered',
-      text: 'Model changed to bedrock/latest-model',
+      text: 'bedrock/latest-model · Context window unknown',
     })
   })
 

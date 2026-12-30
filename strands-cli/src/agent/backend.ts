@@ -31,6 +31,7 @@ import type {
   ChatEvent,
   ChatForkState,
   ChatModelOption,
+  ChatContextWindow,
   ChatPermissionMode,
   ChatPermissionStatus,
   ChatRunResult,
@@ -152,6 +153,10 @@ export class StrandsChatBackend implements ChatBackend {
 
   listModels(): Promise<readonly ChatModelOption[]> {
     return this._runtime.list().then((models) => models.map(sanitizeModelOption))
+  }
+
+  contextWindowInfo(): Promise<ChatContextWindow | undefined> {
+    return this._runtime.contextWindowInfo()
   }
 
   modelChangeMode(modelId: string): 'live' | 'restart' {

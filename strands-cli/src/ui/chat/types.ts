@@ -267,6 +267,7 @@ export type NewChatPanel =
   | (ChatPanelBase & {
       kind: 'effort'
       slider: ChatPanelSlider
+      refreshModelNotice?: () => void
     })
   | (ChatPanelBase & {
       kind: 'tasks'

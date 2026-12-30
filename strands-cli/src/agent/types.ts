@@ -30,6 +30,12 @@ export interface ChatContextUsage extends Partial<TokenUsage> {
   breakdown?: ChatContextBreakdown
 }
 
+export interface ChatContextWindow {
+  tokens: number
+  /** Absent for Python agents, whose SDK does not expose the model's own limit beside a configured one. */
+  source?: 'modelDefault' | 'harnessCap' | 'modelLimit'
+}
+
 export interface ChatContextBreakdown {
   categories: readonly {
     kind: 'systemPrompt' | 'tools' | 'userMessages' | 'assistantMessages' | 'toolResults' | 'injectedContext' | 'other'
@@ -325,6 +331,7 @@ export interface ChatBackend {
   }
   contextUsage?(): ChatContextUsage | undefined
   listModels?(): Promise<readonly ChatModelOption[]> | readonly ChatModelOption[]
+  contextWindowInfo?(): Promise<ChatContextWindow | undefined> | ChatContextWindow | undefined
   modelChangeMode?(modelId: string): 'live' | 'restart'
   switchModel?(modelId: string): Promise<string | void>
   restartModel?(modelId: string): Promise<string | void>

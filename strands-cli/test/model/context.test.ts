@@ -1,4 +1,4 @@
-import type { Agent } from '@strands-agents/sdk'
+import { Agent } from '@strands-agents/sdk'
 import { BedrockModel } from '@strands-agents/sdk/models/bedrock'
 import { AnthropicModel } from '@strands-agents/sdk/models/anthropic'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -49,15 +49,15 @@ describe('context window limits', () => {
     expect(discover).toHaveBeenCalledTimes(2)
   })
 
-  it('retries unavailable metadata after falling back to the model config', async () => {
+  it('retries unavailable metadata after falling back to the SDK default', async () => {
     const discover = vi.fn().mockResolvedValueOnce(undefined).mockResolvedValueOnce(1_000_000)
-    const model = new AnthropicModel({ modelId: 'claude-test', apiKey: 'test-key', contextWindowLimit: 100_000 })
+    const model = new AnthropicModel({ modelId: 'claude-sonnet-4-6', apiKey: 'test-key' })
     const runtime = new AgentModelRuntime({ model } as unknown as Agent, {
-      initialModel: 'anthropic/claude-test',
+      initialModel: 'anthropic/claude-sonnet-4-6',
       discoverContextWindow: discover,
     })
 
-    await expect(runtime.contextWindow()).resolves.toBe(100_000)
+    await expect(runtime.contextWindow()).resolves.toBe(contextWindowLimit(model))
     await expect(runtime.contextWindow()).resolves.toBe(1_000_000)
     expect(discover).toHaveBeenCalledTimes(2)
   })

@@ -422,6 +422,8 @@ async function dispatch(call: TypescriptCall): Promise<unknown> {
       return backend.queueSteering(call.input.prompt, () => publish({ type: 'consumed', id: call.input.id }))
     case 'listModels':
       return backend.listModels()
+    case 'contextWindowInfo':
+      return backend.contextWindowInfo()
     case 'switchModel':
       return backend.switchModel(call.input)
     case 'setEffort':

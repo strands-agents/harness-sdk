@@ -1,12 +1,13 @@
+import { resolveModel } from '@strands-agents/harness/internal'
 import type { Agent, Model } from '@strands-agents/sdk'
 
-import type { ChatEffortOption } from '../agent/types.js'
+import type { ChatEffortOption, ChatContextWindow } from '../agent/types.js'
 import { PROVIDER_IDS, type ProfileEffort, type ProviderId } from '../config/store.js'
 import { sanitizeTerminalText } from '../terminal/text.js'
 import { defaultBedrockClient, listBedrockModels, type BedrockCatalogClientFactory } from './bedrock.js'
 import type { discoverContextWindow } from './discovery.js'
 import type { DetectedProviderEnvironment } from './environment.js'
-import { contextWindowLimit, modelDisplayName } from './metadata.js'
+import { contextWindowLimit, effectiveContextWindow, modelDisplayName } from './metadata.js'
 import {
   effortForModel,
   effortOptions,
@@ -61,6 +62,7 @@ export class AgentModelRuntime {
   private _appliedThinking: Exclude<EffortInput, undefined>
   private readonly _bedrockCatalogs = new Map<string | undefined, Promise<readonly SelectableModel[]>>()
   private readonly _providerCatalogs = new Map<ProviderId, Promise<readonly SelectableModel[]>>()
+  private readonly _defaultWindows = new Map<string, Promise<number | null | undefined>>()
   private readonly _contextWindows = new Map<string, Promise<number | undefined>>()
   private readonly _createBedrockClient: BedrockCatalogClientFactory
   private readonly _discoverProviderModels: ProviderModelDiscoveryFunction | undefined
@@ -117,10 +119,43 @@ export class AgentModelRuntime {
   }
 
   async contextWindow(): Promise<number | undefined> {
-    const fallback = contextWindowLimit(this._agent.model)
-    if (!this._discoverContextWindow) {
-      return fallback
+    return (await this.contextWindowInfo())?.tokens
+  }
+
+  async contextWindowInfo(): Promise<ChatContextWindow | undefined> {
+    const model = this._agent.model
+    const provider = this.provider
+    const spec = PROVIDER_IDS.includes(provider as ProviderId) ? `${provider}/${this.current}` : this.current
+    const configured = contextWindowLimit(model)
+    const config = model.getConfig()
+    const reported = await this._providerContextWindow()
+    if (
+      configured !== undefined &&
+      (config.contextWindowLimit === configured || config.modelInfo?.limits?.contextWindow === configured)
+    ) {
+      // getConfig() fills the default too. Only a differing value acts as a cap.
+      const baseline = await this._defaultContextWindow(spec)
+      if (baseline !== null && configured !== baseline) return effectiveContextWindow(reported ?? baseline, configured)
     }
+    return effectiveContextWindow(reported ?? configured)
+  }
+
+  private _defaultContextWindow(spec: string): Promise<number | null | undefined> {
+    let pending = this._defaultWindows.get(spec)
+    if (!pending) {
+      pending = resolveModel(spec, spec)
+        .then((model) => ('modelInfo' in model ? contextWindowLimit(model) : undefined))
+        .catch(() => {
+          this._defaultWindows.delete(spec)
+          return null
+        })
+      this._defaultWindows.set(spec, pending)
+    }
+    return pending
+  }
+
+  private async _providerContextWindow(): Promise<number | undefined> {
+    if (!this._discoverContextWindow) return undefined
     const provider = this.provider
     const key = `${provider}/${this.current}`
     let pending = this._contextWindows.get(key)
@@ -133,7 +168,7 @@ export class AgentModelRuntime {
       })
       this._contextWindows.set(key, pending)
     }
-    return (await pending) ?? fallback
+    return pending
   }
 
   async *stream(...args: Parameters<Agent['stream']>): ReturnType<Agent['stream']> {

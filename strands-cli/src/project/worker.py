@@ -685,6 +685,10 @@ class Runtime:
             None,
         )
 
+    def context_window(self):
+        tokens = self.agent.model.context_window_limit
+        return tokens if tokens and tokens > 0 else None
+
     def state(self):
         model = self.options.get("model")
         model_specifier = self.options.get(
@@ -708,6 +712,7 @@ class Runtime:
             "reconstructable": callable(self.factory),
             "description": self.agent.description or "",
             "model": model,
+            **({"contextWindowInfo": {"tokens": window}} if (window := self.context_window()) else {}),
             **({"modelSpecifier": model_specifier} if isinstance(model_specifier, str) else {}),
             "thinking": thinking,
             **(
@@ -793,7 +798,7 @@ class Runtime:
         )
         context = {
             "currentTokens": self.reported_context_tokens,
-            "contextWindow": self.agent.model.context_window_limit,
+            "contextWindow": self.context_window(),
         }
         return {key: value for key, value in context.items() if value is not None}
 
@@ -846,7 +851,7 @@ class Runtime:
                     context = {
                         "currentTokens": result.context_size,
                         "projectedTokens": result.projected_context_size,
-                        "contextWindow": self.agent.model.context_window_limit,
+                        "contextWindow": self.context_window(),
                     }
                     invocations = getattr(result.metrics, "agent_invocations", [])
                     cycles = getattr(invocations[-1], "cycles", []) if invocations else []

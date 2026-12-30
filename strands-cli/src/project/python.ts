@@ -26,6 +26,7 @@ import type {
   ChatContextUsage,
   ChatConversation,
   ChatEvent,
+  ChatContextWindow,
   ChatPermissionMode,
   ChatRunResult,
 } from '../agent/types.js'
@@ -59,6 +60,7 @@ interface PythonState {
   reconstructable: boolean
   description: string
   model: string
+  contextWindowInfo?: ChatContextWindow
   modelSpecifier?: string
   thinking: Exclude<EffortInput, undefined>
   sourceSelection?: ChatConversation['sourceSelection']
@@ -331,6 +333,10 @@ export class PythonBackend implements ChatBackend {
           { id: this._state.model, name: this._state.model, description: 'Current Python model', active: true },
           ...models,
         ]
+  }
+
+  contextWindowInfo(): ChatContextWindow | undefined {
+    return this._state.contextWindowInfo
   }
 
   modelChangeMode(): 'restart' {

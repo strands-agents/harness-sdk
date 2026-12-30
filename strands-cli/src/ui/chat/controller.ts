@@ -58,7 +58,7 @@ import type { ChatSkillsRuntime, SkillActivation, SkillInfo } from '../../agent/
 import type { McpServerInfo } from '../../agent/mcp.js'
 import { mcpFailure } from '../mcp-diagnostics.js'
 import { peerMessagePrompt, type PeerMessage } from '../../agent/messaging.js'
-import { modelDisplayName } from '../../model/metadata.js'
+import { formatContextWindow, modelDisplayName } from '../../model/metadata.js'
 import { modelControlErrorMessage, profileEffort } from '../../model/selection.js'
 import { isExpiredModelCredential, isModelCredentialFailure } from '../../model/credential-failure.js'
 import { presentChatStream, type StreamPresentationOptions } from './stream-presentation.js'
@@ -82,6 +82,7 @@ import {
   type ChatBackend,
   type ChatAttachment,
   type ChatInput,
+  type ChatContextWindow,
   type ChatInputWithAttachments,
   type ChatContextUsage,
   type ChatConversation,
@@ -1415,11 +1416,7 @@ export class ChatController implements ChatControllerApi {
     this._resourceChanging = true
     try {
       const selected = await this._backend.restartModel(modelId)
-      this._context = {}
-      this._refreshRuntime(typeof selected === 'string' ? selected : modelId)
-      this._updateOpenModelPanel(modelId)
-      this._openEffortPanelIfAvailable()
-      this._emit()
+      this._confirmModelSelection(modelId, selected ?? modelId)
       await this._saveToAgent('model', { model: modelId })
       return true
     } catch (error) {
@@ -1746,7 +1743,7 @@ export class ChatController implements ChatControllerApi {
     this._openError('effort unavailable', this._runtime.model, 'This model does not support reasoning effort.')
   }
 
-  private _openEffortPanelIfAvailable(): boolean {
+  private _openEffortPanelIfAvailable(refreshModelNotice?: () => void): boolean {
     const slider = effortSlider(this._backend.listEfforts?.() ?? [])
     if (!slider || slider.disabled) {
       return false
@@ -1754,6 +1751,7 @@ export class ChatController implements ChatControllerApi {
     this._openPanel({
       kind: 'effort',
       title: 'Effort',
+      ...(refreshModelNotice ? { refreshModelNotice } : {}),
       rows: [],
       slider,
       body: `${modelDisplayName(this._runtime.model)}\n${this._runtime.model}`,
@@ -1847,14 +1845,7 @@ export class ChatController implements ChatControllerApi {
     this._resourceChanging = true
     try {
       const selected = await this._backend.switchModel!(modelId)
-      this._context = {}
-      this._refreshRuntime(selected ?? modelId)
-      if (this._execution) {
-        this._addNotice('delivered', `Model updated for the next model call: ${modelDisplayName(modelId)}`)
-      }
-      this._updateOpenModelPanel(modelId)
-      this._openEffortPanelIfAvailable()
-      this._emit()
+      this._confirmModelSelection(modelId, selected ?? modelId)
       await this._saveToAgent('model', { model: modelId })
       return true
     } catch (error) {
@@ -1862,6 +1853,45 @@ export class ChatController implements ChatControllerApi {
       return false
     } finally {
       this._finishResourceChange()
+    }
+  }
+
+  private _confirmModelSelection(modelId: string, selected: string, queued?: ChatNotice): void {
+    this._context = {}
+    this._refreshRuntime(selected)
+    const prefix = this._execution && !queued ? 'For the next model call: ' : ''
+    const model = prefix + modelDisplayName(selected)
+    const notice = queued ?? this._addNotice('delivered', '')
+    notice.status = 'delivered'
+    let context = this._backend.contextWindowInfo ? undefined : 'Context window unknown'
+    let effort: string | undefined
+    const render = (): void => {
+      notice.text = sanitizeTerminalText([model, effort, context].filter(Boolean).join(' · '))
+    }
+    const refreshEffort = (): void => {
+      effort = this._runtime.effort ? `${this._runtime.effort} effort` : undefined
+      render()
+    }
+    refreshEffort()
+    if (this._backend.contextWindowInfo) {
+      void this._readContextWindow().then((window) => {
+        if (this._closed) return
+        context = window ? formatContextWindow(window) : 'Context window unknown'
+        render()
+        this._emit()
+      })
+    }
+    this._updateOpenModelPanel(modelId)
+    this._openEffortPanelIfAvailable(refreshEffort)
+    this._emit()
+  }
+
+  private async _readContextWindow(): Promise<ChatContextWindow | undefined> {
+    try {
+      return await this._backend.contextWindowInfo?.()
+    } catch {
+      // Model selection has already succeeded if optional provider metadata is unavailable.
+      return undefined
     }
   }
 
@@ -1884,6 +1914,7 @@ export class ChatController implements ChatControllerApi {
       this._context = {}
       this._refreshRuntime()
       if (this._panel?.kind === 'effort') {
+        if (selected !== undefined) this._panel.refreshModelNotice?.()
         this._panel = {
           ...this._panel,
           slider: {
@@ -3252,14 +3283,7 @@ export class ChatController implements ChatControllerApi {
     this._emit()
     try {
       const selected = await this._backend.restartModel(modelId)
-      this._context = {}
-      this._refreshRuntime(typeof selected === 'string' ? selected : modelId)
-      this._updateOpenModelPanel(modelId)
-      if (notice) {
-        notice.status = 'delivered'
-        notice.text = `Model changed to ${modelDisplayName(modelId)}`
-      }
-      this._openEffortPanelIfAvailable()
+      this._confirmModelSelection(modelId, selected ?? modelId, notice)
       await this._saveToAgent('model', { model: modelId })
     } catch (error) {
       if (notice) {
