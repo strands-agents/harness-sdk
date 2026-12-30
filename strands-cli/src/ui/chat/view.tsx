@@ -50,6 +50,7 @@ import {
   useIntroPlaying,
 } from '../startup.js'
 import { TranscriptViewport } from './transcript.js'
+import { MarkdownWidthContext } from '../markdown.js'
 import { PARTY_FRAME_INTERVAL_MS, usePartyFrame, useSpinner, FadeIn } from '../animation.js'
 import { Box, Text, ThemeProvider, useTheme } from '../theme.js'
 import { ComposerFooter, PanelHelpContext, type FooterAction } from '../footer.js'
@@ -548,28 +549,30 @@ function ChatViewContent({
             paddingRight={transcriptReservedRightWidth}
           >
             {hasActivity ? (
-              <TranscriptViewport
-                header={startupView}
-                turns={snapshot.completedTurns}
-                interruptKey={snapshot.parentAgent ? 'ctrl+c' : 'esc'}
-                {...(snapshot.panel?.kind === 'permission'
-                  ? { approvalToolName: snapshot.panel.request.toolName }
-                  : {})}
-                notices={snapshot.notices}
-                settings={snapshot.settings}
-                scrollOffset={transcriptScroll}
-                layoutKey={`${terminalWidth}:${terminalHeight}:${commandDeckHeight}:${transcriptReservedRightWidth}`}
-                {...(snapshot.runtime.devWorkspace
-                  ? {
-                      noticesAboveTurns: true,
-                      coveredBottomRows: Math.max(0, expandedCommandDeckHeight - commandDeckHeight),
-                    }
-                  : {})}
-                {...(expandedToolGroups ? { expandedToolGroups } : {})}
-                {...(onToolGroupElement ? { onToolGroupElement } : {})}
-                {...(onMaxTranscriptScroll ? { onMaxScrollChange: onMaxTranscriptScroll } : {})}
-                {...(snapshot.activeTurn ? { activeTurn: snapshot.activeTurn } : {})}
-              />
+              <MarkdownWidthContext value={Math.max(1, terminalWidth - 2 - transcriptReservedRightWidth)}>
+                <TranscriptViewport
+                  header={startupView}
+                  turns={snapshot.completedTurns}
+                  interruptKey={snapshot.parentAgent ? 'ctrl+c' : 'esc'}
+                  {...(snapshot.panel?.kind === 'permission'
+                    ? { approvalToolName: snapshot.panel.request.toolName }
+                    : {})}
+                  notices={snapshot.notices}
+                  settings={snapshot.settings}
+                  scrollOffset={transcriptScroll}
+                  layoutKey={`${terminalWidth}:${terminalHeight}:${commandDeckHeight}:${transcriptReservedRightWidth}`}
+                  {...(snapshot.runtime.devWorkspace
+                    ? {
+                        noticesAboveTurns: true,
+                        coveredBottomRows: Math.max(0, expandedCommandDeckHeight - commandDeckHeight),
+                      }
+                    : {})}
+                  {...(expandedToolGroups ? { expandedToolGroups } : {})}
+                  {...(onToolGroupElement ? { onToolGroupElement } : {})}
+                  {...(onMaxTranscriptScroll ? { onMaxScrollChange: onMaxTranscriptScroll } : {})}
+                  {...(snapshot.activeTurn ? { activeTurn: snapshot.activeTurn } : {})}
+                />
+              </MarkdownWidthContext>
             ) : (
               startupView
             )}

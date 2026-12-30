@@ -11,9 +11,9 @@ import { FILE_TOOLS } from '../agent/permission-rules.js'
 import { permissionModeDisplayLabel } from './permission-options.js'
 import {
   expandTabs,
-  graphemes,
   normalizeDetailText,
   sanitizeTerminalText,
+  truncateText,
   wrapCells,
   wrapWords,
 } from '../terminal/text.js'
@@ -356,32 +356,6 @@ export function metadataPlacements(
       actions: actions.filter(({ text }) => text),
     },
   ].filter((placement) => placement.text)
-}
-
-function truncateText(value: string, width: number, middle = false): string {
-  if (width <= 0) {
-    return ''
-  }
-  if (stringWidth(value) <= width) {
-    return value
-  }
-  if (width === 1 && /^[\x20-\x7e]*$/u.test(value)) {
-    return value[0]!
-  }
-  const segments = graphemes(value)
-  let suffix = ''
-  const suffixWidth = middle ? Math.ceil((width - 1) * 0.7) : 0
-  while (segments.length && stringWidth(segments.at(-1)! + suffix) <= suffixWidth) {
-    suffix = segments.pop()! + suffix
-  }
-  let prefix = ''
-  for (const segment of segments) {
-    if (stringWidth(prefix + segment + suffix) > width - 1) {
-      break
-    }
-    prefix += segment
-  }
-  return `${prefix}…${suffix}`
 }
 
 export function formatTurnMetrics(durationMs: number | undefined, totalTokens: number | undefined): string {

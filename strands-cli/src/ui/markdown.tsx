@@ -1,25 +1,54 @@
-import { Fragment, memo, type ReactElement, type ReactNode } from 'react'
+import { createContext, memo, useContext, type ReactElement, type ReactNode } from 'react'
 import { URL } from 'node:url'
-import { Box } from '#ink'
+import { Box, Transform } from '#ink'
+import chalk from 'chalk'
 import { marked, type Token, type Tokens } from 'marked'
+import stringWidth from 'string-width'
 
+import { layoutDiagram, NO_BREAK_SPACE, unfencedDiagram } from './markdown-diagram.js'
+import { layoutTable, withoutPartialRow, type Span, type SpanStyle } from './markdown-table.js'
 import { Text, useTheme, type Theme } from './theme.js'
 import { expandTabs } from '../terminal/text.js'
 import { hyperlinkEscapes } from '../terminal/terminal.js'
 
-export const Markdown = memo(function Markdown({ children }: { children: string }): ReactElement {
+marked.use({ breaks: true, gfm: true, extensions: [unfencedDiagram] })
+
+/** The columns a reply can use. Tables and diagrams are laid out for this width before Ink measures them. */
+export const MarkdownWidthContext = createContext(80)
+
+export const Markdown = memo(function Markdown({
+  children,
+  streaming = false,
+}: {
+  children: string
+  /** Whether more text is on its way, so a table row at the end can be incomplete. */
+  streaming?: boolean
+}): ReactElement {
   const theme = useTheme()
-  const tokens = marked.lexer(children, { breaks: true, gfm: true })
+  const width = useContext(MarkdownWidthContext)
+  const tokens = marked.lexer(streaming ? withoutPartialRow(children) : children)
+  const definitions = JSON.stringify(tokens.links)
   return (
     <Box flexDirection="column">
       {tokens.map((token, index) =>
-        token.type === 'space' ? <Box key={`block-${index}`} height={1} /> : renderBlock(token, `block-${index}`, theme)
+        token.type === 'space' ? (
+          <Box key={`block-${index}`} height={1} />
+        ) : (
+          renderBlock(token, `block-${index}`, { theme, width, definitions })
+        )
       )}
     </Box>
   )
 })
 
-function renderBlock(token: Token, key: string, theme: Theme): ReactNode {
+interface BlockContext {
+  theme: Theme
+  width: number
+  definitions: string
+}
+
+function renderBlock(token: Token, key: string, context: BlockContext): ReactNode {
+  const { theme, width } = context
   switch (token.type) {
     case 'def':
       return null
@@ -27,32 +56,31 @@ function renderBlock(token: Token, key: string, theme: Theme): ReactNode {
       const heading = token as Tokens.Heading
       return (
         <Box key={key} marginTop={heading.depth > 2 ? 0 : 1}>
-          <Text bold {...(heading.depth <= 2 ? { color: theme.accent } : {})}>
-            {renderInline(heading.tokens, key, theme)}
-          </Text>
+          <Prose bold {...(heading.depth <= 2 ? { color: theme.accent } : {})}>
+            {renderInline(heading.tokens, theme, width)}
+          </Prose>
         </Box>
       )
     }
-    case 'paragraph':
-      return <Text key={key}>{renderInline((token as Tokens.Paragraph).tokens, key, theme)}</Text>
+    case 'paragraph': {
+      const text = renderInline((token as Tokens.Paragraph).tokens, theme, width)
+      return <Prose key={key}>{'indented' in token ? text.replaceAll(NO_BREAK_SPACE, ' ') : text}</Prose>
+    }
     case 'text': {
       const text = token as Tokens.Text
-      return <Text key={key}>{text.tokens ? renderInline(text.tokens, key, theme) : expandTabs(text.text)}</Text>
+      return <Prose key={key}>{text.tokens ? renderInline(text.tokens, theme, width) : expandTabs(text.text)}</Prose>
     }
     case 'code': {
-      const code = token as Tokens.Code
-      return (
-        <Box key={key} backgroundColor={theme.surface} paddingX={1} marginY={1} flexDirection="column">
-          {code.lang ? <Text dimColor>{expandTabs(code.lang)}</Text> : null}
-          <Text color="green">{expandTabs(code.text)}</Text>
-        </Box>
-      )
+      const { lang = '', text } = token as Tokens.Code
+      return <CodeBlock key={key} language={lang} text={text} width={width - 2} />
     }
     case 'blockquote': {
       const blockquote = token as Tokens.Blockquote
       return (
         <Box key={key} paddingLeft={1} marginY={1} flexDirection="column" backgroundColor={theme.surface}>
-          {blockquote.tokens.map((child, index) => renderBlock(child, `${key}-${index}`, theme))}
+          {blockquote.tokens.map((child, index) =>
+            renderBlock(child, `${key}-${index}`, { ...context, width: width - 1 })
+          )}
         </Box>
       )
     }
@@ -60,16 +88,16 @@ function renderBlock(token: Token, key: string, theme: Theme): ReactNode {
       const list = token as Tokens.List
       return (
         <Box key={key} flexDirection="column" marginY={1}>
-          {list.items.map((item, index) => renderListItem(list, item, index, `${key}-${index}`, theme))}
+          {list.items.map((item, index) => renderListItem(list, item, index, `${key}-${index}`, context))}
         </Box>
       )
     }
     case 'table':
-      return <Table key={key} token={token as Tokens.Table} />
+      return <Table key={key} token={token as Tokens.Table} width={width} definitions={context.definitions} />
     case 'hr':
       return (
         <Text key={key} dimColor>
-          {'─'.repeat(40)}
+          {'─'.repeat(Math.max(1, Math.min(40, width)))}
         </Text>
       )
     default:
@@ -84,95 +112,159 @@ function renderListItem(
   item: Tokens.ListItem,
   index: number,
   key: string,
-  theme: Theme
+  context: BlockContext
 ): ReactElement {
-  const marker = item.task ? (item.checked ? '[x]' : '[ ]') : list.ordered ? `${Number(list.start || 1) + index}.` : '•'
+  const first = list.start === '' ? 1 : list.start
+  const marker = item.task ? (item.checked ? '[x]' : '[ ]') : list.ordered ? `${first + index}.` : '•'
   return (
     <Box key={key}>
       <Box width={marker.length + 1} flexShrink={0}>
-        <Text color={theme.accent}>{marker} </Text>
+        <Text color={context.theme.accent}>{marker} </Text>
       </Box>
       <Box flexDirection="column" flexGrow={1}>
-        {item.tokens.map((token, tokenIndex) => renderBlock(token, `${key}-${tokenIndex}`, theme))}
+        {item.tokens.map((token, tokenIndex) =>
+          renderBlock(token, `${key}-${tokenIndex}`, { ...context, width: context.width - marker.length - 1 })
+        )}
       </Box>
     </Box>
   )
 }
 
-function Table({ token }: { token: Tokens.Table }): ReactElement {
+const CodeBlock = memo(function CodeBlock({
+  language,
+  text,
+  width,
+}: {
+  language: string
+  text: string
+  width: number
+}): ReactElement {
   const theme = useTheme()
+  const diagram = layoutDiagram(text, language, width)
   return (
-    <Box backgroundColor={theme.surface} flexDirection="column" paddingX={1} marginY={1}>
-      {[token.header, ...token.rows].map((row, rowIndex) => (
-        <Text key={`row-${rowIndex}`} bold={rowIndex === 0}>
-          {row.map((cell, cellIndex) => (
-            <Fragment key={`cell-${cellIndex}`}>
-              {cellIndex > 0 ? <Text dimColor> │ </Text> : null}
-              {renderInline(cell.tokens, `cell-${rowIndex}-${cellIndex}`, theme)}
-            </Fragment>
-          ))}
-        </Text>
-      ))}
+    <Box backgroundColor={theme.surface} paddingX={1} marginY={1} flexDirection="column">
+      {language ? <Text dimColor>{expandTabs(language)}</Text> : null}
+      <Text color="green">{diagram?.text ?? expandTabs(text)}</Text>
+      {diagram?.cutFrom ? <Text dimColor>Cut to fit. Full width: {diagram.cutFrom} columns.</Text> : null}
     </Box>
+  )
+})
+
+const Table = memo(
+  function Table({ token, width }: { token: Tokens.Table; width: number; definitions: string }): ReactElement {
+    const theme = useTheme()
+    const lines = layoutTable(
+      [
+        token.header.map((cell) => inlineSpans(cell.tokens, { bold: true })),
+        ...token.rows.map((row) => row.map((cell) => inlineSpans(cell.tokens))),
+      ],
+      token.align,
+      width - 2
+    )
+    return (
+      <Box backgroundColor={theme.surface} paddingX={1} marginY={1}>
+        <Text wrap="truncate">{lines.map((line) => paintSpans(line, theme)).join('\n')}</Text>
+      </Box>
+    )
+  },
+  // Every streamed chunk parses the reply into new tokens. A table with the same source only differs in its links, which
+  // can be defined after it.
+  (previous, next) =>
+    previous.token.raw === next.token.raw && previous.width === next.width && previous.definitions === next.definitions
+)
+
+/** Text whose no-break spaces only guide the wrapping, so that copied text has plain ones. */
+function Prose({ children, ...style }: { children: string; bold?: boolean; color?: string }): ReactElement {
+  return (
+    <Transform transform={(line) => line.replaceAll(NO_BREAK_SPACE, ' ')}>
+      <Text {...style}>{children}</Text>
+    </Transform>
   )
 }
 
-function renderInline(tokens: readonly Token[], keyPrefix: string, theme: Theme): ReactNode {
-  return tokens.map((token, index) => {
-    const key = `${keyPrefix}-inline-${index}`
+/** The punctuation between a space and the code, on either side of it. */
+const OPENING = /(?:^|\s)([\p{Ps}\p{Pi}"']*)$/u
+const CLOSING = /^(\p{P}*)(?:\s|$)/u
+
+/**
+ * Code stands out from the text around it by its background, which needs a space on each side. A no-break space keeps to
+ * the line of the code. Where the text has no space of its own, or the line no room, that would cut the code in two.
+ */
+function padCode(code: string, before: string, after: string, width: number): string {
+  const opening = OPENING.exec(before)
+  const closing = CLOSING.exec(after)
+  const room = width - 2 - stringWidth(`${opening?.[1] ?? ''}${closing?.[1] ?? ''}`)
+  const fits = code.split(' ').every((word) => stringWidth(word) <= room)
+  return `${opening && fits ? NO_BREAK_SPACE : ' '}${code}${closing && fits ? NO_BREAK_SPACE : ' '}`
+}
+
+function renderInline(tokens: readonly Token[], theme: Theme, width: number): string {
+  const spans = inlineSpans(tokens)
+  const padded = spans.map((span, index) =>
+    span.style.code
+      ? { ...span, text: padCode(span.text, spans[index - 1]?.text ?? '', spans[index + 1]?.text ?? '', width) }
+      : span
+  )
+  return paintSpans(padded, theme)
+}
+
+/** One styled string costs Ink far less to lay out and redraw than an element for each run of text. */
+function paintSpans(spans: readonly Span[], theme: Theme): string {
+  return spans.map((span) => paintSpan(span, theme)).join('')
+}
+
+function paintSpan({ text, style }: Span, theme: Theme): string {
+  let paint = chalk
+  if (style.bold) paint = paint.bold
+  if (style.italic) paint = paint.italic
+  if (style.strikethrough) paint = paint.strikethrough
+  if (style.underline) paint = paint.underline
+  if (style.color) paint = paint.hex(theme[style.color])
+  if (style.code) paint = paint.bgHex(theme.surface)
+  const escapes = style.href ? hyperlinkEscapes(style.href) : undefined
+  return escapes ? `${escapes.open}${paint(text)}${escapes.close}` : paint(text)
+}
+
+/** Flattens nested inline Markdown into runs of text that can be measured and wrapped. */
+function inlineSpans(tokens: readonly Token[], style: SpanStyle = {}): Span[] {
+  return tokens.flatMap((token): Span[] => {
     switch (token.type) {
       case 'strong':
+        return inlineSpans((token as Tokens.Strong).tokens, { ...style, bold: true })
       case 'em':
-      case 'del': {
-        const style = {
-          strong: { bold: true },
-          em: { italic: true },
-          del: { strikethrough: true },
-        }[token.type]
-        return (
-          <Text key={key} {...style}>
-            {renderInline((token as Tokens.Strong | Tokens.Em | Tokens.Del).tokens, key, theme)}
-          </Text>
-        )
-      }
+        return inlineSpans((token as Tokens.Em).tokens, { ...style, italic: true })
+      case 'del':
+        return inlineSpans((token as Tokens.Del).tokens, { ...style, strikethrough: true })
       case 'codespan':
-        return (
-          <Text key={key} color={theme.warning} backgroundColor={theme.surface}>
-            {` ${expandTabs((token as Tokens.Codespan).text)} `}
-          </Text>
-        )
-      case 'link': {
-        const link = token as Tokens.Link
-        const target = hyperlinkTarget(link.href)
-        const escapes = target ? hyperlinkEscapes(target) : undefined
-        return (
-          <Text key={key} color={theme.accent} underline>
-            {escapes?.open ?? ''}
-            {renderInline(link.tokens, key, theme)}
-            {escapes ? escapes.close : link.text === link.href ? '' : ` (${expandTabs(link.href)})`}
-          </Text>
-        )
-      }
+        return [
+          { text: expandTabs((token as Tokens.Codespan).text), style: { ...style, color: 'warning', code: true } },
+        ]
+      case 'link':
+        return linkSpans(token as Tokens.Link, style)
       case 'image': {
         const image = token as Tokens.Image
-        return (
-          <Text key={key} color={theme.accent}>
-            [image: {expandTabs(image.text || image.href)}]
-          </Text>
-        )
+        return [{ text: `[image: ${expandTabs(image.text || image.href)}]`, style: { ...style, color: 'accent' } }]
       }
       case 'br':
-        return '\n'
+        return [{ text: '\n', style }]
+      case 'html':
+        return [{ text: /^<br\s*\/?>$/iu.test(token.raw.trim()) ? '\n' : expandTabs(token.raw), style }]
       case 'text': {
         const text = token as Tokens.Text
-        return (
-          <Fragment key={key}>{text.tokens ? renderInline(text.tokens, key, theme) : expandTabs(text.text)}</Fragment>
-        )
+        return text.tokens ? inlineSpans(text.tokens, style) : [{ text: expandTabs(text.text), style }]
       }
       default:
-        return <Fragment key={key}>{expandTabs('text' in token ? String(token.text) : token.raw)}</Fragment>
+        return [{ text: expandTabs('text' in token ? String(token.text) : token.raw), style }]
     }
   })
+}
+
+function linkSpans(link: Tokens.Link, style: SpanStyle): Span[] {
+  const linkStyle: SpanStyle = { ...style, color: 'accent', underline: true }
+  const target = hyperlinkTarget(link.href)
+  if (target && hyperlinkEscapes(target)) return inlineSpans(link.tokens, { ...linkStyle, href: target })
+  const label = inlineSpans(link.tokens, linkStyle)
+  return link.text === link.href ? label : [...label, { text: ` (${expandTabs(link.href)})`, style: linkStyle }]
 }
 
 function hyperlinkTarget(href: string): string | undefined {

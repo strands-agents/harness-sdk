@@ -184,6 +184,7 @@ export function TurnView({
             forceFullResult={directShell}
             expanded={expandedToolGroups.has(`${entry.id}:output`)}
             followsReasoning={followsReasoning}
+            streaming={active && turn.status === 'running' && entry === turn.entries.at(-1)}
             {...(onToolGroupElement ? { onElement: onToolGroupElement } : {})}
           />
         )
@@ -339,6 +340,7 @@ function EntryView({
   approvalToolName,
   expanded = false,
   followsReasoning = false,
+  streaming = false,
   onElement,
 }: {
   entry: ChatEntry
@@ -349,6 +351,7 @@ function EntryView({
   approvalToolName?: string
   expanded?: boolean
   followsReasoning?: boolean
+  streaming?: boolean
   onElement?: (id: string, element: DOMElement | null) => void
 }): ReactElement {
   const theme = useTheme()
@@ -385,7 +388,7 @@ function EntryView({
         <Text color={theme.accent} bold>
           {agentName}
         </Text>
-        <Markdown>{entry.text}</Markdown>
+        <Markdown streaming={streaming}>{entry.text}</Markdown>
       </Box>
     )
   }

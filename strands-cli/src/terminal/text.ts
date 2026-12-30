@@ -32,17 +32,18 @@ export function wrapLines(value: string, width: number): string[] {
   return wrapCells(normalizeDetailText(value), Math.max(1, width))
 }
 
-export function wrapWords(value: string, width: number): string[] {
+/** `words` splits a line into runs of spaces and the words between them. */
+export function wrapWords(value: string, width: number, words = /\s+|\S+/gu): string[] {
   const room = Math.max(1, width)
   return normalizeDetailText(value)
     .split('\n')
-    .flatMap((line) => wrapLineAtWords(line, room))
+    .flatMap((line) => wrapLineAtWords(line, room, words))
 }
 
-function wrapLineAtWords(line: string, width: number): string[] {
+function wrapLineAtWords(line: string, width: number, words: RegExp): string[] {
   const rows: string[] = []
   let current = ''
-  for (const token of line.match(/\s+|\S+/gu) ?? []) {
+  for (const token of line.match(words) ?? []) {
     if (/^\s/u.test(token) || stringWidth(current + token) <= width) {
       current += token
       continue
@@ -54,6 +55,33 @@ function wrapLineAtWords(line: string, width: number): string[] {
   }
   rows.push(current.trimEnd())
   return rows
+}
+
+/** `middle` keeps more of the end than of the start. */
+export function truncateText(value: string, width: number, middle = false): string {
+  if (width <= 0) {
+    return ''
+  }
+  if (stringWidth(value) <= width) {
+    return value
+  }
+  if (width === 1 && /^[\x20-\x7e]*$/u.test(value)) {
+    return value[0]!
+  }
+  const segments = graphemes(value)
+  let suffix = ''
+  const suffixWidth = middle ? Math.ceil((width - 1) * 0.7) : 0
+  while (segments.length && stringWidth(segments.at(-1)! + suffix) <= suffixWidth) {
+    suffix = segments.pop()! + suffix
+  }
+  let prefix = ''
+  for (const segment of segments) {
+    if (stringWidth(prefix + segment + suffix) > width - 1) {
+      break
+    }
+    prefix += segment
+  }
+  return `${prefix}…${suffix}`
 }
 
 export function expandTabs(value: string): string {
