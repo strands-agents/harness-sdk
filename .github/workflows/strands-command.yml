@@ -73,6 +73,13 @@ jobs:
       # These both are needed to add the `strands-running` label to issues and prs
       issues: write
       pull-requests: write
+    # Finalize acts on these. Job outputs can't be changed by the agent job; the artifact can.
+    outputs:
+      issue_id: ${{ steps.parse.outputs.issue_id }}
+      mode: ${{ steps.parse.outputs.mode }}
+      branch_name: ${{ steps.parse.outputs.branch_name }}
+      head_repo: ${{ steps.parse.outputs.head_repo }}
+      head_sha: ${{ steps.parse.outputs.head_sha }}
     runs-on: strands-agents_ubuntu-latest_4-core
     steps:
       - name: Parse input
@@ -124,3 +131,9 @@ jobs:
     steps:
       - name: Execute write operations
         uses: strands-agents/devtools/strands-command/actions/strands-finalize@main
+        with:
+          issue_id: ${{ needs.setup-and-process.outputs.issue_id }}
+          mode: ${{ needs.setup-and-process.outputs.mode }}
+          branch_name: ${{ needs.setup-and-process.outputs.branch_name }}
+          head_repo: ${{ needs.setup-and-process.outputs.head_repo }}
+          head_sha: ${{ needs.setup-and-process.outputs.head_sha }}
