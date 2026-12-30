@@ -372,14 +372,15 @@ persist state, which is wrong for a session that never ran.
 
 ### Decision
 
-A project folder may come from someone else, such as a cloned repo, so a symbolic link inside it may point anywhere.
-Code MUST NOT follow such a link out of the project unless a person approves the access, and the approval shows where
-the path really leads. Only the part of a path inside the project is checked: links above the project folder, and
-folders the user sets outside it, are the user's own. Code that picks a folder inside the project checks the way to it,
-since `LocalFileStorage` checks only below its root.
+The project, the working directory the agent runs in, may come from someone else, such as a cloned repo, so a symbolic
+link inside it may point anywhere. Code MUST NOT follow such a link out of the project unless a person approves the
+access, and the approval shows where the path really leads. Only the part of a path inside the project is checked:
+links above the project folder, and folders the user sets outside it, are the user's own. Code that picks a folder
+inside the project checks the way to it, since `LocalFileStorage` checks only below its root.
 
 ### Rationale
 
 A repo can ship `.agent/memory -> ../../secrets` or `AGENTS.md -> ../../.ssh/id_rsa`, and the harness would read them
 with no prompt. Only the code that picks a path knows which part came from the project; storage can't tell a planted
-link from a normal one, such as a home folder on another disk.
+link from a normal one, such as a home folder on another disk. The bound is the working directory, not the repo root:
+a home folder kept in a dotfiles repo would make every file in it count as part of the project.

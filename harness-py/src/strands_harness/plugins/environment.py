@@ -52,7 +52,8 @@ _AGENTS_MD_PROBE = (
     'if [ -L AGENTS.md ]; then case "$(realpath AGENTS.md)" in "$(pwd -P)"/*) ;; *) exit 1 ;; esac; fi; echo inside'
 )
 
-# Windows PowerShell 5.1 can't resolve a link's target, so a PowerShell sandbox skips any linked ``AGENTS.md``.
+# The built-in sandboxes run Windows PowerShell 5.1 (``powershell.exe``), which can't resolve a link's target, so a
+# PowerShell sandbox skips any linked ``AGENTS.md``.
 _PWSH_AGENTS_MD_PROBE = (
     "if ((Get-Item -Force -LiteralPath AGENTS.md -ErrorAction Ignore).LinkType) { exit 1 }; 'inside'"
 )
