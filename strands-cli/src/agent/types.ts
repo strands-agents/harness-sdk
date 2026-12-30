@@ -272,7 +272,7 @@ export interface ChatConversation {
   agentName?: string
   configurationBaseline?: ChatConfigurationBaseline
   model: string
-  selection?: Pick<ChatForkState, 'model' | 'thinking'>
+  selection?: Pick<ChatForkState, 'model' | 'thinking' | 'ultrafast'>
   workspace: string
   session?: {
     sessionId: string
@@ -302,6 +302,7 @@ export interface ChatForkState {
   stash?: Record<string, JSONValue>
   model: string
   thinking: string | boolean | null
+  ultrafast?: boolean
 }
 
 export interface ChatModelOption {
@@ -337,6 +338,9 @@ export interface ChatBackend {
   restartModel?(modelId: string): Promise<string | void>
   listEfforts?(): readonly ChatEffortOption[]
   setEffort?(effort: string): Promise<string | void>
+  /** Whether the Ultrafast service tier is on, or `undefined` when the model does not have it. */
+  ultrafast?(): boolean | undefined
+  setUltrafast?(enabled: boolean): Promise<void>
   streamShell?(command: string): AsyncGenerator<ChatEvent, ChatRunResult, undefined>
   queueSteering?(prompt: string, onConsumed: () => void): boolean
   /** Completes after consumed callbacks; removes and returns all unconsumed prompts. */

@@ -120,6 +120,7 @@ function metadata(): TypescriptMetadata {
     turnedOffState,
     currentModel: runtime.current,
     provider: runtime.provider,
+    keptEfforts: runtime.keptEfforts,
     selection: runtime.forkConfiguration(),
     sourceSelection: backend.sourceSelection(),
     privatePaths: agentPrivatePaths(runtime.agent),

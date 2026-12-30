@@ -272,6 +272,8 @@ export type NewChatPanel =
   | (ChatPanelBase & {
       kind: 'effort'
       slider: ChatPanelSlider
+      /** Whether Ultrafast is on; absent when the model does not have it. */
+      ultrafast?: boolean
       refreshModelNotice?: () => void
     })
   | (ChatPanelBase & {
@@ -314,6 +316,7 @@ export type NewChatPanel =
 
 export type ChatPanel = NewChatPanel & { id: string }
 export type ChatModelPanel = Extract<ChatPanel, { kind: 'models' }>
+export type ChatEffortPanel = Extract<ChatPanel, { kind: 'effort' }>
 export type ChatSessionsPanel = Extract<ChatPanel, { kind: 'sessions' }>
 export type ChatTasksPanel = Extract<ChatPanel, { kind: 'tasks' }>
 export type ChatPermissionsPanel = Extract<ChatPanel, { kind: 'permissions' }>
@@ -328,6 +331,7 @@ export interface ChatRuntimeInfo {
   protocol: ChatBackend['protocol']
   model: string
   effort?: string
+  ultrafast?: boolean
   session: string
   sessionName?: string
   cwd: string

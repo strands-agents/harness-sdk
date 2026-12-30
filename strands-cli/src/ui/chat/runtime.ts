@@ -576,6 +576,12 @@ export async function createInteractiveChat(
     config,
     agentMessaging,
     configurationEnabled: options.requestSetup !== undefined,
+    ultrafast: {
+      enabled: config.snapshot().settings.ultrafast === true,
+      save: async (ultrafast): Promise<void> => {
+        if (options.persistModelChanges !== false) await config.setSettings({ ultrafast })
+      },
+    },
     onModelChange: async (change): Promise<void> => {
       if (options.persistModelChanges !== false) await config.setProfileModel(change.model, change.effort)
     },

@@ -12,8 +12,10 @@ import {
   effortForModel,
   effortOptions,
   effortValue,
+  ModelControlError,
   profileEffort,
   resolveModelTarget,
+  supportsUltrafast,
   validateEffortSelection,
   validateModelSelection,
   type EffortInput,
@@ -32,6 +34,12 @@ export interface AgentBuildRequest {
   preserveReasoning?: boolean
 }
 
+/** The last Ultrafast choice, for conversations that do not carry their own. */
+export interface UltrafastPreference {
+  enabled: boolean
+  save(enabled: boolean): Promise<void>
+}
+
 type AgentModelFactory = (request: AgentBuildRequest, previousAgent: Agent) => Promise<Agent>
 
 interface AgentModelRuntimeOptions {
@@ -47,6 +55,9 @@ interface AgentModelRuntimeOptions {
   restartAgent?: AgentModelFactory
   newSessionId?: () => string
   onModelChange?: (change: { model: string; effort: ProfileEffort }) => Promise<void> | void
+  ultrafast?: UltrafastPreference
+  /** The conversation's own choice, from before a fork or a reload. */
+  ultrafastEnabled?: boolean
 }
 
 function reasoningProvider(modelId: string): string {
@@ -72,6 +83,10 @@ export class AgentModelRuntime {
   private readonly _restartAgent: AgentModelFactory | undefined
   private readonly _newSessionId: (() => string) | undefined
   private readonly _onModelChange: AgentModelRuntimeOptions['onModelChange']
+  private readonly _ultrafastPreference: UltrafastPreference | undefined
+  private _ultrafastEnabled: boolean
+  /** A model object that the user built. A live switch keeps it, and a rebuilt agent no longer has it. */
+  private readonly _ownModel: Model | undefined
 
   constructor(
     private _agent: Agent,
@@ -89,9 +104,16 @@ export class AgentModelRuntime {
     this._restartAgent = options.restartAgent
     this._newSessionId = options.newSessionId
     this._onModelChange = options.onModelChange
+    this._ultrafastPreference = options.ultrafast
+    this._ultrafastEnabled = options.ultrafastEnabled ?? options.ultrafast?.enabled ?? false
     if (options.initialModel) {
       this._target = resolveModelTarget(options.initialModel)
+    } else {
+      this._ownModel = _agent.model
+      // Ultrafast is not offered on the user's own model, so replacing it must not start the higher price.
+      this._ultrafastEnabled = false
     }
+    this._applyUltrafast()
   }
 
   get provider(): string {
@@ -215,7 +237,13 @@ export class AgentModelRuntime {
   }
 
   changeMode(modelId: string): 'live' | 'restart' {
-    return modelChangeMode(this.current, this.provider, modelId)
+    return modelChangeMode(this.current, this.provider, modelId, this.keptEfforts)
+  }
+
+  /** The efforts that a live switch keeps. The CLI does not set the effort of the user's own model. */
+  get keptEfforts(): readonly EffortInput[] {
+    // The model object has the applied effort until the next message rebuilds the agent with a new choice.
+    return this._agent.model === this._ownModel ? [] : [this._appliedThinking, this._thinking]
   }
 
   async switch(modelId: string): Promise<string> {
@@ -228,6 +256,7 @@ export class AgentModelRuntime {
       this._agent.model.updateConfig({ modelId: target.modelId })
     }
     this._target = target
+    this._applyUltrafast()
     await this._notifyModelChange()
     return this.current
   }
@@ -241,6 +270,7 @@ export class AgentModelRuntime {
     this._thinking = request.thinking === undefined ? 'auto' : request.thinking
     this._appliedThinking = this._thinking
     this._target = resolveModelTarget(request.model)
+    this._applyUltrafast()
     await this._notifyModelChange()
     return this.current
   }
@@ -275,6 +305,46 @@ export class AgentModelRuntime {
     return effort
   }
 
+  /** Whether requests ask for Ultrafast, or `undefined` when the model does not have it. */
+  get ultrafast(): boolean | undefined {
+    const offered = this._ultrafastPreference && this._agent.model !== this._ownModel && this._modelHasUltrafast()
+    return offered ? this._ultrafastEnabled : undefined
+  }
+
+  async setUltrafast(enabled: boolean): Promise<void> {
+    if (!this._ultrafastPreference || this.ultrafast === undefined) {
+      throw new ModelControlError(`${this.current} does not have Ultrafast.`)
+    }
+    await this._ultrafastPreference.save(enabled)
+    this._ultrafastPreference.enabled = enabled
+    this._ultrafastEnabled = enabled
+    this._applyUltrafast()
+  }
+
+  private _modelHasUltrafast(): boolean {
+    // The harness builds Mantle models without a region, so the SDK takes it from these variables.
+    const region = process.env.AWS_REGION || process.env.AWS_DEFAULT_REGION
+    return this._target !== undefined && supportsUltrafast(this._target, region)
+  }
+
+  /**
+   * Runs whenever the agent is replaced, because each one is built with its own model object, and after a live
+   * model switch, which keeps the model object and so the tier of the model before.
+   */
+  private _applyUltrafast(): void {
+    if (!this._ultrafastPreference || !this._target) return
+    const model = this._agent.model
+    // A tier on the user's own model is theirs, until they switch it to a model that rejects the tier.
+    if (model === this._ownModel && this._modelHasUltrafast()) return
+    // Converse rejects "ultrafast" in its own `serviceTier`, but passes these fields on to the model.
+    const key = this._target.provider === 'bedrock' ? 'additionalRequestFields' : 'params'
+    const fields = (model.getConfig() as Record<string, unknown>)[key] as Record<string, unknown> | undefined
+    const enabled = this.ultrafast === true
+    if ((fields?.service_tier === 'ultrafast') === enabled) return
+    const { service_tier: _tier, ...standard } = fields ?? {}
+    model.updateConfig({ [key]: enabled ? { ...standard, service_tier: 'ultrafast' } : standard } as never)
+  }
+
   async clear(): Promise<void> {
     if (!this._restartAgent) {
       throw new Error('This runtime cannot rebuild the agent.')
@@ -294,16 +364,19 @@ export class AgentModelRuntime {
     this._appliedThinking = this._thinking
     this._sessionId = sessionId
     this._target = target
+    this._applyUltrafast()
   }
 
   forkConfiguration(): {
     model: string
     thinking: Exclude<EffortInput, undefined>
+    ultrafast?: boolean
   } {
     const target = resolveModelTarget(this._target?.specifier ?? this.current)
     return {
       model: target.specifier,
       thinking: this._thinking,
+      ...(this._ultrafastPreference ? { ultrafast: this._ultrafastEnabled } : {}),
     }
   }
 
@@ -334,6 +407,7 @@ export class AgentModelRuntime {
     )
     this._appliedThinking = this._thinking
     this._target = target
+    this._applyUltrafast()
   }
 
   private _listBedrockModels(region: string | undefined): Promise<readonly SelectableModel[]> {
@@ -406,14 +480,30 @@ export class AgentModelRuntime {
 }
 
 /** @internal */
-export function modelChangeMode(current: string, provider: string, modelId: string): 'live' | 'restart' {
+export function modelChangeMode(
+  current: string,
+  provider: string,
+  modelId: string,
+  efforts: readonly EffortInput[]
+): 'live' | 'restart' {
   const target = resolveModelTarget(modelId)
-  if (target.provider !== provider) return 'restart'
+  if (target.provider !== provider || !efforts.every((effort) => canKeepEffort(current, modelId, effort))) {
+    return 'restart'
+  }
   if (target.modelId === current) return 'live'
   if (provider === 'bedrock' && bedrockLiveSwitchKey(target.modelId) === bedrockLiveSwitchKey(current)) {
     return 'live'
   }
   return 'restart'
+}
+
+/** A live switch keeps the effort fields of the model before, and Bedrock rejects a level the new one does not have. */
+function canKeepEffort(current: string, modelId: string, thinking: EffortInput): boolean {
+  const effort = effortValue(thinking)
+  // Off is "none" on some models and no field at all on others.
+  if (effort === 'off' || effort === 'none') return withoutRegionPrefix(modelId) === withoutRegionPrefix(current)
+  const accepts = (id: string): boolean => effortOptions(id, effort).some((option) => option.active)
+  return accepts(modelId) || !accepts(current)
 }
 
 function anthropicClient(model: Model): { baseURL?: unknown; awsRegion?: unknown } | undefined {
@@ -439,9 +529,12 @@ function modelProvider(model: Model): string {
   }
 }
 
+function withoutRegionPrefix(modelId: string): string {
+  return modelId.slice(modelId.lastIndexOf('/') + 1).replace(/^(?:global|apac|us-gov|us|eu|au|jp)\./, '')
+}
+
 function bedrockLiveSwitchKey(modelId: string): string {
-  const resource = modelId.slice(modelId.lastIndexOf('/') + 1)
-  const withoutRegion = resource.replace(/^(?:global|apac|us-gov|us|eu|au|jp)\./, '')
+  const withoutRegion = withoutRegionPrefix(modelId)
   const claude = withoutRegion.match(/^anthropic\.claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:[-.](\d+))?/)
   if (claude) {
     return `anthropic.claude-${claude[1]}-${claude[2]}-${claude[3] ?? '0'}`

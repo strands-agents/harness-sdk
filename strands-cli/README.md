@@ -959,6 +959,15 @@ model family rebuilds the agent immediately while preserving the conversation. T
 strip remain interactive during a turn; live model changes affect the next model call, while rebuilds wait for the
 active turn to finish.
 
+#### Ultrafast
+
+`/effort` also offers Ultrafast, at up to 6x the standard price, for some GPT-6 models: from OpenAI, on Amazon Bedrock
+with a `us.` or `global.` model ID, and on Bedrock Mantle in `us-east-1`. The choice is saved for later chats. It
+applies only to the full-screen chat with a saved profile: subagents, authored agents, and the other run modes use the
+standard speed. For prices, limits, and access, see
+[OpenAI's guide](https://developers.openai.com/api/docs/guides/ultrafast-mode) or the model's card in the
+[Amazon Bedrock guide](https://docs.aws.amazon.com/bedrock/latest/userguide/model-cards-openai.html).
+
 ### Remembering a conversation
 
 Every run persists by default, minting a fresh session id when you don't supply one, for interactive chats and one-shot

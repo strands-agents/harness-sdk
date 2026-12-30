@@ -120,6 +120,7 @@ import type { ChatPanel, ChatPanelRow, ChatPanelSlider } from './types.js'
 import { ThemeProvider } from '../theme.js'
 import { DevPanelClicks } from '../panels/dev.js'
 import { AWS_PROFILE_TOGGLE, handleModelPanelKey, modelListFocus } from '../panels/model-navigation.js'
+import { EFFORT_ROW, handleEffortPanelKey, SPEED_ROW } from '../panels/effort-navigation.js'
 import { queryEdit } from '../panel-navigation.js'
 import { UpdatePrompt } from '../update.js'
 
@@ -1294,6 +1295,7 @@ export function ChatApp({
             setPanelSelection(index)
           }
         }
+        if (snapshot.panel?.kind === 'effort') selectPanelRow(EFFORT_ROW, 1, SPEED_ROW + 1)
         const option = sliderOptionAtMouse(slider, sliderElement, mouse)
         if (!option || option.id === panelSliderValueRef.current) {
           return
@@ -1372,6 +1374,9 @@ export function ChatApp({
       } else if (panelFilterId) {
         if (snapshot.panel?.kind === 'models' && panelFilterId.startsWith('aws-profile:')) {
           activateProfile(panelFilterId)
+        } else if (snapshot.panel?.kind === 'effort') {
+          selectPanelRow(SPEED_ROW, 1, SPEED_ROW + 1)
+          void activateRow({ label: '', description: '', value: panelFilterId })
         } else if (snapshot.panel?.kind === 'settings' && snapshot.panel.settingsCategory) {
           void activateRow({ label: '', description: '', value: panelFilterId })
         } else if (!snapshot.panel && (panelFilterId === 'typescript' || panelFilterId === 'python')) {
@@ -1477,6 +1482,7 @@ export function ChatApp({
       resetPanelPosition,
       removeAttachment,
       resetPressed,
+      selectPanelRow,
       setEditor,
       suggestionElements,
       toolGroupElements,
@@ -1830,19 +1836,18 @@ export function ChatApp({
           return
         }
         if (snapshot.panel.kind === 'effort') {
-          const slider = snapshot.panel.slider
-          // Arrow keys already apply the effort, so Enter just closes like Escape.
-          if (key.return) {
-            controller.dismissPanel()
-            return
-          }
-          if (key.leftArrow || key.rightArrow) {
-            const option = slider.disabled ? undefined : adjacentSliderOption(slider, key.leftArrow ? -1 : 1)
-            if (option) {
-              void activateRow({ label: slider.label, description: option.label, value: `effort:${option.id}` })
+          handleEffortPanelKey(
+            character,
+            key,
+            { panel: snapshot.panel, row: panelSelectionRef.current },
+            {
+              selectRow: (row): void => selectPanelRow(row, rowCapacity, SPEED_ROW + 1),
+              apply: (value): void => void activateRow({ label: '', description: '', value }),
+              close: (): void => {
+                controller.dismissPanel()
+              },
             }
-            return
-          }
+          )
           return
         }
         if (snapshot.panel.kind === 'tasks' || snapshot.panel.kind === 'permissions') {

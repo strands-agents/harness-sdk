@@ -270,6 +270,17 @@ describe('AgentModelRuntime thinking controls', () => {
     expect(runtimeFor(from, 'high').changeMode(`bedrock/${to}`)).toBe('restart')
   })
 
+  it('requires a restart to another model at off effort', () => {
+    const runtime = runtimeFor('us.openai.gpt-6.1-sol', 'off')
+    expect(runtime.changeMode('bedrock/us.openai.gpt-5.4')).toBe('restart')
+  })
+
+  it('requires a restart while the agent still has an effort that the new model rejects', async () => {
+    const runtime = runtimeFor('us.openai.gpt-6.1-sol', 'max', vi.fn())
+    await runtime.setEffort('high')
+    expect(runtime.changeMode('bedrock/us.openai.gpt-5.4')).toBe('restart')
+  })
+
   it.each([
     ['global.anthropic.claude-opus-4-8', 'us.anthropic.claude-opus-4-8'],
     ['us.anthropic.claude-opus-4-8', 'anthropic.claude-opus-4-8'],

@@ -218,6 +218,24 @@ export function effortForModel(
   return 'auto'
 }
 
+// OpenAI: https://developers.openai.com/api/docs/guides/ultrafast-mode, with dated snapshots of the same models.
+// Bedrock: the "Service Tiers" section of each model card. It rejects the tier for GPT-6.2 Sol.
+const ULTRAFAST_MODELS = new Map<string, RegExp>([
+  ['openai', /^gpt-(?:6\.2-astra|6\.2-sol|6-astra|6\.1-sol)(?:-\d{4}-\d{2}-\d{2})?$/],
+  ['bedrock', /^(?:us|global)\.openai\.gpt-(?:6\.2-astra|6-astra|6\.1-sol)$/],
+  ['bedrock-mantle', /^openai\.gpt-(?:6\.2-astra|6-astra|6\.1-sol)$/],
+])
+const MANTLE_ULTRAFAST_REGION = 'us-east-1'
+
+/** `region` is the AWS region that requests go to, which only matters for Bedrock Mantle. */
+export function supportsUltrafast(
+  { provider, modelId }: Pick<ModelTarget, 'provider' | 'modelId'>,
+  region: string | undefined
+): boolean {
+  if (provider === 'bedrock-mantle' && region !== MANTLE_ULTRAFAST_REGION) return false
+  return ULTRAFAST_MODELS.get(provider)?.test(modelId) ?? false
+}
+
 export function resolveModelTarget(modelId: string): ModelTarget {
   const trimmed = modelId.trim()
   if (!trimmed) {

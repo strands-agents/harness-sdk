@@ -136,6 +136,9 @@ export function modelFilters(catalogs: readonly string[], protocol: ChatBackend[
   return [{ id: 'all', label: 'All' }, ...[...available].map((id) => ({ id, label: labels[id] ?? id }))]
 }
 
+export const SPEED_STANDARD = 'speed:standard'
+export const SPEED_ULTRAFAST = 'speed:ultrafast'
+
 export function effortSlider(efforts: readonly ChatEffortOption[]): ChatPanelSlider | undefined {
   if (efforts.length === 0) {
     return undefined

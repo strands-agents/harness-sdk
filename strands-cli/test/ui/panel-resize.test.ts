@@ -123,6 +123,9 @@ async function mount(
   }
 }
 
+const DOWN = '\u001b[B'
+const RIGHT = '\u001b[C'
+const LEFT = '\u001b[D'
 describe('mounted panel resizing', () => {
   it('keeps voice controls focused across clicks, sections, scrolling, and resize', async () => {
     const { controller } = createController()
@@ -512,6 +515,29 @@ describe('mounted panel resizing', () => {
       expect(controller.getSnapshot().panel).toMatchObject({ awsProfile: { open: false } })
     }
   )
+
+  it('changes the effort, or the speed below it, with the arrows in /effort', async () => {
+    const { controller } = createController()
+    const state = { effort: 'low', ultrafast: false }
+    Object.assign(controller.backend, {
+      listEfforts: () => ['low', 'high'].map((id) => ({ id, label: id, active: id === state.effort })),
+      setEffort: async (id: string) => void (state.effort = id),
+      ultrafast: () => state.ultrafast,
+      setUltrafast: async (enabled: boolean) => void (state.ultrafast = enabled),
+    })
+    const view = await mount(controller)
+    await controller.submit('/effort')
+    await vi.waitFor(() => expect(view.screen()).toContain('› Reasoning effort'))
+
+    await view.press(RIGHT)
+    expect(state).toEqual({ effort: 'high', ultrafast: false })
+    await view.press(DOWN)
+    await view.press(LEFT)
+    expect(state).toEqual({ effort: 'high', ultrafast: false })
+    await view.press(RIGHT)
+    expect(state).toEqual({ effort: 'high', ultrafast: true })
+    expect(view.screen()).toContain('○ Standard ● Ultrafast (up to 6x price)')
+  })
 
   it('keeps the selected agent visible as grid dimensions change', async () => {
     const manager = new ConversationManager(createController().controller, {

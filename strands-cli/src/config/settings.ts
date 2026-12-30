@@ -104,6 +104,8 @@ export interface ChatSettings {
   updatePrompts: boolean
   /** Tool-result token cutoff for context offloading, or the selected context-manager preset's default. */
   contextOffloadThreshold: ContextOffloadThreshold
+  /** Ask for the Ultrafast service tier on the models that have it, which costs more. */
+  ultrafast?: boolean
   /** Write the edits of a finished strands dev optimization to the agent source without showing them for review. */
   autoAcceptOptimizationResults?: boolean
   /** Start a strands dev optimization from the chat history every this many chat turns; 0 starts none. */
@@ -445,6 +447,7 @@ export function parseSettings(saved: unknown): ChatSettings {
     telemetry: booleanSetting('telemetry'),
     updatePrompts: booleanSetting('updatePrompts'),
     contextOffloadThreshold,
+    ...(typeof value.ultrafast === 'boolean' ? { ultrafast: value.ultrafast } : {}),
     ...savedWorkspaceSettings(value),
   }
 }

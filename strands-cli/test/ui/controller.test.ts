@@ -2419,6 +2419,42 @@ describe('ChatController', () => {
     expect(controller.getSnapshot().panel?.kind).toBe('models')
   })
 
+  it('switches Ultrafast at once, only on a model that has it', async () => {
+    const target = backend()
+    let model = 'openai/gpt-5.4'
+    let ultrafast = false
+    let save!: () => void
+    const saved = new Promise<void>((resolve) => (save = resolve))
+    target.info = () => ({ model, effort: 'Low' })
+    target.listModels = () => []
+    target.listEfforts = () => [
+      { id: 'low', label: 'Low', active: true },
+      { id: 'high', label: 'High' },
+    ]
+    target.switchModel = async (selected) => (model = selected)
+    target.ultrafast = () => (model.includes('gpt-6') ? ultrafast : undefined)
+    const setUltrafast = vi.fn(async (enabled: boolean) => {
+      await saved
+      ultrafast = enabled
+    })
+    target.setUltrafast = setUltrafast
+    const controller = new ChatController(target)
+    const choose = (speed: string) => controller.activatePanelRow({ label: '', description: '', value: speed })
+    await controller.submit('/effort')
+    expect(controller.getSnapshot().panel).not.toHaveProperty('ultrafast')
+
+    await controller.submit('/model openai/gpt-6-astra')
+    const choices = [choose('speed:ultrafast'), choose('speed:standard'), choose('speed:ultrafast')]
+    expect(controller.getSnapshot().panel).toMatchObject({ kind: 'effort', ultrafast: true })
+    save()
+    await Promise.all(choices)
+    expect(setUltrafast.mock.calls).toEqual([[true], [false], [true]])
+    expect(controller.getSnapshot().runtime.ultrafast).toBe(true)
+
+    await controller.submit('/model openai/gpt-5.4')
+    expect(controller.getSnapshot().runtime.ultrafast).toBeUndefined()
+  })
+
   it('reports /effort as unavailable when the model has no effort levels', async () => {
     const target = backend()
     target.info = () => ({ model: 'ollama/llama3.2' })

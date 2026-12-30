@@ -1,6 +1,11 @@
 import { type ReactElement, type ReactNode } from 'react'
 import { type DOMElement } from '#ink'
-import { type ChatModelPanel, type ChatPanelRow, type ChatPanelSlider } from '../chat/controller.js'
+import {
+  type ChatEffortPanel,
+  type ChatModelPanel,
+  type ChatPanelRow,
+  type ChatPanelSlider,
+} from '../chat/controller.js'
 import {
   awsProfileItems,
   sectionedPanelSidebarWidth,
@@ -19,6 +24,8 @@ import { Box, Text, useTheme } from '../theme.js'
 import { useSpinner, mixHexColors } from '../animation.js'
 import stringWidth from 'string-width'
 import { PanelHelpFooter } from '../footer.js'
+import { SPEED_STANDARD, SPEED_ULTRAFAST } from '../chat/panel-state.js'
+import { EFFORT_ROW, effortPanelHints, SPEED_ROW } from './effort-navigation.js'
 import { hash01 } from '../frog-drawing.js'
 
 export function ModelPicker({
@@ -340,17 +347,73 @@ function ModelRows({
   )
 }
 
+const SPEEDS = [
+  { id: SPEED_STANDARD, label: 'Standard', ultrafast: false },
+  { id: SPEED_ULTRAFAST, label: 'Ultrafast', ultrafast: true },
+]
+const SPEED_ROW_WIDTH = { wide: 48, narrow: 33 }
+
+function SpeedRow({
+  ultrafast,
+  focused,
+  hovered,
+  width,
+  marginTop,
+  onElement,
+}: {
+  ultrafast: boolean
+  focused: boolean
+  hovered?: string
+  width: number
+  marginTop: number
+  onElement?: (id: string, element: DOMElement | null) => void
+}): ReactElement {
+  const { accent, selection } = useTheme()
+  const wide = width >= SPEED_ROW_WIDTH.wide
+  // Centered by whole columns: half a column from `justifyContent` would clip a label.
+  const left = Math.max(0, Math.floor((width - (wide ? SPEED_ROW_WIDTH.wide : SPEED_ROW_WIDTH.narrow)) / 2))
+  return (
+    <Box marginTop={marginTop} paddingLeft={left} width={width} height={1} flexShrink={0} overflow="hidden">
+      <Text bold={focused} {...(focused ? { color: accent } : {})}>
+        {focused ? '›' : ' '}
+        {wide ? ' Speed ' : ''}
+      </Text>
+      {SPEEDS.map((speed) => {
+        const active = speed.ultrafast === ultrafast
+        return (
+          <Box
+            key={speed.id}
+            ref={(element) => onElement?.(speed.id, element)}
+            marginLeft={1}
+            flexShrink={0}
+            {...(hovered === speed.id ? { backgroundColor: selection } : {})}
+          >
+            <Text bold={active} {...(active ? { color: accent } : { dimColor: true })}>
+              {active ? '●' : '○'} {speed.label}
+            </Text>
+          </Box>
+        )
+      })}
+      <Text dimColor>{wide ? ' (up to 6x price)' : ' (max 6x)'}</Text>
+    </Box>
+  )
+}
+
 export function EffortPanel({
-  slider,
-  body,
+  panel,
+  row,
+  hoveredSpeed,
+  onSpeedElement,
   width,
   height,
   energyFrame,
   onElement,
   onSliderElement,
 }: {
-  slider: ChatPanelSlider
-  body?: string
+  panel: ChatEffortPanel
+  row: number
+  hoveredSpeed?: string
+  onSpeedElement?: (id: string, element: DOMElement | null) => void
   width: number
   height: number
   energyFrame: number
@@ -358,12 +421,14 @@ export function EffortPanel({
   onSliderElement?: (element: DOMElement | null) => void
 }): ReactElement {
   const theme = useTheme()
-  const [modelName = '', modelId = ''] = body?.split('\n') ?? []
+  const { slider, ultrafast } = panel
+  const [modelName = '', modelId = ''] = panel.body?.split('\n') ?? []
   const contentWidth = Math.max(1, width)
   const model = modelName || modelId
   const showModel = model && stringWidth(`Reasoning effort · ${model}`) <= contentWidth
   const sliderWidth = Math.min(contentWidth, 60)
   const energized = isMaxEffort(slider)
+  const gap = ultrafast !== undefined && height < 8 ? 0 : 1
   return (
     <Box
       ref={onElement}
@@ -379,7 +444,7 @@ export function EffortPanel({
       <Box width={contentWidth} justifyContent="center">
         <Text wrap="truncate-end">
           <Text bold color={theme.accent}>
-            Reasoning effort
+            {ultrafast !== undefined && row === EFFORT_ROW ? '› ' : ''}Reasoning effort
           </Text>
           {showModel ? <Text dimColor> · {model}</Text> : null}
         </Text>
@@ -391,8 +456,18 @@ export function EffortPanel({
         showStops
         {...(onSliderElement ? { onElement: onSliderElement } : {})}
       />
-      <Box marginTop={1} width={contentWidth}>
-        <PanelHelpFooter width={contentWidth} centered />
+      {ultrafast !== undefined ? (
+        <SpeedRow
+          ultrafast={ultrafast}
+          focused={row === SPEED_ROW}
+          width={contentWidth}
+          marginTop={gap}
+          {...(hoveredSpeed ? { hovered: hoveredSpeed } : {})}
+          {...(onSpeedElement ? { onElement: onSpeedElement } : {})}
+        />
+      ) : null}
+      <Box marginTop={gap} width={contentWidth} flexShrink={0}>
+        <PanelHelpFooter width={contentWidth} centered hints={effortPanelHints(panel)} />
       </Box>
     </Box>
   )

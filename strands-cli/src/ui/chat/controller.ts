@@ -28,6 +28,8 @@ import {
   mcpRows,
   mcpOptions,
   SETTINGS_SETUP_ACTION,
+  SPEED_STANDARD,
+  SPEED_ULTRAFAST,
 } from './panel-state.js'
 import {
   commandAssistance as resolveCommandAssistance,
@@ -144,6 +146,14 @@ function closedProfileList(panel: ChatPanel): ChatPanel {
     ? { ...panel, awsProfile: { ...panel.awsProfile, open: false } }
     : panel
 }
+
+// Bedrock errors carry no status code: "Too many tokens, please wait …" and "User … is not authorized to perform …".
+const ULTRAFAST_REJECTION =
+  /service.?tier|ultrafast|\b(?:403|429)\b|rate limit|too many (?:requests|tokens, please wait)|not authorized/i
+const NOT_ULTRAFAST_REJECTION = /quota|credentials?|security token|marketplace/i
+const ULTRAFAST_REJECTED_GUIDANCE =
+  'This request asked for Ultrafast, which can need access on your account and can have its own rate limits. ' +
+  'It was not sent again at the standard speed. Turn Ultrafast off in /effort to go on without it, then resend your message.'
 
 type TurnFailure = 'expiredCredentials' | 'modelSetup' | 'credentials' | 'other'
 
@@ -295,6 +305,7 @@ export class ChatController implements ChatControllerApi {
       protocol: backend.protocol,
       model: info?.model ?? 'unknown',
       ...(info?.effort !== undefined ? { effort: info.effort } : {}),
+      ...(backend.ultrafast?.() ? { ultrafast: true } : {}),
       session: 'in-memory',
       cwd: process.cwd(),
       tools: info?.tools ?? [],
@@ -951,13 +962,23 @@ export class ChatController implements ChatControllerApi {
 
   private _failureRecoveryHint(error: unknown): string {
     const message = errorMessage(error)
-    const guidance = this._runtime.devWorkspace
-      ? TURN_FAILURE_GUIDANCE[this._turnFailure(message)]
-      : /credentials?|expiredtoken|security token|sso.*expired/i.test(message)
-        ? 'Refresh your credentials, then resend your message.'
-        : 'Check your connection and provider, then resend your message.'
+    const guidance = this._ultrafastRejected(message)
+      ? ULTRAFAST_REJECTED_GUIDANCE
+      : this._runtime.devWorkspace
+        ? TURN_FAILURE_GUIDANCE[this._turnFailure(message)]
+        : /credentials?|expiredtoken|security token|sso.*expired/i.test(message)
+          ? 'Refresh your credentials, then resend your message.'
+          : 'Check your connection and provider, then resend your message.'
     const session = this.resumeSession
     return session ? `${guidance}\nTo resume after restarting: ${sessionResumeCommand(session)}` : guidance
+  }
+
+  private _ultrafastRejected(message: string): boolean {
+    return (
+      this._backend.ultrafast?.() === true &&
+      ULTRAFAST_REJECTION.test(message) &&
+      !NOT_ULTRAFAST_REJECTION.test(message)
+    )
   }
 
   private _watchTurnUsage(
@@ -1319,6 +1340,9 @@ export class ChatController implements ChatControllerApi {
         if (row.value.startsWith('aws-profile:')) {
           return this._selectAwsProfile(row.value, row.filter)
         }
+        if (row.value === SPEED_STANDARD || row.value === SPEED_ULTRAFAST) {
+          return this._selectSpeed(row.value === SPEED_ULTRAFAST)
+        }
         return row.value.startsWith('effort:')
           ? this._selectEffort(row.value.slice('effort:'.length))
           : this._selectModel(row.value)
@@ -1451,6 +1475,8 @@ export class ChatController implements ChatControllerApi {
       await this._saveToAgent('model', { model: modelId })
       return true
     } catch (error) {
+      // The model can have changed before saving it failed.
+      this._refreshRuntime()
       this._openError('model change failed', modelId, modelControlErrorMessage(error, 'model'))
       return false
     } finally {
@@ -1787,12 +1813,14 @@ export class ChatController implements ChatControllerApi {
     if (!slider || slider.disabled) {
       return false
     }
+    const ultrafast = this._backend.ultrafast?.()
     this._openPanel({
       kind: 'effort',
       title: 'Effort',
       ...(refreshModelNotice ? { refreshModelNotice } : {}),
       rows: [],
       slider,
+      ...(ultrafast === undefined ? {} : { ultrafast }),
       body: `${modelDisplayName(this._runtime.model)}\n${this._runtime.model}`,
     })
     return true
@@ -1890,6 +1918,8 @@ export class ChatController implements ChatControllerApi {
       await this._saveToAgent('model', { model: modelId })
       return true
     } catch (error) {
+      // The model can have changed before saving it failed.
+      this._refreshRuntime()
       this._openError('model switch failed', modelId, modelControlErrorMessage(error, 'model'))
       return false
     } finally {
@@ -1906,11 +1936,13 @@ export class ChatController implements ChatControllerApi {
     notice.status = 'delivered'
     let context = this._backend.contextWindowInfo ? undefined : 'Context window unknown'
     let effort: string | undefined
+    let speed: string | undefined
     const render = (): void => {
-      notice.text = sanitizeTerminalText([model, effort, context].filter(Boolean).join(' · '))
+      notice.text = sanitizeTerminalText([model, effort, speed, context].filter(Boolean).join(' · '))
     }
     const refreshEffort = (): void => {
       effort = this._runtime.effort ? `${this._runtime.effort} effort` : undefined
+      speed = this._runtime.ultrafast ? 'Ultrafast' : undefined
       render()
     }
     refreshEffort()
@@ -1934,6 +1966,22 @@ export class ChatController implements ChatControllerApi {
       // Model selection has already succeeded if optional provider metadata is unavailable.
       return undefined
     }
+  }
+
+  private async _selectSpeed(enabled: boolean): Promise<boolean> {
+    // Shown before it is saved, because the next key switches away from the speed on screen.
+    if (this._panel?.kind === 'effort') this._panel = { ...this._panel, ultrafast: enabled }
+    this._emit()
+    try {
+      await this._backend.setUltrafast?.(enabled)
+    } catch (error) {
+      this._openError('speed change failed', '', errorMessage(error))
+      return false
+    }
+    this._refreshRuntime()
+    if (this._panel?.kind === 'effort') this._panel.refreshModelNotice?.()
+    this._emit()
+    return true
   }
 
   private async _selectEffort(effort: string): Promise<boolean> {
@@ -2947,6 +2995,8 @@ export class ChatController implements ChatControllerApi {
     } else {
       delete runtime.effort
     }
+    if (this._backend.ultrafast?.()) runtime.ultrafast = true
+    else delete runtime.ultrafast
     this._runtime = runtime
     this._refreshConfiguration()
   }
@@ -3327,6 +3377,7 @@ export class ChatController implements ChatControllerApi {
       this._confirmModelSelection(modelId, selected ?? modelId, notice)
       await this._saveToAgent('model', { model: modelId })
     } catch (error) {
+      this._refreshRuntime()
       if (notice) {
         notice.status = 'error'
         notice.text = modelControlErrorMessage(error, 'model')

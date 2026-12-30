@@ -94,9 +94,6 @@ function panelHelpKeys(panel: ChatPanel, width: number, scrollable: boolean): st
       ? `${panel.configuration.project ? 'E open · ' : ''}←→ language · ↑↓ scroll · Esc`
       : `${panel.configuration.project ? 'E open · ' : ''}←→ language · ↑↓ / PgUp / PgDn scroll · Esc close`
   }
-  if (panel.kind === 'effort') {
-    return width < 53 ? '←→ · Enter done · Esc close' : '←→ change · Enter done · Esc close'
-  }
   if (!panel.rows.some((row) => row.value !== undefined)) {
     return 'Esc close'
   }

@@ -25,7 +25,13 @@ import { appearanceUnavailable, type AppearanceHandler } from '../config/setting
 import type { CliConfigSnapshot, CliConfigStore, DetectedProviderEnvironment } from '../config/store.js'
 import type { DevStateManager } from '../dev/runtime.js'
 import { modelChangeMode } from '../model/runtime.js'
-import { effortDisplayLabel, effortOptions, effortValue, validateEffortSelection } from '../model/selection.js'
+import {
+  effortDisplayLabel,
+  effortOptions,
+  effortValue,
+  validateEffortSelection,
+  type EffortInput,
+} from '../model/selection.js'
 import { terminateProcessTree } from '../terminal/process-tree.js'
 import { errorMessage, sanitizeTerminalText } from '../terminal/text.js'
 import type { ImportedAgentProject } from './import.js'
@@ -75,6 +81,7 @@ export interface TypescriptMetadata {
   turnedOffState: readonly DevStateManager[]
   currentModel: string
   provider: string
+  keptEfforts: readonly EffortInput[]
   selection: NonNullable<ChatConversation['selection']>
   sourceSelection: ChatConversation['sourceSelection']
   privatePaths: readonly string[] | null
@@ -628,7 +635,10 @@ export class TypescriptBackend implements ChatBackend {
     return this._connection.call('listModels', undefined)
   }
   modelChangeMode(modelId: string): 'live' | 'restart' {
-    return modelChangeMode(this.state.currentModel, this.state.provider, modelId)
+    const { currentModel, provider, keptEfforts } = this.state
+    // The worker hears of a new effort only with the next message.
+    const efforts = this._thinking === undefined ? keptEfforts : [...keptEfforts, this._thinking]
+    return modelChangeMode(currentModel, provider, modelId, efforts)
   }
   contextWindowInfo(): Promise<TypescriptCalls['contextWindowInfo']['result']> {
     return this._connection.call('contextWindowInfo', undefined)

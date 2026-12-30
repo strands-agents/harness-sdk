@@ -32,6 +32,7 @@ export function cloneRuntime(runtime: ChatRuntimeInfo): ChatRuntimeInfo {
     protocol: runtime.protocol,
     model: sanitizeTerminalText(runtime.model),
     ...(runtime.effort !== undefined ? { effort: sanitizeTerminalText(runtime.effort) } : {}),
+    ...(runtime.ultrafast ? { ultrafast: true } : {}),
     session: sanitizeTerminalText(runtime.session),
     ...(runtime.sessionName !== undefined ? { sessionName: sanitizeTerminalText(runtime.sessionName) } : {}),
     cwd: runtime.cwd,

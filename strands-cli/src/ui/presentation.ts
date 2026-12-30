@@ -253,8 +253,9 @@ export function metadataPlacements(
   const separatorWidth = 2
   const available = Math.max(0, Math.floor(terminalWidth) - METADATA_START_COLUMN)
   const model = modelDisplayName(snapshot.runtime.model)
-  const effort = model && snapshot.runtime.effort ? ` • ${snapshot.runtime.effort}` : ''
-  const baseModelLabel = model ? `${model}${effort}` : (snapshot.runtime.effort ?? '')
+  const effortText = [snapshot.runtime.effort, snapshot.runtime.ultrafast && 'Ultrafast'].filter(Boolean).join(' · ')
+  const effort = model && effortText ? ` • ${effortText}` : ''
+  const baseModelLabel = model ? `${model}${effort}` : effortText
   const permission = snapshot.permissionMode
     ? permissionModeDisplayLabel(snapshot.permissionMode, snapshot.permissionPreset)
     : ''
@@ -305,7 +306,7 @@ export function metadataPlacements(
   const showPermission = Boolean(permission && modelWidth >= permissionRequiredWidth)
   const visiblePermissionWidth = showPermission ? stringWidth(permissionSuffix) : 0
   const modelName = truncateText(model, modelWidth - (showEffort ? stringWidth(effort) : 0) - visiblePermissionWidth)
-  const effortLabel = showEffort ? truncateText(snapshot.runtime.effort ?? '', modelWidth) : ''
+  const effortLabel = showEffort ? truncateText(effortText, modelWidth) : ''
   const controls = [
     { target: 'model' as const, text: modelName },
     { target: 'effort' as const, text: effortLabel },

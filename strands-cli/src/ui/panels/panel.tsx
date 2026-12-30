@@ -373,8 +373,10 @@ export function ResourcePanel({
   if (panel.kind === 'effort') {
     return (
       <EffortPanel
-        slider={panel.slider}
-        {...(panel.body ? { body: panel.body } : {})}
+        panel={panel}
+        row={selected}
+        {...(hoveredFilter ? { hoveredSpeed: hoveredFilter } : {})}
+        {...(onFilterElement ? { onSpeedElement: onFilterElement } : {})}
         width={width}
         height={composer?.height ?? COMPOSER_RESOURCE_PANEL_HEIGHT - 2}
         energyFrame={energyFrame}

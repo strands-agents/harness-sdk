@@ -179,6 +179,14 @@ export class StrandsChatBackend implements ChatBackend {
     return this._runtime.setEffort(effort).then(sanitizeTerminalText)
   }
 
+  ultrafast(): boolean | undefined {
+    return this._runtime.ultrafast
+  }
+
+  setUltrafast(enabled: boolean): Promise<void> {
+    return this._runtime.setUltrafast(enabled)
+  }
+
   streamShell(command: string): AsyncGenerator<ChatEvent, ChatRunResult, undefined> {
     return this._shell.stream(command)
   }
@@ -248,8 +256,7 @@ export class StrandsChatBackend implements ChatBackend {
   }
 
   modelSelection(): NonNullable<ChatConversation['selection']> {
-    const { model, thinking } = this._runtime.forkConfiguration()
-    return { model, thinking }
+    return this._runtime.forkConfiguration()
   }
 
   async compact(): Promise<ChatContextUsage | undefined> {

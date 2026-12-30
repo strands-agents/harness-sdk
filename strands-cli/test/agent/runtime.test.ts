@@ -571,6 +571,52 @@ describe('interactive runtime lifecycle', () => {
     }
   })
 
+  it.each([true, false])('saves an Ultrafast choice only when choices are saved (%s)', async (saved) => {
+    const config = CliConfigStore.memory()
+    const model = 'openai/gpt-6.2-astra'
+    mocks.createHarness.mockImplementation(async () => fakeAgent('gpt-6.2-astra'))
+    const options = { config, agentOptions: { model }, persistModelChanges: saved }
+    const controller = await createInteractiveChat(options)
+    let later: Awaited<ReturnType<typeof createInteractiveChat>> | undefined
+    try {
+      expect(controller.backend.ultrafast?.()).toBe(false)
+      await controller.backend.setUltrafast?.(true)
+      expect(controller.backend.ultrafast?.()).toBe(true)
+      expect(config.snapshot().settings.ultrafast).toBe(saved ? true : undefined)
+      later = await createInteractiveChat(options)
+      expect(later.backend.ultrafast?.()).toBe(saved)
+    } finally {
+      await controller.dispose()
+      await later?.dispose()
+    }
+  })
+
+  it('keeps the speed of each conversation across a reload', async () => {
+    const options = { config: CliConfigStore.memory(), agentOptions: { model: 'openai/gpt-6.2-astra' } }
+    let agents = 0
+    mocks.createHarness.mockImplementation(async () => fakeAgent('gpt-6.2-astra', `agent-${++agents}`))
+    const speeds = async (
+      chat: Awaited<ReturnType<typeof createInteractiveChat>>
+    ): Promise<(boolean | undefined)[]> => {
+      const { entries } = await chat.captureConversations()
+      return entries.map(({ conversation }) => conversation.selection?.ultrafast)
+    }
+    const chat = await createInteractiveChat(options)
+    let reloaded: Awaited<ReturnType<typeof createInteractiveChat>> | undefined
+    try {
+      await chat.submit('/fork')
+      await vi.waitFor(async () => expect(await speeds(chat)).toEqual([false, false]))
+      await chat.backend.setUltrafast?.(true)
+      const before = await speeds(chat)
+      expect(new Set(before)).toEqual(new Set([false, true]))
+      reloaded = await createInteractiveChat(options, await chat.captureConversations())
+      expect(await speeds(reloaded)).toEqual(before)
+    } finally {
+      await chat.dispose()
+      await reloaded?.dispose()
+    }
+  })
+
   it('exports the current conversation model and effort when persistence is disabled', async () => {
     const modelDiscovery = vi.spyOn(providerDiscovery, 'discoverProviderModels').mockResolvedValue({
       available: true,
@@ -1507,8 +1553,8 @@ describe('interactive runtime lifecycle', () => {
         captured.entries.map(({ conversation }) => conversation.session)
       )
       expect(restored.entries.map(({ conversation }) => conversation.selection)).toEqual([
-        { model: replacementModel, thinking: 'low' },
-        { model, thinking: 'high' },
+        { model: replacementModel, thinking: 'low', ultrafast: false },
+        { model, thinking: 'high', ultrafast: false },
       ])
       expect(agents[2]!.messages).toEqual(agents[0]!.messages)
       expect(agents[3]!.messages).toEqual(agents[1]!.messages)

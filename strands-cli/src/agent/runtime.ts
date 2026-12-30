@@ -15,7 +15,7 @@ import { inspectWorkspaceMcp, isWorkspaceMcpTrusted } from '../config/trust.js'
 import { requireBedrockRegion } from '../model/aws-config.js'
 import { discoverContextWindow, discoverProviderModels } from '../model/discovery.js'
 import { rethrowWithProviderHint } from '../model/packages.js'
-import { AgentModelRuntime } from '../model/runtime.js'
+import { AgentModelRuntime, type UltrafastPreference } from '../model/runtime.js'
 import { profileEffort } from '../model/selection.js'
 import type { ImportedAgentProject } from '../project/import.js'
 import type { AgentFactory } from '../project/typescript.js'
@@ -71,6 +71,7 @@ export interface CreateInteractiveRuntimeOptions {
   configurationEnabled?: boolean
   extension?: AgentExtensionHost
   allowRebuild?: boolean
+  ultrafast?: UltrafastPreference
   onModelChange?: (change: { model: string; effort: ProfileEffort }) => Promise<void> | void
 }
 
@@ -391,6 +392,7 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
       Reflect.set(controllerOptions, 'sessionManager', undefined)
     }
 
+    const ultrafastEnabled = conversation?.selection?.ultrafast ?? request.seed?.ultrafast
     const configSnapshot = config.snapshot()
     let exportProfile = {
       ...(options.agentProfile ?? configSnapshot.profile),
@@ -434,6 +436,8 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
         discoverProviderModels,
         discoverContextWindow,
         thinking: controllerOptions.effort,
+        ...(options.ultrafast && !options.project ? { ultrafast: options.ultrafast } : {}),
+        ...(ultrafastEnabled === undefined ? {} : { ultrafastEnabled }),
         ...(sessionId ? { sessionId: agent.sessionManager?.sessionId ?? sessionId } : {}),
         sessionDir: sessionDirectory,
         ...(options.allowRebuild !== false && sessionEnabled && request.sessionManager === undefined

@@ -650,6 +650,22 @@ agent.model = new ScriptedToolModel()
     }
   }, 60_000)
 
+  it.each([
+    ['restarts for a model without the chosen effort', "'bedrock/us.openai.gpt-6.1-sol'", 'high', 'max', 'restart'],
+    ['keeps an own model object', "new BedrockModel({ modelId: 'us.openai.gpt-6.3-astra' })", 'off', undefined, 'live'],
+  ])('%s', async (_, model, effort, chosen, mode) => {
+    await writeFile(
+      project().entrypoint,
+      `import { createHarness } from '@strands-agents/harness'
+import { BedrockModel } from '@strands-agents/sdk'
+export const agent = await createHarness({ ...${JSON.stringify(defaults)}, model: ${model}, effort: '${effort}' })
+`
+    )
+    const backend = await open()
+    if (chosen) await backend.setEffort(chosen)
+    expect(backend.modelChangeMode('bedrock/us.openai.gpt-5.5')).toBe(mode)
+  })
+
   it('replaces complete source generations and preserves binary messages without loading them in the parent', async () => {
     await writeFile(join(root, 'value.ts'), "export const value = 'v0'\n")
     const authored = source()
