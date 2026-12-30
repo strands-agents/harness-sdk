@@ -1,6 +1,6 @@
 import { mkdir, realpath, symlink } from 'node:fs/promises'
 import { dirname, join, parse, relative, sep } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 
 import { permissionRuleDecision, permissionScopes } from '../../src/agent/permission-rules.js'
 
@@ -132,6 +132,50 @@ describe('permission rule decisions', () => {
     }
   })
 
+  it('ends a comment at the end of its line', () => {
+    const command = "git status # it's fine\nnpm test"
+    expect(decide('shell', { command }, ['shell(git *)'])).toBeUndefined()
+    expect(decide('shell', { command }, ['shell'], ['shell(npm *)'])).toBe('deny')
+  })
+
+  it('takes a rule without any word for no rule', () => {
+    expect(decide('shell', { command: 'git status' }, ['shell( *)', 'shell(git # *)'])).toBeUndefined()
+  })
+
+  describe('a command that shells may read in another way than the rules', () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    afterEach(() => Object.defineProperty(process, 'platform', platform))
+
+    it.each<[NodeJS.Platform, string]>([
+      ['linux', "echo $'a'"],
+      ['linux', 'echo $[ 1 ]'],
+      ['linux', 'echo "${a:-"b"}"'],
+      ['linux', 'echo <(date)'],
+      ['linux', 'echo a\\\n#b'],
+      ['linux', 'echo (( 1 # 2 ))'],
+      ['linux', 'echo {#a}'],
+      ['linux', "cat <<E\nit's\nE\nnpm test # it's"],
+      ['linux', "echo 'a"],
+      ['win32', 'echo \u201ca\u201d'],
+      ['win32', 'echo "a`"b`"c"'],
+      ['win32', "echo @'\na\n'@"],
+      ['win32', 'echo --% a'],
+      ['win32', 'echo a#b'],
+    ])('is left to the user on %s: %j', (value, command) => {
+      Object.defineProperty(process, 'platform', { value })
+      expect(decide('shell', { command }, ['shell(echo *)', 'shell(cat *)'])).toBeUndefined()
+      expect(decide('shell', { command }, ['shell'], ['shell(npm *)'])).toBeUndefined()
+      expect(decide('shell', { command }, ['shell'])).toBe('allow')
+    })
+
+    it('ends its line at a lone carriage return in PowerShell', () => {
+      Object.defineProperty(process, 'platform', { value: 'win32' })
+      const command = 'git status # a\rnpm test'
+      expect(decide('shell', { command }, ['shell(git *)'])).toBeUndefined()
+      expect(decide('shell', { command }, ['shell'], ['shell(npm *)'])).toBe('deny')
+    })
+  })
+
   it('matches path and URL prefixes on segment boundaries', async () => {
     const workspace = await temporaryWorkspace()
     const rules = { allow: [`write(${join(workspace, 'src', '*')})`], deny: [] }
@@ -183,6 +227,19 @@ describe('permission rule decisions', () => {
     const url = 'https://example.com//%61dmin/x'
     expect(decide('web_fetch', { url }, ['web_fetch(example.com/admin/*)'])).toBe('allow')
     expect(decide('web_fetch', { url }, [], ['web_fetch(example.com/admin/*)'])).toBe('deny')
+  })
+
+  it.each([
+    ['https://example.com/admin/x', 'example.com/admin%2Fx/*'],
+    ['https://example.com/@scope%2Fx', 'https://example.com/%40scope/x'],
+  ])('covers %s with a deny rule for %s, but not with an allow rule', (url, pattern) => {
+    expect(decide('web_fetch', { url }, ['web_fetch'], [`web_fetch(${pattern})`])).toBe('deny')
+    expect(decide('web_fetch', { url }, [`web_fetch(${pattern})`])).toBeUndefined()
+  })
+
+  it('does not allow a URL whose broken escapes would decode to the path of an allow rule', () => {
+    const url = 'https://example.com/u/%2%65%2%65/b'
+    expect(decide('web_fetch', { url }, ['web_fetch(https://example.com/b)'])).toBeUndefined()
   })
 
   it('resolves relative path patterns, and follows symlinks only for deny', async () => {
