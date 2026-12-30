@@ -1046,9 +1046,8 @@ Background activity appears in one row below the input. Press Down from an empty
 to focus it; Left/Right chooses a task and Enter opens its live activity. Tab stays with slash-command completion. Esc
 returns to the input without losing the draft.
 
-Live subagents also appear in `/agents` while they are available for peer messages. Select a card and press Enter (or
-click it) to watch its activity; Esc returns to the cards. These views are read-only, and the cards disappear when the
-delegated task finishes.
+Subagents also appear in `/agents`. Select a card and press Enter (or click it) to open its chat, which shows its
+activity and takes messages; Esc returns to the parent chat. A subagent that has finished stays there as idle.
 
 `/rename <name>` names the active agent in chat, `/agents`, and peer messages, independently of its session title. Names
 are saved with file-backed sessions and restored when reopened. `/rename` without a name opens the editor; in `/agents`,
