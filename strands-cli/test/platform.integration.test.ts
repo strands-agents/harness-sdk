@@ -356,6 +356,7 @@ async function cliFor(agent: string, prompt: string, ...args: string[]): Promise
 function cliEnvironment(targetHome = home): NodeJS.ProcessEnv {
   return {
     AWS_EC2_METADATA_DISABLED: 'true',
+    DO_NOT_TRACK: '1',
     HOME: targetHome,
     NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import=${
       pathToFileURL(resolve(import.meta.dirname, './', 'fixtures', 'platform-integration-fetch.mjs')).href

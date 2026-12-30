@@ -219,6 +219,26 @@ describe('dev Python runtime preparation', () => {
     expect(await stateEntries(root)).toEqual(['.gitignore'])
   })
 
+  it.each([
+    ['AFolder', '.'],
+    ['AMissingTarget', 'missing'],
+  ])('shouldRefuseAPythonSetupLockThatLinksTo%s', async (_case, target) => {
+    const root = await temporaryDirectory()
+    await createEnvironment(root)
+    const outside = await temporaryDirectory()
+    await writeFile(join(outside, 'id_ed25519'), 'key')
+    const lock = join(root, '.strands', 'state', 'python-runtime.lock')
+    await mkdir(dirname(lock), { recursive: true })
+    await symlink(join(outside, target), lock, 'dir')
+    const run = vi.fn(async (_request: PythonRuntimeCommand): Promise<void> => undefined)
+
+    await expect(preparePythonRuntime(root, { run, validateEnvironment: true })).rejects.toThrow(
+      `Lock folder must not be a symbolic link: ${lock}`
+    )
+
+    expect(await readdir(outside)).toEqual(['id_ed25519'])
+  })
+
   it('shouldStopBeforeInstallingWhenTheInterpreterIsTooOld', async () => {
     const root = await temporaryDirectory()
     const run = vi.fn(async (_request: PythonRuntimeCommand): Promise<void> => {

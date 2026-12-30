@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 320" width="720" height="320">
+  <!-- Type: bar chart. Story: on the same models and tasks, the highest-cost harness costs two to three times the lowest-cost one. -->
+
+  <!-- Title and legend -->
+  <text class="dg-eyebrow" x="16" y="28">ESTIMATED COST PER TRIAL · SAME MODELS, SAME TASKS</text>
+  <rect class="dg-node is-focal" x="16" y="44" width="12" height="12" rx="2"/>
+  <text class="dg-sub" x="36" y="54">Lowest-cost harness</text>
+  <rect class="dg-node" x="172" y="44" width="12" height="12" rx="2"/>
+  <text class="dg-sub" x="192" y="54">Highest-cost harness</text>
+
+  <!-- Bars: 150px = $1.96 -->
+  <rect class="dg-node is-focal" x="88" y="179" width="56" height="57" rx="2"/>
+  <rect class="dg-node" x="156" y="116" width="56" height="120" rx="2"/>
+  <rect class="dg-node is-focal" x="298" y="221" width="56" height="15" rx="2"/>
+  <rect class="dg-node" x="366" y="199" width="56" height="37" rx="2"/>
+  <rect class="dg-node is-focal" x="508" y="189" width="56" height="47" rx="2"/>
+  <rect class="dg-node" x="576" y="86" width="56" height="150" rx="2"/>
+  <path class="dg-edge" d="M40,236 H680"/>
+
+  <!-- Values -->
+  <text class="dg-name is-focal-text" x="116" y="172" text-anchor="middle">$0.74</text>
+  <text class="dg-name" x="184" y="109" text-anchor="middle">$1.57</text>
+  <text class="dg-name is-focal-text" x="326" y="214" text-anchor="middle">$0.20</text>
+  <text class="dg-name" x="394" y="192" text-anchor="middle">$0.49</text>
+  <text class="dg-name is-focal-text" x="536" y="182" text-anchor="middle">$0.62</text>
+  <text class="dg-name" x="604" y="79" text-anchor="middle">$1.96</text>
+
+  <!-- Groups -->
+  <text class="dg-name" x="150" y="258" text-anchor="middle">Anthropic models</text>
+  <text class="dg-name" x="360" y="258" text-anchor="middle">OpenAI models</text>
+  <text class="dg-name" x="570" y="258" text-anchor="middle">Open-weight models</text>
+  <text class="dg-sub" x="150" y="276" text-anchor="middle">2.1x apart</text>
+  <text class="dg-sub" x="360" y="276" text-anchor="middle">2.4x apart</text>
+  <text class="dg-sub" x="570" y="276" text-anchor="middle">3.1x apart</text>
+
+  <text class="dg-sub" x="16" y="306">Source: Strands benchmark, about 94,000 trials, Sept 17, 2026. Dollar figures are estimates.</text>
+</svg>

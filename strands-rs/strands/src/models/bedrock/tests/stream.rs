@@ -1364,6 +1364,10 @@ impl BedrockTransport for PendingTransport {
     ) -> std::result::Result<Option<u64>, BedrockError> {
         Ok(None)
     }
+
+    async fn region(&self) -> String {
+        "us-east-1".to_owned()
+    }
 }
 
 #[tokio::test]

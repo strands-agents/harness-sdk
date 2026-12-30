@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, readdir, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises'
+import { lstat, mkdtemp, readdir, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
@@ -42,6 +42,7 @@ const releaseFolder = async (lock: string): Promise<void> => {
 const runningHolders = async (lock: string): Promise<number[]> => {
   let owners: string[]
   try {
+    if ((await lstat(lock)).isSymbolicLink()) throw new Error(`Lock folder must not be a symbolic link: ${lock}`)
     owners = await readdir(lock)
   } catch (error) {
     if (errorCode(error) === 'ENOENT') return []

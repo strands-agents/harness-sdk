@@ -63,7 +63,7 @@ from ...types.content import (
 from ...types.exceptions import SnapshotException
 from ...types.media import AudioContent, ImageBlock, ImageContent
 from ...types.tools import AgentTool
-from .._async import _Lock, _TaskGroup, stop_all
+from .._async import _Lock, _TaskGroup, stop_all, stop_on_failure
 from ..models.model import BidiModel
 from ..types.agent import BidiAgentInput
 from ..types.content import BidiMessage
@@ -392,7 +392,8 @@ class BidiAgent(LocalAgent):
         try:
             # A live session keeps the tools it started with; refreshes apply once it stops.
             self.tool_registry._hold_provider_refreshes()
-            await self._loop.start(invocation_state)
+            async with stop_on_failure(self.stop):
+                await self._loop.start(invocation_state)
         except BaseException:
             self.tool_registry._release_provider_refreshes()
             raise
@@ -585,7 +586,6 @@ class BidiAgent(LocalAgent):
         """Async context manager entry point.
 
         Automatically starts the bidirectional connection when entering the context.
-        Cleans up if startup fails.
 
         Args:
             invocation_state: Optional context to pass to tools during execution.
@@ -598,15 +598,8 @@ class BidiAgent(LocalAgent):
         Raises:
             RuntimeError: If the agent is already started.
         """
-        if self._started:
-            raise RuntimeError("agent already started | call stop before starting again")
-
         logger.debug("context_manager=<enter> | starting agent")
-        try:
-            await self.start(invocation_state)
-        except BaseException:
-            await self.stop()
-            raise
+        await self.start(invocation_state)
         return self
 
     async def __aexit__(self, *_: Any) -> None:

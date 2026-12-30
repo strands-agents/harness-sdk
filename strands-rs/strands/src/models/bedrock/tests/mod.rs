@@ -46,6 +46,8 @@ pub(super) struct MockTransport {
     default_reply: Mutex<Option<Vec<JsonValue>>>,
     pub(super) count_calls: Mutex<Vec<(String, JsonObject)>>,
     count_replies: Mutex<VecDeque<Result<Option<u64>, BedrockError>>>,
+    /// The client's region; `us-east-1` when unset.
+    pub(super) region: Option<String>,
 }
 
 pub(super) fn hello_chunks() -> Vec<JsonValue> {
@@ -153,6 +155,10 @@ impl BedrockTransport for MockTransport {
     async fn count_tokens(&self, model_id: String, input: JsonObject) -> Result<Option<u64>, BedrockError> {
         self.count_calls.lock().unwrap().push((model_id, input));
         self.count_replies.lock().unwrap().pop_front().unwrap_or(Ok(Some(42)))
+    }
+
+    async fn region(&self) -> String {
+        self.region.as_deref().unwrap_or("us-east-1").to_owned()
     }
 }
 
