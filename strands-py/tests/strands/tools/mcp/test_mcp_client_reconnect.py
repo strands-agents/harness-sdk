@@ -135,6 +135,21 @@ def test_typescript_server_session_not_found_triggers_reconnect(mock_transport, 
     assert mock_transport["transport_callable"].call_count == 2
 
 
+def test_agentcore_gateway_session_not_found_triggers_reconnect(mock_transport, mock_session):
+    """AWS AgentCore Gateway answers an expired session with a 404 carrying -32004 'Session not found or expired'."""
+    mock_session.call_tool.side_effect = [
+        make_mcp_error(-32004, "Session not found or expired"),
+        _ok_result("retried"),
+    ]
+
+    with MCPClient(mock_transport["transport_callable"], auto_reconnect=True) as client:
+        result = _call(client)
+
+    assert result == _success(text="retried")
+    assert mock_session.call_tool.call_count == 2
+    assert mock_transport["transport_callable"].call_count == 2
+
+
 def test_session_terminated_error_triggers_reconnect(mock_transport, mock_session):
     """A live transport whose server forgot the session (404 -> 'Session terminated') is rebuilt."""
     mock_session.call_tool.side_effect = [make_mcp_error(-32600, "Session terminated"), _ok_result("retried")]

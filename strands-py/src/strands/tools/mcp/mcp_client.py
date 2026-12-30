@@ -241,9 +241,10 @@ _NON_FATAL_ERROR_PATTERNS = [
 # after a server restart): the connection is alive but every call on it will fail. Matching the code
 # too keeps a tool's own "session not found" failure from tearing the transport down. The mcp 1.x
 # transport emits INVALID_REQUEST with the sign dropped. On mcp 2.x the transport passes on the error
-# from the 404 body instead: INVALID_REQUEST from Python SDK servers, -32001 from TypeScript SDK servers.
-# -32001 is also mcp's REQUEST_TIMEOUT, but a timeout's message matches none of the patterns below.
-_SESSION_LOST_ERROR_CODES = {-32600, 32600, -32001}
+# from the 404 body instead: INVALID_REQUEST from Python SDK servers, -32001 from TypeScript SDK servers, and
+# -32004 from AWS AgentCore Gateway. -32001 is also mcp's REQUEST_TIMEOUT, but a timeout's message matches
+# none of the patterns below.
+_SESSION_LOST_ERROR_CODES = {-32600, 32600, -32001, -32004}
 _SESSION_LOST_ERROR_PATTERNS = [
     "session terminated",
     "session not found",
