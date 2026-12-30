@@ -1,0 +1,9 @@
+name: onecli
+description: Runs a Strands agent through the OneCLI gateway, which adds the model key and each API key on the way out, so the agent's code and environment hold no real key.
+integrationType: integration
+languages:
+  python: {}
+  typescript: {}
+github: https://github.com/onecli/onecli
+docsUrl: https://onecli.sh/docs/guides/strands
+addedDate: 2026-12-30
