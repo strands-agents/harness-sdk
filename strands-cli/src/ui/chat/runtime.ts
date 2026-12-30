@@ -2,7 +2,7 @@ import { resolve } from 'node:path'
 import { containsPath } from '../../paths.js'
 import { type HarnessAgentConfig } from '@strands-agents/harness'
 
-import { configurationFromStore, createBuiltinToolsRuntime, type RequestSetup } from '../../agent/configuration.js'
+import { createBuiltinToolsRuntime, type RequestSetup } from '../../agent/configuration.js'
 import { configurationSource } from '../../config/source.js'
 import { agentPrivatePaths, exportAgentProject, exportSourceProject } from '../../project/export.js'
 import { type ChatConfigurationSource, type ChatConversation, type ChatConversations } from '../../agent/types.js'
@@ -243,7 +243,12 @@ export async function createTypescriptChat(
         },
         requestSetup,
         ...dev?.controller(() => backend.info?.() ?? {}, backend.state.turnedOffState),
-        awsProfile: awsProfileSelection(config, requestSetup, peerEndpointId, project.entrypoint),
+        awsProfile: awsProfileSelection(
+          config,
+          requestSetup,
+          () => ({ agentProject: project.entrypoint }),
+          peerEndpointId
+        ),
         project,
         exportAgentProject: (language, destination, output): Promise<string | undefined> =>
           exportSourceProject(
@@ -445,7 +450,7 @@ export async function createPythonChat(
       setSettings: (settings) => (baseCli ? baseCli.saveSettings(config, settings) : config.setSettings(settings)),
       requestSetup,
       ...dev?.controller(() => backend.info?.() ?? {}, backend.turnedOffState),
-      awsProfile: awsProfileSelection(config, requestSetup, undefined, project.entrypoint),
+      awsProfile: awsProfileSelection(config, requestSetup, () => ({ agentProject: project.entrypoint })),
       project,
       exportAgentProject: (language, destination, output): Promise<string | undefined> => {
         const privatePaths = backend.privatePaths
@@ -716,9 +721,8 @@ export async function createInteractiveChat(
               awsProfile: awsProfileSelection(
                 config,
                 options.requestSetup,
-                peerEndpointId,
-                options.project?.entrypoint,
-                options.project ? undefined : currentProfile
+                () => (options.project ? { agentProject: options.project.entrypoint } : { profile: currentProfile() }),
+                peerEndpointId
               ),
               useExportedProject: (path: string): void =>
                 options.requestSetup?.({ agentProject: path, conversationId: peerEndpointId }),
@@ -885,9 +889,9 @@ export async function createInteractiveChat(
 function awsProfileSelection(
   config: CliConfigStore,
   requestSetup: RequestSetup,
-  conversationId?: string,
-  agentProject?: string,
-  currentProfile?: () => HarnessAgentConfig
+  /** What runs now, because the chat reloads it with the chosen profile. */
+  agent: () => { profile: HarnessAgentConfig } | { agentProject: string },
+  conversationId?: string
 ): NonNullable<ChatControllerOptions['awsProfile']> {
   return {
     get: (): ReturnType<NonNullable<ChatControllerOptions['awsProfile']>['get']> => {
@@ -911,15 +915,10 @@ function awsProfileSelection(
       }
     },
     select: (profile): void => {
-      const configuration = configurationFromStore(config)
-      if (profile) configuration.providerEnvironment.AWS_PROFILE = profile
-      else delete configuration.providerEnvironment.AWS_PROFILE
-      requestSetup({
-        configuration,
-        ...(currentProfile ? { profile: currentProfile() } : {}),
-        ...(conversationId ? { conversationId } : {}),
-        ...(agentProject ? { agentProject } : {}),
-      })
+      const providerEnvironment = config.configuredProviderEnvironment()
+      if (profile) providerEnvironment.AWS_PROFILE = profile
+      else delete providerEnvironment.AWS_PROFILE
+      requestSetup({ ...agent(), providerEnvironment, ...(conversationId ? { conversationId } : {}) })
     },
   }
 }

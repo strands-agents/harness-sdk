@@ -426,7 +426,7 @@ async function runInteractive(
         }
         const { createInteractiveChat } = await import('../ui/chat/runtime.js')
         signal.throwIfAborted()
-        if (launch?.configuration) config.applyProviderEnvironment()
+        if (launch?.configuration || launch?.providerEnvironment) config.applyProviderEnvironment()
         const invocation =
           profile && !launch?.agentProject
             ? {
@@ -438,8 +438,8 @@ async function runInteractive(
               }
             : await invocationAgentForRun(launch?.agentProject ? { ...args, agent: launch.agentProject } : args, config)
         signal.throwIfAborted()
-        // A profile accompanying configuration preserves runtime flags without saving them as defaults.
-        const savedProfile = profile !== undefined && !(launch?.configuration && launch.profile)
+        // A profile beside the provider environment only keeps the flags of this run, which are not saved.
+        const savedProfile = profile !== undefined && !launch?.providerEnvironment
         const chat = await createInteractiveChat(
           {
             agentOptions: invocation.options,

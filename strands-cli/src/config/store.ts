@@ -460,6 +460,21 @@ export class CliConfigStore {
     })
   }
 
+  saveProviderEnvironment(values: ProviderEnvironment, { persist = true } = {}): Promise<void> {
+    const environment = normalizeStoredProviderEnvironment(values)
+    return this._enqueueWrite(async () => {
+      const document = { ...this._document, providers: { ...recordOf(this._document.providers), environment } }
+      if (persist) {
+        await this._save(document, { providerEnvironment: environment }, (saved) => ({
+          ...saved,
+          providers: { enabled: [...this._providers], ...recordOf(saved.providers) },
+        }))
+      }
+      this._document = document
+      this._providerEnvironment = environment
+    })
+  }
+
   async saveProfile(value: HarnessAgentConfig): Promise<void> {
     const profile = normalizeHarnessAgentConfig(value)
     return this._enqueueWrite(async () => {

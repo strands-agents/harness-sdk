@@ -15,6 +15,7 @@ import { runInkChat } from '../../src/ui/run.js'
 import * as processTree from '../../src/terminal/process-tree.js'
 import { ConversationManager } from '../../src/ui/chat/conversations.js'
 import { idleBackend } from '../fixtures/chat-backend.js'
+import { temporaryDirectory } from '../fixtures/tempdir.js'
 
 describe('runInkChat', () => {
   /** A chat in a terminal that encodes keys for the mode it was left in, and answers what it is asked late. */
@@ -643,6 +644,34 @@ describe('runInkChat', () => {
     }
   })
 
+  it('saves only the AWS profile that is chosen in an older chat', async () => {
+    const path = join(await temporaryDirectory(), 'cli.toml')
+    await (await CliConfigStore.load(path)).setPermissionMode('bypassPermissions')
+    const config = await CliConfigStore.load(path)
+    const other = await CliConfigStore.load(path)
+    await other.setPermissionMode('default')
+    await other.setProfileModel('openai/gpt-5.4', 'low')
+
+    let requestSetup: RequestSetup | undefined
+    const controller = new ChatController(idleBackend({ captureConversation: async () => agentSnapshot }))
+    const stop = runOnTerminal(async (_signal, setup) => {
+      requestSetup = setup
+      return new ConversationManager(controller, { fork: unusedFork })
+    }, config)
+    onTestFinished(async () => void (await stop()))
+    await vi.waitFor(() => expect(requestSetup).toBeDefined())
+    requestSetup!({ agentProject: '/w/agent.ts', providerEnvironment: { AWS_PROFILE: 'team' } })
+    await vi.waitFor(async () => {
+      const saved = await CliConfigStore.load(path)
+      expect(saved.configuredProviderEnvironment()).toEqual({ AWS_PROFILE: 'team' })
+      expect(saved.snapshot()).toMatchObject({
+        permissions: { mode: 'default' },
+        profile: { model: 'openai/gpt-5.4', effort: 'low' },
+      })
+      expect(saved.snapshot().agentProject).toBeUndefined()
+    })
+  })
+
   it('restores the AWS profile when exiting while a replacement is starting', async () => {
     vi.stubEnv('AWS_PROFILE', 'shell-profile')
     vi.stubEnv('AWS_BEARER_TOKEN_BEDROCK', 'shell-token')
@@ -694,7 +723,8 @@ describe('runInkChat', () => {
     try {
       await vi.waitFor(() => expect(finish).toBeDefined())
       root.props.onSetupComplete(0, true, {
-        configuration: { ...configuration, providerEnvironment: { AWS_PROFILE: 'replacement-profile' } },
+        agentProject: '/w/agent.ts',
+        providerEnvironment: { AWS_PROFILE: 'replacement-profile' },
       })
       await vi.waitFor(() => expect(source).toHaveBeenCalledTimes(2))
       root.props.controller!.close(130)

@@ -201,7 +201,9 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
       const previousController = controller
       previousController.clearReloadStatus?.()
       previousController.holdReload?.()
-      const resumeVoiceInput = previousController.pauseVoiceInput?.(launch?.configuration !== undefined)
+      const resumeVoiceInput = previousController.pauseVoiceInput?.(
+        launch?.configuration !== undefined || launch?.providerEnvironment !== undefined
+      )
       const unsent = previousController.takeUnsent?.() ?? []
       const waiting = waitFor(previousController, 'Reloading agent...')
       waiting.queueMessages(unsent)
@@ -266,7 +268,9 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
   ): Promise<ChatControllerApi> => {
     const config = options.config
     const previous = config?.snapshot()
-    const previousConfiguration = config && launch?.configuration ? configurationFromStore(config) : undefined
+    const environment = launch?.providerEnvironment
+    const previousConfiguration =
+      config && (launch?.configuration || environment) ? configurationFromStore(config) : undefined
     let replacement: ChatControllerApi | undefined
     try {
       startupAbort.signal.throwIfAborted()
@@ -275,6 +279,7 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
         // The factory reads this store; keep the saved definition intact until it succeeds.
         await config.saveSetup(launch.configuration, { agentProject: launch.agentProject, persist: false })
       }
+      if (environment) await config!.saveProviderEnvironment(environment, { persist: false })
       replacement = await controllerFactory!(
         startupAbort.signal,
         (change) => setupBridge.request(change),
@@ -285,6 +290,8 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
       startupAbort.signal.throwIfAborted()
       if (launch?.configuration) {
         await config!.saveSetup(launch.configuration, { agentProject: launch.agentProject })
+      } else if (environment) {
+        await config!.saveProviderEnvironment(environment)
       } else if (launch?.profile && !launch.profileSaved) {
         if (!config) throw new Error('Configuration is unavailable.')
         await config.saveProfile(launch.profile)

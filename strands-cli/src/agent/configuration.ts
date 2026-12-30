@@ -15,6 +15,7 @@ import {
   PROVIDER_IDS,
   type CliConfigStore,
   type ProviderId,
+  type ProviderEnvironment,
   type RuntimeConfig,
   type SetupConfiguration,
 } from '../config/store.js'
@@ -35,8 +36,10 @@ export type SetupChange = {
   profileSaved?: true
   conversationId?: string
   onFailure?: (message: string) => Promise<void>
+  /** Replaces the saved provider environment, and nothing else of what is saved. */
+  providerEnvironment?: ProviderEnvironment
 } & (
-  | { configuration: SetupConfiguration; profile?: HarnessAgentConfig; agentProject?: string }
+  | { configuration: SetupConfiguration; profile?: never; agentProject?: string }
   | { configuration?: never; profile: HarnessAgentConfig; agentProject?: never }
   | { configuration?: never; profile?: never; agentProject: string }
   | { configuration?: never; profile?: never; agentProject?: never; workspaceAction: WorkspaceAction }
