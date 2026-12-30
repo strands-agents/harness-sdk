@@ -8,10 +8,14 @@ Example:
     ```
 """
 
+from .reconciler import MemoryChange, MemoryGateResult, MemoryReconciler
 from .store import FileMemoryStore
 from .types import FileMemoryStoreConfig
 
 __all__ = [
     "FileMemoryStore",
     "FileMemoryStoreConfig",
+    "MemoryChange",
+    "MemoryGateResult",
+    "MemoryReconciler",
 ]
