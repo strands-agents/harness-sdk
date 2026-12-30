@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs'
 import { readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { CliConfigStore } from '../../../../src/config/store.js'
+import { CliConfigStore, savedHarnessPath } from '../../../../src/config/store.js'
 import { createDevWorkspace } from '../../../../src/dev/create.js'
 import type { ExperimentSummary, OptimizePlan } from '../../../../src/dev/evals/model.js'
 import * as installer from '../../../../src/project/archive.js'
@@ -370,7 +370,7 @@ describe('optimization session', () => {
       cwd: home,
       destination: join(home, '.strands', 'strands-dev'),
       kind: 'cli',
-      snapshot: (await CliConfigStore.load(config, { persist: false })).snapshot(),
+      snapshot: (await CliConfigStore.load(config)).snapshot(),
     })
     const { context } = chat()
     const sessions = evalsDevSessions({
@@ -393,7 +393,12 @@ describe('optimization session', () => {
       expect((await CliConfigStore.load(config, { persist: false })).snapshot().profile.instructions).toBe(WINNER)
     )
     expect(state.review.edits).toEqual([
-      expect.objectContaining({ knob: 'instructions', target: config, accepted: true, after: WINNER }),
+      expect.objectContaining({
+        knob: 'instructions',
+        target: await savedHarnessPath(config),
+        accepted: true,
+        after: WINNER,
+      }),
     ])
     expect(await readFile(workspace.entrypoint, 'utf8')).toContain('Name the capital city.')
     vi.unstubAllEnvs()

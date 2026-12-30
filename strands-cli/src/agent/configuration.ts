@@ -89,6 +89,11 @@ interface ConfigurationToolOptions {
   source?: string
 }
 
+const profilePath = (config: ConfigurationToolOptions['config']): string => {
+  const { harnessPath, path } = config.snapshot()
+  return harnessPath ?? path
+}
+
 export function createConfigurationTool(options: ConfigurationToolOptions): {
   tool: Tool
   profile(): HarnessAgentConfig
@@ -160,7 +165,7 @@ export function createConfigurationTool(options: ConfigurationToolOptions): {
       if (request.action === 'inspect') {
         return JSON.stringify({
           revision,
-          target: options.source ? { source: options.source } : { config: options.config.snapshot().path },
+          target: options.source ? { source: options.source } : { config: profilePath(options.config) },
           ...(options.source
             ? {
                 runtime: {
@@ -296,7 +301,7 @@ export function createConfigurationTool(options: ConfigurationToolOptions): {
         }
       }
       const serialize = (profile: HarnessAgentConfig): string => JSON.stringify(redactedProfile(profile), null, 2)
-      return createDiffPreview(options.config.snapshot().path, serialize(options.profile()), serialize(current()))
+      return createDiffPreview(profilePath(options.config), serialize(options.profile()), serialize(current()))
     },
     discard(expectedRevision: number): boolean {
       if (!draft || expectedRevision !== revision) return false

@@ -1,5 +1,5 @@
-import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { mkdir, readFile, realpath } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { stdin } from 'node:process'
 import { createInterface } from 'node:readline/promises'
@@ -7,6 +7,7 @@ import { userDirectory } from './store.js'
 
 import { expandHome, isMissingPathError } from '../paths.js'
 import { sanitizeTerminalText } from '../terminal/text.js'
+import { writePrivateFile } from './harness-config.js'
 import { defaultMcpPaths, projectMcpPaths } from './mcp.js'
 
 export interface ResolvedMcpConfig {
@@ -186,13 +187,7 @@ async function readTrustFile(path: string): Promise<TrustFile> {
 
 async function writeTrustFile(path: string, trust: TrustFile): Promise<void> {
   await mkdir(dirname(path), { recursive: true, mode: 0o700 })
-  const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`
-  try {
-    await writeFile(temporary, `${JSON.stringify(trust, null, 2)}\n`, { mode: 0o600 })
-    await rename(temporary, path)
-  } finally {
-    await rm(temporary, { force: true })
-  }
+  await writePrivateFile(path, `${JSON.stringify(trust, null, 2)}\n`)
 }
 
 function digest(value: Uint8Array | string): string {

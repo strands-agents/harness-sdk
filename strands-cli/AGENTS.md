@@ -48,7 +48,7 @@ strands-cli/
 src/dev/
 ├── workspace.ts, create.ts, search.ts, prepare.ts     # the workspace: its binding, new projects, discovery, the launch
 ├── picker.tsx, project-setup.tsx                      # the screens before the chat
-├── base-cli.ts                                        # the cli.toml profile as a dev agent
+├── base-cli.ts                                        # the saved profile as a dev agent
 ├── agent-options.ts, agent-choices.ts, file-edits.ts  # edits to the agent source
 ├── chat-extension.ts, runtime.ts, failed-turns.ts     # what a dev chat adds to a chat
 ├── errors.ts, fix-in-new-tab.ts, telemetry.ts         # failures and their fix, usage pings

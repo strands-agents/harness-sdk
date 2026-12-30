@@ -171,10 +171,10 @@ New agents use the same project exporter and dependency installer as exported ag
 `strands-workspace/` in the launch directory, and its workspace is inside that project. With `--workspace`, or for a
 Base CLI that has only a saved profile, the new project is in `agent/` inside the workspace. Selecting an existing agent
 records its project path without copying or regenerating its source. Base CLI uses the saved source project when one
-exists. Otherwise, the agent is the saved profile in `~/.strands/cli.toml`. For a profile, the agent file in
-`strands-dev/agent/` is only a view of the profile. Dev writes it again at each start and after each change to
-`cli.toml`. Local model modules and static imports are packaged without changing the saved profile. Credentials remain
-external.
+exists. Otherwise, the agent is the saved profile in `~/.strands/harnesses/`. For a profile, the agent file in
+`strands-dev/agent/` is only a view of the profile. Dev writes it again at each start and after each change to the
+harness file or `cli.toml`. Local model modules and static imports are packaged without changing the saved profile.
+Credentials remain external.
 
 ### Prepare and validate the selected project
 
@@ -309,8 +309,8 @@ Dev saves each change that you make in the CLI during a dev session.
 - `/model` and `/effort` write `model` and `effort` into the `createHarness` or `create_harness` call of the agent file.
   Dev uses the same code writer as `/export`.
 - For a Base CLI that is a saved profile, `/model`, `/effort`, and the Apply step of `/optimize` write the profile in
-  `~/.strands/cli.toml`. Then dev writes the view again. Plain `strands` reads the changed profile the next time it
-  starts.
+  `~/.strands/harnesses/<name>/harness.json`. Then dev writes the view again. Plain `strands` reads the changed profile
+  the next time it starts.
 - The harness ignores `effort` when the agent passes a model object, for example `new BedrockModel({...})`. For a
   `BedrockModel`, `AnthropicModel`, or `OpenAIModel` object, `/effort` writes the reasoning fields into the object
   instead. These are the same fields that the harness sends for that model id at that effort, in
@@ -627,8 +627,27 @@ Run `strands` or `/setup` to configure:
 - skills directories, context management, caching, and long-term memory,
 - the default tool-approval mode.
 
-Configuration is stored in `~/.strands/cli.toml`. Explicit CLI flags override the saved profile. Applying `/setup`
-changes reloads the agent while preserving the conversation.
+Explicit CLI flags override the saved profile. Applying `/setup` changes reloads the agent while preserving the
+conversation.
+
+### Where configuration is stored
+
+- `~/.strands/harnesses/<name>/harness.json` holds an agent, in the fields that `defineHarnessAgentConfig` from
+  `@strands-agents/harness` accepts. An optional `baseDir` is the absolute path that relative paths start from; without
+  it, they start from the folder that you run `strands` in.
+- `~/.strands/cli.toml` holds your `[settings]`, `[providers]`, and `[permissions]` for every agent. Its
+  `harness = "<name>"` line selects the harness that `strands` starts, unless an `agentProject` line names an imported
+  agent. Your first harness is named `default`.
+
+To use another harness, put its `harness.json` in a new folder there and set `harness` to the folder's name, above the
+first `[section]`. A harness can name MCP servers and local modules that run on your machine, so copy one only from
+someone you trust.
+
+You can edit both files by hand, also while `strands` runs: a save keeps your edits, but not the comments in `cli.toml`.
+
+A `[profile]` in `cli.toml` from an earlier version moves to `harnesses/default/` the next time `strands` starts, and
+the earlier file stays as `~/.strands/cli.toml.default.bak`. Earlier versions do not read `harnesses/`: to go back to
+one with your agent, copy the backup over `cli.toml`.
 
 ### Web search and Exa
 

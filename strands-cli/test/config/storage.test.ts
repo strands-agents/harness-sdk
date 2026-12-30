@@ -223,10 +223,12 @@ describe('CliConfigStore', () => {
       effort: 'high',
     })
     expect((await CliConfigStore.load(path)).snapshot().profile).toEqual(config.snapshot().profile)
-    expect(parse(await readFile(path, 'utf8'))).toEqual({
-      __strands_null_paths: [['profile', 'modelModule']],
-      theme: 'custom',
-      profile: { name: 'Custom Strands harness', model: 'anthropic/claude-opus-4-8', effort: 'high' },
+    expect(parse(await readFile(path, 'utf8'))).toEqual({ theme: 'custom', harness: 'default' })
+    expect(JSON.parse(await readFile(config.snapshot().harnessPath!, 'utf8'))).toEqual({
+      name: 'Custom Strands harness',
+      model: 'anthropic/claude-opus-4-8',
+      effort: 'high',
+      modelModule: null,
     })
   })
 
@@ -321,9 +323,10 @@ describe('CliConfigStore', () => {
     expect(parse(await readFile(path, 'utf8'))).toMatchObject({
       theme: 'custom',
       providers: { environment: { LITELLM_BASE_URL: 'http://localhost:4000' } },
-      profile: { futureSetting: true, name: 'Reviewer', model: 'openai/gpt-5.6-sol' },
     })
-    expect(await readFile(path, 'utf8')).not.toContain('credential-')
+    const harness = await readFile(config.snapshot().harnessPath!, 'utf8')
+    expect(JSON.parse(harness)).toMatchObject({ futureSetting: true, name: 'Reviewer', model: 'openai/gpt-5.6-sol' })
+    expect((await readFile(path, 'utf8')) + harness).not.toContain('credential-')
     expect((await CliConfigStore.load(path)).snapshot().settings).toMatchObject({
       mcpDiscovery: false,
       skillDiscovery: false,
@@ -1078,11 +1081,18 @@ describe('CliConfigStore shared writes', () => {
   it('shouldWriteOnlyTheChangedFieldWhenAProfileUpdateRuns', async () => {
     const path = await configFile()
 
-    await (await CliConfigStore.load(path)).updateProfile((profile) => ({ ...profile, effort: 'low' }))
+    const store = await CliConfigStore.load(path)
+    const cliToml = await readFile(path, 'utf8')
+    await store.updateProfile((profile) => ({ ...profile, effort: 'low' }))
 
-    expect(await readFile(path, 'utf8')).toBe(
-      '[profile]\nname = "Base"\ninstructions = "Answer briefly."\nmodel = "bedrock/first-model"\neffort = "low"\n\n[settings]\nfrogTheme = "green"\n'
-    )
+    expect(cliToml).toBe('harness = "default"\n\n[settings]\nfrogTheme = "green"\n')
+    expect(await readFile(path, 'utf8')).toBe(cliToml)
+    expect(JSON.parse(await readFile(store.snapshot().harnessPath!, 'utf8'))).toEqual({
+      name: 'Base',
+      instructions: 'Answer briefly.',
+      model: 'bedrock/first-model',
+      effort: 'low',
+    })
   })
 
   it('shouldWriteTheValueThatTheStoreSetWithoutSavingWhenItLaterSavesSetup', async () => {
@@ -1100,7 +1110,8 @@ describe('CliConfigStore shared writes', () => {
   it('shouldUpdateTheProfileFromTheFileOnDiskWhenUpdateProfileRuns', async () => {
     const path = await configFile()
     const store = await CliConfigStore.load(path)
-    await writeFile(path, (await readFile(path, 'utf8')).replace('Answer briefly.', 'Answer in full.'))
+    const harness = store.snapshot().harnessPath!
+    await writeFile(harness, (await readFile(harness, 'utf8')).replace('Answer briefly.', 'Answer in full.'))
 
     await store.updateProfile((profile) => ({ ...profile, effort: 'low' }))
 

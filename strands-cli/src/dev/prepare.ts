@@ -64,7 +64,7 @@ export const baseHarnessSelection = async (
   const project = snapshot.agentProject
     ? importAgentProject(resolve(cwd, expandHome(snapshot.agentProject)))
     : undefined
-  const source = project?.entrypoint ?? snapshot.path
+  const source = project?.entrypoint ?? snapshot.harnessPath ?? snapshot.path
   const workspace = destination ? resolve(cwd, destination) : strandsUserPath(WORKSPACE_FOLDER)
   const sameFile = (left: string, right: string): boolean =>
     canonicalPath(resolve(cwd, expandHome(left))) === canonicalPath(resolve(cwd, expandHome(right)))

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { ChatController } from '../../src/ui/chat/controller.js'
 import { type ChatBackend, type ChatEvent, type ChatRunResult, type ChatTask } from '../../src/agent/types.js'
@@ -100,6 +100,29 @@ describe('ConversationManager', () => {
       expect(reloadProjectFiles.mock.calls).toEqual(reloads)
       expect(watcher).toHaveBeenCalledWith('/home/.strands/cli.toml', expect.any(Function))
     })
+  })
+
+  it('shouldReloadForAChangeOfTheHarnessThatCliTomlNames', async () => {
+    const callbacks = new Map<string, () => void>()
+    const watcher = vi.spyOn(configWatch, 'watchConfigFile').mockImplementation((path, onChange) => {
+      callbacks.set(path, onChange)
+      return () => void callbacks.delete(path)
+    })
+    onTestFinished(() => watcher.mockRestore())
+    const primary = new ChatController(backend('primary', emptyRun))
+    const reloadProject = vi.fn()
+    let harness = '/harnesses/first/harness.json'
+    const manager = new ConversationManager(primary, {
+      fork: async () => primary,
+      reloadProjectFiles: reloadProject,
+      configWatch: { path: '/cli.toml', alsoWatch: () => [harness], changed: async () => true },
+    })
+    onTestFinished(() => manager.dispose())
+    harness = '/harnesses/second/harness.json'
+    callbacks.get('/cli.toml')!()
+    await vi.waitFor(() => expect([...callbacks.keys()]).toEqual(['/cli.toml', harness]))
+    callbacks.get(harness)!()
+    await vi.waitFor(() => expect(reloadProject).toHaveBeenLastCalledWith('agent-1', ['harness.json']))
   })
 
   it('shouldApplySavedSettingsToTheOpenChatWithoutAReload', async () => {

@@ -108,7 +108,7 @@ describe('HarnessPicker', () => {
     expect(text.indexOf('Base CLI')).toBeLessThan(text.indexOf('Project harness'))
     expect(text).toContain('Source: /home/test/.strands/cli.toml')
     expect(text).toContain('Changes here also change plain strands.')
-    expect(text).toContain('They save into ~/.strands/cli.toml, or into the agent file that it uses.')
+    expect(text).toContain('They save into ~/.strands, or into the agent file that it uses.')
     expect(text).toContain('Global Harness')
     expect(text).toContain('Discovered Harnesses (1)')
     input.write('\r')

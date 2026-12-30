@@ -5,7 +5,13 @@ import { isDeepStrictEqual } from 'node:util'
 import type { HarnessAgentConfig } from '@strands-agents/harness'
 
 import { parseSettings, SETTING_DEFINITIONS, type ChatSettings, type SettingKey } from '../config/settings.js'
-import { CliConfigStore, savedAgentProject, userConfigPath, type CliConfigSnapshot } from '../config/store.js'
+import {
+  CliConfigStore,
+  savedAgentProject,
+  savedHarnessPath,
+  userConfigPath,
+  type CliConfigSnapshot,
+} from '../config/store.js'
 import { containsPath } from '../paths.js'
 import { writeAgentProject } from '../project/export.js'
 import { importAgentProject } from '../project/import.js'
@@ -200,7 +206,7 @@ interface ProfileBaseCliChat {
   /** Saves a settings change of the dev chat, whose settings are `config`. */
   saveSettings(config: CliConfigStore, change: Partial<ChatSettings>): Promise<void>
   /** With `config`, the settings of the dev chat, `changed` also takes the look that cli.toml holds now into it. */
-  configWatch: { path: string; changed(config?: CliConfigStore): Promise<boolean> }
+  configWatch: { path: string; alsoWatch(): readonly string[]; changed(config?: CliConfigStore): Promise<boolean> }
 }
 
 /** The look of the CLI itself, which the Base CLI's dev workspace saves to cli.toml so plain strands matches. */
@@ -248,13 +254,17 @@ export const profileBaseCliChat = async (
   path = userConfigPath()
 ): Promise<ProfileBaseCliChat | undefined> => {
   if (!(await isProfileBaseCli(workspace, path))) return undefined
+  // Moves a profile that cli.toml still holds, so the chat names and watches the file that it saves to.
+  let harnessPath = (await CliConfigStore.load(path)).snapshot().harnessPath
   return {
     saveAgentOptions: (change): Promise<boolean> => saveBaseCliChoices(workspace, change, path),
     saveSettings: (config, change): Promise<void> => saveBaseCliSettings(config, change, path),
     configWatch: {
       path,
+      alsoWatch: () => (harnessPath ? [harnessPath] : []),
       // True hot-reloads the dev chat; a save from dev itself already synced the view, so it changes nothing.
       changed: async (config): Promise<boolean> => {
+        harnessPath = await savedHarnessPath(path)
         if (config) await takeSavedBaseCliLook(config, path)
         return refreshBaseCliFromDisk(workspace, path)
       },

@@ -1,4 +1,5 @@
 import { basename } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 
 import { ConversationVoice } from './voice.js'
 import { makePanel } from './panel-state.js'
@@ -52,10 +53,10 @@ export interface ConversationManagerOptions {
   reloadProject?(conversationId: string): void
   /** A dev chat's reload, which also names the files that changed. */
   reloadProjectFiles?(conversationId: string, paths: readonly string[]): void
-  /** `path` names the reload; `alsoWatch` files only re-run `changed`. */
+  /** `alsoWatch` is asked again after each change, since a change to `path` can name other files. */
   configWatch?: {
     path: string
-    alsoWatch?: readonly string[]
+    alsoWatch?(): readonly string[]
     changed(): Promise<boolean>
     /** The saved settings after a change, pushed into every open conversation without a reload. */
     settings?(): ChatSettings
@@ -75,7 +76,8 @@ export class ConversationManager implements ChatControllerApi {
   private readonly _reloadProject: ConversationManagerOptions['reloadProject']
   private readonly _reloadProjectFiles: ConversationManagerOptions['reloadProjectFiles']
   private readonly _stopProjectWatch: (() => void) | undefined
-  private readonly _stopConfigWatch: (() => void) | undefined
+  private _stopConfigWatch: (() => void) | undefined
+  private _watchedConfig: readonly string[] = []
   private _activeId: string
   private _panel: ChatPanel | undefined
   private _taskOwnerId: string | undefined
@@ -156,13 +158,7 @@ export class ConversationManager implements ChatControllerApi {
             ...(this._reloadProjectFiles ? [isAgentSourceFile] : [])
           )
         : undefined
-    const configWatch = options.configWatch
-    const stopWatches = configWatch
-      ? [configWatch.path, ...(configWatch.alsoWatch ?? [])].map((path) =>
-          watchConfigFile(path, () => void this._configChanged(configWatch))
-        )
-      : undefined
-    this._stopConfigWatch = stopWatches ? (): void => stopWatches.forEach((stop) => stop()) : undefined
+    if (options.configWatch) this._watchConfig(options.configWatch)
     if (project && reloads && options.projectPrivatePaths === null) {
       this._openError(
         'live reload unavailable',
@@ -707,24 +703,30 @@ export class ConversationManager implements ChatControllerApi {
     }
   }
 
-  private async _configChanged({
-    path,
-    changed,
-    settings,
-  }: {
+  private _watchConfig(watch: NonNullable<ConversationManagerOptions['configWatch']>): void {
+    const paths = [watch.path, ...(watch.alsoWatch?.() ?? [])]
+    if (isDeepStrictEqual(paths, this._watchedConfig)) return
+    this._stopConfigWatch?.()
+    const stops = paths.map((path) => watchConfigFile(path, () => void this._configChanged(watch, path)))
+    this._watchedConfig = paths
+    this._stopConfigWatch = (): void => stops.forEach((stop) => stop())
+  }
+
+  private async _configChanged(
+    watch: NonNullable<ConversationManagerOptions['configWatch']>,
     path: string
-    changed(): Promise<boolean>
-    settings?(): ChatSettings
-  }): Promise<void> {
+  ): Promise<void> {
     let reload: boolean
     try {
-      reload = await changed()
+      reload = await watch.changed().finally(() => {
+        if (!this._disposed) this._watchConfig(watch)
+      })
     } catch (error) {
       this._openError('live reload failed', path, errorMessage(error))
       return
     }
     // UI settings such as the theme need no agent reload, so they apply even when nothing else changed.
-    const saved = settings?.()
+    const saved = watch.settings?.()
     if (saved) for (const { controller } of this._conversations.values()) controller.applyExternalSettings?.(saved)
     if (!reload) return
     this._changedPaths.add(basename(path))

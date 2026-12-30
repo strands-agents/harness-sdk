@@ -1,5 +1,5 @@
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { CliConfigStore } from '../../src/config/store.js'
@@ -235,6 +235,27 @@ describe('profileBaseCliChat', () => {
 
     expect(chat!.configWatch.path).toBe(path)
     expect(await view()).toContain("instructions: 'Answer in full sentences.'")
+  })
+
+  it('shouldWatchTheHarnessThatCliTomlNamesAndReloadWhenItChanges', async () => {
+    const { path, workspace, view } = await baseCli()
+    const { configWatch } = (await profileBaseCliChat(workspace, path))!
+    const [harness] = configWatch.alsoWatch()
+    expect(harness).toBe((await snapshotOf(path)).harnessPath)
+    await writeFile(
+      harness!,
+      (await readFile(harness!, 'utf8')).replace('Answer briefly.', 'Answer in full sentences.')
+    )
+
+    expect(await configWatch.changed()).toBe(true)
+    expect(await view()).toContain("instructions: 'Answer in full sentences.'")
+
+    const other = harness!.replace('default', 'other')
+    await mkdir(dirname(other))
+    await writeFile(other, '{ "name": "Other" }')
+    await writeFile(path, 'harness = "other"\n')
+    expect(await configWatch.changed()).toBe(true)
+    expect(configWatch.alsoWatch()).toEqual([other])
   })
 
   it('shouldNotReloadTheChatAgainWhenTheViewAlreadyMatches', async () => {

@@ -8,7 +8,7 @@ import { isRecord } from '../../../values.js'
 import { editAgentOptions } from '../../agent-options.js'
 import { baseCliEditProblem, editBaseCliProfile, isProfileBaseCli } from '../../base-cli.js'
 import type { DevWorkspace } from '../../workspace.js'
-import { userConfigPath } from '../../../config/store.js'
+import { savedHarnessPath, userConfigPath } from '../../../config/store.js'
 import {
   type ExperimentSummary,
   type DecisionSetting,
@@ -284,7 +284,7 @@ const testCheck = (test: EvalsTestDifference | undefined): TestCheck | undefined
     ...(test.ci ? { range: test.ci } : {}),
   }
 
-const locateBaseCliEdit = (workspace: DevWorkspace, change: EvalsKnobChange): EvalsEditLocation => {
+const locateBaseCliEdit = async (workspace: DevWorkspace, change: EvalsKnobChange): Promise<EvalsEditLocation> => {
   const edit =
     change.knob.key === 'instructions'
       ? { option: 'instructions', value: change.after, expected: change.before }
@@ -292,7 +292,7 @@ const locateBaseCliEdit = (workspace: DevWorkspace, change: EvalsKnobChange): Ev
   const problem = baseCliEditProblem(edit)
   if (problem) return { unavailable: problem }
   return {
-    target: userConfigPath(),
+    target: (await savedHarnessPath()) ?? userConfigPath(),
     write: async (): Promise<void> => {
       await editBaseCliProfile(workspace, [edit])
     },
