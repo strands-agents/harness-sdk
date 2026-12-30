@@ -88,6 +88,10 @@ cargo add strands
 cargo add tokio --features macros,rt-multi-thread
 ```
 
+> **Note:** The official crates on crates.io are [`strands`](https://crates.io/crates/strands) and
+> [`strands-harness`](https://crates.io/crates/strands-harness) (`strands-agents` on crates.io is an unrelated
+> third-party crate).
+
 For structured output, or tool parameters of your own types, also add `serde` (with `derive`) and `schemars` 1.
 
 The default model is Claude Sonnet 4.6 on Amazon Bedrock (`global.anthropic.claude-sonnet-4-6`). It needs AWS
