@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use strands::sandbox::{ExecutionResult, ExecutionStream, FileInfo, NotASandboxLocalEnvironment};
+use strands::sandbox::{ExecutionResult, ExecutionStream, FileInfo, NotASandboxLocalEnvironment, PosixShellSandbox};
 use strands::testing::MockModel;
 use strands::types::ContentBlock;
 use strands::{Agent, Error};
@@ -184,6 +184,33 @@ async fn reports_the_real_working_directory_from_the_local_sandbox_shell() {
         assert_eq!(platform, "Darwin");
     } else if cfg!(target_os = "linux") {
         assert_eq!(platform, "Linux");
+    }
+}
+
+/// The local shell in a fixed working directory.
+#[cfg(unix)]
+struct ShellIn(String);
+
+#[cfg(unix)]
+impl PosixShellSandbox for ShellIn {
+    fn execute_streaming(&self, command: &str, mut options: ExecuteOptions) -> ExecutionStream {
+        options.cwd.get_or_insert_with(|| self.0.clone());
+        Sandbox::execute_streaming(&NotASandboxLocalEnvironment::new(), command, options)
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn reads_a_linked_agents_md_only_when_it_stays_inside_the_working_directory() {
+    for (target, read) in [("CLAUDE.md", true), ("../private.md", false)] {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        std::fs::write(project.join("CLAUDE.md"), "project notes").unwrap();
+        std::fs::write(root.path().join("private.md"), "private notes").unwrap();
+        std::os::unix::fs::symlink(target, project.join("AGENTS.md")).unwrap();
+        let out = render_once(Arc::new(ShellIn(project.to_string_lossy().into_owned()))).await;
+        assert_eq!(out.contains("notes"), read, "{target}: {out}");
     }
 }
 

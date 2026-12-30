@@ -9,7 +9,9 @@ after it and leaves the cache warm), the working directory, the contents of the 
 
 Everything is read through the agent's ``sandbox`` seam (the same one the file tools use), so it works
 against a local, Docker, or SSH sandbox. Discovery (the directory walk and cwd) is done once and
-memoized per agent; only the date is recomputed each turn, so the per-turn cost is negligible.
+memoized per agent; only the date is recomputed each turn, so the per-turn cost is negligible. A linked
+``AGENTS.md`` is read only when it stays inside the working directory, since a cloned project could link it
+to any file.
 """
 
 from __future__ import annotations
@@ -44,6 +46,16 @@ _DISCOVERED_FILES = ("AGENTS.md", "README.md")
 
 # Platform probe for a PowerShell sandbox: ``$IsLinux``/``$IsMacOS`` are unset ($null) on Windows PowerShell 5.1.
 _PWSH_PLATFORM_PROBE = "if ($IsLinux -or $IsMacOS) { uname -s } else { 'Windows' }"
+
+# Prints when ``AGENTS.md`` is not a link, or is one that stays inside the working directory.
+_AGENTS_MD_PROBE = (
+    'if [ -L AGENTS.md ]; then case "$(realpath AGENTS.md)" in "$(pwd -P)"/*) ;; *) exit 1 ;; esac; fi; echo inside'
+)
+
+# Windows PowerShell 5.1 can't resolve a link's target, so a PowerShell sandbox skips any linked ``AGENTS.md``.
+_PWSH_AGENTS_MD_PROBE = (
+    "if ((Get-Item -Force -LiteralPath AGENTS.md -ErrorAction Ignore).LinkType) { exit 1 }; 'inside'"
+)
 
 # A tag written in AGENTS.md would end the injected block early, so it is escaped as the subagent tool escapes
 # ``<parent_context>``.
@@ -126,7 +138,8 @@ async def _gather(
     platform = await _probe(sandbox, _PWSH_PLATFORM_PROBE if shell == "powershell" else "uname -s")
     # ``echo "$PWD"`` prints a bare path in both sh and PowerShell; PowerShell's ``pwd`` prints a table.
     cwd = await _probe(sandbox, 'echo "$PWD"')
-    agents_md = await _read_text(sandbox, "AGENTS.md")
+    inside = await _probe(sandbox, _PWSH_AGENTS_MD_PROBE if shell == "powershell" else _AGENTS_MD_PROBE)
+    agents_md = await _read_text(sandbox, "AGENTS.md") if inside else None
     found = await _discover(sandbox)
     # The working-directory AGENTS.md is shown in full above; keep only the nested ones as links.
     other_agents = [p for p in found["AGENTS.md"] if p != "AGENTS.md"]

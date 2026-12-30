@@ -14,7 +14,8 @@
  *
  * `AGENTS.md` contents are injected verbatim — a prompt-injection surface, but repo docs are treated
  * as trusted, the same files the agent's `read` tool already surfaces. Only `<system-reminder>` tags
- * in them are escaped, so the file cannot end the injected block early.
+ * in them are escaped, so the file cannot end the injected block early. A linked `AGENTS.md` is read
+ * only when it stays inside the working directory, since a cloned project could link it to any file.
  */
 
 import { type LocalAgent, type Plugin, type Sandbox } from '@strands-agents/sdk'
@@ -40,6 +41,14 @@ const DISCOVERED_FILES = ['AGENTS.md', 'README.md']
 
 // Platform probe for a PowerShell sandbox: `$IsLinux`/`$IsMacOS` are unset ($null) on Windows PowerShell 5.1.
 const PWSH_PLATFORM_PROBE = "if ($IsLinux -or $IsMacOS) { uname -s } else { 'Windows' }"
+
+// Prints when `AGENTS.md` is not a link, or is one that stays inside the working directory.
+const AGENTS_MD_PROBE =
+  'if [ -L AGENTS.md ]; then case "$(realpath AGENTS.md)" in "$(pwd -P)"/*) ;; *) exit 1 ;; esac; fi; echo inside'
+
+// Windows PowerShell 5.1 can't resolve a link's target, so a PowerShell sandbox skips any linked `AGENTS.md`.
+const PWSH_AGENTS_MD_PROBE =
+  "if ((Get-Item -Force -LiteralPath AGENTS.md -ErrorAction Ignore).LinkType) { exit 1 }; 'inside'"
 
 // Escaped the way the subagent tool escapes `<parent_context>`.
 const REMINDER_TAG = /<(\/?)system-reminder>/g
@@ -143,7 +152,8 @@ async function gather(agent: LocalAgent): Promise<Gathered> {
   const platform = await probe(sandbox, shell === 'powershell' ? PWSH_PLATFORM_PROBE : 'uname -s')
   // `echo "$PWD"` prints a bare path in both sh and PowerShell; PowerShell's `pwd` prints a table.
   const cwd = await probe(sandbox, 'echo "$PWD"')
-  const agentsMd = await readText(sandbox, 'AGENTS.md')
+  const inside = await probe(sandbox, shell === 'powershell' ? PWSH_AGENTS_MD_PROBE : AGENTS_MD_PROBE)
+  const agentsMd = inside ? await readText(sandbox, 'AGENTS.md') : undefined
   const found = await discover(sandbox)
   // The working-directory AGENTS.md is shown in full above; keep only the nested ones as links.
   const otherAgents = (found.get('AGENTS.md') ?? []).filter((p) => p !== 'AGENTS.md')

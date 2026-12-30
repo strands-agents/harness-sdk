@@ -365,3 +365,26 @@ and can retry. Stop hooks fire only for something that started, once per start. 
 
 This matches each SDK language's idiom, such as Python skipping `__exit__` when `__enter__` raises. Stop hooks often
 persist state, which is wrong for a session that never ran.
+
+## Links Inside a Project Are Untrusted
+
+**Date**: Dec 30, 2026
+
+### Decision
+
+A project folder may come from someone else, such as a cloned repo, so a symbolic link inside it may point anywhere.
+Code MUST NOT follow such a link to a place nobody sees. When a person approves an access, the approval shows where the
+path really leads. When nobody approves it, the code refuses the link, or follows it only while it stays inside the
+project. The check covers only the part of the path inside the project folder. Links above that folder, and a folder
+the user sets outside the project, are the user's own and are not checked. `LocalFileStorage` refuses links below its
+root, so the code that picks a root inside the project checks the way to it.
+
+### Rationale
+
+A repo can ship `.agent/memory -> ../../secrets` or `AGENTS.md -> ../../.ssh/id_rsa`, and the harness would read them
+with no prompt. Only the code that picks a path knows which part came from the project; storage can't tell a planted
+link from a normal one, such as a home folder on another disk. Skills are the exception: a skill loads only a file
+with skill frontmatter, and linked skill folders are common. Applied in
+[#7590](https://github.com/strands-agents/harness-sdk/pull/7590) (approvals show the real file),
+[#7620](https://github.com/strands-agents/harness-sdk/pull/7620) (the lock folder) and
+[#7621](https://github.com/strands-agents/harness-sdk/pull/7621) (the memory and session folders).

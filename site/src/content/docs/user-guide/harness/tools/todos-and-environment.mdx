@@ -88,7 +88,9 @@ user turn:
 - The platform and the current date.
 - The working directory.
 - The project's `AGENTS.md`, included in full up to a cap (about 16 KB); a longer file is
-  truncated with a marker, and the agent can read the rest on demand.
+  truncated with a marker, and the agent can read the rest on demand. An `AGENTS.md` that
+  links outside the working directory is skipped, and so is any linked one in a PowerShell
+  sandbox.
 - Links (not contents) to other `AGENTS.md` and `README.md` files found a couple of levels
   down, so the block stays small and the agent reads them only as needed.
 
