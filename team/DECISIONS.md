@@ -386,5 +386,6 @@ with no prompt. Only the code that picks a path knows which part came from the p
 link from a normal one, such as a home folder on another disk. Skills are the exception: a skill loads only a file
 with skill frontmatter, and linked skill folders are common. Applied in
 [#7590](https://github.com/strands-agents/harness-sdk/pull/7590) (approvals show the real file),
-[#7620](https://github.com/strands-agents/harness-sdk/pull/7620) (the lock folder) and
-[#7621](https://github.com/strands-agents/harness-sdk/pull/7621) (the memory and session folders).
+[#7620](https://github.com/strands-agents/harness-sdk/pull/7620) (the lock folder),
+[#7621](https://github.com/strands-agents/harness-sdk/pull/7621) (the memory and session folders) and
+[#7631](https://github.com/strands-agents/harness-sdk/pull/7631) (`AGENTS.md`).
