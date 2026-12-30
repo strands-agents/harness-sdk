@@ -7,8 +7,7 @@ import { JsonBlock, Message, TextBlock, ToolResultBlock } from '../../types/mess
 import { offloadPlaceholder } from '../placeholder.js'
 import type { JSONValue } from '../../types/json.js'
 import type { SearchStrategy } from '../../storage/search/types.js'
-import { HOST_INDEXED } from '../../storage/storage.js'
-import type { Storage, StorageSearchResult } from '../../storage/storage.js'
+import type { Storage, StorageSearchOptions, StorageSearchResult } from '../../storage/storage.js'
 import type { ToolContext } from '../../tools/tool.js'
 import { collectGenerator } from '../../__fixtures__/model-test-helpers.js'
 import { createMockContext } from '../../__fixtures__/tool-helpers.js'
@@ -905,16 +904,24 @@ describe('retrieval tool', () => {
       })
 
       describe('with a configured search strategy', () => {
-        /** A strategy that ranks whole references in the order given, and keeps the storage it was handed. */
-        function rankingStrategy(order: string[]): SearchStrategy<InMemoryStorage> & { scoped: InMemoryStorage[] } {
-          const scoped: InMemoryStorage[] = []
+        /** A strategy that ranks whole references in the order given, and keeps every prefix it was scoped to. */
+        function rankingStrategy(
+          order: string[]
+        ): SearchStrategy<InMemoryStorage> & { prefixes: (string | undefined)[] } {
+          const prefixes: (string | undefined)[] = []
           return {
-            scoped,
-            async search(storage: InMemoryStorage): Promise<StorageSearchResult[]> {
-              scoped.push(storage)
-              const keys = await storage.list('')
+            prefixes,
+            async search(
+              storage: InMemoryStorage,
+              query: string,
+              options?: StorageSearchOptions
+            ): Promise<StorageSearchResult[]> {
+              prefixes.push(options?.prefix)
+              const keys = await storage.list(options?.prefix ?? '')
               return order.flatMap((id, rank) =>
-                keys.filter((key) => key.startsWith(`${id}_`)).map((key) => ({ key, score: order.length - rank }))
+                keys
+                  .filter((key) => key.slice(key.lastIndexOf('/') + 1).startsWith(`${id}_`))
+                  .map((key) => ({ key, score: order.length - rank }))
               )
             },
           }
@@ -929,19 +936,19 @@ describe('retrieval tool', () => {
           expect(result.indexOf('[ref: tool-c]')).toBeLessThan(result.indexOf('[ref: tool-a]'))
         })
 
-        it('hands the strategy a storage scoped to this agent own archive', async () => {
+        it('narrows the strategy to this agent own archive with a prefix', async () => {
           const strategy = rankingStrategy(['tool-a'])
           const storage = new InMemoryStorage(strategy)
           const mine = await archiveWith(storage)
           const theirs = new Archive(storage, 'other-session', 'other-agent')
           await theirs.storeMessage(toolResult('tool-theirs', 'db-replica-09 connection pool exhausted'))
 
-          await invoke(createRetrievalTool(mine), { query: 'connection pool exhausted' })
+          const result = (await invoke(createRetrievalTool(mine), { query: 'connection pool exhausted' })) as string
 
-          // Keys relative to the archive root, so an index built from them covers this archive alone.
-          const keys = await strategy.scoped[0]!.list('')
-          expect(keys).toContain('tool-a_0')
-          expect(keys.filter((key) => key.includes('other-'))).toStrictEqual([])
+          // Scoped by prefix, not by an instance per archive, so a strategy holding one index per backend
+          // narrows it rather than opening a second.
+          expect(strategy.prefixes).toStrictEqual(['context/test-session/scopes/agent/test-agent/'])
+          expect(result).not.toContain('tool-theirs')
         })
 
         it('reads only the references the strategy ranked, when it names enough to fill the list', async () => {
@@ -975,20 +982,6 @@ describe('retrieval tool', () => {
           const ids = readSpy.mock.calls.map(([key]) => parseArchiveKey(key.split('/').at(-1)!)?.id)
           expect([...new Set(ids)].sort()).toStrictEqual(named.slice(0, 5))
           expect(result).toContain('(top 5, more may match)')
-        })
-
-        it('scans the archive rather than hand a host-indexed strategy a view per archive', async () => {
-          // The strategy keys its index by where the storage points, so a view per archive opens an index
-          // per (session, agent), and one bound to a single index path fails outright on the second.
-          const strategy = rankingStrategy(['tool-c', 'tool-a'])
-          const storage = new InMemoryStorage(strategy)
-          ;(storage as unknown as Record<symbol, boolean>)[HOST_INDEXED] = true
-          const archive = await archiveWith(storage)
-
-          const result = (await invoke(createRetrievalTool(archive), { query: 'connection pool exhausted' })) as string
-
-          expect(strategy.scoped).toStrictEqual([])
-          expect(result.indexOf('[ref: tool-a]')).toBeLessThan(result.indexOf('[ref: tool-c]'))
         })
 
         it('tops up a strategy answer too short to fill the list, keeping its ranking first', async () => {

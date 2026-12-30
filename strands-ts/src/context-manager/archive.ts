@@ -8,7 +8,7 @@
  * @internal
  */
 
-import { EPHEMERAL, HOST_INDEXED, NAMESPACED, namespace as namespaceStorage, type Storage } from '../storage/storage.js'
+import { EPHEMERAL, NAMESPACED, namespace as namespaceStorage, type Storage } from '../storage/storage.js'
 import type { StorageSearchResult } from '../storage/storage.js'
 import { Message, ToolResultBlock } from '../types/messages.js'
 import type { ContentBlock } from '../types/messages.js'
@@ -82,35 +82,6 @@ function resolveArchiveNamespace(
 }
 
 /**
- * The archive root as the backend's own namespaced instance, or null when no instance can be scoped to
- * this archive without the strategy paying for it.
- *
- * Only {@link Archive.search} uses this. A search strategy is written against a concrete backend and
- * scopes itself to the instance it is handed — `S3Storage.prefix`, `LocalFileStorage.baseDir` — which the
- * built-in view, a plain object carrying neither, cannot express; its `search` asks the whole backend and
- * filters after, so the archive's hits have to be found in a result set already capped at the backend's
- * top-K. Reads and writes gain nothing from the concrete type and keep the built-in view, whose
- * delegation stays live against the storage the caller passed.
- *
- * A strategy holding its own index ({@link HOST_INDEXED}) is the case no instance answers: it keys the
- * index by where the storage points, so a per-archive instance opens one index per (session, agent) and
- * a strategy bound to a single index path fails on the second. Searching the backend root instead only
- * moves the binding to the root, where it collides with the stores sharing it. Null leaves the caller a
- * scan over this archive's own entries, which needs no index at all; scoping such a strategy wants a
- * prefix on the search contract rather than an instance per scope.
- */
-function resolveSearchNamespace(
-  storage: Storage,
-  sessionId: string,
-  agentId: string,
-  customArchiveNamespace: boolean
-): Storage | null {
-  if (HOST_INDEXED in storage) return null
-  if (customArchiveNamespace && NAMESPACED in storage) return storage
-  return storage.namespace?.(archivePrefix(sessionId, agentId)) ?? null
-}
-
-/**
  * Wraps a Storage backend with key management and content framing for the
  * ContextManager's L1 archive.
  *
@@ -118,7 +89,6 @@ function resolveSearchNamespace(
  */
 export class Archive {
   private readonly _storage: Storage
-  private readonly _searchStorage: Storage | null
   private readonly _baseStorage: Storage
   private readonly _sessionId: string
 
@@ -130,7 +100,6 @@ export class Archive {
     this._sessionId = sessionId
     const custom = options?.customArchiveNamespace ?? false
     this._storage = resolveArchiveNamespace(storage, sessionId, agentId, custom)
-    this._searchStorage = resolveSearchNamespace(storage, sessionId, agentId, custom)
     this.storageTypeName = storage.constructor.name || 'unknown'
   }
 
@@ -312,18 +281,18 @@ export class Archive {
 
   /**
    * The archive keys the backing storage's search strategy ranks for `query`, best-first, or null when
-   * there is no strategy to ask, none that scopes to this archive, or it could not answer.
+   * there is no strategy to ask or it could not answer.
    *
    * Scored by whichever strategy the storage is configured with — BM25, vector similarity — over the
-   * archive alone, because the archive root is the backend's own namespaced view and a strategy scopes
-   * itself to the instance it is given; {@link resolveSearchNamespace} covers the strategies no instance
-   * scopes. Returns null rather than throwing so a strategy that cannot index this view leaves the
-   * caller a complete, if lexically scored, scan to fall back to; an empty array means the strategy
-   * answered and nothing matched.
+   * archive alone: the archive root pushes its prefix into the backend's own `search`, so a strategy
+   * narrows the scan or index it already holds for that backend instead of being handed an instance per
+   * archive. Returns null rather than throwing so a strategy that fails leaves the caller a complete, if
+   * lexically scored, scan to fall back to; an empty array means the strategy answered and nothing
+   * matched.
    */
   async search(query: string): Promise<StorageSearchResult[] | null> {
-    const storage = this._searchStorage
-    if (!storage?.search) return null
+    const storage = this._storage
+    if (!storage.search) return null
     try {
       return await storage.search(query)
     } catch (error) {
