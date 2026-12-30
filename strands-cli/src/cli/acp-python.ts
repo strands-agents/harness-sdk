@@ -98,7 +98,11 @@ export async function runPythonAcpServer(
               client,
               {
                 sessionId: params.sessionId,
-                toolCall: { toolCallId: request.id, title: request.toolName, rawInput: request.input },
+                toolCall: {
+                  toolCallId: request.toolUseId ?? request.id,
+                  title: request.toolName,
+                  rawInput: request.input,
+                },
                 options: request.options.map(({ id, label, kind }) => ({ optionId: id, name: label, kind })),
               },
               request.reason,

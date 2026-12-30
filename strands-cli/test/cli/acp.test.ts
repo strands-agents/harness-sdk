@@ -578,7 +578,7 @@ describe('ACP server', () => {
       expect(notify).not.toHaveBeenCalled()
       await expect(
         service.prompt({ sessionId, prompt: [] }, { notify } as unknown as acp.AgentContext)
-      ).rejects.toThrow('Unknown session')
+      ).rejects.toMatchObject({ code: -32002 })
     } finally {
       await service.dispose()
       await rm(sessionDirectory, { recursive: true, force: true })

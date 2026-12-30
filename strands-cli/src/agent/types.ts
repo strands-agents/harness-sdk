@@ -111,6 +111,7 @@ export interface ChatPermissionScope {
 
 export interface ChatPermissionRequest {
   id: string
+  toolUseId?: string
   toolName: string
   input: JSONValue
   options: readonly ChatPermissionOption[]

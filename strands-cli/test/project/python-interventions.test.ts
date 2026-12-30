@@ -1,3 +1,4 @@
+import type * as acp from '@agentclientprotocol/sdk'
 import { existsSync, readFileSync } from 'node:fs'
 import { copyFile, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -7,6 +8,8 @@ import { fileURLToPath, URL } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ChatEvent, ChatPermissionRequest } from '../../src/agent/types.js'
+import * as acpServer from '../../src/cli/acp.js'
+import { runPythonAcpServer } from '../../src/cli/acp-python.js'
 import { runPythonConsole } from '../../src/cli/console.js'
 import { CliConfigStore } from '../../src/config/store.js'
 import { PythonBackend, type PythonOptions } from '../../src/project/python.js'
@@ -296,6 +299,50 @@ class Waits(SourceReloadModel):
       await expect.poll(values, { timeout: 5_000 }).toEqual(['later'])
       expect(names(chat)).toEqual(['subagent', 'status', 'status'])
     })
+  })
+
+  it('follows the answers of an ACP client, and a cancel that comes before one', async () => {
+    let service!: Parameters<typeof acpServer.createAcpApp>[0]
+    let close = (): void => {}
+    const closed = new Promise<void>((resolve) => (close = resolve))
+    vi.spyOn(acpServer, 'createAcpApp').mockImplementation((value) => {
+      service = value
+      return { connect: () => ({ closed }) } as unknown as acp.AgentApp
+    })
+    const entrypoint = join(root, 'agent.py')
+    await writeFile(entrypoint, source('"ask"'))
+    const project = { root, entrypoint, language: 'python' } as const
+    const running = runPythonAcpServer(project, CliConfigStore.memory(), { cwd: root })
+    try {
+      const allowed = { outcome: { outcome: 'selected', optionId: 'allow' } }
+      const request = vi
+        .fn()
+        .mockResolvedValueOnce(allowed)
+        .mockResolvedValueOnce({ outcome: { outcome: 'cancelled' } })
+        .mockReturnValue(new Promise(() => {}))
+      const notify = vi.fn(async () => {})
+      const client = { request, notify } as unknown as acp.AgentContext
+      const { sessionId } = await service.newSession({ cwd: root, mcpServers: [] }, client)
+      const prompt = (): Promise<acp.PromptResponse> =>
+        service.prompt({ sessionId, prompt: [{ type: 'text', text: JSON.stringify(call) }] }, client)
+      expect((await prompt()).stopReason).toBe('end_turn')
+      expect(values()).toEqual(['a'])
+      const { toolCallId } = request.mock.calls[0]![1].toolCall
+      expect(notify).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ update: expect.objectContaining({ sessionUpdate: 'tool_call', toolCallId }) })
+      )
+      await prompt()
+      expect(values()).toEqual(['a'])
+      const turn = prompt()
+      await expect.poll(() => request.mock.calls.length, { timeout: 5_000 }).toBe(3)
+      void service.cancel(sessionId)
+      expect((await turn).stopReason).toBe('cancelled')
+      expect(values()).toEqual(['a'])
+    } finally {
+      close()
+      await running
+    }
   })
 
   it('refuses the call and goes on in the plain chat after Ctrl+C', async () => {

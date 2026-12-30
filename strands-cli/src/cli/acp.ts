@@ -153,7 +153,7 @@ export class AcpService {
   async prompt(params: acp.PromptRequest, client: acp.AgentContext): Promise<acp.PromptResponse> {
     const session = this._sessions.get(params.sessionId)
     if (!session) {
-      throw new Error(`Unknown session ${params.sessionId}.`)
+      throw acp.RequestError.resourceNotFound(params.sessionId)
     }
     if (session.activePrompt) {
       throw new Error(`Session ${params.sessionId} is already processing a prompt.`)
@@ -174,6 +174,7 @@ export class AcpService {
       if (dropped) await sendChatEvent(client, params.sessionId, { type: 'notice', text: dropped })
       const runUsage = RunUsage.start(session.agent)
       let latestModelUsage: Usage | undefined
+      const announcedCalls = new Set<string>()
       let next = await stream.next()
       while (!next.done) {
         // The SDK removes delivered tasks from state after these events.
@@ -182,6 +183,11 @@ export class AcpService {
         }
         latestModelUsage = latestRootModelUsage(session.agent, next.value) ?? latestModelUsage
         for (const event of projectAgentEvent(next.value)) {
+          // A call comes with the answer of the model and again when it runs.
+          if (event.type === 'toolStart') {
+            if (announcedCalls.has(event.toolUseId)) continue
+            announcedCalls.add(event.toolUseId)
+          }
           if (
             session.background &&
             event.type === 'toolResult' &&
@@ -414,7 +420,8 @@ function acpApprover(sessionId: string, client: AcpSession['client']): ToolCallA
     confirm: async ({ agent, toolUse }: BeforeToolCallEvent, reason): Promise<ToolCallDecision> => {
       // A subagent has a signal of its own, which does not end with the prompt.
       const signal = AbortSignal.any([agent.cancelSignal, client.cancel.signal])
-      if (signal.aborted) return InterventionActions.deny('The turn was cancelled.')
+      const cancelled = InterventionActions.deny('The turn was cancelled.')
+      if (signal.aborted) return cancelled
       if (!client.current) return InterventionActions.deny('No client can answer.')
       const optionId = await requestApproval(
         client.current,
@@ -429,9 +436,8 @@ function acpApprover(sessionId: string, client: AcpSession['client']): ToolCallA
         reason,
         signal
       )
-      return optionId === 'allow-once'
-        ? InterventionActions.proceed()
-        : InterventionActions.deny(`Tool call denied by the user: ${toolUse.name}`)
+      if (optionId === 'allow-once') return InterventionActions.proceed()
+      return signal.aborted ? cancelled : InterventionActions.deny(`Tool call denied by the user: ${toolUse.name}`)
     },
   }
 }

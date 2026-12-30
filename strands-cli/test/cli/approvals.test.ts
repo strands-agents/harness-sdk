@@ -219,17 +219,19 @@ describe('approvals over ACP', () => {
   ): Promise<{
     ran: JSONValue[]
     requests: acp.RequestPermissionRequest[]
+    updates: acp.SessionUpdate[]
     prompt(text: string): Promise<acp.PromptResponse>
     cancel(): Promise<void>
   }> {
     const ran: JSONValue[] = []
     const requests: acp.RequestPermissionRequest[] = []
+    const updates: acp.SessionUpdate[] = []
     const service = new AcpService(
       gated(ran, { session: { dir: await temporaryDirectory('acp-approvals') }, ...extra })
     )
     const client = acp
       .client({ name: 'test-client' })
-      .onNotification(acp.methods.client.session.update, () => {})
+      .onNotification(acp.methods.client.session.update, ({ params }) => void updates.push(params.update))
       .onRequest(acp.methods.client.session.requestPermission, ({ params }) => {
         requests.push(params)
         return answer(params)
@@ -250,6 +252,7 @@ describe('approvals over ACP', () => {
     return {
       ran,
       requests,
+      updates,
       prompt: (text) =>
         connection.agent.request(acp.methods.agent.session.prompt, { sessionId, prompt: [{ type: 'text', text }] }),
       cancel: () => connection.agent.notify(acp.methods.agent.session.cancel, { sessionId }),
@@ -272,6 +275,7 @@ describe('approvals over ACP', () => {
       options: [{ kind: 'allow_once' }, { kind: 'reject_once' }],
     })
     expect(session.ran).toEqual([])
+    expect(session.updates.filter(({ sessionUpdate }) => sessionUpdate === 'tool_call')).toHaveLength(1)
   })
 
   it('refuses the call of a background agent when the turn is cancelled, also after a late yes', async () => {

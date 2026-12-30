@@ -378,7 +378,8 @@ def intervention_reason(prompt, tool_use):
 async def confirm_tool(event, reason):
     if interactive:
         return await permission({**await authorization_request(event), "reason": reason})
-    return await ask_client(str(uuid4()), event.tool_use["name"], event.tool_use["input"], reason=reason)
+    call = event.tool_use
+    return await ask_client(str(uuid4()), call["name"], call["input"], toolUseId=call["toolUseId"], reason=reason)
 
 
 async def ask_client(request_id, tool_name, tool_input, **details):
