@@ -15,6 +15,7 @@ import { createDiffPreview } from '../agent/file-changes.js'
 import { canonicalPath, permissionRuleDecision } from '../agent/permission-rules.js'
 import {
   DEFAULT_CEDAR_POLICIES,
+  isConfigurationDraft,
   pathIsWithinWorkspace,
   requestToolPermission,
   savePermissionDecision,
@@ -30,6 +31,7 @@ import type {
   ChatPermissionMode,
   ChatRunResult,
 } from '../agent/types.js'
+import { APPEARANCE_SCHEMA, appearanceUnavailable, type AppearanceHandler } from '../config/settings.js'
 import { CliConfigStore } from '../config/store.js'
 import type { DevStateManager } from '../dev/runtime.js'
 import { discoverProviderModels } from '../model/discovery.js'
@@ -112,6 +114,8 @@ export interface PythonOptions {
 export class PythonBackend implements ChatBackend {
   readonly id = 'python'
   readonly protocol = 'strands'
+  /** Changes the look of the chat for the agent; the chat that shows this backend sets it. */
+  onAppearance: AppearanceHandler = appearanceUnavailable
   private _state!: PythonState
   private readonly _messages: WorkerMessage[] = []
   private readonly _permissions = new ToolPermissionBroker()
@@ -214,7 +218,12 @@ export class PythonBackend implements ChatBackend {
     const timeout = setTimeout(() => backend._fail(new Error('Python agent loading timed out.')), 60_000)
     try {
       signal?.throwIfAborted()
-      await backend._request({ type: 'init', ...options, ...(extension ? { extension: extension.extension } : {}) })
+      await backend._request({
+        type: 'init',
+        ...options,
+        appearanceSchema: APPEARANCE_SCHEMA,
+        ...(extension ? { extension: extension.extension } : {}),
+      })
       return backend
     } catch (error) {
       await backend.dispose()
@@ -498,6 +507,7 @@ export class PythonBackend implements ChatBackend {
     const saved = permissionRuleDecision(message.name, message.input, configured, workspace)
     if (saved === 'deny') return false
     if (configured.mode === 'bypassPermissions' || saved === 'allow') return true
+    if (isConfigurationDraft(message.name, message.input)) return true
     const authorization = isAuthorized({
       principal: { type: 'User', id: 'anonymous' },
       action: { type: 'Action', id: message.name },
@@ -536,13 +546,18 @@ export class PythonBackend implements ChatBackend {
   private async _callTool({ id, name, input }: ToolMessage): Promise<void> {
     let reply: { ok: boolean; text: string }
     try {
-      if (!this._extension) throw new Error(`This agent has no host tool named ${name}.`)
-      reply = { ok: true, text: await this._extension.call(name, input) }
+      reply = { ok: true, text: await this._hostTool(name, input) }
     } catch (error) {
       reply = { ok: false, text: errorMessage(error) }
     }
     if (this._failure) return
     this._send({ type: 'toolResult', id, ...reply })
+  }
+
+  private async _hostTool(name: string, input: JSONValue): Promise<string> {
+    if (name === 'strands_config') return this.onAppearance(input)
+    if (!this._extension) throw new Error(`This agent has no host tool named ${name}.`)
+    return this._extension.call(name, input)
   }
 
   private async _request(command: object): Promise<ChatRunResult> {

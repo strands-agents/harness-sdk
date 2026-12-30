@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util'
 
 import type { HarnessAgentConfig } from '@strands-agents/harness'
 
-import { parseSettings, SETTING_DEFINITIONS, type ChatSettings, type SettingKey } from '../config/settings.js'
+import { APPEARANCE_SETTINGS, parseSettings, type ChatSettings, type SettingKey } from '../config/settings.js'
 import {
   CliConfigStore,
   savedAgentProject,
@@ -210,9 +210,7 @@ interface ProfileBaseCliChat {
 }
 
 /** The look of the CLI itself, which the Base CLI's dev workspace saves to cli.toml so plain strands matches. */
-export const BASE_CLI_LOOK: readonly SettingKey[] = SETTING_DEFINITIONS.filter(
-  ({ section }) => section === 'Appearance'
-).map(({ key }) => key)
+export const BASE_CLI_LOOK: readonly SettingKey[] = APPEARANCE_SETTINGS.map(({ key }) => key)
 
 /** The look in `saved`, without a value that is not one the setting can take. */
 const lookOf = (saved: unknown): Partial<ChatSettings> => {
@@ -256,9 +254,15 @@ export const profileBaseCliChat = async (
   if (!(await isProfileBaseCli(workspace, path))) return undefined
   // Moves a profile that cli.toml still holds, so the chat names and watches the file that it saves to.
   let harnessPath = (await CliConfigStore.load(path)).snapshot().harnessPath
+  let saving: Promise<void> = Promise.resolve()
   return {
     saveAgentOptions: (change): Promise<boolean> => saveBaseCliChoices(workspace, change, path),
-    saveSettings: (config, change): Promise<void> => saveBaseCliSettings(config, change, path),
+    // Two quick changes of one setting must be saved in the order they were made.
+    saveSettings: (config, change): Promise<void> => {
+      const save = saving.then(() => saveBaseCliSettings(config, change, path))
+      saving = save.catch(() => {})
+      return save
+    },
     configWatch: {
       path,
       alsoWatch: () => (harnessPath ? [harnessPath] : []),

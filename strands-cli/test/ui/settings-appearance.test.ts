@@ -54,4 +54,15 @@ describe('appearance settings controller', () => {
     expect(controller.getSnapshot().panel?.kind).toBe('error')
     await controller.dispose()
   })
+
+  it('refuses a change of the agent that is not only about the look', async () => {
+    const setSettings = vi.fn(async () => {})
+    const controller = new ChatController(backend, { setSettings })
+    await expect(controller.changeAppearance({ frogTheme: 'oak', telemetry: false })).rejects.toThrow(
+      'The agent cannot change telemetry'
+    )
+    expect(setSettings).not.toHaveBeenCalled()
+    expect(controller.getSnapshot().settings.frogTheme).toBe('green')
+    await controller.dispose()
+  })
 })

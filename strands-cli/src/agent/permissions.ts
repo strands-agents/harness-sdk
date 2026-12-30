@@ -38,14 +38,6 @@ permit (
   action == Action::"retrieve_offloaded_content",
   resource
 );
-
-permit (
-  principal,
-  action == Action::"strands_config",
-  resource
-) when {
-  context.session.configuration_draft
-};
 `
 
 const PERMISSION_OPTIONS: readonly ChatPermissionOption[] = [
@@ -210,15 +202,9 @@ export class CedarPermissions extends InterventionHandler {
     this._cedar = new CedarAuthorization({
       policies: options.policies ?? DEFAULT_CEDAR_POLICIES,
       onError: 'deny',
-      contextEnricher: ({
-        toolName,
-        toolInput,
-      }): { workspace: string; path_in_workspace: boolean; configuration_draft: boolean } => ({
+      contextEnricher: ({ toolName, toolInput }): { workspace: string; path_in_workspace: boolean } => ({
         workspace,
         path_in_workspace: toolName === 'read' && pathIsWithinWorkspace(toolInput.path, workspace),
-        configuration_draft:
-          toolName === 'strands_config' &&
-          (toolInput.action === 'inspect' || toolInput.action === 'models' || toolInput.action === 'update'),
       }),
     })
   }
@@ -254,6 +240,9 @@ export class CedarPermissions extends InterventionHandler {
     }
     if (saved === 'allow') {
       return InterventionActions.proceed({ reason: `Tool always allowed by user configuration: ${toolName}` })
+    }
+    if (isConfigurationDraft(toolName, input)) {
+      return InterventionActions.proceed({ reason: 'Configuration drafts and appearance changes need no approval' })
     }
     const cedarDecision = this._cedar.beforeToolCall(event)
     if (cedarDecision.type !== 'deny' || !cedarDecision.reason.startsWith('Access denied by Cedar policy')) {
@@ -351,6 +340,16 @@ function permissionDecision(
   const scope = rule === undefined ? scopes[0] : scopes.find((candidate) => candidate.rule === rule)
   if (!scope || (optionId !== 'allow-always' && optionId !== 'deny-always')) return undefined
   return { type: optionId, rule: scope.rule }
+}
+
+const DRAFT_ACTIONS: readonly unknown[] = ['inspect', 'models', 'update', 'appearance']
+
+/**
+ * Whether a call only reads or drafts the configuration, or changes the look, which the user sees and can undo.
+ * Checked outside Cedar, which fails on the nulls that models send for fields they leave out.
+ */
+export function isConfigurationDraft(toolName: string, input: unknown): boolean {
+  return toolName === 'strands_config' && isRecord(input) && DRAFT_ACTIONS.includes(input.action)
 }
 
 export function pathIsWithinWorkspace(value: unknown, workspace: string): boolean {

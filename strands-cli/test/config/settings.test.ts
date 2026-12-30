@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   AUTO_OPTIMIZE_MAX_TURNS,
+  parseAppearanceUpdate,
   DEFAULT_CHAT_SETTINGS,
   parseSettings,
   parseSettingUpdate,
@@ -17,6 +18,21 @@ const effective = (saved: Record<string, unknown>) => {
     autoOptimize: settingValue(settings, 'autoOptimize'),
   }
 }
+
+describe('appearance settings of the agent', () => {
+  it('shouldRejectEverySettingOutsideAppearance', () => {
+    const others = SETTING_DEFINITIONS.filter(({ section }) => section !== 'Appearance')
+
+    expect(others.map(({ key }) => key)).toEqual(
+      expect.arrayContaining(['telemetry', 'mcpDiscovery', 'agentMessaging'])
+    )
+    for (const { key, options } of others) {
+      expect(() => parseAppearanceUpdate({ frogTheme: 'oak', [key]: options[0]?.value ?? 1 })).toThrow(
+        `The agent cannot change ${key}, only: `
+      )
+    }
+  })
+})
 
 describe('autoAcceptOptimizationResults setting', () => {
   it('shouldDefaultToOffWithoutAKeyInThePlainSettings', () => {

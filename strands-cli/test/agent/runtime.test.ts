@@ -355,6 +355,33 @@ describe('interactive runtime lifecycle', () => {
     }
   })
 
+  it('saves an appearance change of the agent and shows it before the turn ends', async () => {
+    const config = CliConfigStore.memory()
+    const agent = fakeAgent('old')
+    mocks.createHarness.mockResolvedValueOnce(agent)
+    const agentOptions = { backgroundTasks: false }
+    const controller = await createInteractiveChat({ config, agentOptions, requestSetup: vi.fn() })
+    try {
+      const configuration = mocks.createHarness.mock.calls[0]?.[0].tools.find(
+        (candidate: Tool) => candidate.name === 'strands_config'
+      )
+      let during: unknown
+      agent.stream = async function* () {
+        yield* []
+        await configuration.invoke({ action: 'appearance', appearance: { frogTheme: 'oak' } }, { agent })
+        during = controller.getSnapshot().settings.frogTheme
+        return { stopReason: 'endTurn' } as AgentResult
+      }
+
+      await controller.submit('Switch to the oak theme.')
+
+      expect(during).toBe('oak')
+      expect(config.snapshot().settings.frogTheme).toBe('oak')
+    } finally {
+      await controller.dispose()
+    }
+  })
+
   it.each(['writable', 'read-only', 'unrecognized'])(
     'keeps %s memory private during export and reload',
     async (kind) => {

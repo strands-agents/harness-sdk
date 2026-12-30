@@ -139,7 +139,9 @@ def context_model_usage(usage):
 async def authorize_tool(event):
     tool_use = event.tool_use
     if tool_use["name"] == "strands_config":
-        return
+        tool_input = tool_use.get("input")
+        if not isinstance(tool_input, dict) or tool_input.get("action") != "appearance":
+            return
     request = {
         "type": "authorize",
         "name": tool_use["name"],
@@ -163,16 +165,20 @@ async def authorize_tool(event):
         event.cancel_tool = "DENIED: Tool call denied by the user"
 
 
+async def call_host(name, tool_input):
+    request_id = str(uuid4())
+    future = asyncio.get_running_loop().create_future()
+    pending_tools[request_id] = future
+    try:
+        send({"type": "tool", "id": request_id, "name": name, "input": tool_input})
+        return await future
+    finally:
+        pending_tools.pop(request_id, None)
+
+
 def host_tool(spec):
     async def call(tool_use, **_):
-        request_id = str(uuid4())
-        future = asyncio.get_running_loop().create_future()
-        pending_tools[request_id] = future
-        try:
-            send({"type": "tool", "id": request_id, "name": spec["name"], "input": tool_use.get("input", {})})
-            ok, text = await future
-        finally:
-            pending_tools.pop(request_id, None)
+        ok, text = await call_host(spec["name"], tool_use.get("input", {}))
         return {"toolUseId": tool_use["toolUseId"], "status": "success" if ok else "error", "content": [{"text": text}]}
 
     return PythonAgentTool(
@@ -485,6 +491,7 @@ class Runtime:
         self.mcp_servers = command.get("mcpServers", {})
         self.skill_paths = command.get("skillPaths", []) if self.options.get("skills", authored.get("skills", True)) else []
         self.extension = command.get("extension") or {}
+        self.appearance_schema = command.get("appearanceSchema") or {"type": "object"}
         self.cancel_signal = threading.Event()
         self.reload_requested = False
         self.context_estimates = None
@@ -638,14 +645,33 @@ class Runtime:
     def configuration_tool(self):
         runtime = self
 
-        @tool(name="strands_config")
-        def strands_config(action: Literal["inspect", "apply"], revision: int | None = None) -> str:
-            """Inspect this source-backed agent or apply source edits by reloading it after the current turn.
+        @tool(name="strands_config", context=True)
+        async def strands_config(
+            action: Literal["inspect", "apply", "appearance"],
+            tool_context: ToolContext,
+            revision: int | None = None,
+            appearance: dict | None = None,
+        ) -> str:
+            """Inspect this source-backed agent, apply source edits by reloading it after the current turn, or change how
+            this chat looks: theme, transcript spacing, animations, reasoning, and tool output. An appearance change takes
+            effect and is saved at once, without apply; make one only when the user asks. Text size is set in the terminal.
+            You cannot change permissions, workspace trust, telemetry, credentials, discovery, updates, or agent messaging.
+            The user controls those through /settings, /setup, and /permissions.
 
             Args:
-                action: Inspect the active source or apply edits made to it.
+                action: Inspect the active source, apply edits made to it, or read or change the appearance.
                 revision: The revision returned by inspect; required when applying.
+                appearance: The appearance settings to change.
             """
+            if action == "appearance":
+                if tool_context.agent is not runtime.agent:
+                    raise ValueError("Only the main conversation agent can change the appearance.")
+                ok, text = await call_host("strands_config", appearance)
+                if not ok:
+                    raise ValueError(text)
+                return text
+            if appearance:
+                raise ValueError('Nothing was changed: send appearance in its own call, with action "appearance".')
             if action == "inspect":
                 return json.dumps(
                     {
@@ -665,6 +691,8 @@ class Runtime:
                 "Source reload requested. Reload pending until this turn finishes; the conversation will be preserved."
             )
 
+        # The settings the panel has, so the two cannot differ.
+        strands_config.tool_spec["inputSchema"]["json"]["properties"]["appearance"] = self.appearance_schema
         return strands_config
 
     async def cleanup(self, agent):

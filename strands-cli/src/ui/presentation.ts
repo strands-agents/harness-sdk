@@ -482,6 +482,10 @@ function summarizeStrandsConfigInput(input: Record<string, JSONValue>): string |
     }
     return truncateText(fields.length > 0 ? `update: ${fields.join(', ')}` : 'update', 160)
   }
+  if (action === 'appearance' && isRecord(input.appearance)) {
+    const changes = Object.entries(input.appearance).map(([key, value]) => `${key}=${String(value)}`)
+    return truncateText(changes.length > 0 ? `appearance: ${changes.join(', ')}` : action, 160)
+  }
   return truncateText(action, 160)
 }
 

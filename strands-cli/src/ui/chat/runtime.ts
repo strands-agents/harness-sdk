@@ -6,7 +6,7 @@ import { configurationFromStore, createBuiltinToolsRuntime, type RequestSetup } 
 import { configurationSource } from '../../config/source.js'
 import { agentPrivatePaths, exportAgentProject, exportSourceProject } from '../../project/export.js'
 import { type ChatConfigurationSource, type ChatConversation, type ChatConversations } from '../../agent/types.js'
-import { type ChatSettings } from '../../config/settings.js'
+import { appearanceUnavailable, type ChatSettings } from '../../config/settings.js'
 import { ChatController, type ChatControllerOptions } from './controller.js'
 import type { ChatRuntimeInfo, FailedTurnRecord } from './types.js'
 import { isUnresolvedBackgroundTask } from './state.js'
@@ -262,6 +262,7 @@ export async function createTypescriptChat(
         useExportedProject: (agentProject): void => requestSetup({ agentProject, conversationId: peerEndpointId }),
         peerEndpointId,
       })
+      backend.onAppearance = (input): Promise<string> => controller.changeAppearance(input)
       const stopController = controller.subscribe(() => {
         if (controller.busy) return
         const snapshot = controller.getSnapshot()
@@ -417,7 +418,7 @@ export async function createPythonChat(
     })
     const { name: sessionName, agentName } = await restoreSessionNames(sessions, conversation)
     const failedTurns = await devFailedTurnsOption(dev, backend)
-    return new ChatController(backend, {
+    const controller: ChatController = new ChatController(backend, {
       runtime: {
         cwd: backend.cwd,
         version: HARNESS_VERSION,
@@ -454,6 +455,8 @@ export async function createPythonChat(
       },
       configurationSource: () => configurationSource(config.snapshot().profile, project),
     })
+    backend.onAppearance = (input): Promise<string> => controller.changeAppearance(input)
+    return controller
   }
   const openController = async (
     initialOptions: PythonOptions,
@@ -593,6 +596,7 @@ export async function createInteractiveChat(
     const sessionDirectory = resolve(request.sessionDirectory)
     const configSnapshot = config.snapshot()
     let resetConfigurationPreview: (() => void) | undefined
+    let changeAppearance = appearanceUnavailable
     let stopConfigurationWatch: (() => void) | undefined
     const {
       runtime,
@@ -607,6 +611,7 @@ export async function createInteractiveChat(
         ...request,
         peerEndpointId,
         onConfigurationDiscard: (): void => resetConfigurationPreview?.(),
+        changeAppearance: (input): Promise<string> => changeAppearance(input),
         onDispose: (): void => stopConfigurationWatch?.(),
       },
       conversation
@@ -692,6 +697,7 @@ export async function createInteractiveChat(
         peerEndpointId,
       })
       resetConfigurationPreview = (): void => controller.refreshConfiguration(true)
+      changeAppearance = (input): Promise<string> => controller.changeAppearance(input)
       if (configuration) {
         stopConfigurationWatch = controller.subscribe(() => {
           if (controller.busy) return

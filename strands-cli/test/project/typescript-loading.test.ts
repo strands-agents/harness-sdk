@@ -91,6 +91,8 @@ console.log(JSON.stringify({options: loaded.options, agents}))
 }
 
 // Each test starts a tsx subprocess that takes 2-5 s on a busy runner, so the 5 s default is too tight.
+const SCRIPTED_MODEL = JSON.stringify(new URL('../fixtures/scripted-tool-model.ts', import.meta.url).href)
+
 describe('TypeScript source loading', { timeout: 30_000 }, () => {
   it.each([
     {
@@ -620,6 +622,33 @@ const timer = setInterval(() => {
       await opening.catch(() => {})
     }
   }, 30000)
+
+  it('shows and saves an appearance change of an authored agent', async () => {
+    await writeFile(
+      project().entrypoint,
+      `import { createHarness } from '@strands-agents/harness'
+import { ScriptedToolModel } from ${SCRIPTED_MODEL}
+export const agent = await createHarness(${JSON.stringify({ ...defaults, name: 'Configuring' })})
+agent.model = new ScriptedToolModel()
+`
+    )
+    const config = CliConfigStore.memory({}, { mcpDiscovery: false, skillDiscovery: false, agentMessaging: false })
+    const chat = await createTypescriptChat(
+      project().entrypoint,
+      config,
+      { args: parseArgs([]), cwd: root, initialWorkspace: root, mcpPaths: [], mcpStrictPaths: [] },
+      AbortSignal.timeout(30000),
+      vi.fn()
+    )
+    const input = { action: 'appearance', appearance: { frogTheme: 'oak' } }
+    try {
+      await chat.submit(JSON.stringify([{ tool: 'strands_config', input }]))
+      expect(chat.getSnapshot().settings.frogTheme).toBe('oak')
+      expect(config.snapshot().settings.frogTheme).toBe('oak')
+    } finally {
+      await chat.dispose()
+    }
+  }, 60_000)
 
   it('replaces complete source generations and preserves binary messages without loading them in the parent', async () => {
     await writeFile(join(root, 'value.ts'), "export const value = 'v0'\n")

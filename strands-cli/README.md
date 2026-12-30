@@ -538,8 +538,10 @@ In interactive chat, the agent can also inspect and change its own configuration
 the turn; the conversation is retained. Quickstart, Customize, and TypeScript/Python exports use the updated profile. A
 failed rebuild restores the previous profile. For TypeScript agents loaded from source, the CLI edits the source
 definition and reloads it instead; source exports retain that code. Agent drafts and exports contain only the agent
-definition. CLI preferences, provider setup, and Ask/Bypass permissions stay under your control in `/settings`,
-`/setup`, and `/permissions`.
+definition. The agent can also change the **Appearance** settings when you ask, for example “Switch to the oak theme.”
+This is saved at once, without approval; to prevent it, add `"strands_config(appearance)"` to `permissions.deny`. Other
+CLI preferences, provider setup, and Ask/Bypass permissions stay under your control in `/settings`, `/setup`, and
+`/permissions`.
 
 ## Run modes
 
@@ -822,11 +824,11 @@ disables skills entirely.
 
 The Ink backend installs the Strands Harness SDK's Cedar intervention before constructing the agent through
 `createHarness()`. Cedar automatically permits workspace-local `read` calls (after canonical-path and symlink checks),
-`todo_write`, `retrieve_context`, and `retrieve_offloaded_content`. Every other built-in or MCP tool call opens a
-permission panel with **Allow once**, **Always allow**, **Deny once**, and **Always deny**. Saved choices let you select
-a specific action or the whole tool. Saved allow and deny rules are written to `~/.strands/cli.toml` and apply across
-launches. Shell scopes match command text; they do not sandbox what commands execute. A denial is returned to the agent
-as a denied tool call.
+`todo_write`, `retrieve_context`, and `retrieve_offloaded_content`. The CLI also permits every `strands_config` action
+except `apply`. Every other built-in or MCP tool call opens a permission panel with **Allow once**, **Always allow**,
+**Deny once**, and **Always deny**. Saved choices let you select a specific action or the whole tool. Saved allow and
+deny rules are written to `~/.strands/cli.toml` and apply across launches. Shell scopes match command text; they do not
+sandbox what commands execute. A denial is returned to the agent as a denied tool call.
 
 The CLI reads user-level permission settings from `~/.strands/cli.toml`:
 
@@ -1049,8 +1051,8 @@ identifiers of any kind and no prompts, model ids, paths, or environment details
 startup never waits on it and failures are silent. Nothing is sent from `--print`, piped, plain, or `--acp-server` runs,
 or when running an authored agent (`--agent`, imported projects).
 
-Turn it off with `STRANDS_CLI_TELEMETRY=off` (or `DO_NOT_TRACK=1`), the **Usage ping** toggle in `/settings` (takes
-effect at the next launch), or `telemetry = false` under `[settings]` in `~/.strands/cli.toml`.
+Turn it off with `STRANDS_CLI_TELEMETRY=off` (or `DO_NOT_TRACK=1`), the **Send anonymous usage data** toggle in
+`/settings` (takes effect at the next launch), or `telemetry = false` under `[settings]` in `~/.strands/cli.toml`.
 
 `strands dev` does not send the launch ping. It sends one ping for each step of the dev workflow to the same endpoint,
 `https://telemetry.strandsagents.com/ping`, with the same off switches. The whole payload is:

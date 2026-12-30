@@ -138,7 +138,7 @@ describe('CedarPermissions', () => {
         broker.respond(request.id, requests.length === 1 ? 'allow-once' : denial)
       }
     })
-    for (const action of ['inspect', 'models', 'update']) {
+    for (const action of ['inspect', 'models', 'update', 'appearance']) {
       await expect(permissions.beforeToolCall(toolEvent('strands_config', { action }))).resolves.toMatchObject({
         type: 'proceed',
       })

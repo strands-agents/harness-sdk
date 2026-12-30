@@ -42,6 +42,8 @@ import {
   DEFAULT_CHAT_SETTINGS,
   DEFAULT_SETTINGS_CATEGORY,
   SETTINGS_CATEGORIES,
+  appearanceValues,
+  parseAppearanceUpdate,
   parseSettingUpdate,
   type SettingsCategory,
 } from '../../config/settings.js'
@@ -1264,15 +1266,26 @@ export class ChatController implements ChatControllerApi {
     return this._applySettings(settings, 'settings')
   }
 
+  /** Changes the look for the agent. Returns what changed, or the whole look when nothing did. */
+  async changeAppearance(input: unknown): Promise<string> {
+    const update = parseAppearanceUpdate(input)
+    const changed = Object.keys(update).length > 0
+    if (changed) {
+      await this._setSettings?.(update)
+      this.applyExternalSettings({ ...this._settings, ...update })
+    }
+    const look = Object.entries(appearanceValues(this._settings)).filter(([key]) => !changed || key in update)
+    return [...(changed ? ['Applied and saved.'] : []), ...look.map(([key, value]) => `${key}: ${value}`)].join('\n')
+  }
+
   /** Settings already saved outside this chat, applied without writing them back. */
   applyExternalSettings(settings: ChatSettings): void {
     if (this._closed) return
     this._settings = globalThis.structuredClone(settings)
-    if (this._panel?.kind === 'settings') {
-      this._panel = {
-        ...this._panel,
-        rows: sanitizeRows(this._settingsCategoryRows(this._panel.settingsCategory ?? DEFAULT_SETTINGS_CATEGORY)),
-      }
+    // A permission request can cover the settings panel, which must be current when it shows again.
+    for (const panel of [this._panel, ...this._panelStack]) {
+      if (panel?.kind !== 'settings') continue
+      panel.rows = sanitizeRows(this._settingsCategoryRows(panel.settingsCategory ?? DEFAULT_SETTINGS_CATEGORY))
     }
     this._emit()
   }

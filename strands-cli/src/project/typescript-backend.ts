@@ -21,6 +21,7 @@ import type {
   ChatTask,
 } from '../agent/types.js'
 import type { ParsedArgs } from '../cli/arguments.js'
+import { appearanceUnavailable, type AppearanceHandler } from '../config/settings.js'
 import type { CliConfigSnapshot, CliConfigStore, DetectedProviderEnvironment } from '../config/store.js'
 import type { DevStateManager } from '../dev/runtime.js'
 import { modelChangeMode } from '../model/runtime.js'
@@ -170,6 +171,7 @@ export type TypescriptHostCall =
   | { operation: 'listPeers'; senderId: string }
   | { operation: 'sendPeer'; senderId: string; to: string; body: string }
   | { operation: 'extensionTool'; name: string; input: JSONValue }
+  | { operation: 'changeAppearance'; input: unknown }
 
 /** @internal */
 export type TypescriptWorkerMessage =
@@ -207,6 +209,7 @@ class TypescriptConnection {
   permission: ChatPermissionRequest | undefined
   readonly activities = new Map<string, BackgroundAgentActivity | undefined>()
   onMessage: ((message: TypescriptWorkerMessage) => void) | undefined
+  onAppearance: AppearanceHandler = appearanceUnavailable
   private readonly _pending = new Map<
     number,
     { operation: keyof TypescriptCalls; resolve(value: unknown): void; reject(error: Error): void }
@@ -395,6 +398,7 @@ class TypescriptConnection {
       if (!this._extension) throw new Error(`This agent has no host tool named ${call.name}.`)
       return this._extension.call(call.name, call.input)
     }
+    if (call.operation === 'changeAppearance') return this.onAppearance(call.input)
     const sender = call.senderId === this._endpointId ? this._endpointId : this._peers.get(call.senderId)?.id
     if (!sender) throw new Error('This agent is not registered for peer messaging.')
     if (call.operation === 'listPeers') return this._messaging.list(sender)
@@ -487,6 +491,8 @@ export class TypescriptBackend implements ChatBackend {
   readonly protocol = 'strands'
   readonly mcp: Omit<LoadedMcp, 'clients'>
   readonly skills: ChatSkillsRuntime
+  /** Changes the look of the chat for the agent; the chat that shows this backend sets it. */
+  onAppearance: AppearanceHandler = appearanceUnavailable
   private readonly _taskListeners = new Set<(tasks: readonly ChatTask[]) => void>()
   private readonly _permissionListeners = new Set<(request: ChatPermissionRequest | undefined) => void>()
   private readonly _metadataListeners = new Set<() => void>()
@@ -906,6 +912,7 @@ export class TypescriptBackend implements ChatBackend {
   }
 
   private _observe(connection: TypescriptConnection): void {
+    connection.onAppearance = (input): Promise<string> => this.onAppearance(input)
     connection.onMessage = (message): void => {
       if (this._connection !== connection || this._disposal) return
       if (message.type === 'tasks') for (const listener of this._taskListeners) listener(message.value)

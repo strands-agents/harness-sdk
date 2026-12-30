@@ -6,6 +6,7 @@ import {
   configurationFromStore,
   createBuiltinToolsRuntime,
 } from '../../src/agent/configuration.js'
+import { appearanceUnavailable } from '../../src/config/settings.js'
 import { CliConfigStore } from '../../src/config/store.js'
 import { discoverProviderModels } from '../../src/model/discovery.js'
 import { CedarPermissions, ToolPermissionBroker } from '../../src/agent/permissions.js'
@@ -28,6 +29,7 @@ function configurationTool(config: CliConfigStore, source?: string) {
     },
     profile: () => config.snapshot().profile,
     agent: () => agent,
+    changeAppearance: appearanceUnavailable,
     ...(source ? { source } : {}),
   })
   const tool = control.tool as unknown as { invoke(input: unknown, context: ToolContext): Promise<string> }
@@ -120,7 +122,7 @@ describe('strands_config tool', () => {
     }
   )
 
-  it('exposes only agent fields in the schema, inspection, draft response, and preview', async () => {
+  it('exposes only agent and appearance fields in the schema, inspection, draft response, and preview', async () => {
     const config = CliConfigStore.memory({ mode: 'bypassPermissions', allow: ['shell'] }, { frogTheme: 'oak' })
     const control = configurationTool(config)
     expect(Object.keys(control.tool.toolSpec.inputSchema!.properties!)).toEqual([
@@ -129,6 +131,7 @@ describe('strands_config tool', () => {
       'provider',
       'query',
       'profile',
+      'appearance',
     ])
     const inspected = JSON.parse(await control.invoke({ action: 'inspect' }))
     expect(Object.keys(inspected).sort()).toEqual(['builtins', 'profile', 'revision', 'target'])
@@ -158,6 +161,7 @@ describe('strands_config tool', () => {
       config,
       profile: () => config.snapshot().profile,
       agent: () => agent,
+      changeAppearance: appearanceUnavailable,
     })
     const permissions = new CedarPermissions({
       config,

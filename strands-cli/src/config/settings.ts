@@ -285,6 +285,62 @@ export const SETTING_DEFINITIONS: readonly SettingDefinition[] = [
   },
 ]
 
+/** The look of the CLI: what the agent can change for the user, and what a Base CLI dev chat saves to cli.toml. */
+export const APPEARANCE_SETTINGS = SETTING_DEFINITIONS.filter(({ section }) => section === 'Appearance')
+
+/** The values that an appearance setting takes, each with its label in the panel where that differs. */
+const allowedValues = ({ options }: SettingDefinition): string =>
+  options.map(({ label, value }) => (label.toLowerCase() === value ? value : `${value} (${label})`)).join(', ')
+
+/** The appearance settings as the JSON schema of a tool input. */
+export const APPEARANCE_SCHEMA = {
+  type: 'object' as const,
+  description: 'For appearance: the settings to change. Omit it to read the current values.',
+  properties: Object.fromEntries(
+    APPEARANCE_SETTINGS.map((setting) => [
+      setting.key,
+      {
+        description: `${setting.label}: ${allowedValues(setting)}`,
+        // The Python SDK declares a property without a type as a string.
+        ...(setting.control === 'toggle'
+          ? { type: 'boolean' as const }
+          : { type: 'string' as const, enum: setting.options.map(({ value }) => value) }),
+      },
+    ])
+  ),
+  additionalProperties: false,
+}
+
+/** Takes an agent's change of the look, and returns the look the chat then has. */
+export type AppearanceHandler = (input: unknown) => Promise<string>
+
+/** The handler of an agent that no chat shows. */
+export const appearanceUnavailable: AppearanceHandler = () =>
+  Promise.reject(new Error('No chat is open to change the appearance of.'))
+
+/** An agent's change of the look. Throws, naming what is allowed, unless every field is one it can change. */
+export function parseAppearanceUpdate(input: unknown): Partial<ChatSettings> {
+  if (input === undefined || input === null) return {}
+  const allowed = APPEARANCE_SETTINGS.map(({ key }) => key).join(', ')
+  if (!isRecord(input)) throw new Error(`appearance must be an object with any of: ${allowed}.`)
+  for (const [key, value] of Object.entries(input)) {
+    const setting = APPEARANCE_SETTINGS.find((candidate) => candidate.key === key)
+    if (!setting) {
+      throw new Error(
+        `The agent cannot change ${key}, only: ${allowed}. ` +
+          'The user controls every other setting in /settings, /setup, and /permissions.'
+      )
+    }
+    if (!setting.options.some((option) => option.value === value)) {
+      throw new Error(`${key} cannot be ${JSON.stringify(value)}. Allowed values: ${allowedValues(setting)}.`)
+    }
+  }
+  return input
+}
+
+export const appearanceValues = (settings: ChatSettings): Record<string, unknown> =>
+  Object.fromEntries(APPEARANCE_SETTINGS.map(({ key }) => [key, settingValue(settings, key)]))
+
 export const settingValue = (settings: ChatSettings, key: SettingKey): ChatSettings[SettingKey] =>
   ({ ...WORKSPACE_SETTING_DEFAULTS, ...settings })[key]
 

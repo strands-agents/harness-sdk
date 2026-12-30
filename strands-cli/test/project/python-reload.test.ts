@@ -56,10 +56,21 @@ agent = create_harness(
     await rm(root, { recursive: true, force: true })
   })
 
-  async function open(interactive = false): Promise<PythonBackend> {
+  const configure = (backend: PythonBackend, input: object): Promise<string> =>
+    toolResults(backend, { tool: 'strands_config', input })
+  /** Has the agent make a tool call, and returns its results. */
+  async function toolResults(backend: PythonBackend, call: { tool: string; input: object }): Promise<string> {
+    const events: unknown[] = []
+    for await (const event of backend.stream(JSON.stringify(call))) {
+      if (event.type === 'toolResult') events.push(event)
+    }
+    return JSON.stringify(events)
+  }
+
+  async function open(interactive = false, config = CliConfigStore.memory()): Promise<PythonBackend> {
     const backend = await PythonBackend.open(
       { root, entrypoint, language: 'python' },
-      CliConfigStore.memory(),
+      config,
       { cwd: root, interactive },
       AbortSignal.timeout(15_000)
     )
@@ -102,5 +113,17 @@ agent = create_harness(
 
     expect(backend.takeReloadRequest()).toMatchObject({ agentProject: entrypoint })
     expect(backend.takeReloadRequest()).toBeUndefined()
+  }, 15_000)
+
+  it('gives appearance changes to the chat, and a rejection back to the agent', async () => {
+    const backend = await open(true)
+    const onAppearance = vi.fn(async () => 'Applied and saved.')
+    backend.onAppearance = onAppearance
+    const change = { action: 'appearance', appearance: { frogTheme: 'oak' }, revision: null }
+    expect(await configure(backend, change)).toContain('Applied and saved.')
+    expect(onAppearance).toHaveBeenCalledExactlyOnceWith({ frogTheme: 'oak' })
+
+    onAppearance.mockRejectedValue(new Error('The agent cannot change telemetry'))
+    expect(await configure(backend, change)).toContain('The agent cannot change telemetry')
   }, 15_000)
 })

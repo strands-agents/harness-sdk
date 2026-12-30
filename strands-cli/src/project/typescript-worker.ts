@@ -239,6 +239,7 @@ async function initialize(
         ...(input.restoreSeedMessages !== undefined ? { restoreSeedMessages: input.restoreSeedMessages } : {}),
         ...(input.selection ? { selection: input.selection } : {}),
         peerEndpointId: input.peerEndpointId,
+        changeAppearance: (value) => hostCall<string>({ operation: 'changeAppearance', input: value }),
         onConfigurationDiscard: () => {
           pendingConfiguration = undefined
           publish({ type: 'configurationDiscarded' })

@@ -9,7 +9,7 @@ import { AgentSkills } from '@strands-agents/sdk/vended-plugins/skills'
 import { randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 
-import { type ContextOffloadThreshold } from '../config/settings.js'
+import { appearanceUnavailable, type AppearanceHandler, type ContextOffloadThreshold } from '../config/settings.js'
 import { type ProfileEffort, type RuntimeConfig } from '../config/store.js'
 import { inspectWorkspaceMcp, isWorkspaceMcpTrusted } from '../config/trust.js'
 import { requireBedrockRegion } from '../model/aws-config.js'
@@ -85,6 +85,7 @@ export interface RuntimeBackendRequest {
   peerEndpointId: string
   selection?: ChatConversation['selection']
   onConfigurationDiscard?: () => void
+  changeAppearance?: AppearanceHandler
   onDispose?: () => void
 }
 
@@ -402,6 +403,7 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
           config,
           profile: (): HarnessAgentConfig => exportProfile,
           agent: (): Agent | undefined => agent,
+          changeAppearance: request.changeAppearance ?? appearanceUnavailable,
           ...(options.project ? { source: options.project.entrypoint } : {}),
         })
       : undefined
