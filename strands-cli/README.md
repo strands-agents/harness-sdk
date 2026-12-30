@@ -996,6 +996,47 @@ client opts in to [background updates](#acp-server). Ink blocks model-family res
 Background Tasks are running or waiting for delivery. Use the library's `backgroundTasks` option for custom policy or to
 disable the feature.
 
+## Cross-session messaging
+
+Separate interactive Strands sessions on the same machine can discover and message one another. This works with the
+built-in agent and authored TypeScript agents, including their live subagents. It is **off by default**. No relay or cloud account is needed.
+
+To opt in, open `/settings` → **Auto-Discovery** → **Cross-session messaging** and turn it on in each session.
+When off, the session opens no inbox, is not advertised to other sessions, and cannot discover or message them.
+Messaging between agents in the same CLI process is unchanged.
+
+Ask your agent to find another running session and send it a message, for example:
+
+```text
+Find the session working on the API and ask whether the schema migration is ready.
+```
+
+The agent discovers reachable peers and sends messages with the `message_agent` tool. This extends the existing
+messaging between agents within one terminal to agents in separate CLI sessions; there are no new slash commands.
+If several sessions match, the agent can use their unique IDs to select the recipient.
+
+In the receiving terminal, open `/settings`, choose **Auto-Discovery**, and set **Messages from other sessions** to
+**Accept** to release held messages and allow new messages through.
+
+After you opt in, the inbound setting defaults to **Hold**. A notice shows the sender and a short preview. Held messages do not start model calls. **Accept** releases them in order;
+**Refuse** drops held messages and rejects new ones. Turning **Agents (peer-to-peer messaging)** off also refuses
+cross-session messages. Turning **Cross-session messaging** off closes the inbox and removes its registration.
+Local conversations within one terminal keep their existing behavior.
+
+An accepted message starts a turn when the recipient is idle, or enters the active turn at the next model boundary.
+The transcript identifies its sender and includes a reply address. Messages are plain text: paths, `@` mentions, and
+slash commands in a message do not attach files or execute commands. Replies use the same `message_agent` tool. When
+names collide, the agent uses the exact ID returned by discovery.
+
+Discovery uses a private directory under `~/.strands/peers` and per-process Unix sockets on Linux/macOS or named pipes
+on Windows. Messages are limited to 20,000 characters; each process can hold up to 100 messages. Exiting removes that
+process's registration. Unreachable registrations left after a crash are ignored. Treat peers as other processes
+running as your user, not as a security boundary against code already running under your account.
+
+This does not connect machines, publish a network listener, or resume offline sessions. Print, plain, ACP, and
+Python-authored sessions do not register cross-session inboxes. Idle-watch notifications and session-name `@`
+completion are not included.
+
 ## Debug logging
 
 The interactive TUI has no console, so it can capture harness and SDK logs to a file instead. It is off by default

@@ -12,6 +12,31 @@ import { importAgentProject } from '../../src/project/import.js'
 import { TypescriptBackend } from '../../src/project/typescript-backend.js'
 
 describe('AgentMessaging', () => {
+  it('shouldUseConnectedRouterWhenTheAgentListsOrSendsMessages', async () => {
+    const messaging = new AgentMessaging()
+    const sender = {} as LocalAgent
+    const router: PeerMessageRouter = {
+      list: vi.fn(async () => [{ id: 'remote:agent-1', name: 'Reviewer', status: 'idle' as const }]),
+      send: vi.fn(async () => 'Reviewer'),
+    }
+    messaging.register(endpoint('agent-1', 'Main'))
+    messaging.connect(router)
+    const plugin = messaging.createPlugin('agent-1')
+    await plugin.initAgent(sender)
+    const messageAgent = plugin.getTools()[0] as FunctionTool
+
+    expect(messageAgent.description).toContain('other local CLI sessions')
+    await expect(messageAgent.invoke({ action: 'list' }, { agent: sender } as ToolContext)).resolves.toEqual({
+      agents: [{ id: 'remote:agent-1', name: 'Reviewer', status: 'idle' }],
+    })
+    await expect(
+      messageAgent.invoke({ action: 'send', to: 'Reviewer', message: 'Check this' }, { agent: sender } as ToolContext)
+    ).resolves.toEqual({ status: 'queued', recipient: 'Reviewer' })
+
+    expect(router.list).toHaveBeenCalledWith('agent-1')
+    expect(router.send).toHaveBeenCalledWith('agent-1', 'Reviewer', 'Check this')
+  })
+
   it('publishes live roster changes', () => {
     const messaging = new AgentMessaging()
     const rosters: string[][] = []

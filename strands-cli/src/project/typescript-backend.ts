@@ -396,8 +396,8 @@ class TypescriptConnection {
     }
     const sender = call.senderId === this._endpointId ? this._endpointId : this._peers.get(call.senderId)?.id
     if (!sender) throw new Error('This agent is not registered for peer messaging.')
-    if (call.operation === 'listPeers') return this._messaging.list(sender)
-    return this._messaging.send(sender, call.to, call.body)
+    if (call.operation === 'listPeers') return this._messaging.router.list(sender)
+    return this._messaging.router.send(sender, call.to, call.body)
   }
 
   private _updatePeers(peers: readonly PeerEndpointInfo[]): void {

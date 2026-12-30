@@ -4,6 +4,7 @@ import stringWidth from 'string-width'
 import { describe, expect, it, vi } from 'vitest'
 
 import { ChatController, type ChatPanelRow } from '../../src/ui/chat/controller.js'
+import { ConversationManager } from '../../src/ui/chat/conversations.js'
 import { type ChatBackend } from '../../src/agent/types.js'
 import { commandAssistance } from '../../src/ui/chat/commands.js'
 import { detailLines } from '../../src/ui/presentation.js'
@@ -19,6 +20,22 @@ function row(controller: ChatController, label: string): ChatPanelRow {
 }
 
 describe('help', () => {
+  it.each(['peers', 'list-agents'])('shouldNotExposePeerDiscoveryAsTheSlashCommand%s', async (command) => {
+    const controller = new ChatController(idleBackend())
+    const manager = new ConversationManager(controller, { fork: async () => controller })
+    try {
+      expect(manager.actionableCommandToken(`/${command}`)).toBeUndefined()
+      expect(manager.commandAssistance(`/${command}`)).toEqual({ message: 'not found', completions: [] })
+      expect(manager.commandAssistance('/')?.completions).not.toContainEqual(expect.objectContaining({ name: command }))
+
+      await manager.submit('/help')
+
+      expect(manager.getSnapshot().panel?.rows).not.toContainEqual(expect.objectContaining({ label: `/${command}` }))
+    } finally {
+      await manager.dispose()
+    }
+  })
+
   it('opens slash help and autocomplete without running an agent turn', async () => {
     const stream = vi.fn()
     const controller = new ChatController(idleBackend({ stream }))
