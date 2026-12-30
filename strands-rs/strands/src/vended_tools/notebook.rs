@@ -131,30 +131,46 @@ fn parse(input: &JsonValue) -> std::result::Result<Input<'_>, ToolError> {
     let mut reader = InputReader::new(input);
     let mode = reader.one_of("mode", &MODES);
     let name = reader.optional_string("name");
-    let new_str = reader.optional_string("newStr");
-    let read_range = match reader.get("readRange") {
+    let new_str = if reader.get("newStr").is_some() {
+        reader.optional_string("newStr")
+    } else {
+        reader.optional_string("new_str")
+    };
+    let (read_range_key, read_range_val) = match reader.get("readRange") {
+        Some(value) => ("readRange", Some(value)),
+        None => ("read_range", reader.get("read_range")),
+    };
+    let read_range = match read_range_val {
         None => None,
         Some(JsonValue::Array(items)) => {
             let numbers: Option<Vec<f64>> = items.iter().map(JsonValue::as_f64).collect();
             if numbers.is_none() {
-                reader.issue("readRange", "Invalid input: expected array of numbers");
+                reader.issue(read_range_key, "Invalid input: expected array of numbers");
             }
             numbers
         }
         Some(other) => {
             let message = format!("Invalid input: expected array, received {}", type_name(Some(other)));
-            reader.issue("readRange", message);
+            reader.issue(read_range_key, message);
             None
         }
     };
-    let old_str = reader.optional_string("oldStr");
-    let insert_line = match reader.get("insertLine") {
+    let old_str = if reader.get("oldStr").is_some() {
+        reader.optional_string("oldStr")
+    } else {
+        reader.optional_string("old_str")
+    };
+    let (insert_line_key, insert_line_val) = match reader.get("insertLine") {
+        Some(value) => ("insertLine", Some(value)),
+        None => ("insert_line", reader.get("insert_line")),
+    };
+    let insert_line = match insert_line_val {
         None => None,
         Some(JsonValue::String(text)) => Some(InsertLine::Text(text)),
         Some(value) => match value.as_f64() {
             Some(number) => Some(InsertLine::Number(number)),
             None => {
-                reader.issue("insertLine", "Invalid input: expected string | number");
+                reader.issue(insert_line_key, "Invalid input: expected string | number");
                 None
             }
         },
