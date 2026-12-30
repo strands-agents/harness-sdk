@@ -48,6 +48,7 @@ export interface TuiResult {
   screens: string[]
   resizeScreens: Array<{ columns: number; rows: number; text: string }>
   exportSaved: boolean
+  editorInput?: string | null
 }
 
 export async function runTuiScenario(scenario: TuiScenario): Promise<TuiResult> {
@@ -100,20 +101,27 @@ export async function runTuiCommand(options: {
     screens: result.screens,
     resizeScreens: result.resizeScreens,
     exportSaved: result.exportSaved,
+    editorInput: result.editorInput ?? null,
   }
 }
 
 export function expectRestoredTerminal(result: TuiResult): void {
   const enterAlternateScreen = '\u001b[?1049h'
   const leaveAlternateScreen = '\u001b[?1049l'
+  // Older ConPTY (e.g. Windows Server 2022) handles alternate-screen switches itself and repaints with a full clear.
+  const alternateScreenPassedThrough = process.platform !== 'win32' || result.output.includes('\u001b[?1049')
 
   if (result.inputModeRestored !== null) {
     expect(result.inputModeRestored).toBe(true)
   }
-  const entries = result.output.split(enterAlternateScreen).length - 1
-  expect(entries).toBeGreaterThan(0)
-  expect(result.output.split(leaveAlternateScreen).length - 1).toBe(entries)
-  expect(result.output.indexOf(enterAlternateScreen)).toBeLessThan(result.output.indexOf(leaveAlternateScreen))
+  if (alternateScreenPassedThrough) {
+    const entries = result.output.split(enterAlternateScreen).length - 1
+    expect(entries).toBeGreaterThan(0)
+    expect(result.output.split(leaveAlternateScreen).length - 1).toBe(entries)
+    expect(result.output.indexOf(enterAlternateScreen)).toBeLessThan(result.output.indexOf(leaveAlternateScreen))
+  } else {
+    expect(result.output).toContain('\u001b[2J')
+  }
   // eslint-disable-next-line no-control-regex -- ConPTY combines parameters in terminal mode controls.
   const controls = [...result.output.matchAll(/\u001b\[\?([\d;]+)([hl])/gu)]
   expect(result.terminalModes, JSON.stringify(controls.map(([sequence]) => sequence))).toMatchObject({
@@ -127,7 +135,7 @@ export function expectRestoredTerminal(result: TuiResult): void {
   }
   expect(modes.get('1006')).toBe(false)
   expect(modes.get('2031')).not.toBe(true)
-  expect(modes.get('1049')).toBe(false)
+  if (alternateScreenPassedThrough) expect(modes.get('1049')).toBe(false)
   expect(modes.get('25')).toBe(true)
 }
 

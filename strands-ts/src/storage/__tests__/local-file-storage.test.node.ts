@@ -78,23 +78,27 @@ describe('LocalFileStorage', () => {
       expect(await storage.read('key.txt')).toEqual(data)
     })
 
-    it.skipIf(process.platform === 'win32')('cleans up tmp file on rename failure', async () => {
-      const { mkdir, chmod, readdir } = await import('node:fs/promises')
-      const dir = join(baseDir, 'readonly')
-      await mkdir(dir, { recursive: true })
-      const { writeFile } = await import('node:fs/promises')
-      await writeFile(join(dir, 'target'), 'original')
-      await chmod(dir, 0o555)
+    // Root ignores directory permissions, so the rename never fails.
+    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+      'cleans up tmp file on rename failure',
+      async () => {
+        const { mkdir, chmod, readdir } = await import('node:fs/promises')
+        const dir = join(baseDir, 'readonly')
+        await mkdir(dir, { recursive: true })
+        const { writeFile } = await import('node:fs/promises')
+        await writeFile(join(dir, 'target'), 'original')
+        await chmod(dir, 0o555)
 
-      try {
-        await expect(storage.write('readonly/target', new Uint8Array([1]))).rejects.toThrow()
-        await chmod(dir, 0o755)
-        const files = await readdir(dir)
-        expect(files.filter((f) => f.includes('.__strands_tmp'))).toHaveLength(0)
-      } finally {
-        await chmod(dir, 0o755)
+        try {
+          await expect(storage.write('readonly/target', new Uint8Array([1]))).rejects.toThrow()
+          await chmod(dir, 0o755)
+          const files = await readdir(dir)
+          expect(files.filter((f) => f.includes('.__strands_tmp'))).toHaveLength(0)
+        } finally {
+          await chmod(dir, 0o755)
+        }
       }
-    })
+    )
   })
 
   // Regression: https://github.com/strands-agents/harness-sdk/issues/6248

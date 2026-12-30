@@ -2411,10 +2411,10 @@ async def test_graph_execution_time_reflects_active_invocation(mock_strands_trac
 
     Finalization commits execution_time to state exactly once before building GraphResult.
     """
-    # Monotonic fake clock advanced explicitly; robust to how many times time.time() is called.
+    # Monotonic fake clock advanced explicitly; robust to how many times time.perf_counter() is called.
     clock = {"now": 1000.0}
 
-    with patch("strands.multiagent.graph.time.time", lambda: clock["now"]):
+    with patch("strands.multiagent.graph.time.perf_counter", lambda: clock["now"]):
         builder = GraphBuilder()
         builder.add_node(create_mock_agent("test_agent"), "test_node")
         builder.set_entry_point("test_node")
@@ -2472,7 +2472,7 @@ async def test_graph_checkpoint_persists_in_flight_execution_time(mock_strands_t
     builder.set_entry_point("test_node")
     graph = builder.build()
 
-    with patch("strands.multiagent.graph.time.time", lambda: clock["now"]):
+    with patch("strands.multiagent.graph.time.perf_counter", lambda: clock["now"]):
         # Marker set at invocation start; a checkpoint taken 400ms in must reflect that interval.
         graph._invocation_start_time = 2000.0
         graph.state.status = Status.EXECUTING
@@ -2497,7 +2497,7 @@ async def test_graph_tracing_setup_failure_does_not_leak_timer(mock_strands_trac
     builder.set_entry_point("test_node")
     graph = builder.build()
 
-    with patch("strands.multiagent.graph.time.time", lambda: clock["now"]):
+    with patch("strands.multiagent.graph.time.perf_counter", lambda: clock["now"]):
         with pytest.raises(RuntimeError, match="span setup failed"):
             await graph.invoke_async("go")
         clock["now"] = 1000.5  # 500ms later
