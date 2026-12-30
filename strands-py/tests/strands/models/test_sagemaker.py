@@ -13,6 +13,7 @@ import pytest
 from botocore.config import Config as BotocoreConfig
 from botocore.stub import Stubber
 
+from strands.event_loop.streaming import process_stream
 from strands.models.model import CacheConfig
 from strands.models.sagemaker import (
     FunctionCall,
@@ -1639,3 +1640,32 @@ async def test_stream_preserves_utf8_payload_boundaries(sagemaker_client, model,
     )
     assert text == "你好🙂 café"
     assert response[-1] == {"messageStop": {"stopReason": "end_turn"}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [True, False])
+async def test_stream_keeps_reasoning_before_text(sagemaker_client, model, messages, stream):
+    """Reasoning comes ahead of the answer in the assembled message."""
+    model.payload_config["stream"] = stream
+
+    def choice(**fields):
+        return {"choices": [fields]}
+
+    if stream:
+        chunks = [
+            choice(delta={"reasoning_content": "Think."}, finish_reason=None),
+            choice(delta={"content": "Answer"}, finish_reason="stop"),
+        ]
+        sagemaker_client.invoke_endpoint_with_response_stream.return_value = {
+            "Body": _payload_parts(*(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks))
+        }
+    else:
+        message = {"role": "assistant", "content": "Answer", "reasoning_content": "Think."}
+        body = unittest.mock.MagicMock()
+        body.read.return_value = json.dumps(choice(message=message, finish_reason="stop")).encode("utf-8")
+        sagemaker_client.invoke_endpoint.return_value = {"Body": body}
+
+    events = [event async for event in process_stream(model.stream(messages))]
+
+    content = events[-1]["stop"][1]["content"]
+    assert [next(iter(block)) for block in content] == ["reasoningContent", "text"]
