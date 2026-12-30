@@ -181,6 +181,7 @@ class _WebRTCInputStream(InputStream):
         for pending in (self._audio, self._text):
             if pending is not None:
                 pending.cancel()
+        self._audio = self._text = None
 
     async def __call__(self) -> AudioDelta | str:
         """Read the next audio frame or typed message from the remote peer.
@@ -205,7 +206,6 @@ class _WebRTCInputStream(InputStream):
 class _WebRTCOutputStream(OutputStream):
     """Send agent audio and transcripts to the remote peer."""
 
-    _config: AudioStreamConfig
     _resampler: AudioResampler
 
     _TRANSCRIPTS = (
@@ -226,7 +226,7 @@ class _WebRTCOutputStream(OutputStream):
         self._channel = channel
 
     async def start(self, agent: "BidiAgent") -> None:
-        """Prepare resampling from the model's output format.
+        """Check the model's output format and prepare resampling to the track's rate.
 
         Args:
             agent: The BidiAgent instance, providing access to model configuration.
@@ -234,13 +234,13 @@ class _WebRTCOutputStream(OutputStream):
         Raises:
             ValueError: If the model's output format is unsupported.
         """
-        self._config = _get_audio_config(agent, "output")
+        _get_audio_config(agent, "output")
         self._resampler = AudioResampler(format="s16", layout="mono", rate=_AudioTrack.SAMPLE_RATE, threads=1)
 
     async def __call__(self, event: BidiOutputEvent) -> None:
         """Queue agent audio, clear queued audio on barge-in, and send transcripts."""
         if isinstance(event, BidiAudioDeltaEvent):
-            frame = _to_frame(base64.b64decode(event.audio), self._config["sample_rate"], self._config["channels"])
+            frame = _to_frame(base64.b64decode(event.audio), event.sample_rate, event.channels)
             for resampled in self._resampler.resample(frame):
                 self._track.put(_to_bytes(resampled))
 

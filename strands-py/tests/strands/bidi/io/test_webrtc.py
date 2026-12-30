@@ -128,7 +128,7 @@ async def test_webrtc_io_streams_audio_and_text_both_ways(agent):
 
 
 @pytest.mark.asyncio
-async def test_text_channel_takes_only_text_and_sends_only_when_open():
+async def test_text_channel_takes_only_text_and_drops_events_before_it_opens():
     peer_connection = unittest.mock.Mock()
     channel = _TextChannel(peer_connection)
     transcript = BidiTranscriptBlockEvent(transcript="hi", role="assistant", content_id="c1")
@@ -171,7 +171,7 @@ async def test_output_resamples_agent_audio_to_the_track_rate(agent):
     output = _WebRTCOutputStream(track, _TextChannel(unittest.mock.Mock()))
     await output.start(agent)
 
-    await output(audio_event(tone(24000, 2400)))
+    await output(audio_event(tone(16000, 1600), sample_rate=16000))
     frames = [await track.recv() for _ in range(6)]
 
     assert [bool(peak(bytes(frame.planes[0]))) for frame in frames] == [True] * 5 + [False]
@@ -216,17 +216,17 @@ async def test_input_resamples_user_audio_to_the_model_format(agent, peer_connec
 
 
 @pytest.mark.asyncio
-async def test_input_stop_cancels_the_pending_text_read(agent, peer_connection):
+async def test_input_restarts_after_stop(agent, peer_connection):
     channel = _TextChannel(unittest.mock.Mock())
     input_ = _WebRTCInputStream(peer_connection, channel)
     await input_.start(agent)
     await input_()
-
     await input_.stop()
-    channel._texts.put_nowait("after stop")
-    await asyncio.sleep(0)
 
-    assert channel._texts.qsize() == 1
+    channel._texts.put_nowait("after restart")
+    await input_.start(agent)
+
+    assert await input_() == "after restart"
 
 
 @pytest.mark.asyncio
