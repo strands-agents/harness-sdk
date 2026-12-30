@@ -104,6 +104,10 @@ describe.skipIf(!existsSync(python))('interventions that ask, in a Python agent'
     backend: PythonBackend
     send(prompt: { tool: string; input?: object } | { describe: string }): Promise<ChatEvent[]>
   }
+
+  const openBackend = (entrypoint: string): Promise<PythonBackend> =>
+    PythonBackend.open({ root, entrypoint, language: 'python' }, CliConfigStore.memory(), { cwd: root })
+
   async function open(
     authored: string,
     answers: string[] = [],
@@ -345,6 +349,15 @@ class Waits(SourceReloadModel):
     }
   })
 
+  it('refuses the call and fails in print mode', async () => {
+    const entrypoint = join(root, 'agent.py')
+    await writeFile(entrypoint, source('"ask"'))
+    vi.spyOn(process.stdout, 'write').mockReturnValue(true)
+    const run = runPythonConsole(await openBackend(entrypoint), JSON.stringify(call), false)
+    await expect(run).rejects.toThrow('A call to status needs approval')
+    expect(values()).toEqual([])
+  })
+
   it('refuses the call and goes on in the plain chat after Ctrl+C', async () => {
     const entrypoint = join(root, 'agent.py')
     await writeFile(entrypoint, source('"ask"'))
@@ -361,7 +374,7 @@ class Waits(SourceReloadModel):
       close: () => {},
     } as unknown as readline.Interface)
     vi.spyOn(process.stdout, 'write').mockReturnValue(true)
-    await runPythonConsole(entrypoint, CliConfigStore.memory(), { cwd: root }, JSON.stringify(call), true)
+    await runPythonConsole(await openBackend(entrypoint), JSON.stringify(call), true)
     expect(questions).toEqual([expect.stringContaining('Allow status('), '> '])
     expect(values()).toEqual([])
   })

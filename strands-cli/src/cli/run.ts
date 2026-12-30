@@ -20,7 +20,7 @@ import {
   type CliRunMode,
   type ParsedArgs,
 } from './arguments.js'
-import { approvalNeeded, ConsoleApprover, runPlainChat, runTurn } from './console.js'
+import { approvalNeeded, ConsoleApprover, runPlainChat, runPythonConsole, runTurn } from './console.js'
 import { invocationAgentForRun, pythonInvocationOptions, withDiscoveredSkills } from './invocation.js'
 import { buildTelemetryPing, sendTelemetryPing, telemetryEnabled } from './telemetry.js'
 import type { CliConfigStore } from '../config/store.js'
@@ -201,6 +201,7 @@ async function runConsole(
 ): Promise<void> {
   let loadedMcp: Awaited<ReturnType<(typeof import('../agent/mcp.js'))['loadMcp']>> | undefined
   let agent: Awaited<ReturnType<typeof createHarness>> | undefined
+  let started = false
   try {
     const [{ loadMcp }, { CliConfigStore }] = await Promise.all([
       import('../agent/mcp.js'),
@@ -211,19 +212,16 @@ async function runConsole(
     const projectPath = args.agent ?? config.snapshot().agentProject
     const project = projectPath ? importAgentProject(projectPath) : undefined
     if (project?.language === 'python') {
-      const { runPythonConsole } = await import('./console.js')
+      const { PythonBackend } = await import('../project/python.js')
       const settings = config.snapshot().settings
       const mcp = await resolveMcpConfig(args.mcpConfig, {
         ...(mode === 'plain' ? { confirm: confirmWorkspaceMcp } : {}),
         discovery: settings.mcpDiscovery,
       })
-      await runPythonConsole(
-        project.entrypoint,
-        config,
-        await pythonInvocationOptions(args, process.cwd(), settings, mcp),
-        request,
-        mode === 'plain'
-      )
+      const options = await pythonInvocationOptions(args, process.cwd(), settings, mcp)
+      const backend = await PythonBackend.open(project, config, options)
+      started = true
+      await runPythonConsole(backend, request, mode === 'plain')
       return
     }
     const invocation = await invocationAgentForRun(args, config, process.cwd(), project)
@@ -249,6 +247,7 @@ async function runConsole(
       buildWithApprovals(configured, approver, invocation.buildAgent)
     ).catch(rethrowWithProviderHint)
     await initializeAgentDefinition(agent)
+    started = true
     if (mode === 'print') {
       await runTurn(agent, request!)
       if (approver.refusedTool !== undefined) throw new Error(approvalNeeded(approver.refusedTool))
@@ -256,7 +255,7 @@ async function runConsole(
       await runPlainChat(agent, request, undefined, approver)
     }
   } catch (err) {
-    process.stderr.write(`error: ${args.dev ? await devLoadFailure(err, args) : modelErrorMessage(err)}\n`)
+    process.stderr.write(`error: ${args.dev && !started ? await devLoadFailure(err, args) : modelErrorMessage(err)}\n`)
     process.exitCode = 1
   } finally {
     // Cleanup failure must not fail a completed turn or skip MCP teardown.

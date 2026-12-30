@@ -8,6 +8,7 @@ import { isProfileBaseCli, promoteBaseCliLook, refreshBaseCliView } from './base
 import { containsPath, expandHome, strandsUserPath } from '../paths.js'
 import { importAgentProject, type ImportedAgentProject } from '../project/import.js'
 import { prepareWorkspaceDependencies } from '../project/archive.js'
+import { dependenciesInstalled } from '../project/preparation.js'
 import { planProjectPreparation } from '../project/preparation-plan.js'
 import { errorMessage, sanitizeTerminalText } from '../terminal/text.js'
 import {
@@ -102,7 +103,8 @@ const canonicalPath = (path: string): string => {
 const withPreparationStatus = async (harness: DiscoveredHarness): Promise<DiscoveredHarness> => {
   try {
     const plan = await planProjectPreparation(harness)
-    return { ...harness, preparationStatus: plan.manager === 'manual' ? 'Manual setup' : 'Needs setup' }
+    if (plan.manager === 'manual') return { ...harness, preparationStatus: 'Manual setup' }
+    return (await dependenciesInstalled(plan)) ? harness : { ...harness, preparationStatus: 'Needs setup' }
   } catch {
     return { ...harness, preparationStatus: 'Check setup' }
   }

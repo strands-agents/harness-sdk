@@ -555,6 +555,13 @@ export const cachedPreparation = async (
   }
 }
 
+/** Whether the dependencies are installed as the project declares them now. */
+export const dependenciesInstalled = async (plan: ProjectPreparationPlan): Promise<boolean> => {
+  const path = join(plan.project.root, '.strands/state/setup/prepared.json')
+  if ((await fileState(path)) === 'missing') return false
+  return (await cachedPreparation(path, await preparationCacheState(plan))).dependencies
+}
+
 export const savePreparationCache = async (
   path: string,
   state: PreparationCacheState & { environment: string },

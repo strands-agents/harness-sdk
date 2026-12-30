@@ -1,8 +1,6 @@
 import { createInterface, Interface } from 'node:readline/promises'
 
-import type { CliConfigStore } from '../config/store.js'
-
-import type { PythonOptions } from '../project/python.js'
+import type { PythonBackend } from '../project/python.js'
 
 import {
   InterventionActions,
@@ -369,15 +367,10 @@ function inputEnd(rl: Interface): Promise<never> {
 }
 
 export async function runPythonConsole(
-  path: string,
-  config: CliConfigStore,
-  options: PythonOptions,
+  backend: PythonBackend,
   request: string | undefined,
   interactive: boolean
 ): Promise<void> {
-  const { importAgentProject } = await import('../project/import.js')
-  const { PythonBackend } = await import('../project/python.js')
-  const backend = await PythonBackend.open(importAgentProject(path), config, options)
   const terminal = interactive ? createInterface({ input: process.stdin, output: process.stdout }) : undefined
   const ask = terminal && questionOf(terminal)
   let interrupt = new AbortController()

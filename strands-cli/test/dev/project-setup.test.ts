@@ -1,6 +1,6 @@
 import { setImmediate } from 'node:timers'
 import { createElement } from 'react'
-import { writeFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineHarnessAgentConfig } from '@strands-agents/harness'
@@ -13,6 +13,7 @@ import { openDevChat, ProjectSetupPanel, projectSetupSession } from '../../src/d
 import * as workspaces from '../../src/dev/workspace.js'
 import type { DevWorkspace } from '../../src/dev/workspace.js'
 import { discoverProviderModels } from '../../src/model/discovery.js'
+import * as installer from '../../src/project/archive.js'
 import * as preparation from '../../src/project/preparation.js'
 import * as terminal from '../../src/terminal/terminal.js'
 import { ChatController } from '../../src/ui/chat/controller.js'
@@ -425,6 +426,28 @@ describe('dev chat model provider', () => {
     expect(onAgentModel).toHaveBeenCalledWith(CHOSEN_MODEL)
     expect(chat.showError).not.toHaveBeenCalled()
     expect(check).not.toHaveBeenCalled()
+  })
+
+  it('shouldInstallTheProviderPackageWhenSetupChoosesAnotherProviderForANewPythonProject', async () => {
+    const root = await temporaryDirectory()
+    await writeFile(join(root, 'agent.py'), '')
+    await writeFile(join(root, 'requirements.txt'), 'strands-harness~=0.8.0\n')
+    const config = { language: 'python', origin: { kind: 'created' } }
+    vi.mocked(workspaces.readDevWorkspace).mockResolvedValue({ root, config } as unknown as DevWorkspace)
+    vi.spyOn(agentOptions, 'saveAgentOptions').mockResolvedValue(true)
+    vi.spyOn(agentOptions, 'readAgentModel').mockResolvedValue('litellm/some-model')
+    const install = vi.spyOn(installer, 'prepareWorkspaceDependencies').mockResolvedValue()
+    const launch = globalThis.structuredClone(savedSetup)
+    launch.configuration!.profile.model = 'litellm/some-model'
+
+    const { opened, create } = open(launch)
+    await opened
+
+    expect(await readFile(join(root, 'requirements.txt'), 'utf8')).toBe(
+      'strands-harness~=0.8.0\nstrands-harness[litellm]\n'
+    )
+    expect(install).toHaveBeenCalledExactlyOnceWith(root, 'python')
+    expect(install).toHaveBeenCalledBefore(create)
   })
 
   it('shouldExplainWhyTheModelIsUnchangedWhenTheAgentFileSetsTheModelInCode', async () => {

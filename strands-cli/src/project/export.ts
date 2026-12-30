@@ -544,7 +544,7 @@ function typescriptProviderDependencies(config: HarnessAgentConfig): Record<stri
   return dependencies
 }
 
-function pythonProviderExtras(config: HarnessAgentConfig): string {
+export function pythonProviderExtras(config: HarnessAgentConfig): string {
   const extras = modelProviders(config).flatMap((provider) => {
     if (provider === 'bedrock') {
       return []
