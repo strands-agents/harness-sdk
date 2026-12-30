@@ -23,7 +23,7 @@ const CONTROLS = [
   [
     'Interrupt or exit',
     'Esc / Ctrl+C',
-    'Esc interrupts running work when no panel is open. Ctrl+C or Ctrl+D cancels busy work, or exits when idle.',
+    'Esc interrupts running work when no panel is open. If no response has appeared yet, your message and its files return to the prompt, above anything you typed since. Ctrl+C or Ctrl+D cancels busy work, or exits when idle.',
   ],
   [
     'Browse commands',

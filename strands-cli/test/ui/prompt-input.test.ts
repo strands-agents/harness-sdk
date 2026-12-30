@@ -1,13 +1,18 @@
+import { writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
 import { createElement } from 'react'
 import type { Instance } from '#ink'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
+import type { ChatBackend, ChatEvent } from '../../src/agent/types.js'
 import { ChatController } from '../../src/ui/chat/controller.js'
 import { sanitizeTerminalText } from '../../src/terminal/text.js'
 import { ChatApp } from '../../src/ui/chat/screen.js'
 import { render, ttyInput, ttyOutput } from '../fixtures/terminal.js'
-import { mountChat } from '../fixtures/chat-app.js'
+import { mountChat, mountElement } from '../fixtures/chat-app.js'
 import { idleBackend } from '../fixtures/chat-backend.js'
+import { temporaryDirectory } from '../fixtures/tempdir.js'
 
 const UP = '\u001b[A'
 const DOWN = '\u001b[B'
@@ -52,6 +57,56 @@ it('keeps the line breaks of a paste that ends its lines with carriage returns',
   await vi.waitFor(async () => {
     await press('\r')
     expect(stream.mock.calls).toEqual([['first\nsecond\nthird']])
+  })
+})
+
+describe('Escape after sending a message', () => {
+  /** A chat whose turns last until they are cancelled. */
+  async function openHeld(first?: ChatEvent) {
+    const root = await temporaryDirectory()
+    await writeFile(join(root, 'notes.txt'), 'fixture notes')
+    const prompts: Parameters<ChatBackend['stream']>[0][] = []
+    let release!: () => void
+    const backend = idleBackend({
+      cancel: () => release(),
+      async *stream(prompt) {
+        prompts.push(prompt)
+        if (first) yield first
+        await new Promise<void>((resolve) => (release = resolve))
+        return { stopReason: 'cancelled' }
+      },
+    })
+    const controller = new ChatController(backend, { runtime: { cwd: root } })
+    onTestFinished(() => controller.dispose())
+    const view = await mountElement(createElement(ChatApp, { controller }))
+    return { controller, prompts, ...view }
+  }
+
+  it('puts the message and its file back above the draft, ready to send again', async () => {
+    const { prompts, press, screen } = await openHeld()
+    await press('/file notes.txt', '\r')
+    await vi.waitFor(() => expect(screen()).toMatch(/notes\.txt.*13 B/u))
+    await press('first try', '\r', 'and more')
+    await vi.waitFor(() => expect(prompts).toHaveLength(1))
+    await press('\u001b')
+    await vi.waitFor(() => expect(screen()).toMatch(/13 B.*\n.*first try.*\n.*and more▌/u))
+    await press('\r')
+    await vi.waitFor(() => expect(prompts).toHaveLength(2))
+    expect(prompts[1]).toMatchObject([
+      { text: 'first try\nand more' },
+      { document: { source: { text: 'fixture notes' } } },
+    ])
+  })
+
+  it('leaves the draft alone once the response has started', async () => {
+    const { controller, press, screen } = await openHeld({ type: 'textDelta', text: 'Answering.' })
+    await press('question', '\r')
+    await vi.waitFor(() => expect(screen()).toContain('Answering.'))
+    await press('draft', '\u001b')
+    await vi.waitFor(() => expect(controller.busy).toBe(false))
+    await press('!')
+    expect(screen()).toContain('draft!▌')
+    expect(screen().match(/question/g)).toHaveLength(1)
   })
 })
 

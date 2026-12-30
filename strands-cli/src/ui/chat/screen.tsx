@@ -13,6 +13,7 @@ import { useTerminalInput } from '../input.js'
 
 import type {
   ChatAttachment,
+  ChatInputWithAttachments,
   ChatConfigurationProject,
   ChatConfigurationLanguage,
   ChatConfigurationSource,
@@ -21,7 +22,7 @@ import type {
 import type { ChatControllerApi, ChatSnapshot, DevJobTarget } from './controller.js'
 import { commandAssistance, parseCommandInvocation } from './commands.js'
 import { isConfigurationTool, listedBackgroundTasks } from './state.js'
-import { filePathsFromPaste, loadAttachments } from './attachments.js'
+import { filePathsFromPaste, loadAttachments, mergeAttachments } from './attachments.js'
 import { splitArguments } from '../../terminal/arguments.js'
 import {
   SETTINGS_UPDATE_ACTION,
@@ -37,6 +38,7 @@ import {
   completeSuggestion,
   emptyEditor,
   reduceInputSequence,
+  restorePrompt,
   submitEditor,
   type EditorState,
 } from '../../terminal/composer.js'
@@ -638,7 +640,8 @@ export function ChatApp({
             [...attachmentsRef.current.map((attachment) => attachment.path), ...paths],
             controller.getSnapshot().runtime.cwd
           )
-          if (work === attachmentWorkRef.current) setAttachments(loaded)
+          // Esc may have restored a message's files during the load.
+          if (work === attachmentWorkRef.current) setAttachments(mergeAttachments(attachmentsRef.current, loaded))
         } catch (cause) {
           if (work === attachmentWorkRef.current) controller.showError?.('attachment failed', errorMessage(cause))
         }
@@ -646,6 +649,19 @@ export function ChatApp({
       return work.pending
     },
     [controller, setAttachments]
+  )
+  const restoreMessage = useCallback(
+    ({ text, attachments: sent }: ChatInputWithAttachments): void => {
+      setEditor(restorePrompt(editorRef.current, text))
+      if (sent.length === 0) return
+      // Restored at once, so an Enter in the same read sends them too.
+      try {
+        setAttachments(mergeAttachments(sent, attachmentsRef.current))
+      } catch (cause) {
+        controller.showError?.('attachments not restored', errorMessage(cause))
+      }
+    },
+    [controller, setAttachments, setEditor]
   )
   const handleFileCommand = useCallback(
     async (argument: string): Promise<void> => {
@@ -2205,7 +2221,8 @@ export function ChatApp({
       if (result.action === 'submit') {
         dispatchPrompt(result.prompt)
       } else if (result.action === 'cancel') {
-        controller.cancel()
+        const unanswered = controller.cancelAndRecall()
+        if (unanswered) restoreMessage(unanswered)
       }
     },
     [
@@ -2228,6 +2245,7 @@ export function ChatApp({
       rememberDetailParent,
       resetHover,
       resetPanelPosition,
+      restoreMessage,
       queuedPromptElements,
       selectPanelRow,
       setEditor,

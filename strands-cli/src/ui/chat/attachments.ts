@@ -76,6 +76,21 @@ export async function loadAttachments(paths: readonly string[], cwd: string): Pr
   return attachments
 }
 
+/** Joins two attachment lists within the limits of one message; for a file in both, the later copy wins. */
+export function mergeAttachments(
+  first: readonly ChatAttachment[],
+  second: readonly ChatAttachment[]
+): ChatAttachment[] {
+  const merged = [...new Map([...first, ...second].map((attachment) => [attachment.path, attachment])).values()]
+  if (merged.length > MAX_ATTACHMENTS) {
+    throw new Error(`Attach at most ${MAX_ATTACHMENTS} files at a time.`)
+  }
+  if (merged.reduce((total, { size }) => total + size, 0) > MAX_TOTAL_ATTACHMENT_BYTES) {
+    throw new Error('Attachments exceed the 50 MB total limit.')
+  }
+  return merged
+}
+
 export function attachmentContent(text: string, attachments: readonly ChatAttachment[]): ContentBlockData[] {
   return [...(text ? [{ text }] : []), ...attachments.map((attachment) => attachment.content)]
 }

@@ -12,6 +12,7 @@ import type {
   ChatConversations,
   ChatEffortOption,
   ChatInput,
+  ChatInputWithAttachments,
   ChatPermissionMode,
   ChatPermissionPreset,
   ChatPermissionRequest,
@@ -451,6 +452,8 @@ export interface ChatControllerApi {
   removeQueuedPrompt(id: string): boolean
   moveQueuedPrompt(id: string, direction: -1 | 1): boolean
   cancel(): boolean
+  /** Cancels the turn, and returns the message the user sent when nothing of its response has appeared. */
+  cancelAndRecall(): ChatInputWithAttachments | undefined
   close(exitCode?: number): void
   dispose(): Promise<void>
   dismissPanel(): boolean

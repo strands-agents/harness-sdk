@@ -77,6 +77,7 @@ function reloadingController(previous: ChatControllerApi, close: (exitCode: numb
     removeQueuedPrompt: () => false,
     moveQueuedPrompt: () => false,
     cancel: () => false,
+    cancelAndRecall: () => undefined,
     close,
     dispose: async (): Promise<void> => {},
     dismissPanel: () => false,

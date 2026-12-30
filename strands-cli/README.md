@@ -576,7 +576,8 @@ runs once through the agent's shell sandbox while the full-screen UI remains ope
 without compact summarization. Ctrl-C cancels the active command without exiting the CLI. Output past the inline safety
 limit is saved to a file whose path is shown inline. Interactive shell sessions and prompts are not supported.
 
-In Ink, Shift+Enter adds a line; where the terminal cannot report it, use Ctrl+J.
+In Ink, Shift+Enter adds a line; where the terminal cannot report it, use Ctrl+J. Escape before a response appears also
+returns the message you sent to the prompt.
 
 ## Options
 

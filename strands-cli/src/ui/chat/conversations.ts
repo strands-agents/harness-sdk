@@ -15,7 +15,7 @@ import {
   type ChatVoiceStore,
 } from './controller.js'
 import type { DevPanelOpening } from './types.js'
-import type { ChatConversations, ChatInput, ChatTurn } from '../../agent/types.js'
+import type { ChatConversations, ChatInput, ChatInputWithAttachments, ChatTurn } from '../../agent/types.js'
 import { parseCommandInvocation, unquote, type CommandAssistance } from './commands.js'
 import { isUnresolvedBackgroundTask, conversationStatus, conversationTitle, readConversationValue } from './state.js'
 import { errorMessage, sanitizeTerminalText } from '../../terminal/text.js'
@@ -347,6 +347,10 @@ export class ConversationManager implements ChatControllerApi {
 
   cancel(): boolean {
     return this._active.controller.cancel()
+  }
+
+  cancelAndRecall(): ChatInputWithAttachments | undefined {
+    return this._active.controller.cancelAndRecall()
   }
 
   close(exitCode = 0): void {

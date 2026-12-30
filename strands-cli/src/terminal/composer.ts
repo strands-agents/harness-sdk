@@ -193,6 +193,19 @@ export function submitEditor(state: EditorState, input: string): Extract<InputRe
   }
 }
 
+/** Puts a sent message back in the editor, above anything typed since. */
+export function restorePrompt(state: EditorState, prompt: string): EditorState {
+  const recalled = browsingHistory(state) && state.input === state.history[state.historyIndex]
+  const current = recalled
+    ? { ...state, input: state.draft, cursor: graphemes(state.draft).length, historyIndex: state.history.length }
+    : state
+  if (!current.input) {
+    return updateInput(current, prompt, graphemes(prompt).length)
+  }
+  const prefix = prompt ? `${prompt}\n` : ''
+  return updateInput(current, prefix + current.input, graphemes(prefix).length + current.cursor)
+}
+
 export function promptViewport(
   input: string,
   cursor: number,

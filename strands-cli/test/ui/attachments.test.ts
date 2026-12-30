@@ -3,7 +3,13 @@ import { join } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
-import { attachmentContent, filePathsFromPaste, loadAttachments } from '../../src/ui/chat/attachments.js'
+import {
+  attachmentContent,
+  filePathsFromPaste,
+  loadAttachments,
+  mergeAttachments,
+} from '../../src/ui/chat/attachments.js'
+import type { ChatAttachment } from '../../src/agent/types.js'
 import { ChatController } from '../../src/ui/chat/controller.js'
 import { splitArguments } from '../../src/terminal/arguments.js'
 import { idleBackend } from '../fixtures/chat-backend.js'
@@ -40,6 +46,25 @@ describe('chat attachments', () => {
     ])
     expect(splitArguments(String.raw`"\\"`)).toEqual(['\\'])
     expect(splitArguments(String.raw`\\ `)).toEqual(['\\'])
+  })
+
+  it('merges attachments by path within the limits of one message', () => {
+    const file = (path: string, size = 1): ChatAttachment => ({
+      path,
+      name: path,
+      size,
+      kind: 'document',
+      content: { document: { name: path, format: 'txt', source: { text: String(size) } } },
+    })
+    const eleven = Array.from({ length: 11 }, (_, index) => file(`${index}`))
+
+    expect(mergeAttachments([file('a'), file('b')], [file('a', 2), file('c')])).toEqual([
+      file('a', 2),
+      file('b'),
+      file('c'),
+    ])
+    expect(() => mergeAttachments(eleven.slice(0, 6), eleven.slice(6))).toThrow('at most 10 files')
+    expect(() => mergeAttachments([file('a', 30 * 1024 * 1024)], [file('b', 30 * 1024 * 1024)])).toThrow('50 MB')
   })
 
   it('leaves ordinary pasted text alone', async () => {

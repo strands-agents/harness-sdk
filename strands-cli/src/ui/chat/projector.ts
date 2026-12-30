@@ -171,6 +171,10 @@ export class TurnProjector {
     this._settleRunningTools('error', this._turn.error)
   }
 
+  hasVisibleEntries(showReasoning: boolean): boolean {
+    return this._turn.entries.some((entry) => showReasoning || entry.type !== 'reasoning')
+  }
+
   hasTool(matches: (name: string) => boolean): boolean {
     return this._turn.entries.some((entry) => entry.type === 'tool' && matches(entry.name))
   }

@@ -81,7 +81,6 @@ import {
 import { TurnProjector, projectFailedTurns, projectMessages } from './projector.js'
 import {
   type ChatBackend,
-  type ChatAttachment,
   type ChatInput,
   type ChatContextWindow,
   type ChatInputWithAttachments,
@@ -161,6 +160,7 @@ interface TurnExecution {
   phase: 'running' | 'interrupting'
   projector: TurnProjector
   presentationAbort: AbortController
+  sent?: ChatInputWithAttachments
 }
 
 export class ChatController implements ChatControllerApi {
@@ -770,7 +770,7 @@ export class ChatController implements ChatControllerApi {
       'model',
       undefined,
       undefined,
-      submission.attachments
+      { text: displayPrompt ?? submission.text, attachments: submission.attachments }
     )
   }
 
@@ -809,13 +809,13 @@ export class ChatController implements ChatControllerApi {
     mode: 'model' | 'shell',
     turnSource?: ChatTurn['source'],
     peer?: ChatTurn['peer'],
-    attachments?: readonly ChatAttachment[]
+    sent?: ChatInputWithAttachments
   ): Promise<ChatTurn> {
     const turnId = `turn-${this._nextTurn++}`
-    const projector = new TurnProjector(turnId, prompt, this.name, turnSource, peer, attachments)
+    const projector = new TurnProjector(turnId, prompt, this.name, turnSource, peer, sent?.attachments)
     const usageGeneration = this._usageGeneration
     const presentationAbort = new AbortController()
-    const execution: TurnExecution = { phase: 'running', projector, presentationAbort }
+    const execution: TurnExecution = { phase: 'running', projector, presentationAbort, ...(sent ? { sent } : {}) }
     let toolOutputEmitTimer: ReturnType<typeof setTimeout> | undefined
     let responseDelayTimer: ReturnType<typeof setTimeout> | undefined
     const runningTools = new Set<string>()
@@ -1021,6 +1021,13 @@ export class ChatController implements ChatControllerApi {
     for (const command of this._devCommands) command.abandon?.(this._devCommandContext())
     if (running) this._emit()
     return true
+  }
+
+  cancelAndRecall(): ChatInputWithAttachments | undefined {
+    const answered = this._activeProjector?.hasVisibleEntries(this._settings.showReasoning) ?? true
+    const unanswered = answered ? undefined : this._execution?.sent
+    this.cancel()
+    return unanswered
   }
 
   close(exitCode = 0): void {
