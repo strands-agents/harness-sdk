@@ -14,6 +14,8 @@ import { enabledProfileTools } from '../../src/agent/tools.js'
 import { sanitizeTerminalText } from '../../src/terminal/text.js'
 import * as directoryPicker from '../../src/terminal/directory-picker.js'
 import { SetupWizard } from '../../src/ui/setup/wizard.js'
+import { ComposerMemory } from '../../src/ui/chat/composer-memory.js'
+import { startingSnapshot, WaitingChat } from '../../src/ui/chat/waiting-chat.js'
 import { ChatRoot } from '../../src/ui/app.js'
 import { getTheme } from '../../src/ui/theme.js'
 import {
@@ -75,6 +77,9 @@ describe('setup presentation', () => {
     })
     const instance = render(
       createElement(ChatRoot, {
+        controller: new WaitingChat(startingSnapshot(), () => {}),
+        starting: true,
+        composer: new ComposerMemory(),
         config,
         setup: true,
         intro: false,

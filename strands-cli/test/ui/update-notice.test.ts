@@ -12,6 +12,8 @@ import { sanitizeTerminalText } from '../../src/terminal/text.js'
 import { SetupWizard } from '../../src/ui/setup/wizard.js'
 import { ThemeProvider } from '../../src/ui/theme.js'
 import { UpdatePrompt } from '../../src/ui/update.js'
+import { ComposerMemory } from '../../src/ui/chat/composer-memory.js'
+import { startingSnapshot, WaitingChat } from '../../src/ui/chat/waiting-chat.js'
 import { ChatRoot, type SetupBridge } from '../../src/ui/app.js'
 import { captureFrame, render, ttyInput, ttyOutput } from '../fixtures/terminal.js'
 import { idleBackend } from '../fixtures/chat-backend.js'
@@ -110,6 +112,9 @@ describe('setup update notice', () => {
     const setupBridge: SetupBridge = { request: () => {}, confirmMcp: async () => true }
     const instance = render(
       createElement(ChatRoot, {
+        controller: new WaitingChat(startingSnapshot(), () => {}),
+        starting: true,
+        composer: new ComposerMemory(),
         intro: false,
         setup: true,
         config: CliConfigStore.memory({}, { animations: false }),

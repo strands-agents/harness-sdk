@@ -7,6 +7,8 @@ import { Agent } from '@strands-agents/sdk'
 import { AgentSkills, Skill } from '@strands-agents/sdk/vended-plugins/skills'
 import { render, captureFrame, mouseInputSequence, ttyInput, ttyOutput } from '../fixtures/terminal.js'
 
+import { ComposerMemory } from '../../src/ui/chat/composer-memory.js'
+import { startingSnapshot, WaitingChat } from '../../src/ui/chat/waiting-chat.js'
 import { ChatRoot } from '../../src/ui/app.js'
 import { ChatApp } from '../../src/ui/chat/screen.js'
 import { ChatController, type DevChatCommandContext } from '../../src/ui/chat/controller.js'
@@ -1284,6 +1286,9 @@ describe('startup screen mouse input', () => {
       written += chunk.toString()
     })
     const root = {
+      controller: new WaitingChat(startingSnapshot(), () => {}),
+      starting: true,
+      composer: new ComposerMemory(),
       intro: false,
       setup: false,
       setupBridge: { request: () => {}, confirmMcp: async () => true },
@@ -1300,7 +1305,7 @@ describe('startup screen mouse input', () => {
     await vi.waitFor(() => expect(mouseModes(written)).toEqual(['1003l', '1002l']))
 
     const controller = new ChatController(idleBackend(), { settings: { animations: false } })
-    instance.rerender(createElement(ChatRoot, { ...root, controller }))
+    instance.rerender(createElement(ChatRoot, { ...root, controller, starting: false }))
 
     await vi.waitFor(() => expect(mouseModes(written).slice(-4)).toEqual(['1003l', '1002h', '1002l', '1003h']))
 

@@ -1,9 +1,12 @@
 import { createElement, type ComponentProps, type ReactElement } from 'react'
-import { render, type Instance } from '#ink'
+import { render, type Instance, type Key } from '#ink'
 import { useTerminalInput } from './input.js'
 
 import { ChatRoot, type ChatLaunch, type ProviderSetup, type SetupBridge, type McpTrustRequest } from './app.js'
+import { ComposerMemory } from './chat/composer-memory.js'
 import type { ChatControllerApi } from './chat/controller.js'
+import type { ChatSnapshot } from './chat/types.js'
+import { changingSnapshot, startingSnapshot, WaitingChat } from './chat/waiting-chat.js'
 import type { ChatConversations, ChatConfigurationProject } from '../agent/types.js'
 import type { CliConfigStore } from '../config/store.js'
 import { configurationFromStore, type RequestSetup, type WorkspaceAction } from '../agent/configuration.js'
@@ -45,6 +48,8 @@ interface RunInkChatOptions {
   alternateScreen?: boolean
   intro?: boolean
   setup?: boolean
+  /** The user named the agent that opens. */
+  agentGiven?: boolean
   providerSetup?: ProviderSetup
   config?: CliConfigStore
   renderApp?: typeof render
@@ -62,45 +67,6 @@ type ChatControllerFactory = (
 
 type ChatControllerSource = ChatControllerApi | ChatControllerFactory
 
-/** Keeps the previous chat on screen, read-only, while its replacement starts. */
-function reloadingController(previous: ChatControllerApi, close: (exitCode: number) => void): ChatControllerApi {
-  const current = previous.getSnapshot()
-  const snapshot = {
-    ...current,
-    // An AWS profile chosen in `/model` lists that profile's models once the agent is back.
-    ...(current.panel?.kind === 'models' && current.panel.focusModels
-      ? { panel: { ...current.panel, loading: true } }
-      : {}),
-    composerStatus: 'Reloading agent...',
-  }
-  return {
-    subscribe: () => () => {},
-    getSnapshot: () => snapshot,
-    busy: false,
-    hardExitCode: undefined,
-    actionableCommandToken: () => undefined,
-    start: async (): Promise<void> => {},
-    submit: async () => undefined,
-    steer: async () => undefined,
-    steerQueued: () => false,
-    updateQueuedPrompt: () => false,
-    removeQueuedPrompt: () => false,
-    moveQueuedPrompt: () => false,
-    cancel: () => false,
-    cancelAndRecall: () => undefined,
-    close,
-    dispose: async (): Promise<void> => {},
-    dismissPanel: () => false,
-    activatePanelRow: async () => false,
-    openTask: () => false,
-    openSkillDetail: () => false,
-    openMcpDetail: () => false,
-    retryMcpServer: async () => false,
-    openModelPanel: async (): Promise<void> => {},
-    openContextPanel: (): void => {},
-  }
-}
-
 function ChatSession({
   onCancelStartup,
   ...props
@@ -109,7 +75,7 @@ function ChatSession({
     (input, key) => {
       if (key.ctrl && input === 'c') onCancelStartup()
     },
-    { isActive: props.trustRequest !== undefined || (!props.controller && !props.setup) }
+    { isActive: props.trustRequest !== undefined || props.startupContent !== undefined }
   )
   return createElement(ChatRoot, props)
 }
@@ -149,9 +115,10 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
     return hardExitProcessTree(exitCode)
   }
   let controller: ChatControllerApi | undefined
-  let reloading: ChatControllerApi | undefined
+  const composer = new ComposerMemory()
   const loadedSources = new LoadedSources()
   let controllerFactory: ChatControllerFactory | undefined
+  let started = false
   let instance: Instance | undefined
   const startTasks: Promise<void>[] = []
   let pendingExitCode: number | undefined
@@ -159,7 +126,6 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
   let launchOptions: ChatLaunch | undefined
   let trustRequest: McpTrustRequest | undefined
   let startupContent: ReactElement | undefined
-  let startupStatus: string | undefined
   let startupStatusReveal: ReturnType<typeof setTimeout> | undefined
   let modelProviderChosen: ((saved: boolean) => void) | undefined
   const setupBridge: SetupBridge = {
@@ -171,6 +137,7 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
           paths,
           resolve: (trusted): void => {
             trustRequest = undefined
+            renderChat()
             resolve(trusted)
           },
         }
@@ -189,7 +156,7 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
     if (!previous || !options.onWorkspaceAction) return
     const resumeVoice = previous.pauseVoiceInput?.()
     previous.holdReload?.()
-    controller = undefined
+    const waiting = waitFor(previous, 'Changing workspace…')
     stopWatchingTitle()
     renderChat()
     try {
@@ -197,35 +164,19 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
         signal: startupAbort.signal,
         show: (content, status): void => {
           startupContent = content
-          startupStatus = status
+          if (status) waiting.show(changingSnapshot(previous, status))
           renderChat()
         },
-        openProject: async (project): Promise<void> => {
-          leaveTerminalMode()
-          restoreTerminalModes(output)
-          const wasRaw = input.isRaw
-          try {
-            if (input.isTTY) input.setRawMode(false)
-            await openAgentProject(project)
-          } finally {
-            if (input.isTTY && wasRaw) input.setRawMode(true)
-            if (!cleanedUp && alternateScreen) leaveTerminalMode = enterAlternateScreen(output)
-          }
-        },
+        openProject: (project) => lendTerminal(() => openAgentProject(project)),
       })
     } catch (error) {
       previous.showError?.('Workspace unchanged', error instanceof Error ? error.message : String(error))
     } finally {
       controller = previous
       startupContent = undefined
-      startupStatus = undefined
       replacementTask = undefined
       resumeVoice?.()
-      if (!cleanedUp) {
-        watchTerminalTitle(previous)
-        renderChat()
-        previous.allowReload?.(loadedSources)
-      }
+      if (!cleanedUp) handOver(waiting, previous)
     }
   }
   const completeSetup = (exitCode: 0 | 130, changed: boolean, launch?: ChatLaunch): void => {
@@ -242,16 +193,16 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
       if (options.onWorkspaceAction && !replacementTask) replacementTask = changeWorkspace(launch.workspaceAction)
       return
     }
-    if (changed && !controller) launchOptions = launch
+    if (changed && !started) launchOptions = launch
+    if (!started) waiting.show(startingChat())
     resolveSetup(exitCode)
     if (exitCode === 0 && changed && controller && controllerFactory && instance && !replacementTask) {
       const previousController = controller
       previousController.clearReloadStatus?.()
       previousController.holdReload?.()
       const resumeVoiceInput = previousController.pauseVoiceInput?.(launch?.configuration !== undefined)
-      controller = undefined
-      reloading = reloadingController(previousController, closeForExit)
-      instance.rerender(chatRoot())
+      const waiting = waitFor(previousController, 'Reloading agent...')
+      renderChat()
       replacementTask = (async (): Promise<void> => {
         const conversations = await previousController.captureConversations?.()
         const { panel } = previousController.getSnapshot()
@@ -281,7 +232,10 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
             const failure = devFailure(error, { operation: 'reload', path: workspace.entrypoint })
             previousController.showError?.('Agent reload failed', failure.message, { fixDirectory: cwd })
           } else {
-            inkOutputs.stderr.write(`error: Failed to apply setup: ${sanitizeTerminalText(message)}\n`)
+            // On the alternate screen this would scroll and cover the chat, which shows the error itself.
+            if (!alternateScreen) {
+              inkOutputs.stderr.write(`error: Failed to apply setup: ${sanitizeTerminalText(message)}\n`)
+            }
             previousController.showError?.('Setup failed', message)
           }
           controller = previousController
@@ -291,14 +245,11 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
         })
         .finally(() => {
           replacementTask = undefined
-          reloading = undefined
           resumeVoiceInput?.()
           if (pendingExitCode === undefined && controller) {
-            watchTerminalTitle(controller)
-            instance!.rerender(chatRoot())
-            if (controller !== previousController) {
-              startTasks.push(controller.start())
-            }
+            const next = controller
+            handOver(waiting, next, previousController)
+            if (next !== previousController) startTasks.push(next.start())
           }
         })
     }
@@ -351,13 +302,21 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
   const startupExitTask = new Promise<number>((resolve) => {
     resolveStartupExit = resolve
   })
-  const discardInputBeforeFirstFrame = (chunk: Buffer | string): void => {
-    if (chunk.toString().includes('\u0003')) closeForExit(130)
+  /** What was typed before the first screen, while nothing else reads the keyboard. */
+  let earlyInput: string | undefined = ''
+  const readEarlyInput = (chunk: Buffer | string): void => {
+    earlyInput += chunk.toString()
+    if (earlyInput?.includes('\u0003')) closeForExit(130)
   }
-  const stopDiscardingInput = (): void => {
-    if (!terminalTheme.input.listeners('data').includes(discardInputBeforeFirstFrame)) return
-    terminalTheme.input.off('data', discardInputBeforeFirstFrame)
+  /** Moves the early input to the message box. It is never sent, because it can be meant for the shell. */
+  const keepEarlyInput = (): void => {
+    if (earlyInput === undefined) return
+    terminalTheme.input.off('data', readEarlyInput)
     terminalTheme.input.pause()
+    const text = earlyInput.replace(/[\r\n]+$/u, '')
+    earlyInput = undefined
+    composer.type(text, {} as Key)
+    if (text) composer.guard.typed()
   }
   const closeForExit = (exitCode: number): void => {
     pendingExitCode ??= exitCode
@@ -368,19 +327,48 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
     controller?.close(pendingExitCode)
     instance?.unmount()
   }
-  const shownChat = (): ChatControllerApi | undefined => controller ?? reloading
-  const chatRoot = (): ReactElement => {
-    const shown = shownChat()
-    return createElement(ChatSession, {
-      ...(shown ? { controller: shown } : {}),
+  // An agent that the user names or that `prepare` opens chooses its own model.
+  const startingChat = (preparation?: string): ChatSnapshot =>
+    startingSnapshot(
+      options.config?.snapshot().settings,
+      options.prepare || options.agentGiven ? undefined : options.config,
+      preparation
+    )
+  let waiting = new WaitingChat(startingChat(), closeForExit)
+  const shownChat = (): ChatControllerApi => controller ?? waiting
+  const waitFor = (previous: ChatControllerApi, status: string): WaitingChat => {
+    controller = undefined
+    waiting = new WaitingChat(changingSnapshot(previous, status), closeForExit, previous)
+    return waiting
+  }
+  /** Shows `next` in place of the chat that waited for it, and sends what waits there unless `next` is `failed`. */
+  const handOver = (waited: WaitingChat, next: ChatControllerApi, failed?: ChatControllerApi): void => {
+    const { conversationId } = waited.getSnapshot()
+    // Before the next chat is on screen, which takes a message that no longer waits for one that was sent.
+    const messages = composer.readyToSend(waited.takeUnsent())
+    // This starts another reload if files changed during the wait, and then the messages wait for that one.
+    next.allowReload?.(loadedSources)
+    const target = shownChat()
+    // Only the agent of the conversation in which the user wrote a message may get it.
+    const sameConversation = !conversationId || target.getSnapshot().conversationId === conversationId
+    if (target !== failed && sameConversation) target.queueMessages(messages)
+    else composer.giveBack(messages)
+    if (waited.error && target !== failed) target.showError?.(waited.error.title, waited.error.message)
+    watchTerminalTitle(next)
+    renderChat()
+  }
+  const chatRoot = (): ReactElement =>
+    createElement(ChatSession, {
+      controller: shownChat(),
+      starting: !started,
       intro: options.intro !== false,
       setup: options.setup === true,
       ...(options.providerSetup ? { providerSetup: options.providerSetup } : {}),
       ...(options.config ? { config: options.config } : {}),
       ...(trustRequest ? { trustRequest } : {}),
       ...(startupContent ? { startupContent } : {}),
-      ...(startupStatus ? { startupStatus } : {}),
       setupBridge,
+      composer,
       onSetupComplete: completeSetup,
       ...(options.checkForUpdate ? { checkForUpdate: options.checkForUpdate } : {}),
       promptForUpdate: options.firstRequest === undefined,
@@ -398,7 +386,6 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
       openProject: (project) => lendTerminal(() => openAgentProject(project)),
       runCommand: (command) => lendTerminal(() => runTerminalCommand(command)),
     })
-  }
   const lendTerminal = async (run: () => Promise<void>): Promise<void> => {
     leaveTerminalMode()
     restoreTerminalModes(output)
@@ -419,6 +406,7 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
       instance.rerender(chatRoot())
       return
     }
+    keepEarlyInput()
     if (alternateScreen) leaveTerminalMode = enterAlternateScreen(output)
     instance = renderApp(chatRoot(), {
       stdin: terminalTheme.input,
@@ -444,7 +432,7 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
     process.off('exit', onProcessExit)
     process.off('uncaughtExceptionMonitor', onProcessExit)
     clearTimeout(startupStatusReveal)
-    stopDiscardingInput()
+    keepEarlyInput()
     for (const restore of [
       (): void => instance?.unmount(),
       (): void => instance?.cleanup(),
@@ -474,6 +462,7 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
   process.on('uncaughtExceptionMonitor', onProcessExit)
 
   try {
+    terminalTheme.input.on('data', readEarlyInput)
     await terminalTheme.ready
     if (pendingExitCode !== undefined) return pendingExitCode
     restoreTerminalTitle = saveTerminalTitle(output)
@@ -481,14 +470,13 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
       controllerFactory = source
     } else {
       controller = source
+      started = true
       watchTerminalTitle(controller)
     }
     if (!options.prepare && (controller || controllerFactory || options.setup)) renderChat()
-    if (options.prepare) terminalTheme.input.on('data', discardInputBeforeFirstFrame)
     const showStartup = (): void => {
       clearTimeout(startupStatusReveal)
       startupStatusReveal = undefined
-      if (!instance) stopDiscardingInput()
       renderChat()
     }
     const screen: StartupScreen = {
@@ -496,7 +484,7 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
       show: (content, status): void => {
         if (startupAbort.signal.aborted) return
         startupContent = content
-        startupStatus = status
+        if (status) waiting.show(startingChat(status))
         if (instance || content) return showStartup()
         if (status) startupStatusReveal ??= setTimeout(showStartup, STARTUP_STATUS_DELAY_MS)
       },
@@ -521,7 +509,7 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
     if (options.prepare) {
       if (!(await prepareStartup())) return pendingExitCode ?? 0
       startupContent = undefined
-      startupStatus = undefined
+      waiting.show(startingChat())
       showStartup()
     }
     const setupExit = await Promise.race([setupTask, startupExitTask])
@@ -537,6 +525,7 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
             initialized = await initializeController(launchOptions)
           } catch (error) {
             if (!options.recoverStartup || startupAbort.signal.aborted) throw error
+            composer.giveBack(waiting.takeUnsent())
             const action = await options.recoverStartup(error, screen)
             if (action === 'exit') return undefined
             if (action === 'back' && !(await prepareStartup())) return undefined
@@ -562,24 +551,29 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
       controller = startupResult.controller
       if (!controller) return pendingExitCode ?? 0
       startupContent = undefined
-      startupStatus = undefined
       if (pendingExitCode !== undefined) {
         controller.close(pendingExitCode)
         return pendingExitCode
       }
-      watchTerminalTitle(controller)
-      renderChat()
+      started = true
     }
     if (!controller) {
       throw new Error('Controller initialization did not return a controller.')
     }
     if (options.exitAfterInitialization) return 0
+    // Before the messages that wait, because the first request runs only in a chat that does nothing yet.
     startTasks.push(controller.start(options.firstRequest))
-    controller.allowReload?.(loadedSources)
+    handOver(waiting, controller)
     await instance!.waitUntilExit()
     return pendingExitCode ?? controller?.getSnapshot().exitCode ?? 0
   } finally {
     cleanup()
+
+    const unsent =
+      started || pendingExitCode !== undefined
+        ? []
+        : [...waiting.takeUnsent().map(({ input }) => input.text), composer.editor.input]
+    for (const text of unsent.filter(Boolean)) output.write(`Not sent: ${sanitizeTerminalText(text)}\n`)
 
     const resumeSession = controller?.resumeSession
     if (resumeSession && controller?.getSnapshot().status === 'closed') {

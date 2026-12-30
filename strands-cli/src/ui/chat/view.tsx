@@ -134,6 +134,7 @@ function ChatViewContent({
   modelPanelFocus = 'models',
   modelProfileSelection = 0,
   detailScroll = 0,
+  permissionNotice,
   dockLanguage,
   dockScroll,
   transcriptTop,
@@ -196,11 +197,8 @@ function ChatViewContent({
   attachmentRemoval,
   party = false,
   entranceFade = true,
-  quietFooter = false,
 }: {
   startupContent?: ReactNode
-  /** Keeps the footer's rows but leaves them blank, for a startup step before any agent is open. */
-  quietFooter?: boolean
   onActionElement?: (action: FooterAction, element: DOMElement | null) => void
   snapshot: ChatSnapshot
   input: string
@@ -222,6 +220,8 @@ function ChatViewContent({
   modelPanelFocus?: ModelPanelFocus
   modelProfileSelection?: number
   detailScroll?: number
+  /** Shown with the choices of a permission question while the user types. */
+  permissionNotice?: string
   dockLanguage?: ChatConfigurationLanguage
   dockScroll?: number
   /** The first transcript row on screen; without it the transcript follows its end. */
@@ -344,7 +344,6 @@ function ChatViewContent({
   )
   const backgroundTask = activeBackgroundTasks[backgroundTaskIndex]
   const statusHint = input.startsWith('/') ? 'click view' : input ? 'Tab view' : '↓ view'
-  const composerSpinner = useSpinner(Boolean(snapshot.composerStatus), snapshot.settings.animations)
   const mcpStartupSpinner = useSpinner(snapshot.mcpStartup !== undefined, snapshot.settings.animations)
   const partyFrame = usePartyFrame((party || maxEffort) && snapshot.settings.animations)
   const currentStatusLayout = composerStatusLayout(snapshot, terminalHeight, terminalWidth)
@@ -360,7 +359,6 @@ function ChatViewContent({
     snapshot.status === 'idle' &&
     !snapshot.panel &&
     !showCommandPicker &&
-    !snapshot.composerStatus &&
     !clipboardNotice &&
     statusLayout.height === 0
   const { turnRows } = statusLayout
@@ -378,7 +376,7 @@ function ChatViewContent({
   const editorMaxRows = composerMaxRows(terminalHeight, waitingRows + suggestionRows)
   const editorMaxHeight = Math.max(party ? 3 : 1, terminalHeight - composerStatusRows - suggestionRows - 2)
   const attachmentRows =
-    !composerPanel && !snapshot.composerStatus && !snapshot.panel
+    !composerPanel && !snapshot.panel
       ? draftAttachmentRows(attachments.length, attachmentsWidth(editorWidth), editorMaxHeight)
       : 0
   const editorHeight = composerPanel
@@ -390,7 +388,7 @@ function ChatViewContent({
           cursor,
           editorWidth,
           editorMaxRows,
-          Boolean(snapshot.composerStatus || snapshot.panel),
+          snapshot.panel !== undefined,
           party,
           Math.max(1, editorMaxHeight - attachmentRows)
         ) + attachmentRows
@@ -573,6 +571,7 @@ function ChatViewContent({
           modelPanelFocus={modelPanelFocus}
           modelProfileSelection={modelProfileSelection}
           detailScroll={detailScroll}
+          {...(permissionNotice ? { permissionNotice } : {})}
           rows={panelRows ?? snapshot.panel.rows}
           energyFrame={partyFrame}
           {...(pressedPanelFilter ? { pressedFilter: pressedPanelFilter } : {})}
@@ -788,7 +787,7 @@ function ChatViewContent({
               height={editorHeight}
               maxRows={editorMaxRows}
               maxHeight={editorMaxHeight}
-              {...(snapshot.status === 'running' || snapshot.status === 'interrupting'
+              {...(snapshot.status === 'running' || snapshot.status === 'interrupting' || snapshot.composerStatus
                 ? {
                     placeholder: openDevPanel?.sticky
                       ? 'Enter to send • ↑ back to the question'
@@ -796,7 +795,6 @@ function ChatViewContent({
                   }
                 : {})}
               {...(actionableCommandToken ? { actionableCommandToken } : {})}
-              {...(snapshot.composerStatus ? { busyStatus: `${composerSpinner} ${snapshot.composerStatus}` } : {})}
               {...(snapshot.panel && !composerPanel && !openDevPanel?.sticky
                 ? { panelStatus: panelEditorStatus(snapshot.panel, keyHints, editorWidth - 4) }
                 : {})}
@@ -852,9 +850,7 @@ function ChatViewContent({
               />
             ) : null}
           </Box>
-          {quietFooter ? (
-            <Box height={1} marginTop={1} flexShrink={0} />
-          ) : (
+          {snapshot.runtime.model ? (
             <ComposerFooter
               snapshot={snapshot}
               width={editorWidth}
@@ -865,6 +861,8 @@ function ChatViewContent({
               {...(onMetadataElement ? { onMetadataElement } : {})}
               {...(onActionElement ? { onActionElement } : {})}
             />
+          ) : (
+            <Box height={1} marginTop={1} flexShrink={0} />
           )}
         </Box>
       </FadeIn>

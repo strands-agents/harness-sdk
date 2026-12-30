@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react'
+import { createContext, useContext, useSyncExternalStore } from 'react'
 
 // The one place that takes Ink's hook: everything else asks for one of the two below.
 // eslint-disable-next-line no-restricted-imports
@@ -12,6 +12,9 @@ import {
 } from '../terminal/keyboard.js'
 import { parseMouseInput } from '../terminal/mouse-input.js'
 
+/** Whether a key belongs to a message that the user was typing, and not to the screen that took its place. */
+export const MessageKeys = createContext<(input: string, key: Key) => boolean>(() => false)
+
 /**
  * Everything the terminal sends: keys, typed text, and its mouse reports. Ink hands a report of a move, a click, or
  * the wheel to every handler as if it were typed, so only a screen that follows the mouse itself asks for this.
@@ -21,10 +24,11 @@ export const useTerminalInput = (
   options?: { isActive?: boolean }
 ): void => {
   const { stdout } = useStdout()
+  const belongsToMessage = useContext(MessageKeys)
   useInkInput((input, key) => {
     dropUnusableProtocol(input, key, stdout)
     const resolved = resolveControlAlias(input, key)
-    handler(resolved.character, resolved.key)
+    if (!belongsToMessage(resolved.character, resolved.key)) handler(resolved.character, resolved.key)
   }, options)
 }
 

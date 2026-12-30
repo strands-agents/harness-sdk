@@ -402,6 +402,8 @@ describe('/file', () => {
     await instance.waitUntilRenderFlush()
 
     expect(respondPermission).not.toHaveBeenCalled()
+    // Sooner, this Enter could be the first one held down.
+    await new Promise((resolve) => setTimeout(resolve, 750))
     input.write('\r')
     await vi.waitFor(() => expect(respondPermission).toHaveBeenCalledOnce())
     completion.resolve()

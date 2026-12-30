@@ -393,7 +393,10 @@ export interface ChatSnapshot {
   workingWord?: string
   /** Present only while MCP servers are still connecting. */
   mcpStartup?: ChatMcpStartup
+  /** A change that what the user sends waits for. */
   composerStatus?: string
+  /** Messages that were not sent because the change they waited for failed. */
+  unsent?: readonly QueuedMessage[]
   panel?: ChatPanel
   configuration?: ChatConfigurationSource
   configurationDiffs?: ChatConfigurationDiffs
@@ -404,6 +407,12 @@ export interface ChatSnapshot {
   voice?: VoiceSessionSnapshot
   devJobs?: readonly DevChatJobGroup[]
   exitCode?: number
+}
+
+/** A message of the user that waits to be sent. Its id stays the same when another chat takes it over. */
+export interface QueuedMessage {
+  id: string
+  input: ChatInputWithAttachments
 }
 
 export interface ChatContextWindowControl {
@@ -491,11 +500,18 @@ export interface ChatControllerApi {
   enqueuePeerMessage?(message: PeerMessage): boolean
   steer(input: string): Promise<ChatTurn | undefined>
   steerQueued(id?: string): boolean
+  /** Sends messages in order that were written while this chat was not ready. */
+  queueMessages(messages: readonly QueuedMessage[]): void
+  /** Returns the `unsent` messages and forgets them. */
+  takeUnsent?(): readonly QueuedMessage[]
   updateQueuedPrompt(id: string, prompt: string): boolean
   removeQueuedPrompt(id: string): boolean
   moveQueuedPrompt(id: string, direction: -1 | 1): boolean
   cancel(): boolean
-  /** Cancels the turn, and returns the message the user sent when nothing of its response has appeared. */
+  /**
+   * Cancels the turn, and returns the message the user sent when nothing of its response has appeared. When no turn runs,
+   * returns the newest message that waits.
+   */
   cancelAndRecall(): ChatInputWithAttachments | undefined
   close(exitCode?: number): void
   dispose(): Promise<void>

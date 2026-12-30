@@ -14,6 +14,7 @@ import {
   sliderStops,
 } from '../interaction.js'
 import {
+  LoadingList,
   PanelSearchHeader,
   badgeColor,
   type PanelRowsProps,
@@ -22,7 +23,7 @@ import {
   ProviderList,
 } from './shared.js'
 import { Box, Text, useTheme } from '../theme.js'
-import { useSpinner, mixHexColors } from '../animation.js'
+import { mixHexColors } from '../animation.js'
 import stringWidth from 'string-width'
 import { PanelHelpFooter } from '../footer.js'
 import { SPEED_STANDARD, SPEED_ULTRAFAST } from '../chat/panel-state.js'
@@ -63,15 +64,8 @@ export function ModelPicker({
   onFilterElement?: (id: string, element: DOMElement | null) => void
   onSearchElement?: (element: DOMElement | null) => void
 }): ReactElement {
-  const { accent } = useTheme()
-  const spinner = useSpinner(panel.loading === true, animate)
   if (panel.loading) {
-    return (
-      <Box flexGrow={1} height={height} alignItems="center" justifyContent="center">
-        <Text color={accent}>{spinner} </Text>
-        <Text dimColor>Loading models</Text>
-      </Box>
-    )
+    return <LoadingList label="Loading models" query={query} focus={focus} height={height} animate={animate} />
   }
   const filters = panel.filters ?? []
   const profiles = awsProfileItems(panel, filter)

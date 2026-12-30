@@ -126,6 +126,8 @@ npm run check        # lint + format:check + type-check + test:coverage
   a block has no outer margins. `chatActivity` in `ui/chat/turn-status.tsx` says what the chat is doing, above the
   message box and not in the conversation. `toolOutcome` in `agent/tool-outcome.ts` says what a tool row shows of a
   result.
+- **Nothing the user types is lost.** A screen that takes the place of the chat goes in `MessageFirst` in `ui/app.tsx`,
+  so that the keys of a message never answer it. While no agent is ready, `WaitingChat` holds what is sent.
 - **Slash panels share one set of keys.** A panel never reads a key itself: `ui/panels/panel-keys.ts` describes what its
   keys do, and `ui/panel-navigation.ts` runs them and writes the hint line.
   - Tab and Shift+Tab only move between areas, and arrows stay inside one.

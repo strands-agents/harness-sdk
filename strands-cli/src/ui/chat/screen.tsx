@@ -66,6 +66,8 @@ import {
   type QueuedPromptTarget,
 } from './view.js'
 import { useTranscriptScroll } from './transcript-scroll.js'
+import { isTypedText } from './typing-guard.js'
+import { ComposerMemory } from './composer-memory.js'
 import { agentGridLayout, revealAgentGridSelection, scrollAgentGridViewport } from '../panels/agents.js'
 import { panelModelId, type FooterAction } from '../footer.js'
 import {
@@ -118,15 +120,23 @@ type PendingInput = { kind: 'key'; text: string; key: Key } | { kind: 'paste'; t
 
 interface InputQueue {
   events: PendingInput[]
-  controller: ChatControllerApi
   conversationId: string | undefined
   panelId: string | undefined
 }
 
+/** Adds input that no longer reaches the chat to the text in the box. */
+function insertUnread(editor: EditorState, { text, ...event }: PendingInput): EditorState {
+  const key = event.kind === 'key' ? event.key : ({} as Key)
+  const result = reduceInputSequence(editor, text, key, 'idle')
+  if (result.action !== 'submit') return result.state
+  return reduceInputSequence(editor, normalizeLineBreaks(text || '\r'), {} as Key, 'idle').state
+}
+
 export function ChatApp({
   controller,
+  composer: outerComposer,
   introStartedAt,
-  entranceFade,
+  entranceFade = true,
   openUrl = openExternalUrl,
   openProject = openAgentProject,
   runCommand = runTerminalCommand,
@@ -138,6 +148,8 @@ export function ChatApp({
   onDismissUpdate = (): void => {},
 }: {
   controller: ChatControllerApi
+  /** Keeps what the user types when this screen closes. */
+  composer?: ComposerMemory
   introStartedAt?: number
   entranceFade?: boolean
   openUrl?: (url: string) => void
@@ -156,9 +168,16 @@ export function ChatApp({
   const { exit, suspendTerminal, waitUntilRenderFlush } = useApp()
   const { stdout } = useStdout()
   const { columns: width, rows: height } = useTerminalSize()
-  const [editor, setEditorState] = useState<EditorState>(emptyEditor)
+  const [composer] = useState(() => {
+    const memory = outerComposer ?? new ComposerMemory()
+    memory.chat ??= controller
+    memory.conversationId ??= snapshot.conversationId
+    return memory
+  })
+  const [fadesIn] = useState(entranceFade)
+  const [editor, setEditorState] = useState<EditorState>(composer.editor)
   const [inputRevision, setInputRevision] = useState(0)
-  const [attachments, setAttachmentState] = useState<readonly ChatAttachment[]>([])
+  const [attachments, setAttachmentState] = useState<readonly ChatAttachment[]>(composer.attachments)
   const [suggestionSelection, setSuggestionSelection] = useState(0)
   const [dismissedSuggestions, setDismissedSuggestions] = useState<string>()
   const [panelSelection, setPanelSelection] = useState(0)
@@ -209,7 +228,8 @@ export function ChatApp({
   const [focusedAttachment, setFocusedAttachment] = useState<string>()
   const [hoveredAttachment, setHoveredAttachment] = useState<string>()
   const attachmentPressRef = useRef<string | undefined>(undefined)
-  const [editingQueuedPromptId, setEditingQueuedPromptId] = useState<string>()
+  // Every change of it changes the editor too, which draws it.
+  const editingQueuedPromptId = composer.editing?.id
   const [screenSelection, setScreenSelection] = useState<readonly ScreenSelectionSegment[]>([])
   const { copyText, clipboardNotice } = useClipboard()
   const [transcript, transcriptState] = useTranscriptScroll(
@@ -221,19 +241,15 @@ export function ChatApp({
   const [frogBrandAnimationId, setFrogBrandAnimationId] = useState<number>()
   const [party, setParty] = useState(false)
   const [expandedToolGroups, setExpandedToolGroups] = useState<ReadonlySet<string>>(new Set())
-  const editorRef = useRef(editor)
-  const attachmentsRef = useRef(attachments)
-  const conversationDrafts = useRef(
-    new Map<string | undefined, { editor: EditorState; attachments: readonly ChatAttachment[] }>()
-  )
-  const editorConversation = useRef(snapshot.conversationId)
+  // For work that can end after a reload.
+  const controllerRef = useRef(controller)
+  controllerRef.current = controller
   const attachmentWorkRef = useRef({ pending: Promise.resolve() })
   const pendingInputRef = useRef<InputQueue | undefined>(undefined)
   const inputCommitRef = useRef<{ revision: number; resolve: (() => void) | undefined }>({
     revision: 0,
     resolve: undefined,
   })
-  const queuedPromptDraftRef = useRef<EditorState | undefined>(undefined)
   const nextFrogId = useRef(0)
   const nextFrogBrandAnimationId = useRef(0)
   const previousFrogVariant = useRef<FrogVariant | undefined>(undefined)
@@ -255,6 +271,7 @@ export function ChatApp({
   const panelViewportStartRef = useRef(0)
   const shownPanelRef = useRef<ChatPanel | undefined>(undefined)
   const permissionReturnRef = useRef<{ id: string; selection: number } | undefined>(undefined)
+  const [permissionNotice, setPermissionNotice] = useState<string>()
   const detailReturnRef = useRef<
     | {
         id: string
@@ -293,40 +310,34 @@ export function ChatApp({
     updateStatus ?? (developmentCheckout ? 'development' : installableUpdate ? 'available' : 'checking')
   const setEditor = useCallback(
     (next: EditorState): void => {
-      editorRef.current = next
+      composer.editor = next
       setEditorState(next)
       // Echo input before the next throttled transcript frame.
       void waitUntilRenderFlush()
     },
-    [waitUntilRenderFlush]
+    [composer, waitUntilRenderFlush]
   )
-  const setAttachments = useCallback((next: readonly ChatAttachment[]): void => {
-    attachmentsRef.current = next
-    setAttachmentState(next)
-  }, [])
-  useLayoutEffect(() => {
-    if (editorConversation.current === snapshot.conversationId) return
-    conversationDrafts.current.set(editorConversation.current, {
-      editor: editorRef.current,
-      attachments: attachmentsRef.current,
-    })
-    editorConversation.current = snapshot.conversationId
-    const draft = conversationDrafts.current.get(snapshot.conversationId)
-    setEditor(draft?.editor ?? emptyEditor())
-    setAttachments(draft?.attachments ?? [])
-    transcript.follow()
-  }, [snapshot.conversationId, setEditor, setAttachments, transcript])
+  const setAttachments = useCallback(
+    (next: readonly ChatAttachment[]): void => {
+      composer.attachments = next
+      setAttachmentState(next)
+    },
+    [composer]
+  )
   const clearAttachments = useCallback((): void => {
     attachmentWorkRef.current = { pending: Promise.resolve() }
     setAttachments([])
   }, [setAttachments])
+  /** Stops the work on a paste. What was meant for the message goes to the box as text. */
   const cancelPendingInput = useCallback((): void => {
-    pendingInputRef.current?.events.splice(0)
+    const pending = pendingInputRef.current
     pendingInputRef.current = undefined
+    const unread = pending?.events.splice(0) ?? []
+    if (unread.length > 0 && !pending?.panelId) setEditor(unread.reduce(insertUnread, composer.editor))
     attachmentWorkRef.current = { pending: Promise.resolve() }
     inputCommitRef.current.resolve?.()
     inputCommitRef.current.resolve = undefined
-  }, [])
+  }, [setEditor])
   const handleExit = useCallback(
     (exitCode: 0 | 130): void => {
       cancelPendingInput()
@@ -341,8 +352,7 @@ export function ChatApp({
     const current = controller.getSnapshot()
     if (
       pending &&
-      (pending.controller !== controller ||
-        pending.conversationId !== current.conversationId ||
+      (pending.conversationId !== current.conversationId ||
         pending.panelId !== current.panel?.id ||
         current.panel?.kind === 'permission' ||
         updatePromptVersion !== undefined ||
@@ -387,7 +397,7 @@ export function ChatApp({
       }
       if (panelKind === 'skills' && row.value) {
         const input = `/${decodeURIComponent(row.value)}`
-        const current = editorRef.current
+        const current = composer.editor
         setEditor({
           ...current,
           input,
@@ -430,21 +440,19 @@ export function ChatApp({
     [controller, panelFilter]
   )
   const finishQueuedPromptEdit = useCallback((): void => {
-    const draft = queuedPromptDraftRef.current
-    queuedPromptDraftRef.current = undefined
-    setEditingQueuedPromptId(undefined)
+    const draft = composer.editing?.draft
+    composer.editing = undefined
     if (draft) {
       setEditor(draft)
     }
-  }, [setEditor])
+  }, [composer, setEditor])
   const editQueuedPrompt = useCallback(
     (id: string): void => {
       const prompt = snapshot.queuedPrompts.find((candidate) => candidate.id === id && candidate.source !== 'peer')
       if (!prompt) return
       setFocusedQueuedPrompt(undefined)
-      const currentEditor = editorRef.current
-      queuedPromptDraftRef.current ??= currentEditor
-      setEditingQueuedPromptId(id)
+      const currentEditor = composer.editor
+      composer.editing = { id, prompt: prompt.prompt, draft: composer.editing?.draft ?? currentEditor }
       setEditor({
         ...currentEditor,
         input: prompt.prompt,
@@ -453,7 +461,7 @@ export function ChatApp({
         draft: prompt.prompt,
       })
     },
-    [setEditor, snapshot.queuedPrompts]
+    [composer, setEditor, snapshot.queuedPrompts]
   )
   const activateQueuedPrompt = useCallback(
     (value: QueuedPromptTarget): void => {
@@ -463,9 +471,10 @@ export function ChatApp({
         controller.moveQueuedPrompt(target.id, target.action === 'up' ? -1 : 1)
       } else if (target.action === 'delete') {
         controller.removeQueuedPrompt(target.id)
+        if (editingQueuedPromptId === target.id) finishQueuedPromptEdit()
       } else if (target.action === 'steer') {
         if (editingQueuedPromptId === target.id) {
-          controller.updateQueuedPrompt(target.id, editorRef.current.input)
+          controller.updateQueuedPrompt(target.id, composer.editor.input)
           finishQueuedPromptEdit()
         }
         controller.steerQueued(target.id)
@@ -535,7 +544,7 @@ export function ChatApp({
         sourcePanelRows ?? [],
         panelQuery,
         snapshot.panel.kind === 'settings' && snapshot.panel.settingsCategory ? 'all' : panelFilter,
-        snapshot.panel.kind === 'models'
+        snapshot.panel.kind === 'models' && !snapshot.panel.loading
       )
     : undefined
   const composerHeight = isComposerPanel(snapshot.panel?.kind)
@@ -600,6 +609,7 @@ export function ChatApp({
     suggestionSelection,
     panelSelection: shownPanelSelection(snapshot.panel?.kind, panelSelection, panelRows ?? []),
     detailScroll,
+    ...(permissionNotice ? { permissionNotice } : {}),
     ...(dockLanguage ? { dockLanguage } : {}),
     ...(dockScroll !== undefined ? { dockScroll } : {}),
     ...(transcriptState.top !== undefined ? { transcriptTop: transcriptState.top } : {}),
@@ -654,7 +664,7 @@ export function ChatApp({
     (path: string): void => {
       setFocusedAttachment(undefined)
       setHoveredAttachment(undefined)
-      setAttachments(attachmentsRef.current.filter((attachment) => attachment.path !== path))
+      setAttachments(composer.attachments.filter((attachment) => attachment.path !== path))
     },
     [setAttachments]
   )
@@ -664,30 +674,72 @@ export function ChatApp({
       work.pending = work.pending.then(async () => {
         if (work !== attachmentWorkRef.current) return
         try {
-          const loaded = await loadAttachments(paths, controller.getSnapshot().runtime.cwd)
+          const loaded = await loadAttachments(paths, controllerRef.current.getSnapshot().runtime.cwd)
           if (work !== attachmentWorkRef.current) return
-          setAttachments(mergeAttachments(attachmentsRef.current, loaded))
+          setAttachments(mergeAttachments(composer.attachments, loaded))
         } catch (cause) {
-          if (work === attachmentWorkRef.current) controller.showError?.('attachment failed', errorMessage(cause))
+          if (work === attachmentWorkRef.current) {
+            controllerRef.current.showError?.('attachment failed', errorMessage(cause))
+          }
         }
       })
       return work.pending
     },
-    [controller, setAttachments]
+    [setAttachments]
   )
   const restoreMessage = useCallback(
     ({ text, attachments: sent }: ChatInputWithAttachments): void => {
-      setEditor(restorePrompt(editorRef.current, text))
+      setEditor(restorePrompt(composer.editor, text))
       if (sent.length === 0) return
       // Restored at once, so an Enter in the same read sends them too.
       try {
-        setAttachments(mergeAttachments(sent, attachmentsRef.current))
+        setAttachments(mergeAttachments(sent, composer.attachments))
       } catch (cause) {
         controller.showError?.('attachments not restored', errorMessage(cause))
       }
     },
     [controller, setAttachments, setEditor]
   )
+  useLayoutEffect(() => {
+    const reloaded = composer.chat !== controller
+    composer.chat = controller
+    if (composer.conversationId === snapshot.conversationId) return
+    const draft = composer.drafts.get(snapshot.conversationId)
+    if (reloaded) {
+      // The reload closed the conversation that was on screen, so its draft moves to the one that is now.
+      if (draft) restoreMessage({ text: draft.editor.input, attachments: draft.attachments })
+    } else {
+      cancelPendingInput()
+      composer.drafts.set(composer.conversationId, { editor: composer.editor, attachments: composer.attachments })
+      setEditor(draft?.editor ?? emptyEditor())
+      setAttachments(draft?.attachments ?? [])
+    }
+    composer.conversationId = snapshot.conversationId
+    transcript.follow()
+  }, [
+    cancelPendingInput,
+    composer,
+    controller,
+    snapshot.conversationId,
+    restoreMessage,
+    setEditor,
+    setAttachments,
+    transcript,
+  ])
+  useLayoutEffect(
+    () =>
+      composer.onReturn((messages) => {
+        const { editing, editor } = composer
+        if (messages.some(({ id }) => id === editing?.id)) finishQueuedPromptEdit()
+        for (const { id, input } of [...messages].reverse()) {
+          restoreMessage(id === editing?.id ? { ...input, text: editor.input } : input)
+        }
+      }),
+    [composer, finishQueuedPromptEdit, restoreMessage]
+  )
+  useLayoutEffect(() => {
+    if (snapshot.unsent) composer.giveBack(controller.takeUnsent?.() ?? [])
+  }, [composer, controller, snapshot.unsent])
   const handleFileCommand = useCallback(
     async (argument: string): Promise<void> => {
       if (argument.trim().toLowerCase() === 'clear') {
@@ -713,7 +765,9 @@ export function ChatApp({
           await attachPaths(paths, work)
         }
       } catch (cause) {
-        if (work === attachmentWorkRef.current) controller.showError?.('file picker failed', errorMessage(cause))
+        if (work === attachmentWorkRef.current) {
+          controllerRef.current.showError?.('file picker failed', errorMessage(cause))
+        }
       }
     },
     [attachPaths, clearAttachments, controller]
@@ -751,7 +805,7 @@ export function ChatApp({
         return
       }
       if (!/^[!/$]/.test(prompt.trimStart())) {
-        const pendingAttachments = attachmentsRef.current
+        const pendingAttachments = composer.attachments
         clearAttachments()
         if (pendingAttachments.length > 0) {
           void controller.submit({ text: prompt, attachments: pendingAttachments })
@@ -807,10 +861,7 @@ export function ChatApp({
     }
   }, [cancelPendingInput, exit, snapshot.status])
 
-  useLayoutEffect(
-    () => cancelPendingInput,
-    [cancelPendingInput, controller, snapshot.conversationId, updatePromptVersion]
-  )
+  useLayoutEffect(() => cancelPendingInput, [cancelPendingInput, updatePromptVersion])
 
   useLayoutEffect(() => {
     const commit = inputCommitRef.current
@@ -831,7 +882,10 @@ export function ChatApp({
     shownPanelRef.current = snapshot.panel
     if (left?.kind === 'permission') {
       permissionReturnRef.current = { id: left.id, selection: panelSelectionRef.current }
+    } else if (snapshot.panel?.kind === 'permission' || snapshot.panel?.kind === 'error') {
+      composer.questionOpened()
     }
+    setPermissionNotice(undefined)
     const typedOverSetup = left?.kind === 'voice-setup' && panelSelectionRef.current > 0
     resetPanelPosition()
     if (snapshot.panel?.kind === 'agents' && snapshot.panel.renameInput) {
@@ -857,10 +911,12 @@ export function ChatApp({
       panelSelectionRef.current = editor.input || typedOverSetup ? 1 : 0
       setPanelSelection(panelSelectionRef.current)
     }
-    setPanelQuery('')
+    // What the user typed while the models loaded searches them.
+    const loaded = left?.kind === 'models' && left.loading && snapshot.panel?.kind === 'models'
+    if (!loaded) setPanelQuery('')
     setModelProfileSelection(0)
     setPanelFilter(initialPanelFilter(snapshot.panel))
-    setModelPanelFocus(initialPanelFocus(snapshot.panel))
+    if (!loaded || modelPanelFocus !== 'search') setModelPanelFocus(initialPanelFocus(snapshot.panel))
     const detailReturn = detailReturnRef.current
     if (snapshot.panel && snapshot.panel.id === detailReturn?.id) {
       const rows = filterPanelRows(snapshot.panel.rows, detailReturn.query, detailReturn.filter)
@@ -908,9 +964,13 @@ export function ChatApp({
       editingQueuedPromptId &&
       !snapshot.queuedPrompts.some((prompt) => prompt.id === editingQueuedPromptId && prompt.source !== 'peer')
     ) {
+      // It was sent as it was queued, so an edit that was not saved is a message of its own.
+      const { input } = composer.editor
+      const edited = input !== composer.editing?.prompt
       finishQueuedPromptEdit()
+      if (edited) restoreMessage({ text: input, attachments: [] })
     }
-  }, [editingQueuedPromptId, finishQueuedPromptEdit, snapshot.queuedPrompts])
+  }, [composer, editingQueuedPromptId, finishQueuedPromptEdit, restoreMessage, snapshot.queuedPrompts])
 
   const activeSliderValue = activeSliderOption(snapshot.panel)
   useEffect(() => {
@@ -926,20 +986,28 @@ export function ChatApp({
     wasIdleRef.current = snapshot.activeTurn === undefined && snapshot.queuedPrompts.length === 0
   }, [snapshot.activeTurn, snapshot.queuedPrompts.length])
 
+  const changing = snapshot.composerStatus !== undefined
   useEffect(() => {
-    if (!installableUpdate || consideredStartupUpdate.current === installableUpdate) return
+    if (changing || !installableUpdate || consideredStartupUpdate.current === installableUpdate) return
     consideredStartupUpdate.current = installableUpdate
     if (
       promptForUpdate &&
       !controller.busy &&
       !snapshot.activeTurn &&
       snapshot.completedTurns.length === 0 &&
-      editorRef.current.input.length === 0
+      composer.editor.input.length === 0
     ) {
       startupUpdatePrompt.current = true
       setUpdatePromptVersion(installableUpdate)
     }
-  }, [controller.busy, installableUpdate, promptForUpdate, snapshot.activeTurn, snapshot.completedTurns.length])
+  }, [
+    changing,
+    controller.busy,
+    installableUpdate,
+    promptForUpdate,
+    snapshot.activeTurn,
+    snapshot.completedTurns.length,
+  ])
 
   const dismissUpdatePrompt = useCallback((): void => {
     setUpdatePromptVersion(undefined)
@@ -969,7 +1037,7 @@ export function ChatApp({
       }
       const { snapshot, terminalWidth, terminalHeight, suggestions, panelRows, composerHeight, party, dockLanguage } =
         viewPropsRef.current
-      const currentEditor = editorRef.current
+      const currentEditor = composer.editor
       const button = mouse.button & 3
       const scroll = mouseScrollDirection(mouse)
       if (scroll !== undefined) {
@@ -1510,10 +1578,33 @@ export function ChatApp({
     ]
   )
 
+  /** Returns true for a key that belongs to the message and not to the panel that opened while the user typed it. */
+  const keepTyping = useCallback(
+    (character: string, key: Key, panel: ChatPanel['kind'] | undefined): boolean => {
+      const { guard } = composer
+      const typed = isTypedText(character, key)
+      const enter = key.return && !typed
+      const asked = panel === 'permission' || (panel === 'error' && guard.drafting && guard.typing)
+      guard.pressed(enter)
+      if (typed && (asked || panel !== 'error')) guard.typed()
+      if (!asked) {
+        if (enter) guard.textUsed()
+        return false
+      }
+      const refusal = enter ? guard.refusal() : undefined
+      // A space alone is a try to press the highlighted choice.
+      const drafted = typed && (composer.editor.input !== '' || character.trim() !== '')
+      if (drafted) setEditor(reduceInputSequence(composer.editor, character, key, 'idle').state)
+      setPermissionNotice(refusal ?? (drafted ? 'Typing goes to your message.' : undefined))
+      return typed || refusal !== undefined
+    },
+    [composer, setEditor]
+  )
+
   const handleInput = useCallback(
     (character: string, key: Key): void => {
       const { snapshot, terminalHeight, suggestions } = viewPropsRef.current
-      const currentEditor = editorRef.current
+      const currentEditor = composer.editor
       const mouse = parseMouseInput(character)
       if (mouse) {
         handleMouse(mouse)
@@ -1530,6 +1621,7 @@ export function ChatApp({
       setPressedQueuedPrompt(undefined)
       if (!snapshot.panel && editingQueuedPromptId && key.ctrl && character === 'd') {
         controller.removeQueuedPrompt(editingQueuedPromptId)
+        finishQueuedPromptEdit()
         return
       }
       if (key.ctrl && (character === 'c' || character === 'd')) {
@@ -1538,7 +1630,9 @@ export function ChatApp({
       }
       if (stoppedDrag && key.escape) return
       const scrollPage = Math.max(3, terminalHeight - 8)
-      if (snapshot.panel?.kind === 'permission' && key.ctrl && transcript.scrollKey(key, scrollPage)) return
+      const asked = snapshot.panel?.kind === 'permission'
+      if (asked && key.ctrl && transcript.scrollKey(key, scrollPage)) return
+      if (keepTyping(character, key, snapshot.panel?.kind)) return
       // A sticky panel can hand the keyboard to the input; Tab takes it back.
       const inputHasKeyboard = snapshot.panel?.kind === 'dev' && snapshot.panel.sticky === true && !panelKeyboard
       if (snapshot.panel?.kind === 'dev') {
@@ -1554,8 +1648,8 @@ export function ChatApp({
         return
       }
 
-      if (snapshot.composerStatus) {
-        if (!snapshot.panel) transcript.scrollKey(key, scrollPage, true)
+      if (snapshot.panel && snapshot.panel.kind !== 'models' && snapshot.composerStatus && !inputHasKeyboard) {
+        if (key.escape) controller.dismissPanel()
         return
       }
 
@@ -1588,7 +1682,7 @@ export function ChatApp({
             !currentEditor.input.startsWith('/') &&
             (attachmentElements.size > 0 || queuedPromptElements.size > 0 || statuses.length > 0)))
       ) {
-        const files = attachmentsRef.current.map(({ path }) => path).filter((path) => attachmentElements.has(path))
+        const files = composer.attachments.map(({ path }) => path).filter((path) => attachmentElements.has(path))
         const targets: (QueuedPromptTarget | 'status' | { file: string } | undefined)[] = [
           undefined,
           ...files.map((file) => ({ file })),
@@ -1700,7 +1794,7 @@ export function ChatApp({
           finishQueuedPromptEdit()
           return
         }
-        if (attachmentsRef.current.length > 0) {
+        if (composer.attachments.length > 0) {
           dispatchPrompt('')
           return
         }
@@ -1730,6 +1824,7 @@ export function ChatApp({
       handleExit,
       handleMouse,
       handlePanelInput,
+      keepTyping,
       panelKeyboard,
       resetHover,
       removeAttachment,
@@ -1767,19 +1862,18 @@ export function ChatApp({
       }
       const pending: InputQueue = {
         events: [{ kind: 'paste', text }],
-        controller,
         conversationId: current.conversationId,
         panelId: current.panel?.id,
       }
       pendingInputRef.current = pending
       void (async (): Promise<void> => {
         while (inputHandlerRef.current.currentInputQueue() === pending && pending.events.length > 0) {
-          const next = pending.events.shift()!
-          const currentSnapshot = controller.getSnapshot()
+          const next = pending.events[0]!
+          const currentSnapshot = controllerRef.current.getSnapshot()
           if (next.kind === 'paste' && !currentSnapshot.panel && !inputHandlerRef.current.editingQueuedPromptId) {
             const work = attachmentWorkRef.current
             // Among other text, a bare name is a word of the message.
-            const boxEmpty = editorRef.current.input.trim() === ''
+            const boxEmpty = composer.editor.input.trim() === ''
             const paths = await filePathsFromPaste(next.text, currentSnapshot.runtime.cwd, boxEmpty).catch(
               () => undefined
             )
@@ -1787,13 +1881,16 @@ export function ChatApp({
             if (paths) {
               await attachPaths(paths, work)
               if (inputHandlerRef.current.currentInputQueue() !== pending) return
+              pending.events.shift()
             } else {
+              pending.events.shift()
               inputHandlerRef.current.handleInput(next.text, {} as Key)
             }
           } else {
+            pending.events.shift()
             inputHandlerRef.current.handleInput(next.text, next.kind === 'key' ? next.key : ({} as Key))
           }
-          pending.panelId = controller.getSnapshot().panel?.id
+          pending.panelId = controllerRef.current.getSnapshot().panel?.id
           await new Promise<void>((resolve) => {
             inputCommitRef.current.resolve = resolve
             setInputRevision(++inputCommitRef.current.revision)
@@ -1830,7 +1927,7 @@ export function ChatApp({
   return (
     <ChatView
       {...viewProps}
-      {...(entranceFade !== undefined ? { entranceFade } : {})}
+      entranceFade={fadesIn}
       {...(restartedIntroAt.current !== undefined || introStartedAt !== undefined
         ? { introStartedAt: restartedIntroAt.current ?? introStartedAt }
         : {})}

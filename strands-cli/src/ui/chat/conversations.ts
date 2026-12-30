@@ -5,6 +5,7 @@ import { ConversationVoice } from './voice.js'
 import { makePanel } from './panel-state.js'
 import {
   ChatController,
+  EXIT_WORDS,
   type ChatControllerApi,
   type ChatNotice,
   type ChatErrorOptions,
@@ -15,7 +16,7 @@ import {
   type ChatSettings,
   type ChatVoiceStore,
 } from './controller.js'
-import type { DevPanelOpening } from './types.js'
+import type { DevPanelOpening, QueuedMessage } from './types.js'
 import type { ChatConversations, ChatInput, ChatInputWithAttachments, ChatTurn } from '../../agent/types.js'
 import { parseCommandInvocation, unquote, type CommandAssistance } from './commands.js'
 import { isUnresolvedBackgroundTask, conversationStatus, conversationTitle, readConversationValue } from './state.js'
@@ -63,6 +64,13 @@ export interface ConversationManagerOptions {
     /** The saved settings after a change, pushed into every open conversation without a reload. */
     settings?(): ChatSettings
   }
+}
+
+const managerCommandToken = (input: string): string | undefined => {
+  const invocation = parseCommandInvocation(input)
+  return invocation?.prefix === '/' && MANAGER_COMMANDS.has(invocation.name.toLowerCase())
+    ? invocation.token
+    : undefined
 }
 
 export class ConversationManager implements ChatControllerApi {
@@ -147,25 +155,26 @@ export class ConversationManager implements ChatControllerApi {
     const reloads = Boolean(options.reloadProject ?? options.reloadProjectFiles)
     this._projectRoot = project?.root ?? ''
     this._reloadHeld = options.projectWatch !== undefined
-    this._sourceWatching = Boolean(project && reloads && options.projectPrivatePaths !== null)
-    this._stopProjectWatch =
-      project && reloads && options.projectPrivatePaths !== null
-        ? watchAgentProject(
-            project,
-            (paths) => this._projectChanged(paths),
-            (error) => {
-              this._sourceWatching = false
-              this.clearReloadStatus()
-              this._openError('live reload unavailable', project.root, errorMessage(error))
-            },
-            options.projectPrivatePaths,
-            options.projectWatch
-          )
-        : undefined
-    if (this._stopProjectWatch) this._projectWatch = options.projectWatch
+    const privatePaths = options.projectPrivatePaths
+    const watches = project && reloads && privatePaths !== null
+    this._sourceWatching = Boolean(watches)
+    this._stopProjectWatch = watches
+      ? watchAgentProject(
+          project,
+          (paths) => this._projectChanged(paths),
+          (error) => {
+            this._sourceWatching = false
+            this.clearReloadStatus()
+            this._openError('live reload unavailable', project.root, errorMessage(error))
+          },
+          privatePaths,
+          options.projectWatch
+        )
+      : undefined
+    if (watches) this._projectWatch = options.projectWatch
     else options.projectWatch?.stop()
     if (options.configWatch) this._watchConfig(options.configWatch)
-    if (project && reloads && options.projectPrivatePaths === null) {
+    if (project && reloads && privatePaths === null) {
       this._openError(
         'live reload unavailable',
         project.root,
@@ -294,11 +303,7 @@ export class ConversationManager implements ChatControllerApi {
   }
 
   actionableCommandToken(input: string): string | undefined {
-    const invocation = parseCommandInvocation(input)
-    if (invocation?.prefix === '/' && MANAGER_COMMANDS.has(invocation.name.toLowerCase())) {
-      return invocation.token
-    }
-    return this._active.controller.actionableCommandToken(input)
+    return managerCommandToken(input) ?? this._active.controller.actionableCommandToken(input)
   }
 
   commandAssistance(input: string): CommandAssistance | undefined {
@@ -315,7 +320,7 @@ export class ConversationManager implements ChatControllerApi {
     if ((!prompt && !hasAttachments) || this._closed) {
       return undefined
     }
-    if (!hasAttachments && ['exit', 'quit', '/exit'].includes(prompt.toLowerCase())) {
+    if (!hasAttachments && EXIT_WORDS.has(prompt.toLowerCase())) {
       this.close()
       return undefined
     }
@@ -350,13 +355,8 @@ export class ConversationManager implements ChatControllerApi {
   }
 
   steer(input: string): Promise<ChatTurn | undefined> {
-    if (['exit', 'quit', '/exit'].includes(input.trim().toLowerCase())) {
-      return this.submit(input)
-    }
-    const invocation = parseCommandInvocation(input.trim())
-    if (invocation?.prefix === '/' && MANAGER_COMMANDS.has(invocation.name.toLowerCase())) {
-      return this.submit(input)
-    }
+    const text = input.trim()
+    if (EXIT_WORDS.has(text.toLowerCase()) || managerCommandToken(text)) return this.submit(input)
     return this._active.controller.steer(input)
   }
 
@@ -370,6 +370,18 @@ export class ConversationManager implements ChatControllerApi {
 
   steerQueued(id?: string): boolean {
     return this._active.controller.steerQueued(id)
+  }
+
+  queueMessages(messages: readonly QueuedMessage[]): void {
+    for (const message of messages) {
+      const { text, attachments } = message.input
+      if (attachments.length === 0 && managerCommandToken(text)) void this.submit(text)
+      else this._active.controller.queueMessages([message])
+    }
+  }
+
+  takeUnsent(): readonly QueuedMessage[] {
+    return this._active.controller.takeUnsent()
   }
 
   removeQueuedPrompt(id: string): boolean {

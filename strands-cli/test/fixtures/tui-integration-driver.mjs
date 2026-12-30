@@ -13,6 +13,8 @@ import { TerminalScreen } from './terminal-screen.mjs'
 const ANSI_ESCAPE = new RegExp(String.raw`\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007]*(?:\u0007|\u001b\\))`, 'gu')
 const SCREEN_QUIET_MS = 75
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds))
+/** An Enter that follows another one sooner could be the first one held down, so it answers no question. */
+const NEW_ENTER_MS = 750
 // Read the idle generation and turn count the live observer records; a missing or half-written file reads as none.
 const readLiveIdle = () => {
   try {
@@ -234,6 +236,7 @@ async function main() {
       terminal.write('\r')
       if (approve) {
         await waitFor(['Enter choose'], 8_000, false, start)
+        await sleep(NEW_ENTER_MS)
         terminal.write('\r')
       }
       await waitForStableScreen([...markers, 'Worked for', 'Enter to send'], 15_000, start)
@@ -445,6 +448,7 @@ async function main() {
       await waitFor(['request approval'], 2_000, false)
       terminal.write('\r')
       await waitFor(['Allow once'], 8_000, false)
+      await sleep(NEW_ENTER_MS)
       terminal.write('\r')
       await waitFor(['Approval accepted', '__CHAT_IDLE__'], 8_000, false)
     } else if (setupExportMode) {

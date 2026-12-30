@@ -126,6 +126,7 @@ async function mount(
 const DOWN = '\u001b[B'
 const RIGHT = '\u001b[C'
 const LEFT = '\u001b[D'
+
 describe('mounted panel resizing', () => {
   it('keeps voice controls focused across clicks, sections, scrolling, and resize', async () => {
     const { controller } = createController()

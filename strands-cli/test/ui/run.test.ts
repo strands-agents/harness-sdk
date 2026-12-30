@@ -861,6 +861,7 @@ describe('runInkChat', () => {
           throw new Error('Renderer cleanup failed')
         },
         cleanup,
+        rerender: () => {},
         waitUntilExit: async () => {},
       })) as never,
     })

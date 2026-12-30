@@ -258,7 +258,14 @@ const errorKeys = ({ panel }: ViewOf<'error'>): PanelKeys =>
     ],
   })
 
-const loadingKeys: PanelKeys = { areas: [], focus: 'models', back: close }
+/** What the user types while a list loads already searches it. */
+const loadingKeys = ({ panelQuery: query, modelPanelFocus: focus }: PanelView): PanelKeys => ({
+  areas: [],
+  focus,
+  search: { query, results: false, atTop: false, afterClear: 'models' },
+  enterLeaves: false,
+  back: close,
+})
 
 const toggleProfiles = (actions: PanelActions): void => actions.activateProfile(AWS_PROFILE_TOGGLE)
 
@@ -298,8 +305,8 @@ function profileArea(view: ViewOf<'models'>): PanelAreaKeys {
 
 function modelKeys(view: ViewOf<'models'>): PanelKeys {
   const { panel, row, rows } = view
-  // A panel that waits for the agent to reload takes no keys.
-  if (panel.loading) return panel.focusModels ? { ...loadingKeys, back: nothing } : loadingKeys
+  // A panel that waits for the agent to reload cannot close.
+  if (panel.loading) return { ...loadingKeys(view), ...(panel.focusModels ? { back: nothing } : {}) }
   const list: PanelAreaKeys = {
     id: 'models',
     ...moveRows(view, 'model'),
@@ -604,7 +611,7 @@ const PANEL_KEYS: { [Kind in Exclude<ChatPanel['kind'], 'dev'>]: (view: ViewOf<K
     ),
   sessions: (view) =>
     view.panel.loading
-      ? loadingKeys
+      ? loadingKeys(view)
       : searchableList(
           view,
           { ...moveRows(view, 'session'), ...open('open', view.row) },

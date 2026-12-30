@@ -6,7 +6,6 @@ import { toolActivity, toolGroupActivity } from '../../src/ui/chat/transcript-tu
 import { TurnView } from '../../src/ui/chat/transcript-turn.js'
 import { DEFAULT_CHAT_SETTINGS } from '../../src/ui/chat/types.js'
 import { type ChatTurn } from '../../src/agent/types.js'
-import { TURN_ACTIVITY, turnActivity, turnActivityText } from '../../src/ui/chat/turn-status.js'
 import { isOnScreenQuestionTool } from '../../src/ui/chat/state.js'
 
 const turn: ChatTurn = {
@@ -55,29 +54,5 @@ describe('isOnScreenQuestionTool', () => {
 
   it.each(['strands_dev_optimize', 'strands_config', 'shell'])('shouldNotMatch%s', (name) => {
     expect(isOnScreenQuestionTool(name)).toBe(false)
-  })
-})
-
-describe('the turn line while a question is on screen', () => {
-  const asking = (status: 'running' | 'success'): ChatTurn => ({
-    ...turn,
-    entries: [{ id: 'tool-1', type: 'tool', toolUseId: 'use-1', name: 'strands_dev_confirm', status, input: {} }],
-  })
-
-  it('shouldSayItWaitsForTheDeveloperRatherThanWorking', () => {
-    expect(turnActivity(asking('running'), false)).toBe('awaitingAnswer')
-  })
-
-  it('shouldKeepWorkingWhenTheQuestionIsAnswered', () => {
-    expect(turnActivity(asking('success'), false)).toBe('working')
-  })
-
-  it('shouldLeaveApprovalAhead', () => {
-    expect(turnActivity(asking('running'), true)).toBe('awaitingApproval')
-  })
-
-  it('shouldNotOfferEscBecauseTheQuestionOwnsIt', () => {
-    expect(TURN_ACTIVITY.awaitingAnswer.interruptible).toBe(false)
-    expect(turnActivityText('awaitingAnswer', asking('running'), '|')).toBe('◆ Waiting for your answer')
   })
 })

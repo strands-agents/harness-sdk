@@ -26,6 +26,7 @@ export function PermissionPanel({
   selected,
   viewportStart,
   scroll,
+  notice,
   width,
   height,
   pressedRow,
@@ -38,6 +39,7 @@ export function PermissionPanel({
   selected: number
   viewportStart: number
   scroll: number
+  notice?: string
   width: number
   height: number
   pressedRow?: number
@@ -56,7 +58,11 @@ export function PermissionPanel({
       Math.ceil(rows.length / columns)
     ) * columns
   const visibleRows = rows.slice(start, start + layout.optionCapacity)
-  const description = rows[selected]?.description ?? ''
+  const description = (
+    <Text {...(notice ? { color: warning } : { dimColor: true })} wrap="truncate-end">
+      {notice ?? rows[selected]?.description.split('\n')[0]}
+    </Text>
+  )
   const title = (
     <Text color={warning} bold wrap="truncate-end">
       {panel.title}
@@ -104,9 +110,7 @@ export function PermissionPanel({
                   flexShrink={0}
                   overflow="hidden"
                 >
-                  <Text dimColor wrap="truncate-end">
-                    {description.split('\n')[0]}
-                  </Text>
+                  {description}
                 </Box>
               ) : null}
             </Box>
@@ -121,9 +125,7 @@ export function PermissionPanel({
           {choices}
           {layout.descriptionHeight > 0 ? (
             <Box paddingX={1} flexShrink={0} overflow="hidden">
-              <Text dimColor wrap="truncate-end">
-                {description.split('\n')[0]}
-              </Text>
+              {description}
             </Box>
           ) : null}
         </PanelSection>

@@ -273,6 +273,7 @@ export function ResourcePanel({
   pressedControl,
   hoveredControl,
   detailScroll,
+  permissionNotice,
   rows: allRows,
   energyFrame = 0,
   onPanelElement,
@@ -302,6 +303,7 @@ export function ResourcePanel({
   pressedControl?: string
   hoveredControl?: string
   detailScroll: number
+  permissionNotice?: string
   rows: readonly ChatPanelRow[]
   energyFrame?: number
   onPanelElement?: (element: DOMElement | null) => void
@@ -392,6 +394,7 @@ export function ResourcePanel({
         selected={selected}
         viewportStart={viewportStart}
         scroll={detailScroll}
+        {...(permissionNotice ? { notice: permissionNotice } : {})}
         width={width}
         height={height}
         {...(pressedRow !== undefined ? { pressedRow } : {})}

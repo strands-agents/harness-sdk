@@ -119,7 +119,6 @@ export function PromptEditor({
   input,
   cursor,
   panelStatus,
-  busyStatus,
   placeholder,
   actionableCommandToken,
   width = 80,
@@ -138,7 +137,6 @@ export function PromptEditor({
   input: string
   cursor: number
   panelStatus?: string
-  busyStatus?: string
   placeholder?: string
   actionableCommandToken?: string
   width?: number
@@ -157,16 +155,16 @@ export function PromptEditor({
   const theme = useTheme()
   const newlineKey = useNewlineKey()
   const cursorRow = useRef<DOMElement>(null)
-  const status = busyStatus ?? panelStatus
   const attachmentRows =
-    children || status ? 0 : draftAttachmentRows(attachments.length, attachmentsWidth(width), maxHeight)
+    children || panelStatus ? 0 : draftAttachmentRows(attachments.length, attachmentsWidth(width), maxHeight)
   const height =
     fixedHeight ??
     Math.min(
       maxHeight,
-      promptEditorHeight(input, cursor, width, maxRows, Boolean(status && !children), party, maxHeight) + attachmentRows
+      promptEditorHeight(input, cursor, width, maxRows, Boolean(panelStatus && !children), party, maxHeight) +
+        attachmentRows
     )
-  if (children || status) {
+  if (children || panelStatus) {
     return (
       <PromptSurface
         width={width}
@@ -177,7 +175,7 @@ export function PromptEditor({
         energyFrame={energyFrame}
         transparent={transparent}
       >
-        {children ?? <Text {...(busyStatus ? { color: theme.accent } : { dimColor: true })}>{status}</Text>}
+        {children ?? <Text dimColor>{panelStatus}</Text>}
       </PromptSurface>
     )
   }

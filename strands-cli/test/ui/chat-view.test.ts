@@ -2325,7 +2325,7 @@ describe('ChatView', () => {
     }
   })
 
-  it('renders compaction status inside the composer instead of as a panel', () => {
+  it('renders compaction status above the message box, which stays open for typing', () => {
     const output = renderView({
       snapshot: snapshot({ composerStatus: 'Compacting context...' }),
       terminalWidth: 100,
@@ -2333,7 +2333,8 @@ describe('ChatView', () => {
     })
 
     expect(output).toContain('| Compacting context...')
-    expect(output).not.toContain('Enter to send')
+    expect(output).toContain('Enter to queue')
+    expect(output.indexOf('Compacting context...')).toBeLessThan(output.indexOf('┌'))
   })
 
   it('renders sent peer messages as transcript message bands', () => {

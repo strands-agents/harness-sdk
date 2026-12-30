@@ -11,26 +11,28 @@ import { isOnScreenQuestionTool } from './state.js'
 export const PAUSED_MARKER = '◆'
 
 /** What the chat is doing, shown on the line above the message box. */
-export type TurnActivity =
+type TurnActivity =
   | 'working'
   | 'awaitingApproval'
-  | 'awaitingAnswer'
   | 'waitingForResponse'
   | 'reviewingBackground'
   | 'respondingToPeer'
   | 'interrupting'
+  | 'changing'
 
-export const TURN_ACTIVITY: Record<TurnActivity, { label: string; animated: boolean; interruptible: boolean }> = {
+const TURN_ACTIVITY: Record<TurnActivity, { label: string; animated: boolean; interruptible: boolean }> = {
   working: { label: 'Working', animated: true, interruptible: true },
   // The approval prompt owns Esc, so the turn line does not advertise interrupting.
   awaitingApproval: { label: 'Waiting for approval', animated: false, interruptible: false },
-  // The question on screen owns Esc too, and nothing runs until it is answered.
-  awaitingAnswer: { label: 'Waiting for your answer', animated: false, interruptible: false },
   waitingForResponse: { label: 'Waiting for model response', animated: true, interruptible: true },
   reviewingBackground: { label: 'Reviewing background result', animated: true, interruptible: true },
   respondingToPeer: { label: 'Responding to', animated: true, interruptible: true },
   interrupting: { label: 'Interrupting', animated: true, interruptible: false },
+  // `composerStatus` says what changes.
+  changing: { label: '', animated: true, interruptible: false },
 }
+
+type ActivitySnapshot = Pick<ChatSnapshot, 'status' | 'activeTurn' | 'panel' | 'composerStatus' | 'workingWord'>
 
 export const isPendingQuestion = (entry: ChatEntry): boolean =>
   entry.type === 'tool' && entry.status === 'running' && isOnScreenQuestionTool(entry.name)
@@ -41,35 +43,28 @@ export const askingOnScreen = ({ entries }: ChatTurn): boolean => entries.some(i
 export const isSilentOpening = ({ prompt, source, attachments }: ChatTurn): boolean =>
   prompt === '' && source === undefined && !attachments?.length
 
-export function turnActivity(turn: ChatTurn, awaitingApproval: boolean): TurnActivity {
-  if (awaitingApproval) return 'awaitingApproval'
-  if (askingOnScreen(turn)) return 'awaitingAnswer'
-  if (turn.responseDelayed) return 'waitingForResponse'
-  if (turn.source === 'background') return 'reviewingBackground'
-  return turn.source === 'peer' ? 'respondingToPeer' : 'working'
-}
-
 /** What the line above the message box says. There is none while nothing runs or a question on screen says it all. */
 export function chatActivity({
   status,
   activeTurn,
   panel,
-}: Pick<ChatSnapshot, 'status' | 'activeTurn' | 'panel'>): TurnActivity | undefined {
+  composerStatus,
+}: ActivitySnapshot): TurnActivity | undefined {
+  // A panel in the message box says itself what it waits for.
+  if (composerStatus && (!panel || panel.kind === 'dev')) return 'changing'
   if (status === 'interrupting') return 'interrupting'
   if (activeTurn?.status !== 'running' || isSilentOpening(activeTurn) || askingOnScreen(activeTurn)) return undefined
-  return turnActivity(activeTurn, panel?.kind === 'permission')
+  if (panel?.kind === 'permission') return 'awaitingApproval'
+  if (activeTurn.responseDelayed) return 'waitingForResponse'
+  if (activeTurn.source === 'background') return 'reviewingBackground'
+  return activeTurn.source === 'peer' ? 'respondingToPeer' : 'working'
 }
 
-export function turnActivityText(
-  activity: TurnActivity,
-  turn: ChatTurn | undefined,
-  spinner: string,
-  workingWord = TURN_ACTIVITY.working.label
-): string {
-  const { animated } = TURN_ACTIVITY[activity]
-  const label = activity === 'working' ? workingWord : TURN_ACTIVITY[activity].label
-  const subject = turn && activity === 'respondingToPeer' ? `${label} ${peerNames(turn)}` : label
-  return `${animated ? spinner : PAUSED_MARKER} ${subject}`
+function activityLabel(activity: TurnActivity, { workingWord, composerStatus, activeTurn }: ActivitySnapshot): string {
+  const { label } = TURN_ACTIVITY[activity]
+  if (activity === 'working') return workingWord ?? label
+  if (activity === 'changing') return composerStatus ?? label
+  return activity === 'respondingToPeer' && activeTurn ? `${label} ${peerNames(activeTurn)}` : label
 }
 
 function peerNames(turn: ChatTurn): string {
@@ -87,7 +82,7 @@ export function TurnStatusLine({
   width,
   rows,
 }: {
-  snapshot: Pick<ChatSnapshot, 'status' | 'activeTurn' | 'panel' | 'parentAgent' | 'settings' | 'workingWord'>
+  snapshot: ActivitySnapshot & Pick<ChatSnapshot, 'parentAgent' | 'settings'>
   width: number
   rows: number
 }): ReactElement {
@@ -95,7 +90,7 @@ export function TurnStatusLine({
   const activity = chatActivity(snapshot)
   const { animated, interruptible } = TURN_ACTIVITY[activity ?? 'working']
   const spinner = useSpinner(activity !== undefined && animated, snapshot.settings.animations)
-  const text = activity ? turnActivityText(activity, snapshot.activeTurn, spinner, snapshot.workingWord) : ''
+  const text = activity ? `${animated ? spinner : PAUSED_MARKER} ${activityLabel(activity, snapshot)}` : ''
   const interruptKey = snapshot.parentAgent ? 'ctrl+c' : 'esc'
   const longHint = ` (${interruptKey} to interrupt)`
   const hint = stringWidth(text + longHint) <= width - 2 ? longHint : ` (${interruptKey})`

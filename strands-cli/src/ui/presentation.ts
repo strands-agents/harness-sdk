@@ -62,6 +62,8 @@ export interface PermissionLine {
 }
 
 export const PERMISSION_LABEL_WIDTH = 9
+/** The rows that a reason takes before the call's own details; the whole text follows them. */
+const REASON_ROWS = 3
 
 export function permissionLines(
   panel: ChatPermissionPanel,
@@ -71,16 +73,12 @@ export function permissionLines(
 ): PermissionLine[] {
   const { request } = panel
   const lines: PermissionLine[] = []
-  const field = (
-    label: string,
-    value: string,
-    style: Omit<PermissionLine, 'label' | 'text'> = {},
-    wrap: typeof wrapCells = wrapCells
-  ): void => {
-    for (const [index, text] of wrap(value, Math.max(1, width - PERMISSION_LABEL_WIDTH)).entries()) {
-      lines.push({ label: index === 0 ? label : '', text, ...style })
-    }
+  const textWidth = Math.max(1, width - PERMISSION_LABEL_WIDTH)
+  const add = (label: string, rows: readonly string[], style: Omit<PermissionLine, 'label' | 'text'> = {}): void => {
+    lines.push(...rows.map((text, index) => ({ label: index === 0 ? label : '', text, ...style })))
   }
+  const field = (label: string, value: string, style: Omit<PermissionLine, 'label' | 'text'> = {}): void =>
+    add(label, wrapCells(value, textWidth), style)
   field('Tool', request.toolName, { color: palette.accent, bold: true })
   const scope = panel.stage ? request.scopes?.[selected] : undefined
   if (scope) {
@@ -92,10 +90,13 @@ export function permissionLines(
   if (request.action !== undefined) {
     field('Action', escapePermissionText(request.action), { bold: true })
   }
-  if (request.reason !== undefined) {
-    field('Reason', escapePermissionText(request.reason), { color: palette.warning }, wrapWords)
-  }
   const diff = request.diff
+  const reason = request.reason === undefined ? [] : wrapWords(escapePermissionText(request.reason), textWidth)
+  // Without an action, only the input shows what the call does.
+  const inputFirst = request.action === undefined && !diff
+  if (inputFirst) field('Input', panel.body ?? '')
+  const longReason = !inputFirst && reason.length > REASON_ROWS
+  add('Reason', longReason ? cutRows(reason, REASON_ROWS, textWidth) : reason, { color: palette.warning })
   if (diff && !FILE_TOOLS.has(request.toolName)) {
     field('File', diff.path)
   }
@@ -110,10 +111,14 @@ export function permissionLines(
       dimColor: line.kind === 'header',
     })
   }
-  if (!diff || diff.truncated) {
-    field('Input', panel.body ?? '')
-  }
+  if (diff ? diff.truncated : !inputFirst) field('Input', panel.body ?? '')
+  if (longReason) add('Reason', reason, { color: palette.warning })
   return lines
+}
+
+function cutRows(rows: readonly string[], count: number, width: number): string[] {
+  const last = wrapCells(rows[count - 1]!, Math.max(1, width - 2))[0]
+  return [...rows.slice(0, count - 1), `${last} …`]
 }
 
 export function maxDetailScroll(

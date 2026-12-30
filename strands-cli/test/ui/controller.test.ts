@@ -7,6 +7,7 @@ import { ChatController } from '../../src/ui/chat/controller.js'
 import type { DevChatCommand, DevChatCommandContext, DevChatPanelView } from '../../src/ui/chat/controller.js'
 import { ConversationManager } from '../../src/ui/chat/conversations.js'
 import {
+  type ChatAttachment,
   type ChatBackend,
   type ChatConfigurationSource,
   type ChatContextUsage,
@@ -1766,7 +1767,12 @@ describe('ChatController', () => {
         status: 'idle',
         pendingSteering: [],
         queuedPrompts: [],
-        notices: [expect.objectContaining({ status: 'error', text: expect.stringContaining('worker stopped') })],
+        notices: [
+          expect.objectContaining({
+            status: 'error',
+            text: expect.stringContaining('worker stopped\ndelivery uncertain'),
+          }),
+        ],
       })
       expect(controller.getSnapshot().completedTurns[0]?.entries).toEqual([])
       await controller.dispose()
@@ -2597,6 +2603,57 @@ describe('ChatController', () => {
       status: 'delivered',
       text: 'bedrock/latest-model · Context window unknown',
     })
+  })
+
+  it('keeps the current model when it is chosen again after a change was queued', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    const currentId = 'bedrock/current-model'
+    const target = backend(async function* () {
+      yield* []
+      await gate
+      return { stopReason: 'endTurn' }
+    })
+    target.info = () => ({ model: currentId })
+    target.modelChangeMode = (modelId) => (modelId === currentId ? 'live' : 'restart')
+    target.switchModel = vi.fn(async (modelId) => modelId)
+    target.restartModel = vi.fn(async (modelId) => modelId)
+    const controller = new ChatController(target)
+    const running = controller.submit('long task')
+    await controller.submit('/model bedrock/next-model')
+    await controller.submit(`/model ${currentId}`)
+    release()
+    await running
+
+    expect(target.switchModel).toHaveBeenCalledExactlyOnceWith(currentId)
+    expect(target.restartModel).not.toHaveBeenCalled()
+    expect(controller.getSnapshot().runtime.model).toBe(currentId)
+  })
+
+  it('stays busy until a model change queued in a turn is done, so that no reload starts before it', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    const target = backend(async function* () {
+      yield* []
+      await gate
+      return { stopReason: 'endTurn' }
+    })
+    let model = 'bedrock/current-model'
+    target.info = () => ({ model })
+    target.modelChangeMode = () => 'restart'
+    target.restartModel = async (modelId) => (model = modelId)
+    const controller = new ChatController(target)
+    const running = controller.submit('long task')
+    await controller.submit('/model bedrock/next-model')
+    const idleModels = new Set<string>()
+    controller.subscribe(() => {
+      if (!controller.busy) idleModels.add(model)
+    })
+
+    release()
+    await running
+
+    expect([...idleModels]).toEqual(['bedrock/next-model'])
   })
 
   it('blocks agent replacement while background work is unresolved', async () => {
@@ -3459,7 +3516,7 @@ describe('ChatController', () => {
     expect(controller.getSnapshot().panel).toBeUndefined()
   })
 
-  it('shows compaction in the composer while work is active without opening a panel', async () => {
+  it('shows compaction without a panel and sends what was typed meanwhile when it is over', async () => {
     let release!: () => void
     const gate = new Promise<void>((resolve) => {
       release = resolve
@@ -3475,15 +3532,22 @@ describe('ChatController', () => {
     await vi.waitFor(() => expect(controller.getSnapshot().composerStatus).toBe('Compacting context...'))
 
     expect(controller.getSnapshot().panel).toBeUndefined()
-    await expect(controller.submit('do not queue')).resolves.toBeUndefined()
+    void controller.submit('typed meanwhile')
+    expect(controller.getSnapshot()).toMatchObject({
+      completedTurns: [],
+      queuedPrompts: [{ prompt: 'typed meanwhile' }],
+    })
     release()
     await compacting
 
     expect(controller.getSnapshot().composerStatus).toBeUndefined()
+    await vi.waitFor(() =>
+      expect(controller.getSnapshot().completedTurns).toMatchObject([{ prompt: 'typed meanwhile', status: 'complete' }])
+    )
     expect(controller.getSnapshot().queuedPrompts).toEqual([])
   })
 
-  it('shows clearing in the composer while work is active without opening a panel', async () => {
+  it('shows clearing without a panel and sends what was typed meanwhile when it is over', async () => {
     let release!: () => void
     const gate = new Promise<void>((resolve) => {
       release = resolve
@@ -3498,11 +3562,18 @@ describe('ChatController', () => {
     await vi.waitFor(() => expect(controller.getSnapshot().composerStatus).toBe('Starting fresh conversation...'))
 
     expect(controller.getSnapshot().panel).toBeUndefined()
-    await expect(controller.submit('do not queue')).resolves.toBeUndefined()
+    void controller.submit('typed meanwhile')
+    expect(controller.getSnapshot()).toMatchObject({
+      completedTurns: [],
+      queuedPrompts: [{ prompt: 'typed meanwhile' }],
+    })
     release()
     await clearing
 
     expect(controller.getSnapshot().composerStatus).toBeUndefined()
+    await vi.waitFor(() =>
+      expect(controller.getSnapshot().completedTurns).toMatchObject([{ prompt: 'typed meanwhile', status: 'complete' }])
+    )
     expect(controller.getSnapshot().queuedPrompts).toEqual([])
   })
 
@@ -4228,6 +4299,84 @@ describe('dev chat commands', () => {
 
     expect(attach).toHaveBeenCalledTimes(1)
     expect(controller.getSnapshot().notices).toContainEqual(expect.objectContaining({ text: 'Resumed view' }))
+  })
+})
+
+describe('a message sent while a change is applied', () => {
+  const model = 'bedrock/next-model'
+
+  function changingModel() {
+    let finish!: (error?: Error) => void
+    const restarted = new Promise<string>((resolve, reject) => {
+      finish = (error) => (error ? reject(error) : resolve(model))
+    })
+    const ran: unknown[] = []
+    const target = idleBackend({
+      restartModel: () => restarted,
+      stream: async function* (prompt) {
+        ran.push(prompt)
+        yield* []
+        return { stopReason: 'endTurn' }
+      },
+      streamShell: async function* (command) {
+        ran.push(`!${command}`)
+        yield* []
+        return { stopReason: 'endTurn' }
+      },
+    })
+    return { controller: new ChatController(target), ran, finish }
+  }
+
+  it('waits, and then goes to the agent with its file or runs as a shell command', async () => {
+    const { controller, ran, finish } = changingModel()
+    const content = { document: { name: 'notes md', format: 'md', source: { text: 'hello' } } } as const
+    const file: ChatAttachment = { path: '/tmp/notes.md', name: 'notes.md', size: 5, kind: 'document', content }
+    const changing = controller.submit(`/model ${model}`)
+    const sent = [controller.submit({ text: 'read this', attachments: [file] }), controller.submit('!pwd')]
+    expect(await controller.setSettings({ updatePrompts: false })).toBe(true)
+    expect(controller.getSnapshot().queuedPrompts).toMatchObject([{ prompt: 'read this' }, { prompt: '!pwd' }])
+    expect(ran).toEqual([])
+
+    finish()
+    await Promise.all([changing, ...sent])
+    expect(ran).toEqual([[{ text: 'read this' }, content], '!pwd'])
+  })
+
+  it('runs the messages when the change fails', async () => {
+    const { controller, ran, finish } = changingModel()
+    const changing = controller.submit(`/model ${model}`)
+    const sent = [controller.submit('hello'), controller.submit('again')]
+
+    finish(new Error('no access'))
+    await Promise.all([changing, ...sent])
+
+    expect(ran).toEqual(['hello', 'again'])
+  })
+
+  it('keeps the result of an export and the question of a background tool open', async () => {
+    let finishExport!: (path: string) => void
+    let ask!: (request: ChatPermissionRequest) => void
+    const target = idleBackend({
+      watchPermissions: (listener) => {
+        ask = listener
+        return () => {}
+      },
+    })
+    const controller = new ChatController(target, {
+      exportAgentProject: () => new Promise((resolve) => (finishExport = resolve)),
+    })
+    const exporting = controller.submit('/export python /tmp/agent.zip')
+    const sent = controller.submit('hello')
+    finishExport('/tmp/agent.zip')
+    ask({ id: 'request-1', toolName: 'shell', input: { command: 'ls' }, options: [] })
+    await Promise.all([exporting, sent])
+
+    expect(controller.getSnapshot()).toMatchObject({
+      completedTurns: [{ prompt: 'hello' }],
+      panel: { kind: 'export', title: 'Export complete' },
+    })
+    controller.dismissPanel()
+    expect(controller.getSnapshot().panel).toMatchObject({ kind: 'permission', request: { id: 'request-1' } })
   })
 })
 

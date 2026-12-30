@@ -8,6 +8,8 @@ import { chooseHarness, WorkspaceReplacementConfirmation } from '../../src/dev/p
 import type { DevWorkspace } from '../../src/dev/workspace.js'
 import * as projectWatch from '../../src/project/watch.js'
 import { sanitizeTerminalText } from '../../src/terminal/text.js'
+import { ComposerMemory } from '../../src/ui/chat/composer-memory.js'
+import { startingSnapshot, WaitingChat } from '../../src/ui/chat/waiting-chat.js'
 import { ChatRoot } from '../../src/ui/app.js'
 import { ChatController, type ChatControllerApi } from '../../src/ui/chat/controller.js'
 import { ConversationManager } from '../../src/ui/chat/conversations.js'
@@ -339,6 +341,9 @@ describe('dev startup screen', () => {
       }
       const instance = render(
         createElement(ChatRoot, {
+          controller: new WaitingChat(startingSnapshot(), () => {}),
+          starting: true,
+          composer: new ComposerMemory(),
           intro: true,
           setup: false,
           setupBridge: { request: () => {}, confirmMcp: async () => true },
@@ -378,6 +383,9 @@ describe('dev startup screen', () => {
     const frame = captureFrame(output)
     const logo = (): string[] => frame().slice(0, 18)
     const root = {
+      controller: new WaitingChat(startingSnapshot(), () => {}),
+      starting: true,
+      composer: new ComposerMemory(),
       intro: true,
       setup: false,
       setupBridge: { request: () => {}, confirmMcp: async () => true },
@@ -394,7 +402,7 @@ describe('dev startup screen', () => {
       const playing = logo()
       await vi.advanceTimersByTimeAsync(openAfterMs - FROG_INTRO_DURATION_MS / 2)
 
-      instance.rerender(createElement(ChatRoot, { ...root, controller }))
+      instance.rerender(createElement(ChatRoot, { ...root, controller, starting: false }))
       await vi.advanceTimersByTimeAsync(FROG_INTRO_DURATION_MS + 500 - openAfterMs)
       const resting = logo()
       await vi.advanceTimersByTimeAsync(1_000)

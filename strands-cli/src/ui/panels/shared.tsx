@@ -1,6 +1,7 @@
 import { type ReactElement, type ReactNode } from 'react'
 import { type DOMElement } from '#ink'
 import { type ChatPanel, type ChatPanelRow, type ChatPanelFilter } from '../chat/controller.js'
+import { useSpinner } from '../animation.js'
 import { Cursor } from '../text-input.js'
 import { Box, Text, useTheme } from '../theme.js'
 import {
@@ -10,6 +11,7 @@ import {
   PANEL_SECTION_HEADER_HEIGHT,
   PANEL_SECTION_PADDING_X,
   trailingWindowStart,
+  type ModelPanelFocus,
 } from '../interaction.js'
 
 export interface PanelRowsProps {
@@ -88,6 +90,33 @@ export function PanelSearchHeader({
         {query || (focused ? '' : placeholder)}
         {focused ? <Cursor /> : null}
       </Text>
+    </Box>
+  )
+}
+
+/** A list that loads, with what already searches it. */
+export function LoadingList({
+  label,
+  query,
+  focus,
+  height,
+  animate,
+}: {
+  label: string
+  query: string
+  focus: ModelPanelFocus
+  height: number
+  animate: boolean
+}): ReactElement {
+  const { accent } = useTheme()
+  const spinner = useSpinner(true, animate)
+  return (
+    <Box flexGrow={1} height={height} flexDirection="column" alignItems="center" justifyContent="center">
+      <Box>
+        <Text color={accent}>{spinner} </Text>
+        <Text dimColor>{label}</Text>
+      </Box>
+      {focus === 'search' ? <PanelSearchHeader query={query} placeholder="" focused /> : null}
     </Box>
   )
 }

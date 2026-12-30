@@ -4,9 +4,15 @@ import stringWidth from 'string-width'
 
 import type { ChatSessionsPanel } from '../chat/controller.js'
 import { sectionedPanelSidebarWidth, type ModelPanelFocus } from '../interaction.js'
-import { PanelItemHeader, PanelSearchHeader, type PanelRowsProps, PanelSection, PanelSectionList } from './shared.js'
+import {
+  LoadingList,
+  PanelItemHeader,
+  PanelSearchHeader,
+  type PanelRowsProps,
+  PanelSection,
+  PanelSectionList,
+} from './shared.js'
 import { Box, Text, useTheme } from '../theme.js'
-import { useSpinner } from '../animation.js'
 
 interface SessionColumnWidths {
   label: number
@@ -74,15 +80,9 @@ export function SessionsPanel({
   onFilterElement?: (id: string, element: DOMElement | null) => void
   onSearchElement?: (element: DOMElement | null) => void
 }): ReactElement {
-  const { accent, selection } = useTheme()
-  const spinner = useSpinner(panel.loading === true, animate)
+  const { selection } = useTheme()
   if (panel.loading) {
-    return (
-      <Box flexGrow={1} height={height} alignItems="center" justifyContent="center">
-        <Text color={accent}>{spinner} </Text>
-        <Text dimColor>Loading sessions</Text>
-      </Box>
-    )
+    return <LoadingList label="Loading sessions" query={query} focus={focus} height={height} animate={animate} />
   }
   const sidebarWidth = sectionedPanelSidebarWidth(width)
   const tableWidth = Math.max(1, width - sidebarWidth - 4)

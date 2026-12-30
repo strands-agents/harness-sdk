@@ -126,17 +126,19 @@ import {
   type FailedTurn,
   type FailedTurnRecord,
   type NewChatPanel,
+  type QueuedMessage,
 } from './types.js'
 
 export * from './types.js'
 
-const EXIT_WORDS = new Set(['exit', 'quit', '/exit'])
+export const EXIT_WORDS = new Set(['exit', 'quit', '/exit'])
 const LIVE_LOCAL_COMMAND_NAMES = new Set(['help', 'docs', 'settings', 'context', 'model', 'config', 'permissions'])
 const MAX_PENDING_PEER_MESSAGES = 32
 const MAX_PEER_DELIVERY_ATTEMPTS = 3
 const PEER_RETRY_HINT = 'The agent messages stay queued. They are sent again after your next message.'
 const TOOL_OUTPUT_EMIT_INTERVAL_MS = 32
 const RESPONSE_DELAY_NOTICE_MS = 30_000
+const PANELS_KEPT_FOR_TURN = new Set<ChatPanel['kind']>(['error', 'export', 'permission'])
 const HARNESS_DOCS_URL = 'https://strandsagents.com/docs/user-guide/harness/'
 
 const EXPORT_PYTHON = 'export:python'
@@ -285,6 +287,7 @@ export class ChatController implements ChatControllerApi {
   private _deferredModelNoticeId: string | undefined
   private _resourceChanging = false
   private _composerStatus: string | undefined
+  private _unsent: readonly QueuedMessage[] = []
   private _closed = false
   private _exitCode: number | undefined
   private _hardExitCode: number | undefined
@@ -507,7 +510,8 @@ export class ChatController implements ChatControllerApi {
       this._execution !== undefined ||
       this._nextSubmissionToRun() !== undefined ||
       this._pendingSubmissionRun !== undefined ||
-      this._resourceChanging
+      this._resourceChanging ||
+      this._deferredModelRestart !== undefined
     )
   }
 
@@ -655,11 +659,8 @@ export class ChatController implements ChatControllerApi {
     ) {
       return this._executeSubmission(prompt)
     }
-    if (this._execution || this._pendingSubmissionRun || this._nextSubmissionToRun()) {
+    if (this._execution || this._pendingSubmissionRun || this._nextSubmissionToRun() || this._resourceChanging) {
       return this._enqueueSubmission(submission)
-    }
-    if (this._resourceChanging) {
-      return undefined
     }
     return this._executeSubmission(submission)
   }
@@ -696,14 +697,6 @@ export class ChatController implements ChatControllerApi {
     if (prompt.startsWith('!')) {
       return this.busy ? this._enqueueSubmission(prompt) : this._executeSubmission(prompt)
     }
-    if (
-      this._resourceChanging &&
-      !this._execution &&
-      !this._pendingSubmissionRun &&
-      this._pendingSubmissions.length === 0
-    ) {
-      return undefined
-    }
     if (!this.busy) {
       return this._executeSubmission(prompt)
     }
@@ -733,6 +726,29 @@ export class ChatController implements ChatControllerApi {
     }
     this._emit()
     return true
+  }
+
+  queueMessages(messages: readonly QueuedMessage[]): void {
+    if (this._closed || messages.length === 0) return
+    this._insertBeforePeers(messages.map((message) => ({ ...message, kind: 'user', resolve: (): void => {} })))
+    this._emit()
+    this._startPendingSubmissions()
+  }
+
+  takeUnsent(): readonly QueuedMessage[] {
+    const unsent = this._unsent
+    this._unsent = []
+    if (unsent.length > 0) this._emit()
+    return unsent
+  }
+
+  /** What the user wrote for the cleared conversation must not go to the one that could not be cleared. */
+  private _clearFailed(title: string, message: string): void {
+    const waiting = this._pendingSubmissions.filter((pending) => pending.kind === 'user')
+    this._removePending(waiting)
+    for (const { resolve } of waiting) resolve(undefined)
+    this._unsent = waiting.map(({ id, input }) => ({ id, input }))
+    this._openError(title, 'clear', message)
   }
 
   updateQueuedPrompt(id: string, prompt: string): boolean {
@@ -1156,10 +1172,16 @@ export class ChatController implements ChatControllerApi {
   }
 
   cancelAndRecall(): ChatInputWithAttachments | undefined {
-    const answered = this._activeProjector?.hasVisibleEntries(this._settings.showReasoning) ?? true
-    const unanswered = answered ? undefined : this._execution?.sent
+    const execution = this._execution
+    if (!execution) {
+      const waiting = this._pendingSubmissions.filter((pending) => pending.kind === 'user').at(-1)
+      if (waiting) this.removeQueuedPrompt(waiting.id)
+      return waiting?.input
+    }
+    const unanswered =
+      execution.phase === 'running' && !execution.projector.hasVisibleEntries(this._settings.showReasoning)
     this.cancel()
-    return unanswered
+    return unanswered ? execution.sent : undefined
   }
 
   close(exitCode = 0): void {
@@ -1292,11 +1314,14 @@ export class ChatController implements ChatControllerApi {
     this._steeringDrain = drain
     const failed = (error: unknown): void => {
       // The model may have these, so they come back only if the turn is rolled back.
+      const unconfirmed: string[] = []
       for (const { input } of this._pendingSteering.splice(0)) {
-        if (typeof input !== 'string') this._execution?.peers.push(this._peerSubmission(input))
+        if (typeof input === 'string') unconfirmed.push(input)
+        else this._execution?.peers.push(this._peerSubmission(input))
       }
       if (!this._closed) {
-        this._addNotice('error', `Steering delivery could not be confirmed: ${errorMessage(error)}`)
+        const reason = `Steering delivery could not be confirmed: ${errorMessage(error)}`
+        this._addNotice('error', [reason, ...unconfirmed].join('\n'))
         this._emit()
       }
     }
@@ -1589,13 +1614,7 @@ export class ChatController implements ChatControllerApi {
       return false
     }
     if (this._execution) {
-      const supersededModelId = this._deferredModelRestart
-      const supersededNotice = this._notices.find((candidate) => candidate.id === this._deferredModelNoticeId)
-      if (supersededModelId && supersededNotice) {
-        supersededNotice.status = 'delivered'
-        supersededNotice.text =
-          `Model change to ${modelDisplayName(supersededModelId)} superseded by ` + modelDisplayName(modelId)
-      }
+      this._supersedeDeferredModel(modelId)
       this._deferredModelRestart = modelId
       const notice = this._addNotice(
         'running',
@@ -1725,6 +1744,7 @@ export class ChatController implements ChatControllerApi {
       ...(this._execution?.workingWord ? { workingWord: this._execution.workingWord } : {}),
       ...(this._mcpStartup ? { mcpStartup: { ...this._mcpStartup } } : {}),
       ...(this._composerStatus ? { composerStatus: this._composerStatus } : {}),
+      ...(this._unsent.length > 0 ? { unsent: this._unsent } : {}),
       ...(this._panel ? { panel: makePanel(this._panel.id, this._panel) } : {}),
       ...(this._configuration ? { configuration: this._configuration } : {}),
       ...(this._configurationDiffs ? { configurationDiffs: this._configurationDiffs } : {}),
@@ -2058,6 +2078,7 @@ export class ChatController implements ChatControllerApi {
     this._resourceChanging = true
     try {
       const selected = await this._backend.switchModel!(modelId)
+      this._supersedeDeferredModel(modelId)
       this._confirmModelSelection(modelId, selected ?? modelId)
       await this._saveToAgent('model', { model: modelId })
       return true
@@ -2069,6 +2090,16 @@ export class ChatController implements ChatControllerApi {
     } finally {
       this._finishResourceChange()
     }
+  }
+
+  private _supersedeDeferredModel(modelId: string): void {
+    const superseded = this._deferredModelRestart
+    const notice = this._notices.find((candidate) => candidate.id === this._deferredModelNoticeId)
+    this._deferredModelRestart = undefined
+    this._deferredModelNoticeId = undefined
+    if (!superseded || !notice) return
+    notice.status = 'delivered'
+    notice.text = `Model change to ${modelDisplayName(superseded)} superseded by ${modelDisplayName(modelId)}`
   }
 
   private _confirmModelSelection(modelId: string, selected: string, queued?: ChatNotice): void {
@@ -2440,13 +2471,12 @@ export class ChatController implements ChatControllerApi {
 
   private async _clearConversation(): Promise<void> {
     if (!this._backend.clear) {
-      this._openError('clear unavailable', 'clear', 'This backend cannot start a fresh conversation.')
+      this._clearFailed('clear unavailable', 'This backend cannot start a fresh conversation.')
       return
     }
     if (this._hasUnresolvedBackgroundTasks()) {
-      this._openError(
+      this._clearFailed(
         'clear blocked',
-        'clear',
         'Background work is still running or waiting to be delivered. Finish or cancel it before clearing.'
       )
       return
@@ -2488,7 +2518,7 @@ export class ChatController implements ChatControllerApi {
       this._panelStack.length = 0
       this._emit()
     } catch (error) {
-      this._openError('clear failed', 'clear', errorMessage(error))
+      this._clearFailed('clear failed', errorMessage(error))
     } finally {
       this._composerStatus = undefined
       this._finishResourceChange()
@@ -2994,6 +3024,8 @@ export class ChatController implements ChatControllerApi {
   }
 
   private async _applySettings(update: Partial<ChatSettings>, setting: string): Promise<boolean> {
+    // A dialog or a dev command can save a setting during another change, which then still has to end itself.
+    const alone = !this._resourceChanging
     this._resourceChanging = true
     try {
       await this._setSettings?.(update)
@@ -3004,7 +3036,8 @@ export class ChatController implements ChatControllerApi {
       this._openError('setting update failed', setting, errorMessage(error))
       return false
     } finally {
-      this._finishResourceChange()
+      if (alone) this._finishResourceChange()
+      else this._emit()
     }
   }
 
@@ -3370,10 +3403,13 @@ export class ChatController implements ChatControllerApi {
     this._deliveredBackgroundTaskIds.clear()
   }
 
+  /** A queued message can start its turn as a panel opens, so what the user has yet to read or answer stays. */
   private _closePanelsForTurn(): void {
     if (this._panel?.kind === 'dev') return
-    this._panel = undefined
-    this._panelStack.length = 0
+    const open = this._panel ? [...this._panelStack, this._panel] : []
+    const kept = open.filter(({ kind }) => PANELS_KEPT_FOR_TURN.has(kind))
+    this._panel = kept.pop()
+    this._panelStack.splice(0, this._panelStack.length, ...kept)
   }
 
   private _stopDevJobs(): void {
@@ -3654,7 +3690,7 @@ function isLiveLocalCommand(prompt: string): boolean {
   return invocation?.prefix === '/' && LIVE_LOCAL_COMMAND_NAMES.has(invocation.name.toLowerCase())
 }
 
-function normalizeChatInput(input: ChatInput): ChatInputWithAttachments {
+export function normalizeChatInput(input: ChatInput): ChatInputWithAttachments {
   return typeof input === 'string'
     ? { text: input.trim(), attachments: [] }
     : { text: input.text.trim(), attachments: [...input.attachments] }
