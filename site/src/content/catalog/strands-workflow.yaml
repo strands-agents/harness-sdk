@@ -1,0 +1,8 @@
+name: strands-workflow
+description: "Durable runs for Strands agents on SQLite or Postgres: a crashed run resumes after the last saved model or tool call, and can wait days for human approval."
+integrationType: plugin
+languages:
+  python:
+    package: strands-workflow
+github: https://github.com/varun7447/strands-workflow
+addedDate: 2026-12-22
