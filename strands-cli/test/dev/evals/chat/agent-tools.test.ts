@@ -415,7 +415,7 @@ describe('dev chat instructions', () => {
 })
 
 describe('dev chat part', () => {
-  it('shouldOfferTheSkillAndLetOnlyTheStatusSkipThePromptWhenThePartIsBuilt', () => {
+  it('shouldAskNoPermissionForReadsAndQuestionsWhenThePartIsBuilt', () => {
     const { part } = setup()
 
     expect(part.skills.map(({ name }) => name)).toEqual(['strands-evals', 'optimize', 'background-evals'])
@@ -429,10 +429,10 @@ describe('dev chat part', () => {
       ['strands_dev_open_evals_ui', true],
       ['strands_dev_open_file', false],
       ['strands_dev_optimization_plan', false],
-      ['strands_dev_single_select', false],
-      ['strands_dev_multi_select', false],
-      ['strands_dev_number_input', false],
-      ['strands_dev_confirm', false],
+      ['strands_dev_single_select', true],
+      ['strands_dev_multi_select', true],
+      ['strands_dev_number_input', true],
+      ['strands_dev_confirm', true],
       ['strands_dev_auto_optimize', false],
       ['strands_dev_review_optimization', false],
       ['strands_dev_answer_review', false],

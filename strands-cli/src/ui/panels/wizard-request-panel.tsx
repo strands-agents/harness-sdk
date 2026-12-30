@@ -162,11 +162,11 @@ const ItemList = ({
   )
 }
 
-/** Labels share the row with a detail and keep to a third of it; with no detail beside them they take what they need. */
+/** Labels share the row with a detail and keep to half of it; with no detail beside them they take what they need. */
 const labelWidthFor = (labels: readonly string[], width: number, detailed: boolean): number =>
   Math.min(
     Math.max(8, ...labels.map((label) => oneLine(label).length)),
-    Math.max(8, detailed ? Math.floor(width / 3) : width - LIST_MARK_COLUMNS)
+    Math.max(8, detailed ? Math.floor(width / 2) : width - LIST_MARK_COLUMNS)
   )
 
 const textValue = (text: string): EditorState => ({
