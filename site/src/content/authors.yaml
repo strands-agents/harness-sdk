@@ -361,3 +361,8 @@
   name: David Patlut
   role: "Developer Experience Engineer, AWS"
   bio: David Patlut is a Developer Experience Engineer at AWS.
+
+- id: jonathan-segev
+  name: Jonathan Segev
+  role: "Software Development Manager, AWS"
+  bio: Jonathan Segev is a Software Development Manager at AWS leading the team behind Strands.
