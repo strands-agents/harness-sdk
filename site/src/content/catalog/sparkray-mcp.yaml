@@ -1,0 +1,9 @@
+name: sparkray-mcp
+description: Official SparkRay MCP server giving Strands agents access to the multimodal model catalog, free USD cost quotes, and confirmed image, video, audio, and text tasks over hosted Streamable HTTP or local stdio.
+integrationType: tool
+languages:
+  python: {}
+  typescript: {}
+github: https://github.com/sparkray-ai/sparkray-mcp
+docsUrl: https://sparkray.ai/docs/mcp
+addedDate: 2026-12-27
