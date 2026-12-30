@@ -488,6 +488,7 @@ export function ResourcePanel({
             {...(pressedControl ? { pressedControl } : {})}
             {...(hoveredControl ? { hoveredControl } : {})}
             {...(onControlElement ? { onControlElement } : {})}
+            {...(onSliderElement ? { onSliderElement } : {})}
           />
         )}
         <PanelHelpFooter

@@ -215,9 +215,7 @@ function VoiceControlRow({
             }}
             width={Math.max(5, Math.min(24, width - 2))}
             compact
-            showStops
             focused={highlighted}
-            paintBackground={false}
             {...(onSliderElement ? { onElement: onSliderElement } : {})}
           />
         </Box>

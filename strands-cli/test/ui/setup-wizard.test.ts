@@ -1351,6 +1351,7 @@ describe('setup presentation', () => {
 
         for (const label of [
           'Context strategy',
+          'Context window',
           'Prompt caching',
           'Long-term memory',
           'Memory directory',
@@ -1364,8 +1365,8 @@ describe('setup presentation', () => {
         input.push('\u001b[H')
         await instance.waitUntilRenderFlush()
         await click('Agentic')
-        for (let index = 0; index < 2; index++) {
-          input.push('\u001b[B')
+        for (const key of ['\u001b[B', '\u001b[D', '\u001b[D', '\u001b[B', '\u001b[B']) {
+          input.push(key)
           await instance.waitUntilRenderFlush()
         }
         expect(setupSwitch(frame, 'Long-term memory').state).toBe('On')
@@ -1421,6 +1422,7 @@ describe('setup presentation', () => {
         await vi.waitFor(() => expect(onComplete).toHaveBeenCalledOnce())
         expect(config.snapshot().profile).toMatchObject({
           contextManager: 'agentic',
+          agentConfig: { contextWindowLimit: 500_000 },
           memory: { dir: memoryDirectory },
         })
       } finally {

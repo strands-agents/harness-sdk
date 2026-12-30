@@ -8,7 +8,7 @@ import { agentPrivatePaths, exportAgentProject, exportSourceProject } from '../.
 import { type ChatConfigurationSource, type ChatConversation, type ChatConversations } from '../../agent/types.js'
 import { appearanceUnavailable, type ChatSettings } from '../../config/settings.js'
 import { ChatController, type ChatControllerOptions } from './controller.js'
-import type { ChatRuntimeInfo, FailedTurnRecord } from './types.js'
+import type { ChatContextWindowControl, ChatRuntimeInfo, FailedTurnRecord } from './types.js'
 import { isUnresolvedBackgroundTask } from './state.js'
 import { ConversationManager, type InitialConversations } from './conversations.js'
 import type { ConversationManagerOptions } from './conversations.js'
@@ -549,6 +549,7 @@ interface CreateInteractiveChatOptions extends Omit<
   'config' | 'agentMessaging' | 'peerMessageRouter' | 'configurationEnabled' | 'allowRebuild' | 'onModelChange'
 > {
   persistModelChanges?: boolean
+  persistContextWindowLimit?: boolean
   configPath?: string
   config?: CliConfigStore
   requestSetup?: RequestSetup
@@ -589,6 +590,12 @@ export async function createInteractiveChat(
   })
   const controllerContexts = new WeakMap<ChatController, { workspace: string; sessionDirectory: string }>()
   const runtimes = new Set<AgentModelRuntime>()
+  const controllers = new Set<ChatController>()
+  const saveContextWindowLimit = async (limit: number | null): Promise<void> => {
+    owner.setContextWindowLimit(limit)
+    for (const controller of controllers) controller.refreshContextWindow()
+    if (options.persistContextWindowLimit !== false) await config.setProfileContextWindowLimit(limit)
+  }
   let nextPeerEndpoint = 1
   for (const entry of conversations?.entries ?? []) {
     nextPeerEndpoint = Math.max(nextPeerEndpoint, Number(entry.id.slice('agent-'.length)) + 1)
@@ -645,7 +652,18 @@ export async function createInteractiveChat(
           ? { initialConfigurationBaseline: conversation.configurationBaseline }
           : {}),
         setSettings: (settings): Promise<void> => config.setSettings(settings),
-        ...(options.project ? { project: options.project } : {}),
+        ...(options.project
+          ? { project: options.project }
+          : {
+              contextWindow: {
+                read: (): ReturnType<ChatContextWindowControl['read']> =>
+                  runtime.contextWindowSetting() ?? {
+                    unavailable:
+                      currentProfile().contextManager === false ? 'Context strategy is off' : 'Set by the custom model',
+                  },
+                save: saveContextWindowLimit,
+              },
+            }),
         exportAgentProject: (language, destination, output): Promise<string | undefined> => {
           if (options.project) {
             const privatePaths = agentPrivatePaths(runtime.agent)
@@ -738,6 +756,7 @@ export async function createInteractiveChat(
       })
       controllerContexts.set(controller, { workspace, sessionDirectory })
       runtimes.add(runtime)
+      controllers.add(controller)
       return controller
     } catch (error) {
       await backend.dispose()

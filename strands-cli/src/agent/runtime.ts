@@ -13,6 +13,7 @@ import { appearanceUnavailable, type AppearanceHandler, type ContextOffloadThres
 import { type ProfileEffort, type RuntimeConfig } from '../config/store.js'
 import { inspectWorkspaceMcp, isWorkspaceMcpTrusted } from '../config/trust.js'
 import { requireBedrockRegion } from '../model/aws-config.js'
+import { takeContextWindowLimit, withContextWindowLimit } from '../model/context-window.js'
 import { discoverContextWindow, discoverProviderModels } from '../model/discovery.js'
 import { rethrowWithProviderHint } from '../model/packages.js'
 import { AgentModelRuntime, type UltrafastPreference } from '../model/runtime.js'
@@ -103,6 +104,8 @@ export interface InteractiveRuntimeBackend {
 /** @internal */
 export interface InteractiveRuntime {
   createBackend(request: RuntimeBackendRequest, conversation?: ChatConversation): Promise<InteractiveRuntimeBackend>
+  /** Limits the context window of every open and later conversation, or removes the limit with null. */
+  setContextWindowLimit(limit: number | null): void
   dispose(): Promise<void>
 }
 
@@ -116,6 +119,9 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
   const launchSettings = config.snapshot().settings
   const configuredInterventions = await resolveInterventions(options.agentOptions?.interventions)
   const configuredSessionId = configuredSessionSettings.id
+  const { options: harnessOptions, limit: configuredWindowLimit } = takeContextWindowLimit(options.agentOptions ?? {})
+  // An authored agent keeps the window set in its code unless this launch overrides it.
+  let contextWindowLimit = options.project ? (configuredWindowLimit ?? undefined) : configuredWindowLimit
   const {
     interventions: _interventions,
     session: _session,
@@ -123,7 +129,7 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
     sandbox: configuredSandbox,
     mcpServers: configuredMcpServers,
     ...portableAgentOptions
-  } = options.agentOptions ?? {}
+  } = harnessOptions
   const sessionManagerCleared =
     options.agentOptions !== undefined &&
     Object.hasOwn(options.agentOptions, 'sessionManager') &&
@@ -142,6 +148,7 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
   const subagentToolsByAgent = new Map<Agent, Tool>()
   const stopObservingSubagents = new Map<Tool, () => void>()
   const agents = new Set<Agent>()
+  const windowLimitSetters = new Set<(limit: number | null) => void>()
   const backends = new Set<StrandsChatBackend>()
   const skillsByAgent = new WeakMap<Agent, AgentSkills>()
   let nextBackgroundEndpoint = 1
@@ -396,10 +403,14 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
 
     const ultrafastEnabled = conversation?.selection?.ultrafast ?? request.seed?.ultrafast
     const configSnapshot = config.snapshot()
-    let exportProfile = {
+    let exportProfile: HarnessAgentConfig = {
       ...(options.agentProfile ?? configSnapshot.profile),
       ...(typeof controllerOptions.model === 'string' ? { model: controllerOptions.model, modelModule: null } : {}),
       effort: controllerOptions.effort ?? 'auto',
+    }
+    // The limit can have changed since the launch profile was read.
+    if (contextWindowLimit !== undefined) {
+      exportProfile.agentConfig = withContextWindowLimit(exportProfile.agentConfig, contextWindowLimit)
     }
     let agent: Agent | undefined
     const configuration = options.configurationEnabled
@@ -440,6 +451,7 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
         thinking: controllerOptions.effort,
         ...(options.ultrafast && !options.project ? { ultrafast: options.ultrafast } : {}),
         ...(ultrafastEnabled === undefined ? {} : { ultrafastEnabled }),
+        ...(contextWindowLimit !== undefined ? { contextWindowLimit } : {}),
         ...(sessionId ? { sessionId: agent.sessionManager?.sessionId ?? sessionId } : {}),
         sessionDir: sessionDirectory,
         ...(options.allowRebuild !== false && sessionEnabled && request.sessionManager === undefined
@@ -538,6 +550,11 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
         () => runtime.agent,
         (agent) => skillsByAgent.get(agent)
       )
+      const setWindowLimit = (limit: number | null): void => {
+        exportProfile = { ...exportProfile, agentConfig: withContextWindowLimit(exportProfile.agentConfig, limit) }
+        runtime.setContextWindowLimit(limit)
+      }
+      windowLimitSetters.add(setWindowLimit)
       const disposeBackend = backend.dispose.bind(backend)
       let backendDisposal: Promise<void> | undefined
       // The controller and owner may both dispose this backend.
@@ -550,6 +567,7 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
           ])
           releaseAgent(runtime.agent)
           backends.delete(backend)
+          windowLimitSetters.delete(setWindowLimit)
         })()
         return backendDisposal
       }
@@ -574,7 +592,13 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
     }
   }
 
-  return { createBackend, dispose }
+  const setContextWindowLimit = (limit: number | null): void => {
+    if (contextWindowLimit === undefined) return
+    contextWindowLimit = limit
+    for (const setLimit of windowLimitSetters) setLimit(limit)
+  }
+
+  return { createBackend, setContextWindowLimit, dispose }
 }
 
 function withContextOffloadThreshold(

@@ -1,10 +1,10 @@
-import { resolveModel } from '@strands-agents/harness/internal'
 import type { Agent, Model } from '@strands-agents/sdk'
 
 import type { ChatEffortOption, ChatContextWindow } from '../agent/types.js'
 import { PROVIDER_IDS, type ProfileEffort, type ProviderId } from '../config/store.js'
 import { sanitizeTerminalText } from '../terminal/text.js'
 import { defaultBedrockClient, listBedrockModels, type BedrockCatalogClientFactory } from './bedrock.js'
+import { applyContextWindowLimit, modelContextWindow, type ContextWindowSetting } from './context-window.js'
 import type { discoverContextWindow } from './discovery.js'
 import type { DetectedProviderEnvironment } from './environment.js'
 import { contextWindowLimit, effectiveContextWindow, modelDisplayName } from './metadata.js'
@@ -50,6 +50,8 @@ interface AgentModelRuntimeOptions {
   providerEnvironment?: DetectedProviderEnvironment
   initialModel?: string
   thinking?: EffortInput
+  /** The saved limit, or null for the model's own window. Omitted when the CLI does not control the window. */
+  contextWindowLimit?: number | null
   sessionId?: string
   sessionDir?: string
   restartAgent?: AgentModelFactory
@@ -60,9 +62,8 @@ interface AgentModelRuntimeOptions {
   ultrafastEnabled?: boolean
 }
 
-function reasoningProvider(modelId: string): string {
-  const resource = modelId.slice(modelId.lastIndexOf('/') + 1)
-  return resource.replace(/^(?:global|apac|us-gov|us|eu|au|jp)\./, '').split('.')[0] ?? resource
+function reasoningProvider(modelId: string): string | undefined {
+  return withoutRegionPrefix(modelId).split('.')[0]
 }
 
 export class AgentModelRuntime {
@@ -73,8 +74,9 @@ export class AgentModelRuntime {
   private _appliedThinking: Exclude<EffortInput, undefined>
   private readonly _bedrockCatalogs = new Map<string | undefined, Promise<readonly SelectableModel[]>>()
   private readonly _providerCatalogs = new Map<ProviderId, Promise<readonly SelectableModel[]>>()
-  private readonly _defaultWindows = new Map<string, Promise<number | null | undefined>>()
   private readonly _contextWindows = new Map<string, Promise<number | undefined>>()
+  private readonly _reportedWindows = new Map<string, number>()
+  private _contextWindowLimit: number | null | undefined
   private readonly _createBedrockClient: BedrockCatalogClientFactory
   private readonly _discoverProviderModels: ProviderModelDiscoveryFunction | undefined
   private readonly _discoverContextWindow: typeof discoverContextWindow | undefined
@@ -113,7 +115,8 @@ export class AgentModelRuntime {
       // Ultrafast is not offered on the user's own model, so replacing it must not start the higher price.
       this._ultrafastEnabled = false
     }
-    this._applyUltrafast()
+    this._contextWindowLimit = options.contextWindowLimit
+    this._applyModelSettings()
   }
 
   get provider(): string {
@@ -145,35 +148,39 @@ export class AgentModelRuntime {
   }
 
   async contextWindowInfo(): Promise<ChatContextWindow | undefined> {
-    const model = this._agent.model
-    const provider = this.provider
-    const spec = PROVIDER_IDS.includes(provider as ProviderId) ? `${provider}/${this.current}` : this.current
-    const configured = contextWindowLimit(model)
-    const config = model.getConfig()
     const reported = await this._providerContextWindow()
-    if (
-      configured !== undefined &&
-      (config.contextWindowLimit === configured || config.modelInfo?.limits?.contextWindow === configured)
-    ) {
-      // getConfig() fills the default too. Only a differing value acts as a cap.
-      const baseline = await this._defaultContextWindow(spec)
-      if (baseline !== null && configured !== baseline) return effectiveContextWindow(reported ?? baseline, configured)
-    }
-    return effectiveContextWindow(reported ?? configured)
+    const setting = this.contextWindowSetting()
+    if (setting) return effectiveContextWindow(setting.window, setting.limit ?? undefined)
+    const configured = contextWindowLimit(this._agent.model)
+    const own = modelContextWindow(this.current)
+    // Without a limit set in code, the model reports the window that the SDK knows for it.
+    return effectiveContextWindow(reported ?? own, configured === own ? undefined : configured)
   }
 
-  private _defaultContextWindow(spec: string): Promise<number | null | undefined> {
-    let pending = this._defaultWindows.get(spec)
-    if (!pending) {
-      pending = resolveModel(spec, spec)
-        .then((model) => ('modelInfo' in model ? contextWindowLimit(model) : undefined))
-        .catch(() => {
-          this._defaultWindows.delete(spec)
-          return null
-        })
-      this._defaultWindows.set(spec, pending)
-    }
-    return pending
+  /** The limit and the model's own window, or undefined when the CLI does not control the window. */
+  contextWindowSetting(): ContextWindowSetting | undefined {
+    // The user's own model carries the window set in its code.
+    if (this._contextWindowLimit === undefined || this._agent.model === this._ownModel) return undefined
+    const window = this._reportedWindows.get(`${this.provider}/${this.current}`) ?? modelContextWindow(this.current)
+    return { limit: this._contextWindowLimit, ...(window !== undefined ? { window } : {}) }
+  }
+
+  /** Takes effect on the next model call. */
+  setContextWindowLimit(limit: number | null): void {
+    if (this._contextWindowLimit === undefined) return
+    this._contextWindowLimit = limit
+    this._applyContextWindowLimit()
+  }
+
+  private _applyContextWindowLimit(): void {
+    const setting = this.contextWindowSetting()
+    if (setting) applyContextWindowLimit(this._agent.model, setting.limit, setting.window)
+  }
+
+  /** Runs whenever the agent is replaced, as each one has a model object of its own, and when its model id changes. */
+  private _applyModelSettings(): void {
+    this._applyUltrafast()
+    this._applyContextWindowLimit()
   }
 
   private async _providerContextWindow(): Promise<number | undefined> {
@@ -185,6 +192,10 @@ export class AgentModelRuntime {
       pending = this._discoverContextWindow(provider, this.current, this._providerEnvironment).then((limit) => {
         if (limit === undefined || provider === 'ollama') {
           this._contextWindows.delete(key)
+        }
+        if (limit !== undefined) {
+          this._reportedWindows.set(key, limit)
+          this._applyContextWindowLimit()
         }
         return limit
       })
@@ -256,7 +267,7 @@ export class AgentModelRuntime {
       this._agent.model.updateConfig({ modelId: target.modelId })
     }
     this._target = target
-    this._applyUltrafast()
+    this._applyModelSettings()
     await this._notifyModelChange()
     return this.current
   }
@@ -270,7 +281,7 @@ export class AgentModelRuntime {
     this._thinking = request.thinking === undefined ? 'auto' : request.thinking
     this._appliedThinking = this._thinking
     this._target = resolveModelTarget(request.model)
-    this._applyUltrafast()
+    this._applyModelSettings()
     await this._notifyModelChange()
     return this.current
   }
@@ -307,8 +318,10 @@ export class AgentModelRuntime {
 
   /** Whether requests ask for Ultrafast, or `undefined` when the model does not have it. */
   get ultrafast(): boolean | undefined {
-    const offered = this._ultrafastPreference && this._agent.model !== this._ownModel && this._modelHasUltrafast()
-    return offered ? this._ultrafastEnabled : undefined
+    if (!this._ultrafastPreference || !this._target || this._agent.model === this._ownModel) return undefined
+    // The harness builds Mantle models without a region, so the SDK takes it from these variables.
+    const region = process.env.AWS_REGION || process.env.AWS_DEFAULT_REGION
+    return supportsUltrafast(this._target, region) ? this._ultrafastEnabled : undefined
   }
 
   async setUltrafast(enabled: boolean): Promise<void> {
@@ -321,21 +334,10 @@ export class AgentModelRuntime {
     this._applyUltrafast()
   }
 
-  private _modelHasUltrafast(): boolean {
-    // The harness builds Mantle models without a region, so the SDK takes it from these variables.
-    const region = process.env.AWS_REGION || process.env.AWS_DEFAULT_REGION
-    return this._target !== undefined && supportsUltrafast(this._target, region)
-  }
-
-  /**
-   * Runs whenever the agent is replaced, because each one is built with its own model object, and after a live
-   * model switch, which keeps the model object and so the tier of the model before.
-   */
   private _applyUltrafast(): void {
-    if (!this._ultrafastPreference || !this._target) return
     const model = this._agent.model
-    // A tier on the user's own model is theirs, until they switch it to a model that rejects the tier.
-    if (model === this._ownModel && this._modelHasUltrafast()) return
+    // A tier on the user's own model is theirs.
+    if (!this._ultrafastPreference || !this._target || model === this._ownModel) return
     // Converse rejects "ultrafast" in its own `serviceTier`, but passes these fields on to the model.
     const key = this._target.provider === 'bedrock' ? 'additionalRequestFields' : 'params'
     const fields = (model.getConfig() as Record<string, unknown>)[key] as Record<string, unknown> | undefined
@@ -364,7 +366,7 @@ export class AgentModelRuntime {
     this._appliedThinking = this._thinking
     this._sessionId = sessionId
     this._target = target
-    this._applyUltrafast()
+    this._applyModelSettings()
   }
 
   forkConfiguration(): {
@@ -407,7 +409,7 @@ export class AgentModelRuntime {
     )
     this._appliedThinking = this._thinking
     this._target = target
-    this._applyUltrafast()
+    this._applyModelSettings()
   }
 
   private _listBedrockModels(region: string | undefined): Promise<readonly SelectableModel[]> {

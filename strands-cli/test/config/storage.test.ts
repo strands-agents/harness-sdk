@@ -232,6 +232,30 @@ describe('CliConfigStore', () => {
     })
   })
 
+  it('saves and removes the context window limit without touching the rest of the profile', async () => {
+    const path = join(await temporaryDirectory(), 'cli.toml')
+    await writeFile(
+      path,
+      stringify({ theme: 'custom', profile: { name: 'Mine', agentConfig: { maxParallelTools: 2 } } })
+    )
+    const config = await CliConfigStore.load(path)
+
+    await config.setProfileContextWindowLimit(100_000)
+    expect(parse(await readFile(path, 'utf8'))).toEqual({ theme: 'custom', harness: 'default' })
+    expect(JSON.parse(await readFile(config.snapshot().harnessPath!, 'utf8'))).toEqual({
+      name: 'Mine',
+      agentConfig: { maxParallelTools: 2, contextWindowLimit: 100_000 },
+    })
+    expect((await CliConfigStore.load(path)).snapshot().profile.agentConfig).toEqual({
+      maxParallelTools: 2,
+      contextWindowLimit: 100_000,
+    })
+
+    await config.setProfileContextWindowLimit(null)
+    expect(config.snapshot().profile.agentConfig).toEqual({ maxParallelTools: 2 })
+    expect((await CliConfigStore.load(path)).snapshot().profile).toEqual(config.snapshot().profile)
+  })
+
   it('ignores obsolete preference values while preserving valid settings and permission rules', async () => {
     const path = join(await temporaryDirectory(), 'cli.toml')
     await writeFile(

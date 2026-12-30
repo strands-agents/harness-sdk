@@ -1,5 +1,6 @@
 import { sanitizeTerminalText, wrapLines } from '../terminal/text.js'
 import { type DOMElement, type Key } from '#ink'
+import stringWidth from 'string-width'
 import {
   type ChatControllerApi,
   type ChatModelPanel,
@@ -629,6 +630,13 @@ export function elementBounds(
   }
 }
 
+/** The slider that a row's segmented control describes. */
+export function rowSlider(row: ChatPanelRow | undefined): ChatPanelSlider | undefined {
+  return row?.control?.kind === 'segmented'
+    ? { label: row.label, options: row.control.options.map(({ value: id, ...option }) => ({ id, ...option })) }
+    : undefined
+}
+
 export function adjacentSliderOption(
   slider: ChatPanelSlider,
   direction: -1 | 1
@@ -644,18 +652,48 @@ export function adjacentSliderOption(
   return index === active ? undefined : slider.options[index]
 }
 
+/** Where a slider that is `width` columns wide draws each stop, and the columns of the label below it. */
+export function sliderStops(
+  options: ChatPanelSlider['options'],
+  width: number,
+  labelled: boolean
+): { position: number; start: number; width: number }[] {
+  const intervals = Math.max(1, options.length - 1)
+  const labels = options.map(({ label }) => stringWidth(label))
+  // Room for the first and last label to be centered too, when all labels then fit beside each other.
+  const room = Math.max(1, Math.floor(Math.max(labels[0] ?? 0, labels.at(-1) ?? 0) / 2))
+  const step = Math.floor((width - 1 - 2 * room) / intervals)
+  const fits = labels.slice(1).every((label, index) => {
+    const [right, left] = [Math.floor(labels[index]! / 2), Math.floor((label - 1) / 2)]
+    return Math.max(right, left) < step / 2 && right + left + 1 < step
+  })
+  const inset = labelled && fits ? room : 0
+  const positions = options.map((_, index) => inset + Math.round((index / intervals) * (width - 1 - 2 * inset)))
+  const edges = [0, ...positions.slice(1).map((next, index) => Math.ceil((positions[index]! + next) / 2)), width]
+  return positions.map((position, index) => {
+    const [from, to] = [edges[index]!, edges[index + 1]!]
+    // Labels that are cut or moved still keep a column between them.
+    const latest = to - labels[index]! - Number(!inset && index < intervals)
+    const start = Math.max(from, Math.min(latest, position - Math.floor((labels[index]! - 1) / 2)))
+    return { position, start, width: Math.min(labels[index]!, to - start) }
+  })
+}
+
 export function sliderOptionAtMouse(
   slider: ChatPanelSlider,
   element: DOMElement,
-  mouse: MouseInput
+  mouse: MouseInput,
+  labelled = false
 ): ChatPanelSlider['options'][number] | undefined {
   const bounds = elementBounds(element)
   if (!bounds || slider.disabled || slider.options.length <= 1) {
     return undefined
   }
-  const offset = Math.max(0, Math.min(bounds.width - 1, mouse.column - 1 - bounds.left))
-  const index = Math.round((offset / Math.max(1, bounds.width - 1)) * (slider.options.length - 1))
-  return slider.options[index]
+  const column = mouse.column - 1 - bounds.left
+  const distances = sliderStops(slider.options, bounds.width, labelled).map(({ position }) =>
+    Math.abs(position - column)
+  )
+  return slider.options[distances.lastIndexOf(Math.min(...distances))]
 }
 
 export function mouseScrollDirection(mouse: MouseInput): -1 | 1 | undefined {

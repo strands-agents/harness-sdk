@@ -476,6 +476,9 @@ describe('strands_config tool', () => {
     await expect(control.invoke({ action: 'update', profile: { contextStrategy: 'off' } })).rejects.toThrow(
       'Unknown profile field'
     )
+    await expect(
+      control.invoke({ action: 'update', profile: { agentConfig: { contextWindowLimit: 16_000 } } })
+    ).rejects.toThrow('must be a whole number of tokens, at least 32000')
     await expect(control.invoke({ action: 'inspect' }, new Agent())).rejects.toThrow('Only the main')
     await expect(control.invoke({ action: 'update', profile: { contextManager: 'invalid' } })).rejects.toThrow()
     const inspected = JSON.parse(await control.invoke({ action: 'inspect' }))

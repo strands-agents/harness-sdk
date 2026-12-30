@@ -1152,6 +1152,20 @@ def installed_project_module(entrypoint, root):
     return None
 
 
+def rebuild_with_window(create, authored_window, created_window):
+    """A `create_agent` that repeats the window that the source set on the model after `create_harness()` returned."""
+
+    def create_agent(**overrides):
+        agent = create(**overrides)
+        window = agent.model.context_window_limit
+        # Another model can have a smaller window.
+        limit = authored_window if window == created_window else min(authored_window, window or authored_window)
+        agent.model.update_config(context_window_limit=limit)
+        return agent
+
+    return create_agent
+
+
 def load_project(entrypoint, root, dev_root=None):
     sys.meta_path.insert(0, ProjectImports(root))
     sys.path[:0] = [str(root), str(entrypoint.parent)]
@@ -1172,7 +1186,8 @@ def load_project(entrypoint, root, dev_root=None):
             options, turned_off = isolate_dev_options(options, dev_root)
         agent = original_create_harness(*args, **options)
         if captured is not None:
-            captured.append((agent, args, options, turned_off))
+            create = functools.partial(original_create_harness, *args, **options)
+            captured.append((agent, create, options, turned_off, agent.model, agent.model.context_window_limit))
         return agent
 
     strands_harness.create_harness = capture_create_harness
@@ -1191,23 +1206,18 @@ def load_project(entrypoint, root, dev_root=None):
     agent = getattr(module, "agent", None)
     if not isinstance(agent, Agent):
         raise TypeError('Export a Strands Agent as "agent".')
-    construction = next(
-        ((args, options, turned_off) for candidate, args, options, turned_off in captured if candidate is agent), None
-    )
+    construction = next((fields for candidate, *fields in captured if candidate is agent), None)
     captured = None
-    if construction is not None:
-        module._strands_options = construction[1]
-        module._strands_turned_off_state = construction[2]
+    if construction is None:
+        return module
+    create, module._strands_options, module._strands_turned_off_state, created_model, created_window = construction
     if not callable(getattr(module, "create_agent", None)) and direct_harness_assignment(
         entrypoint, aliases=dev_root is not None
     ):
-        if construction is not None:
-            args, options, _ = construction
-
-            def create_agent(**overrides):
-                return original_create_harness(*args, **{**options, **overrides})
-
-            module.create_agent = create_agent
+        window = agent.model.context_window_limit
+        # The window of a model that the source put in its place belongs to that model.
+        limited = agent.model is created_model and window != created_window
+        module.create_agent = rebuild_with_window(create, window, created_window) if limited else create
     return module
 
 

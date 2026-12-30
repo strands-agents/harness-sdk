@@ -7,6 +7,7 @@ import {
   parseEvalsDevCommandArguments,
   type EvalsDevCommandName,
 } from '../dev/evals/shell/arguments.js'
+import { requireContextWindowLimit } from '../model/context-window.js'
 import { readCliVersion } from '../package-version.js'
 import { isRecord } from '../values.js'
 
@@ -298,7 +299,9 @@ export function agentConfig(args: ParsedArgs, defaults: HarnessAgentConfig): Har
   if (args.skills !== undefined) {
     config.skills = args.skills === 'off' ? false : commaSeparated(args.skills)
   }
-  return normalizeHarnessAgentConfig(config)
+  const normalized = normalizeHarnessAgentConfig(config)
+  if (assignsContextWindowLimit(args)) requireContextWindowLimit(normalized.agentConfig.contextWindowLimit)
+  return normalized
 }
 
 export function projectConfigOverrides(args: ParsedArgs): Partial<HarnessAgentConfig> {
@@ -329,6 +332,10 @@ export function shouldPersistModelChanges(args: ParsedArgs): boolean {
     args.effort === undefined &&
     !assignedFields.some((field) => field === 'model' || field === 'effort')
   )
+}
+
+export function assignsContextWindowLimit(args: ParsedArgs): boolean {
+  return args.configSet.some((assignment) => /^agentConfig(?:\.contextWindowLimit)?=/u.test(assignment))
 }
 
 function applyConfigAssignment(config: Record<string, unknown>, assignment: string): void {

@@ -72,6 +72,20 @@ describe('ACP server', () => {
     }
   })
 
+  it('limits the context window of a session', async () => {
+    const model = new BedrockModel({ modelId: 'amazon.nova-pro-v1:0' })
+    const service = new AcpService(
+      { session: false, model: 'bedrock/amazon.nova-pro-v1:0', contextWindowLimit: 64_000 } as HarnessAgentOptions,
+      { buildAgent: async () => new Agent({ model, printer: false }) }
+    )
+    try {
+      await service.newSession({ cwd: process.cwd(), mcpServers: [] })
+      expect(model.modelInfo.limits?.contextWindow).toBe(64_000)
+    } finally {
+      await service.dispose()
+    }
+  })
+
   it('requests an agent per session and streams messages, reasoning, tools, usage, and media over ACP', async () => {
     let received: ContentBlockData[] | undefined
     const documents = [

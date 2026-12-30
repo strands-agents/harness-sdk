@@ -26,7 +26,7 @@ import {
 } from '../../config/store.js'
 import { importAgentProject, importPathCompletions } from '../../project/import.js'
 import { configurationFromStore, type SetupChange } from '../../agent/configuration.js'
-import type { ChatSettings } from '../chat/types.js'
+import type { ChatPanelSlider, ChatSettings } from '../chat/types.js'
 import { type SettingsCategory, DEFAULT_SETTINGS_CATEGORY, SETTINGS_CATEGORIES } from '../../config/settings.js'
 import { parseMouseInput, type MouseInput } from '../../terminal/mouse-input.js'
 import { emptyEditor, reduceInputSequence } from '../../terminal/composer.js'
@@ -41,6 +41,7 @@ import {
   mouseScrollDirection,
   scrollPanelViewport,
   revealPanelSelection,
+  adjacentSliderOption,
   sliderOptionAtMouse,
   type SettingsPanelFocus,
 } from '../interaction.js'
@@ -77,7 +78,7 @@ import {
 import { useBrandAnimation, useBrandAnimationFrame, SetupBrand, setupBrandFrame } from '../startup.js'
 import { OpeningMenu, openingGridLayout, openingNeighbor, SetupProgress } from './menu.js'
 import { SetupSettingsPanel, type SetupSettingsChoiceTarget } from './form.js'
-import { EffortSlider } from '../panels/models.js'
+import { InlineSlider } from '../panels/settings.js'
 import { ProviderList, PanelSection } from '../panels/shared.js'
 import { availableCliUpdate } from '../../cli/update.js'
 
@@ -96,7 +97,21 @@ function setupRowSection(flow: SetupFlow | undefined, step: number, row: WizardR
 }
 
 function dataRowHeight(row: WizardRow, stacked: boolean): number {
+  if (row.slider) return stacked ? 2 : 1
   return row.active !== undefined ? 1 : stacked ? 4 : 3
+}
+
+function choiceSlider(row: WizardRow | undefined): ChatPanelSlider | undefined {
+  if (!row?.choices?.length) return undefined
+  return {
+    label: row.label,
+    options: row.choices.map((choice, index) => ({
+      id: String(index),
+      label: choice.label,
+      ...(choice.active ? { active: true } : {}),
+    })),
+    ...(row.disabled ? { disabled: true } : {}),
+  }
 }
 
 function setupRowViewport(
@@ -261,7 +276,8 @@ function SetupWizardContent({
   const optionsSectionElement = useRef<DOMElement | null>(null)
   const modelOptionsElement = useRef<DOMElement | null>(null)
   const connectionFieldsElement = useRef<DOMElement | null>(null)
-  const setupEffortSliderElement = useRef<DOMElement | null>(null)
+  const sliderElement = useRef<DOMElement | null>(null)
+  const sliderDragging = useRef(false)
   const [quickstartProvider, setQuickstartProvider] = useState<ProviderId>(openingProvider)
   const [selecting, setSelecting] = useState<{
     field: ProviderEnvironmentKey
@@ -668,18 +684,9 @@ function SetupWizardContent({
   const reasoningRow = selectedModelAvailable ? availableReasoningRow : undefined
   const reasoningRowIndex = reasoningRow ? rows.indexOf(reasoningRow) : -1
   const hiddenReasoningRowIndex = availableReasoningRow && !reasoningRow ? rows.indexOf(availableReasoningRow) : -1
-  const reasoningSlider =
-    reasoningRow?.choices && reasoningRow.choices.length > 0
-      ? {
-          label: 'Effort',
-          options: reasoningRow.choices.map((choice, index) => ({
-            id: String(index),
-            label: choice.label,
-            ...(choice.active ? { active: true } : {}),
-          })),
-          ...(reasoningRow.disabled ? { disabled: true } : {}),
-        }
-      : undefined
+  // A step has one slider at most: the effort of a model, or the context window.
+  const sliderRowIndex = isData ? rows.findIndex((row) => row.slider) : reasoningRowIndex
+  const slider = choiceSlider(rows[sliderRowIndex])
   const modelOptionRows = providerReady
     ? providerConfigurationRows.filter((row) => row.id !== 'thinking' || reasoningRow !== undefined)
     : []
@@ -765,8 +772,7 @@ function SetupWizardContent({
     modelOptionRows.findIndex((row) => row === rows[selection])
   )
   const modelOptionsContentHeight = Math.max(1, quickstartBodyHeight - 2)
-  const compactModelOptions = modelOptionRows.length * 6 > modelOptionsContentHeight
-  const reasoningControlHeight = compactModelOptions ? 4 : 6
+  const reasoningControlHeight = 3
   const webSearchControlHeight = modelOptionsContentHeight < 6 ? 4 : 6
   const visibleModelOptionRows =
     modelOptionRows.reduce(
@@ -1103,6 +1109,15 @@ function SetupWizardContent({
         </Box>
         {row.active !== undefined ? (
           <SetupToggle checked={row.active} focused={highlighted} />
+        ) : row.slider ? (
+          <InlineSlider
+            slider={slider!}
+            width={Math.max(5, Math.min(26, controlWidth - 20))}
+            focused={highlighted}
+            onElement={(element) => {
+              sliderElement.current = element
+            }}
+          />
         ) : row.choices ? (
           renderChoices(row.choices, index, true)
         ) : (
@@ -1420,10 +1435,11 @@ function SetupWizardContent({
   const renderModelOptions = (fieldWidth: number): ReactElement => (
     <Box ref={modelOptionsElement} paddingX={1} flexGrow={1} flexDirection="column" overflow="hidden">
       {visibleModelOptionRows.map((row) =>
-        row.id === 'thinking' && reasoningSlider ? (
+        row.id === 'thinking' && slider ? (
           <Box
             key={row.id}
-            height={reasoningControlHeight}
+            height={reasoningControlHeight - 1}
+            marginBottom={1}
             flexShrink={0}
             flexDirection="column"
             backgroundColor={rowHighlighted(reasoningRowIndex) ? palette.selection : undefined}
@@ -1432,14 +1448,12 @@ function SetupWizardContent({
               {rowHighlighted(reasoningRowIndex) ? '› ' : ''}
               Reasoning
             </Text>
-            <EffortSlider
-              slider={reasoningSlider}
-              width={Math.max(1, Math.min(26, fieldWidth))}
-              compact={compactModelOptions}
-              focused={focusedProviderSection === 'options' && reasoningRowIndex === selection}
-              paintBackground={false}
+            <InlineSlider
+              slider={slider}
+              width={Math.max(5, Math.min(26, fieldWidth - stringWidth(' Extra high')))}
+              focused={rowHighlighted(reasoningRowIndex)}
               onElement={(element) => {
-                setupEffortSliderElement.current = element
+                sliderElement.current = element
                 registerElement(rowElements.current, reasoningRowIndex, element)
               }}
             />
@@ -1992,6 +2006,7 @@ function SetupWizardContent({
       })
       return
     }
+    if (row.slider) return
     if (row.choices?.length) {
       const selected = row.choices.findIndex((choice) => choice.active)
       row.choices[(selected + 1) % row.choices.length]!.activate()
@@ -2225,9 +2240,7 @@ function SetupWizardContent({
           : false
       const modelsNext =
         nextModelCount > 0 && modelNextElement.current ? elementContainsMouse(modelNextElement.current, mouse) : false
-      const effortSliderHit = setupEffortSliderElement.current
-        ? elementContainsMouse(setupEffortSliderElement.current, mouse)
-        : false
+      const sliderHit = slider && sliderElement.current ? elementContainsMouse(sliderElement.current, mouse) : false
       const target: SetupControl | undefined =
         modelSection || optionsSection
           ? modelSection
@@ -2258,6 +2271,18 @@ function SetupWizardContent({
       if (saving || choosingDirectory) {
         return
       }
+      if (mouse.action !== 'move') {
+        sliderDragging.current = mouse.action === 'press' && (mouse.button & 3) === 0 && sliderHit
+      }
+      if (sliderDragging.current && slider && sliderElement.current) {
+        leaveEdit()
+        setSelecting(undefined)
+        pressedElement.current = undefined
+        const option = sliderOptionAtMouse(slider, sliderElement.current, mouse)
+        if (option && !option.active) rows[sliderRowIndex]!.choices![Number(option.id)]!.activate()
+        if (!slider.disabled) selectWizardRow(sliderRowIndex)
+        return
+      }
       if (mouse.action === 'press' && (mouse.button & 3) === 0) {
         if (
           editing &&
@@ -2268,16 +2293,6 @@ function SetupWizardContent({
         }
         if (selecting && selectOption === undefined) {
           setSelecting(undefined)
-        }
-        if (effortSliderHit && reasoningSlider && reasoningRow?.choices) {
-          pressedElement.current = undefined
-          const option = sliderOptionAtMouse(reasoningSlider, setupEffortSliderElement.current!, mouse)
-          const choice = option ? reasoningRow.choices[Number(option.id)] : undefined
-          if (choice) {
-            choice.activate()
-            selectWizardRow(reasoningRowIndex)
-          }
-          return
         }
         frogPress.current = frog ? { column: mouse.column, row: mouse.row } : undefined
         pressedElement.current = target
@@ -2556,6 +2571,11 @@ function SetupWizardContent({
       }
     } else if ((key.leftArrow || key.rightArrow) && rows[selection]?.choices?.length) {
       const choices = rows[selection]!.choices!
+      if (rows[selection]!.slider) {
+        const option = slider && adjacentSliderOption(slider, key.leftArrow ? -1 : 1)
+        if (option) choices[Number(option.id)]!.activate()
+        return
+      }
       const selected = choices.findIndex((choice) => choice.active)
       const next =
         selected < 0

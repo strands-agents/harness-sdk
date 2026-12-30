@@ -11,6 +11,7 @@ import {
   sectionedPanelSidebarWidth,
   trailingWindowStart,
   type ModelPanelFocus,
+  sliderStops,
 } from '../interaction.js'
 import {
   PanelSearchHeader,
@@ -200,90 +201,53 @@ export function EffortSlider({
   compact,
   focused = false,
   onElement,
-  showStops = false,
-  paintBackground = true,
 }: {
   slider: ChatPanelSlider
   width: number
   compact: boolean
   focused?: boolean
   onElement?: (element: DOMElement | null) => void
-  showStops?: boolean
-  paintBackground?: boolean
 }): ReactElement {
-  const { accent, selection } = useTheme()
-  const highlightFocus = !paintBackground && focused && !slider.disabled
+  const { accent } = useTheme()
   const activeIndex = Math.max(
     0,
     slider.options.findIndex((option) => option.active)
   )
-  const activeOption = slider.options[activeIndex]
-  const positions = slider.options.map((_, index) =>
-    slider.options.length <= 1 ? 0 : Math.round((index / (slider.options.length - 1)) * (width - 1))
-  )
-  const thumbCenter = positions[activeIndex] ?? 0
-  const thumbStart = Math.max(0, Math.min(width - 3, thumbCenter - 1))
-  const track = Array.from({ length: width }, () => '─')
-  if (showStops) {
-    for (const position of positions) track[position] = '┬'
-  }
+  const stops = sliderStops(slider.options, width, true)
+  const thumbStart = Math.max(0, Math.min(width - 3, (stops[activeIndex]?.position ?? 0) - 1))
+  const [first, last] = [stops[0]?.position ?? 0, stops.at(-1)?.position ?? 0]
+  const track = Array.from({ length: width }, (_, column): string => (column >= first && column <= last ? '─' : ' '))
+  for (const { position } of stops) track[position] = '┬'
   track.fill('█', thumbStart, thumbStart + 3)
-  const ticks = Array.from({ length: width }, () => ' ')
-  for (const position of positions) {
-    ticks[position] = '│'
-  }
   return (
     <Box marginTop={compact ? 0 : 1} flexDirection="column" alignItems="center">
-      {!showStops ? (
-        <Box>
-          <Text {...(highlightFocus ? { color: accent, bold: true } : { dimColor: true })}>{slider.label} </Text>
-          <Text {...(slider.disabled ? { dimColor: true } : { color: accent })} bold={slider.disabled !== true}>
-            {activeOption?.label ?? 'Unavailable'}
-          </Text>
-        </Box>
-      ) : null}
-      <Box
-        ref={onElement}
-        width={width}
-        backgroundColor={paintBackground && !showStops && focused ? selection : undefined}
-        flexDirection="column"
-      >
-        <Text {...(slider.disabled ? { dimColor: true } : { color: accent })} bold={highlightFocus}>
+      <Box ref={onElement} width={width} flexDirection="column">
+        <Text {...(slider.disabled ? { dimColor: true } : { color: accent })} bold={focused && !slider.disabled}>
           {track.join('')}
         </Text>
-        {showStops ? (
-          <Box width={width} height={1}>
-            {slider.options.map((option, index) => {
-              // Label cells follow sliderOptionAtMouse's rounding, including ties.
-              const intervals = Math.max(1, slider.options.length - 1)
-              const span = Math.max(1, width - 1)
-              const start = index === 0 ? 0 : Math.min(width, Math.ceil(((index - 0.5) * span) / intervals))
-              const end =
-                index === slider.options.length - 1
-                  ? width
-                  : Math.min(width, Math.ceil(((index + 0.5) * span) / intervals))
-              return (
-                <Box
-                  key={option.id}
-                  width={Math.max(0, end - start)}
-                  flexShrink={0}
-                  justifyContent={index === 0 ? 'flex-start' : index === positions.length - 1 ? 'flex-end' : 'center'}
-                  overflow="hidden"
+        <Box width={width} height={1}>
+          {slider.options.map((option, index) => {
+            const { start, width: labelWidth } = stops[index]!
+            const previous = stops[index - 1]
+            return (
+              <Box
+                key={option.id}
+                marginLeft={start - (previous ? previous.start + previous.width : 0)}
+                width={labelWidth}
+                flexShrink={0}
+                overflow="hidden"
+              >
+                <Text
+                  {...(index === activeIndex ? { color: accent } : {})}
+                  dimColor={index !== activeIndex}
+                  wrap="truncate-end"
                 >
-                  <Text
-                    {...(index === activeIndex ? { color: accent } : {})}
-                    dimColor={index !== activeIndex}
-                    wrap="truncate-end"
-                  >
-                    {option.label}
-                  </Text>
-                </Box>
-              )
-            })}
-          </Box>
-        ) : !compact ? (
-          <Text dimColor>{ticks.join('')}</Text>
-        ) : null}
+                  {option.label}
+                </Text>
+              </Box>
+            )
+          })}
+        </Box>
       </Box>
     </Box>
   )
@@ -453,7 +417,6 @@ export function EffortPanel({
         slider={slider}
         width={sliderWidth}
         compact={false}
-        showStops
         {...(onSliderElement ? { onElement: onSliderElement } : {})}
       />
       {ultrafast !== undefined ? (

@@ -1004,6 +1004,18 @@ reopen the session. Leave out the name to have the agent's auxiliary model—or 
 is available—suggest a three-word name in the background from a copy of the conversation; if that fails, the existing
 name stays.
 
+### Limiting the context window
+
+To summarize a conversation before it fills the model's context window, for example to lower the cost of each call, set
+**Context window limit** under **Agent** in `/settings`, or **Context window** on the Data step of `/setup`. For one
+launch, use `--set agentConfig.contextWindowLimit=120000`; the minimum is 32,000 tokens. The `auto` context strategy
+summarizes older messages at 85% of the limit, and `agentic` at 100%. With the strategy `off`, the limit has no effect.
+It does not apply to subagents.
+
+For an agent loaded from source, set the limit in the source, after the agent is created:
+`agent.model.updateConfig({ contextWindowLimit: 100000 })` in TypeScript or
+`agent.model.update_config(context_window_limit=100000)` in Python.
+
 ### Background Tasks
 
 `subagent` always runs in the background. Any other compatible tool may run there when the model selects

@@ -21,6 +21,7 @@ import {
   type ProviderEnvironment,
   type ProviderEnvironmentKey,
 } from '../model/environment.js'
+import { withContextWindowLimit } from '../model/context-window.js'
 import { strandsUserPath } from '../paths.js'
 import { errorMessage, isControlCharacter } from '../terminal/text.js'
 import { ProcessLockBusy, withProcessLock, type LockBusyMessage } from '../process-lock.js'
@@ -533,6 +534,22 @@ export class CliConfigStore {
       }))
       this._document = document
       this._profile = profile
+    })
+  }
+
+  setProfileContextWindowLimit(limit: number | null): Promise<void> {
+    return this._enqueueWrite(async () => {
+      const agentConfig = withContextWindowLimit(this._profile.agentConfig, limit)
+      const document = { ...this._document, profile: { ...recordOf(this._document.profile), agentConfig } }
+      await this._save(document, undefined, (saved) => {
+        const profile = recordOf(saved.profile)
+        return {
+          ...saved,
+          profile: { ...profile, agentConfig: withContextWindowLimit(recordOf(profile.agentConfig), limit) },
+        }
+      })
+      this._document = document
+      this._profile = { ...this._profile, agentConfig }
     })
   }
 

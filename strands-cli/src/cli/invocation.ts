@@ -177,6 +177,13 @@ export async function pythonInvocationOptions(
     import('../agent/mcp.js'),
     import('../agent/skills.js'),
   ])
+  const overrides = projectConfigOverrides({ ...args, session: undefined, memory: undefined, sessionId: undefined })
+  if (overrides.agentConfig && Object.hasOwn(overrides.agentConfig, 'contextWindowLimit')) {
+    throw new Error(
+      'agentConfig.contextWindowLimit does not apply to a Python agent. ' +
+        'Set the limit on the model in its code: agent.model.update_config(context_window_limit=...).'
+    )
+  }
   const { definitions } = await readMcpDefinitions({
     cwd,
     paths: mcp.paths,
@@ -187,7 +194,7 @@ export async function pythonInvocationOptions(
     cwd,
     ...(args.dev?.workspace ? { devWorkspace: args.dev.workspace } : {}),
     ...(args.dev?.prepared ? { prepared: true } : {}),
-    overrides: projectConfigOverrides({ ...args, session: undefined, memory: undefined, sessionId: undefined }),
+    overrides,
     assignments: args.configSet,
     configFlags: { session: args.session, memory: args.memory, sessionId: args.sessionId },
     mcpServers: definitions,

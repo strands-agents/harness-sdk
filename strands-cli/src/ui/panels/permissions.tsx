@@ -358,7 +358,6 @@ export function PermissionsPanel({
             slider={panel.slider}
             width={sliderWidth}
             compact
-            showStops
             {...(onSliderElement ? { onElement: onSliderElement } : {})}
           />
         </Box>

@@ -4,11 +4,18 @@ import { stdin, stdout } from 'node:process'
 
 import { confirmWorkspaceMcp, resolveMcpConfig } from '../config/trust.js'
 import { initLogging } from '../logging.js'
+import { buildWithContextWindowLimit } from '../model/context-window.js'
 import { rethrowWithProviderHint } from '../model/packages.js'
 import { importAgentProject } from '../project/import.js'
 import { initializeAgentDefinition } from '../session/agent-definition.js'
 import { errorMessage } from '../terminal/text.js'
-import { parseArgs, shouldPersistModelChanges, type CliRunMode, type ParsedArgs } from './arguments.js'
+import {
+  assignsContextWindowLimit,
+  parseArgs,
+  shouldPersistModelChanges,
+  type CliRunMode,
+  type ParsedArgs,
+} from './arguments.js'
 import { runPlainChat, runTurn } from './console.js'
 import { invocationAgentForRun, pythonInvocationOptions, withDiscoveredSkills } from './invocation.js'
 import { buildTelemetryPing, sendTelemetryPing, telemetryEnabled } from './telemetry.js'
@@ -233,7 +240,9 @@ async function runConsole(
       Reflect.set(options, 'mcpServers', undefined)
       options.tools = [...(options.tools ?? []), ...loadedMcp.clients]
     }
-    agent = await (invocation.buildAgent ?? createHarness)(options).catch(rethrowWithProviderHint)
+    agent = await buildWithContextWindowLimit(options, invocation.buildAgent ?? createHarness).catch(
+      rethrowWithProviderHint
+    )
     await initializeAgentDefinition(agent)
     if (mode === 'print') {
       await runTurn(agent, request!)
@@ -404,6 +413,8 @@ async function runInteractive(
               }
             : await invocationAgentForRun(launch?.agentProject ? { ...args, agent: launch.agentProject } : args, config)
         signal.throwIfAborted()
+        // A profile accompanying configuration preserves runtime flags without saving them as defaults.
+        const savedProfile = profile !== undefined && !(launch?.configuration && launch.profile)
         const chat = await createInteractiveChat(
           {
             agentOptions: invocation.options,
@@ -411,11 +422,8 @@ async function runInteractive(
             ...(invocation.buildAgent ? { buildAgent: invocation.buildAgent } : {}),
             ...(invocation.project ? { project: invocation.project } : {}),
             cwd: initialWorkspace,
-            // A profile accompanying configuration preserves runtime flags without saving them as defaults.
-            persistModelChanges:
-              !invocation.project &&
-              ((profile !== undefined && !(launch?.configuration && launch.profile)) ||
-                shouldPersistModelChanges(args)),
+            persistModelChanges: !invocation.project && (savedProfile || shouldPersistModelChanges(args)),
+            persistContextWindowLimit: savedProfile || !assignsContextWindowLimit(args),
             config,
             mcpPaths: initialMcp.paths,
             mcpStrictPaths: initialMcp.strictPaths,

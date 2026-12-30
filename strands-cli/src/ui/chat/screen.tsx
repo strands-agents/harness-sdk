@@ -25,6 +25,7 @@ import { isConfigurationTool, listedBackgroundTasks } from './state.js'
 import { filePathsFromPaste, loadAttachments, mergeAttachments } from './attachments.js'
 import { splitArguments } from '../../terminal/arguments.js'
 import {
+  CONTEXT_WINDOW_SETTING,
   SETTINGS_UPDATE_ACTION,
   permissionEscapeRow,
   settingsUpdateRow,
@@ -103,6 +104,7 @@ import {
   scrollPanelViewport,
   settingArrowValue,
   shouldToggleVoiceMute,
+  rowSlider,
   sliderOptionAtMouse,
   type MetadataTarget,
   type ModelPanelFocus,
@@ -1173,10 +1175,7 @@ export function ChatApp({
       const devJobsHit =
         snapshot.devJobs?.length && devJobsElement.current ? elementContainsMouse(devJobsElement.current, mouse) : false
       const devPanelClick = snapshot.panel?.kind === 'dev' ? devPanelClicks.at(mouse) : undefined
-      const sliderElement =
-        snapshot.panel?.kind === 'effort' || snapshot.panel?.kind === 'permissions' || snapshot.panel?.kind === 'voice'
-          ? panelSliderElement.current
-          : undefined
+      const sliderElement = panelSlider(snapshot.panel) ? panelSliderElement.current : undefined
       const sliderHit = sliderElement ? elementContainsMouse(sliderElement, mouse) : false
       const searchElement =
         snapshot.panel?.kind === 'models' ||
@@ -1288,15 +1287,16 @@ export function ChatApp({
         if (!sliderElement || !slider || slider.disabled) {
           return
         }
-        if (snapshot.panel?.kind === 'voice') {
-          const index = panelRows?.findIndex((row) => row.value === 'voice:enabled') ?? -1
+        const rowValue = sliderRowValue(snapshot.panel)
+        if (rowValue) {
+          const index = panelRows?.findIndex((row) => row.value === rowValue) ?? -1
           if (index >= 0) {
             panelSelectionRef.current = index
             setPanelSelection(index)
           }
         }
         if (snapshot.panel?.kind === 'effort') selectPanelRow(EFFORT_ROW, 1, SPEED_ROW + 1)
-        const option = sliderOptionAtMouse(slider, sliderElement, mouse)
+        const option = sliderOptionAtMouse(slider, sliderElement, mouse, snapshot.panel?.kind !== 'settings')
         if (!option || option.id === panelSliderValueRef.current) {
           return
         }
@@ -1307,8 +1307,8 @@ export function ChatApp({
           value:
             snapshot.panel?.kind === 'permissions'
               ? `permissions:preset:${option.id}`
-              : snapshot.panel?.kind === 'voice'
-                ? `voice:enabled=${option.id}`
+              : rowValue
+                ? `${rowValue}=${option.id}`
                 : `effort:${option.id}`,
         })
       }
@@ -2566,13 +2566,14 @@ function withSettingDraft(snapshot: ChatSnapshot, draft: { key: string; text: st
 
 function panelSlider(panel: ChatPanel | undefined): ChatPanelSlider | undefined {
   if (panel?.kind === 'effort' || panel?.kind === 'permissions') return panel.slider
-  if (panel?.kind === 'voice') {
-    const control = panel.rows.find((row) => row.value === 'voice:enabled')?.control
-    return control?.kind === 'segmented'
-      ? { label: 'Voice', options: control.options.map(({ value: id, ...option }) => ({ id, ...option })) }
-      : undefined
-  }
-  return undefined
+  const value = sliderRowValue(panel)
+  return value ? rowSlider(panel?.rows.find((row) => row.value === value)) : undefined
+}
+
+/** The row whose control the panel draws as its slider. */
+function sliderRowValue(panel: ChatPanel | undefined): string | undefined {
+  if (panel?.kind === 'voice') return 'voice:enabled'
+  return panel?.kind === 'settings' ? CONTEXT_WINDOW_SETTING : undefined
 }
 
 function activeSliderOption(panel: ChatPanel | undefined): string | undefined {

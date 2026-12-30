@@ -1,6 +1,8 @@
 import { DEFAULT_HARNESS_AGENT_CONFIG, type HarnessAgentConfig } from '@strands-agents/harness'
 
 import { webFetchModelModule } from '../agent/tools.js'
+import { modelContextWindow, profileContextWindowLimit, withContextWindowLimit } from '../model/context-window.js'
+import { resolveModelTarget } from '../model/selection.js'
 import { isRecord } from '../values.js'
 import type { AgentProjectLanguage } from './import.js'
 
@@ -31,7 +33,7 @@ export function agentProjectSource(
     waitForCompletion: 'wait_for_completion',
     maxConcurrency: 'max_concurrency',
   }
-  for (const [key, value] of Object.entries(config.agentConfig)) {
+  for (const [key, value] of Object.entries(withContextWindowLimit(config.agentConfig, null))) {
     if (python && key === 'printer' && typeof value === 'boolean') {
       if (!value) {
         options.set('callback_handler', 'None')
@@ -237,8 +239,25 @@ export function agentProjectSource(
     const assignment = python ? `${key}=${value},` : `${/^[a-z_$][\w$]*$/iu.test(key) ? key : literal(key)}: ${value},`
     lines.push(...assignment.split('\n').map((line) => `${python ? '    ' : '  '}${line}`))
   }
-  lines.push(python ? ')' : '})', '')
+  lines.push(python ? ')' : '})')
+  const windowLimit = exportedContextWindowLimit(config)
+  if (windowLimit !== undefined) {
+    lines.push(
+      python
+        ? `agent.model.update_config(context_window_limit=${windowLimit})`
+        : `agent.model.updateConfig({ contextWindowLimit: ${windowLimit} })`
+    )
+  }
+  lines.push('')
   return lines.join('\n')
+}
+
+/** The limit to set on the exported agent's model, which `createHarness` has no option for. */
+function exportedContextWindowLimit(config: HarnessAgentConfig): number | undefined {
+  const limit = profileContextWindowLimit(config)
+  if (limit === null || config.modelModule || config.contextManager === false) return undefined
+  const window = modelContextWindow(resolveModelTarget(config.model).modelId)
+  return window === undefined || limit < window ? limit : undefined
 }
 
 function sameJson(left: unknown, right: unknown): boolean {

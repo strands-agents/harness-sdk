@@ -68,11 +68,13 @@ describe('context window limits', () => {
     const runtime = new AgentModelRuntime({ model } as unknown as Agent, {
       initialModel: 'ollama/llama3',
       discoverContextWindow: discover,
+      contextWindowLimit: null,
     })
 
     await expect(Promise.all([runtime.contextWindow(), runtime.contextWindow()])).resolves.toEqual([4_096, 4_096])
     expect(discover).toHaveBeenCalledOnce()
     await expect(runtime.contextWindow()).resolves.toBe(32_768)
+    expect(contextWindowLimit(model)).toBe(32_768)
     expect(discover).toHaveBeenCalledTimes(2)
   })
 })

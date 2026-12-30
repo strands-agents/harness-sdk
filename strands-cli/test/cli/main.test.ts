@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Agent, type AgentStreamEvent } from '@strands-agents/sdk'
+import { Agent } from '@strands-agents/sdk'
+import type { AgentStreamEvent } from '@strands-agents/sdk'
+import { BedrockModel } from '@strands-agents/sdk/models/bedrock'
 import { CliConfigStore } from '../../src/config/store.js'
 import type { runInkChat } from '../../src/ui/run.js'
 
@@ -56,6 +58,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.unstubAllEnvs()
   vi.restoreAllMocks()
   createHarness.mockReset()
   interactive.run.mockReset()
@@ -120,6 +123,15 @@ describe('main', () => {
     }
     expect(process.exitCode).toBe(1)
     expect(errWrites.join('')).toContain('No request provided')
+  })
+
+  it('limits the context window of a one-shot agent', async () => {
+    const model = new BedrockModel({ modelId: 'amazon.nova-pro-v1:0' })
+    vi.stubEnv('AWS_REGION', 'us-west-2')
+    createHarness.mockResolvedValue({ ...fakeAgent(), initialize: vi.fn(), model })
+    await main(['-p', 'hi', '--model', 'bedrock/amazon.nova-pro-v1:0', '--set', 'agentConfig.contextWindowLimit=64000'])
+    expect(errWrites.join('')).not.toContain('error:')
+    expect(model.modelInfo.limits?.contextWindow).toBe(64_000)
   })
 
   it('reports a construction error cleanly', async () => {

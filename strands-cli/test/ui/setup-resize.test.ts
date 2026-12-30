@@ -210,13 +210,18 @@ describe('setup resize layout', () => {
           if (title === 'Configure context and memory') {
             const context = lines.find((line) => line.includes('Context strategy'))!
             const caching = lines.find((line) => line.includes('Prompt caching'))!
-            const memory = lines.find((line) => line.includes('Long-term memory'))!
             expect(caching).toBeDefined()
-            expect(memory).toBeDefined()
             expect(caching.indexOf('Prompt caching')).toBe(context.indexOf('Context strategy'))
-            expect(memory.indexOf('Long-term memory')).toBe(context.indexOf('Context strategy'))
             expect(caching).toContain('On')
-            expect(memory.indexOf('On')).toBe(caching.indexOf('On'))
+            // The shortest terminal scrolls the rows after caching.
+            if (rows === 16) {
+              expect(frame()).toContain('↓ 4 more')
+            } else {
+              const memory = lines.find((line) => line.includes('Long-term memory'))!
+              expect(memory).toBeDefined()
+              expect(memory.indexOf('Long-term memory')).toBe(context.indexOf('Context strategy'))
+              expect(memory.indexOf('On')).toBe(caching.indexOf('On'))
+            }
           }
           const panelStart = lines.findIndex((line) => /[┌╭]/.test(line))
           expect(panelStart, title).toBeGreaterThanOrEqual(0)

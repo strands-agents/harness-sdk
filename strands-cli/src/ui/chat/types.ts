@@ -29,6 +29,7 @@ import type { ChatSkillsRuntime } from '../../agent/skills.js'
 import type { VoiceSessionSnapshot } from '../../agent/voice.js'
 import type { ChatSettings, SettingsCategory } from '../../config/settings.js'
 import type { ProfileEffort } from '../../config/store.js'
+import type { ContextWindowSetting } from '../../model/context-window.js'
 import type { AgentProjectOutput } from '../../project/export.js'
 import type { ImportedAgentProject } from '../../project/import.js'
 import type { ChatSessionRuntime, ResumeSession } from '../../session/sessions.js'
@@ -192,6 +193,8 @@ export interface ChatPanelRow {
       }
     | {
         kind: 'segmented'
+        /** Draws the options as the stops of a slider. */
+        slider?: boolean
         options: readonly {
           label: string
           value: string
@@ -388,6 +391,13 @@ export interface ChatSnapshot {
   exitCode?: number
 }
 
+export interface ChatContextWindowControl {
+  /** The saved limit and the model's window, or why this agent has none to change. */
+  read(): ContextWindowSetting | { unavailable: string }
+  /** Applies the limit at once and refreshes every open chat, then saves it. */
+  save(limit: number | null): Promise<void>
+}
+
 export interface ChatControllerOptions {
   project?: ImportedAgentProject
   copyText?: (text: string) => Promise<boolean>
@@ -407,6 +417,7 @@ export interface ChatControllerOptions {
   failedTurns?: FailedTurnRecord
   initialConfigurationBaseline?: ChatConfigurationBaseline
   setSettings?: (settings: Partial<ChatSettings>) => Promise<void>
+  contextWindow?: ChatContextWindowControl
   requestSetup?: () => void
   workspaceAction?: (action: WorkspaceAction) => void
   devCommands?: readonly DevChatCommand[]

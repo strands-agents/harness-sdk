@@ -331,11 +331,13 @@ describe('a saved harness', () => {
     const { path, config } = await saved()
     const agentProject = '/project/agent.ts'
     const { model, effort } = config.snapshot().profile
+    await config.setProfileContextWindowLimit(100_000)
     const change = async (): Promise<void> => {
       const other = await CliConfigStore.load(path)
       await other.setPermissionMode('bypassPermissions')
       await other.setProfileModel('openai/gpt-5', 'low')
       await other.setSettings({ frogTheme: 'oak' })
+      await other.setProfileContextWindowLimit(50_000)
       await other.useAgentProject(agentProject)
     }
     const onDisk = async (): Promise<unknown[]> => {
@@ -348,7 +350,9 @@ describe('a saved harness', () => {
     expect(await onDisk()).toEqual(['default', 'openai/gpt-5', 'low', 'oak', agentProject])
     await config.setProfileModel(model, effort)
     await config.setSettings({ frogTheme: 'spectre' })
+    await config.setProfileContextWindowLimit(100_000)
     expect(await onDisk()).toEqual(['default', model, effort, 'spectre', agentProject])
+    expect((await CliConfigStore.load(path)).snapshot().profile.agentConfig?.contextWindowLimit).toBe(100_000)
     await config.saveProfile(config.snapshot().profile)
     expect(await onDisk()).toEqual(['default', model, effort, 'spectre', undefined])
 

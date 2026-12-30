@@ -13,6 +13,7 @@ import {
   taskDetailTitle,
   settingsCategoryFilters,
   settingsRows,
+  contextWindowRow,
   taskRows,
   sanitizeRows,
   makePanel,
@@ -27,6 +28,7 @@ import {
   builtinToolRows,
   mcpRows,
   mcpOptions,
+  CONTEXT_WINDOW_SETTING,
   SETTINGS_SETUP_ACTION,
   SPEED_STANDARD,
   SPEED_ULTRAFAST,
@@ -62,6 +64,7 @@ import type { ChatSkillsRuntime, SkillActivation, SkillInfo } from '../../agent/
 import type { McpServerInfo } from '../../agent/mcp.js'
 import { mcpFailure } from '../mcp-diagnostics.js'
 import { InputKeptError, peerBatchSize, type PeerMessage, type SteeringInput } from '../../agent/messaging.js'
+import { contextWindowStopLimit } from '../../model/context-window.js'
 import { formatContextWindow, modelDisplayName } from '../../model/metadata.js'
 import { modelControlErrorMessage, profileEffort } from '../../model/selection.js'
 import { isExpiredModelCredential, isModelCredentialFailure } from '../../model/credential-failure.js'
@@ -240,6 +243,7 @@ export class ChatController implements ChatControllerApi {
   private readonly _useExportedProject: ChatControllerOptions['useExportedProject']
   private readonly _saveAgentOptions: ChatControllerOptions['saveAgentOptions']
   private readonly _configurationSource: ChatControllerOptions['configurationSource']
+  private readonly _contextWindow: ChatControllerOptions['contextWindow']
   private readonly _project: ChatControllerOptions['project']
   private readonly _copyText: (text: string) => Promise<boolean>
   private readonly _openUrl: (url: string) => void
@@ -313,6 +317,7 @@ export class ChatController implements ChatControllerApi {
     this._useExportedProject = options.useExportedProject
     this._saveAgentOptions = options.saveAgentOptions
     this._configurationSource = options.configurationSource
+    this._contextWindow = options.contextWindow
     this._project = options.project
     this._copyText = options.copyText ?? copyTerminalText
     this._openUrl = options.openUrl ?? openExternalUrl
@@ -364,6 +369,8 @@ export class ChatController implements ChatControllerApi {
       if (options.devStateNotice) this._notices.push({ id: 'dev-state', status: 'error', text: options.devStateNotice })
     }
     this._snapshot = this._createSnapshot()
+    // A resumed session can carry the window of an earlier limit.
+    if (this._context.contextWindow !== undefined) this.refreshContextWindow()
     for (const command of this._devCommands) command.attach?.(this._devCommandContext())
     this._stopWatchingDevJobs = this._devCommands.flatMap(({ jobs }) =>
       jobs
@@ -970,6 +977,7 @@ export class ChatController implements ChatControllerApi {
     } catch (error) {
       failed = true
       this._context = contextBeforeTurn
+      this.refreshContextWindow()
       const counts = execution.phase === 'running' && this._completedTurns.at(-1)?.status !== 'error'
       const kept = followed || error instanceof InputKeptError
       execution.peers = kept ? [] : execution.peers.map((p) => ({ ...p, failures: p.failures + Number(counts) }))
@@ -1391,6 +1399,30 @@ export class ChatController implements ChatControllerApi {
     return true
   }
 
+  /** Brings the meter and an open settings panel in line with the current limit. */
+  refreshContextWindow(): void {
+    if (this._closed || !this._contextWindow) return
+    this._refreshSettingsRows()
+    this._emit()
+    void this._readContextWindow().then((window) => {
+      if (this._closed) return
+      if (window && this._context.contextWindow !== undefined) {
+        this._context = { ...this._context, contextWindow: window.tokens }
+      }
+      // The provider can report another window than the SDK knows, which moves the slider stops.
+      this._refreshSettingsRows()
+      this._emit()
+    })
+  }
+
+  private _refreshSettingsRows(): void {
+    // A permission request can cover the settings panel, which must be current when it shows again.
+    for (const panel of [this._panel, ...this._panelStack]) {
+      if (panel?.kind !== 'settings') continue
+      panel.rows = sanitizeRows(this._settingsCategoryRows(panel.settingsCategory ?? DEFAULT_SETTINGS_CATEGORY))
+    }
+  }
+
   async setSettings(settings: Partial<ChatSettings>): Promise<boolean> {
     return this._applySettings(settings, 'settings')
   }
@@ -1411,11 +1443,7 @@ export class ChatController implements ChatControllerApi {
   applyExternalSettings(settings: ChatSettings): void {
     if (this._closed) return
     this._settings = globalThis.structuredClone(settings)
-    // A permission request can cover the settings panel, which must be current when it shows again.
-    for (const panel of [this._panel, ...this._panelStack]) {
-      if (panel?.kind !== 'settings') continue
-      panel.rows = sanitizeRows(this._settingsCategoryRows(panel.settingsCategory ?? DEFAULT_SETTINGS_CATEGORY))
-    }
+    this._refreshSettingsRows()
     this._emit()
   }
 
@@ -2940,6 +2968,9 @@ export class ChatController implements ChatControllerApi {
     if (this._panel?.kind !== 'settings') {
       return false
     }
+    if (setting.startsWith(`${CONTEXT_WINDOW_SETTING}=`)) {
+      return this._setContextWindowLimit(setting.slice(CONTEXT_WINDOW_SETTING.length + 1))
+    }
     const update = parseSettingUpdate(setting, this._settings)
     if (!update) {
       return false
@@ -2952,12 +2983,7 @@ export class ChatController implements ChatControllerApi {
     try {
       await this._setSettings?.(update)
       this._settings = globalThis.structuredClone({ ...this._settings, ...update })
-      if (this._panel?.kind === 'settings') {
-        this._panel = {
-          ...this._panel,
-          rows: sanitizeRows(this._settingsCategoryRows(this._panel.settingsCategory ?? DEFAULT_SETTINGS_CATEGORY)),
-        }
-      }
+      this._refreshSettingsRows()
       return true
     } catch (error) {
       this._openError('setting update failed', setting, errorMessage(error))
@@ -2967,8 +2993,25 @@ export class ChatController implements ChatControllerApi {
     }
   }
 
+  /** The limit applies before it is saved, so a drag across several stops never drops one. */
+  private async _setContextWindowLimit(stop: string): Promise<boolean> {
+    if (!this._contextWindow) return false
+    try {
+      await this._contextWindow.save(contextWindowStopLimit(stop))
+      return true
+    } catch (error) {
+      this._openError('setting update failed', 'context window limit', errorMessage(error))
+      return false
+    }
+  }
+
   private _settingsCategoryRows(category: SettingsCategory): ChatPanelRow[] {
     const rows = settingsRows(this._settings, category, this._requestSetup !== undefined)
+    if (category === 'Agent' && (this._contextWindow || this._project)) {
+      const setting = this._contextWindow?.read() ?? { unavailable: "Set by the agent's code or --set" }
+      const setup = rows.findIndex((row) => row.value === SETTINGS_SETUP_ACTION)
+      rows.splice(setup < 0 ? rows.length : setup, 0, contextWindowRow(setting))
+    }
     if (category !== 'Workspace') return rows
     return [
       { label: 'Workspace folder', description: this._runtime.devWorkspace!.root },
@@ -3005,6 +3048,7 @@ export class ChatController implements ChatControllerApi {
     } else {
       this._pushPanel(panel)
     }
+    if (category.id === 'Agent') this.refreshContextWindow()
     return true
   }
 

@@ -2,6 +2,7 @@ import type { BackgroundAgentActivity } from '../../agent/background.js'
 import { PROVIDER_IDS, PROVIDER_LABELS } from '../../config/store.js'
 import type { LoadedMcp } from '../../agent/mcp.js'
 import { mcpFailure } from '../mcp-diagnostics.js'
+import { contextWindowStops, type ContextWindowSetting } from '../../model/context-window.js'
 import { modelDisplayName } from '../../model/metadata.js'
 import { sanitizeDiffPreview } from '../../agent/file-changes.js'
 import { PERMISSION_CHOICES, permissionToolDescription, permissionToolNames } from '../permission-options.js'
@@ -34,6 +35,7 @@ import {
 import { SETTINGS_CATEGORIES, SETTING_DEFINITIONS, settingDescription, settingValue } from '../../config/settings.js'
 
 export const SETTINGS_SETUP_ACTION = 'settings-action:setup'
+export const CONTEXT_WINDOW_SETTING = 'contextWindowLimit'
 export const SETTINGS_UPDATE_ACTION = 'settings-action:update'
 export type SettingsUpdateStatus = 'checking' | 'current' | 'available' | 'development' | 'error'
 
@@ -245,6 +247,21 @@ export function settingsRows(
     : rows
 }
 
+export function contextWindowRow(setting: ContextWindowSetting | { unavailable: string }): ChatPanelRow {
+  const label = 'Context window limit'
+  if ('unavailable' in setting) return { label, description: setting.unavailable }
+  return {
+    label,
+    description: '',
+    value: CONTEXT_WINDOW_SETTING,
+    control: {
+      kind: 'segmented',
+      slider: true,
+      options: contextWindowStops(setting).map(({ id: value, ...stop }) => ({ value, ...stop })),
+    },
+  }
+}
+
 export function settingsUpdateRow(version: string, status: SettingsUpdateStatus): ChatPanelRow {
   const description =
     status === 'development'
@@ -317,6 +334,7 @@ export function sanitizePanelRow(row: ChatPanelRow): ChatPanelRow {
         ? {
             control: {
               kind: 'segmented',
+              ...(row.control.slider ? { slider: true } : {}),
               options: row.control.options.map((option) => ({
                 label: sanitizeTerminalText(option.label),
                 value: sanitizeTerminalText(option.value),

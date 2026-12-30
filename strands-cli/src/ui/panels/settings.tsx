@@ -2,13 +2,15 @@ import type { ReactElement } from 'react'
 import type { DOMElement } from '#ink'
 import stringWidth from 'string-width'
 
-import type { ChatPanel, ChatPanelRow } from '../chat/controller.js'
+import type { ChatPanel, ChatPanelRow, ChatPanelSlider } from '../chat/controller.js'
 import type { FrogTheme } from '../chat/types.js'
 import {
   PANEL_SECTION_BORDER_COLUMNS,
   PANEL_SECTION_PADDING_X,
   panelControlTarget,
   sectionedPanelSidebarWidth,
+  rowSlider,
+  sliderStops,
   type SettingsPanelFocus,
 } from '../interaction.js'
 import { type PanelRowsProps, PanelSection, PanelSectionList } from './shared.js'
@@ -36,6 +38,7 @@ export function SettingsPicker({
   hoveredFilter,
   onRowElement,
   onControlElement,
+  onSliderElement,
   onFilterElement,
   onCategoriesElement,
 }: Omit<PanelRowsProps, 'panel' | 'onPanelElement'> & {
@@ -50,6 +53,7 @@ export function SettingsPicker({
   pressedFilter?: string
   hoveredFilter?: string
   onControlElement?: (key: string, element: DOMElement | null) => void
+  onSliderElement?: (element: DOMElement | null) => void
   onFilterElement?: (id: string, element: DOMElement | null) => void
   onCategoriesElement?: (element: DOMElement | null) => void
 }): ReactElement {
@@ -120,6 +124,13 @@ export function SettingsPicker({
                   />
                 ) : row.control?.kind === 'number' ? (
                   <SettingNumber control={row.control} active={active} />
+                ) : row.control?.slider ? (
+                  <InlineSlider
+                    slider={rowSlider(row)!}
+                    width={sliderTrackWidth(row.control, rowWidth - labelWidth)}
+                    focused={active}
+                    {...(onSliderElement ? { onElement: onSliderElement } : {})}
+                  />
                 ) : row.control ? (
                   <SettingOptions
                     control={row.control}
@@ -148,11 +159,11 @@ export function SettingsPicker({
                       {row.description}{' '}
                     </Text>
                   </Box>
-                ) : panel.settingsCategory === 'Workspace' ? (
+                ) : (
                   <Text dimColor wrap="truncate-middle">
                     {row.description}
                   </Text>
-                ) : null}
+                )}
               </Box>
             )
           })}
@@ -173,7 +184,54 @@ function minimumControlWidth(row: ChatPanelRow): number {
   if (row.control?.kind === 'number') {
     return Math.max(stringWidth('Off'), String(row.control.max).length) + NUMBER_FIELD_FRAME_COLUMNS
   }
-  return row.control ? Math.max(...row.control.options.map((option) => stringWidth(option.label))) + 6 : 0
+  if (!row.control) return 0
+  const widest = Math.max(...row.control.options.map((option) => stringWidth(option.label)))
+  return widest + (row.control.slider ? SLIDER_TRACK_COLUMNS + 1 : 6)
+}
+
+const SLIDER_TRACK_COLUMNS = 20
+
+/** The track gives way to the active option's label, but keeps room for its three-column thumb. */
+function sliderTrackWidth(control: SegmentedControl, width: number): number {
+  const widest = Math.max(...control.options.map((option) => stringWidth(option.label)))
+  return Math.max(5, Math.min(SLIDER_TRACK_COLUMNS, width - widest - 1))
+}
+
+/** A slider on one line: its track, at least three columns wide, then the active option. */
+export function InlineSlider({
+  slider,
+  width,
+  focused,
+  onElement,
+}: {
+  slider: ChatPanelSlider
+  width: number
+  focused: boolean
+  onElement?: (element: DOMElement | null) => void
+}): ReactElement {
+  const { accent } = useTheme()
+  const active = Math.max(
+    0,
+    slider.options.findIndex((option) => option.active)
+  )
+  const position = sliderStops(slider.options, width, false)[active]?.position ?? 0
+  const thumb = Math.max(0, Math.min(width - 3, position - 1))
+  // A single option has nowhere to move, so it gets no track.
+  const track = slider.options.length > 1 ? '─' : ' '
+  const color = slider.disabled ? { dimColor: true } : { color: accent }
+  return (
+    <Box flexShrink={1} overflow="hidden">
+      <Box ref={onElement} width={width} flexShrink={0}>
+        <Text {...color} bold={focused}>
+          {track.repeat(thumb)}███{track.repeat(width - thumb - 3)}
+        </Text>
+      </Box>
+      <Text {...color} wrap="truncate-end">
+        {' '}
+        {slider.options[active]?.label}
+      </Text>
+    </Box>
+  )
 }
 
 // Both brackets with their inner spaces, and the cursor.

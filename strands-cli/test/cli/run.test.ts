@@ -264,6 +264,11 @@ describe('agentConfig', () => {
     }
   })
 
+  it('starts with an unusable context window limit that is already saved', () => {
+    const saved = { ...DEFAULT_HARNESS_AGENT_CONFIG, agentConfig: { contextWindowLimit: 'lots' } }
+    expect(agentConfig(parseArgs([]), saved).agentConfig).toEqual({ contextWindowLimit: 'lots' })
+  })
+
   it('rejects malformed and unknown arbitrary config fields', () => {
     expect(() => agentConfig(parseArgs(['--set', 'missing']), DEFAULT_HARNESS_AGENT_CONFIG)).toThrow(
       '--set expects field=value'

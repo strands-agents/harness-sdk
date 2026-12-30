@@ -19,6 +19,7 @@ import {
   type SetupConfiguration,
 } from '../config/store.js'
 import { APPEARANCE_SCHEMA, type AppearanceHandler } from '../config/settings.js'
+import { MIN_CONTEXT_WINDOW_LIMIT, requireContextWindowLimit } from '../model/context-window.js'
 import { discoverProviderModels } from '../model/discovery.js'
 import { resolveModelTarget, validateModelSelection } from '../model/selection.js'
 import { validateNoConfigSecrets } from '../project/portability.js'
@@ -139,7 +140,9 @@ export function createConfigurationTool(options: ConfigurationToolOptions): {
             'tools/plugins use portable module references, for example ' +
             '{"kind":"plugin","module":"./plugins/example.ts","export":"plugin","language":"typescript"}. ' +
             'contextManager is auto, agentic, or off. ' +
-            'Use agentConfig.backgroundTasks to enable/disable background tasks.',
+            'Use agentConfig.backgroundTasks to enable/disable background tasks. ' +
+            'agentConfig.contextWindowLimit caps the context window: a whole number of tokens, at least ' +
+            `${MIN_CONTEXT_WINDOW_LIMIT}; null restores the model default.`,
           additionalProperties: true,
         },
         appearance: APPEARANCE_SCHEMA,
@@ -212,6 +215,7 @@ export function createConfigurationTool(options: ConfigurationToolOptions): {
           { ...DEFAULT_HARNESS_AGENT_CONFIG, ...patch },
           typeof patch.mcpServers === 'string' ? {} : undefined
         )
+        if (isRecord(patch.agentConfig)) requireContextWindowLimit(patch.agentConfig.contextWindowLimit)
         const profile = { ...previous } as Record<string, unknown>
         for (const [key, value] of Object.entries(patch)) {
           const existing = profile[key]

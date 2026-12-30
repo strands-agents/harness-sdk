@@ -681,6 +681,41 @@ describe('interactive runtime lifecycle', () => {
     }
   })
 
+  it('limits the context window of every open and later conversation, and saves the limit', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'strands-runtime-window-'))
+    const configPath = join(directory, 'cli.toml')
+    const model = 'bedrock/amazon.nova-pro-v1:0'
+    const agents: Agent[] = []
+    mocks.createHarness.mockImplementation(async () => {
+      agents.push(fakeAgent('amazon.nova-pro-v1:0', `agent-${agents.length}`))
+      return agents.at(-1)!
+    })
+    const windows = (): (number | undefined)[] => agents.map(({ model }) => model.modelInfo.limits?.contextWindow)
+    const controller = await createInteractiveChat({
+      configPath,
+      agentProfile: defineHarnessAgentConfig({ model }),
+      agentOptions: { model },
+      requestSetup: vi.fn(),
+    })
+    try {
+      await controller.submit('/fork')
+      await controller.submit('/settings')
+      await controller.activatePanelRow({ label: '', description: '', value: 'settings:Agent' })
+      await controller.activatePanelRow({ label: '', description: '', value: 'contextWindowLimit=100000' })
+      expect(windows()).toEqual([100_000, 100_000])
+      const { profile } = (await CliConfigStore.load(configPath)).snapshot()
+      expect(profile.agentConfig.contextWindowLimit).toBe(100_000)
+      controller.dismissPanel()
+      await controller.submit('/fork')
+      expect(windows()).toEqual([100_000, 100_000, 100_000])
+      await controller.submit('/config typescript')
+      expect(JSON.stringify(controller.getSnapshot())).toContain('contextWindowLimit: 100000')
+    } finally {
+      await controller.dispose()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
   it('loads and persists presentation settings', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'strands-runtime-settings-'))
     const configPath = join(directory, 'cli.toml')
@@ -1088,6 +1123,7 @@ describe('interactive runtime lifecycle', () => {
     const controller = await createInteractiveChat({
       agentOptions: {
         model: 'bedrock/anthropic.claude-old',
+        ...{ contextWindowLimit: 64_000 },
         effort: 'off',
       },
     })
@@ -1097,7 +1133,7 @@ describe('interactive runtime lifecycle', () => {
       const expected = {
         currentTokens: 100,
         projectedTokens: 125,
-        contextWindow: 1_000,
+        contextWindow: 64_000,
         inputTokens: 100,
         outputTokens: 25,
         totalTokens: 125,
@@ -1830,6 +1866,7 @@ describe('interactive runtime lifecycle', () => {
       cwd: workspace,
       agentOptions: {
         model: 'bedrock/anthropic.claude-old',
+        ...{ contextWindowLimit: 64_000 },
         session: { dir: join('state', 'sessions') },
         sessionManager: {} as NonNullable<Agent['sessionManager']>,
       },
@@ -1846,7 +1883,7 @@ describe('interactive runtime lifecycle', () => {
       expect(controller.getSnapshot().context).toEqual({
         currentTokens: 100,
         projectedTokens: 125,
-        contextWindow: 1_000,
+        contextWindow: 64_000,
         inputTokens: 100,
         outputTokens: 25,
         totalTokens: 125,
@@ -2039,7 +2076,6 @@ function fakeAgent(modelId: string, id = `agent-${modelId}`, memoryManager?: { f
 }
 
 function configureMeasuredTurn(agent: Agent): void {
-  agent.model.updateConfig({ contextWindowLimit: 1_000 })
   agent.stream = async function* () {
     yield* []
     const usage = { inputTokens: 100, outputTokens: 25, totalTokens: 125 }
