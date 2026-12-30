@@ -6,7 +6,6 @@ import type { ChatEntry } from '../agent/types.js'
 import { isBackgroundTaskTool, type BackgroundAgentActivity } from '../agent/background.js'
 import { DEFAULT_CHAT_SETTINGS, type ThemeColors } from './chat/types.js'
 import { modelDisplayName } from '../model/metadata.js'
-import { escapePermissionText } from './chat/panel-state.js'
 import { FILE_TOOLS } from '../agent/permission-rules.js'
 import { permissionModeDisplayLabel } from './permission-options.js'
 import {
@@ -18,6 +17,7 @@ import {
   trimProse,
   wrapCells,
   wrapWords,
+  escapePermissionText,
 } from '../terminal/text.js'
 import {
   COMPOSER_RESOURCE_PANEL_HEIGHT,
@@ -71,8 +71,13 @@ export function permissionLines(
 ): PermissionLine[] {
   const { request } = panel
   const lines: PermissionLine[] = []
-  const field = (label: string, value: string, style: Omit<PermissionLine, 'label' | 'text'> = {}): void => {
-    for (const [index, text] of wrapCells(value, Math.max(1, width - PERMISSION_LABEL_WIDTH)).entries()) {
+  const field = (
+    label: string,
+    value: string,
+    style: Omit<PermissionLine, 'label' | 'text'> = {},
+    wrap: typeof wrapCells = wrapCells
+  ): void => {
+    for (const [index, text] of wrap(value, Math.max(1, width - PERMISSION_LABEL_WIDTH)).entries()) {
       lines.push({ label: index === 0 ? label : '', text, ...style })
     }
   }
@@ -86,6 +91,9 @@ export function permissionLines(
   }
   if (request.action !== undefined) {
     field('Action', escapePermissionText(request.action), { bold: true })
+  }
+  if (request.reason !== undefined) {
+    field('Reason', escapePermissionText(request.reason), { color: palette.warning }, wrapWords)
   }
   const diff = request.diff
   if (diff && !FILE_TOOLS.has(request.toolName)) {

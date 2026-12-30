@@ -1648,6 +1648,10 @@ export class ChatController implements ChatControllerApi {
       this._openPermissionPanel(event.request)
       return
     }
+    if (event.type === 'notice') {
+      this._addNotice('success', event.text, undefined, this._completedTurns.at(-1)?.id)
+      return
+    }
     projector.handle(event)
     if (event.type === 'toolStart' && isConfigurationTool(event.name)) {
       if (!this._configurationBaseline || this._configurationBaseline.turnId !== this._configurationTurnId()) {
@@ -3496,8 +3500,12 @@ export class ChatController implements ChatControllerApi {
     }
   }
 
-  private _addNotice(status: ChatNotice['status'], text: string, taskId?: string): ChatNotice {
-    const afterTurnId = this._activeProjector?.snapshot().id ?? this._completedTurns.at(-1)?.id
+  private _addNotice(
+    status: ChatNotice['status'],
+    text: string,
+    taskId?: string,
+    afterTurnId = this._activeProjector?.snapshot().id ?? this._completedTurns.at(-1)?.id
+  ): ChatNotice {
     const notice = {
       id: `notice-${this._nextNotice++}`,
       ...(afterTurnId ? { afterTurnId } : {}),

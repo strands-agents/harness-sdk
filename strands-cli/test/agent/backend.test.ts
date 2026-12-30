@@ -31,7 +31,7 @@ import { AgentModelRuntime } from '../../src/model/runtime.js'
 function withSnapshotMethods<T extends object>(agent: T): T {
   return Object.assign({ tools: [] }, agent, {
     addHook: () => {},
-    takeSnapshot: () => ({}),
+    takeSnapshot: () => ({ data: {} }),
     loadSnapshot: () => {},
   })
 }
@@ -238,7 +238,7 @@ describe('StrandsChatBackend', () => {
   })
 
   it('restores conversation history when a model invocation fails', async () => {
-    const snapshot = { id: 'before-invocation' }
+    const snapshot = { id: 'before-invocation', data: {} }
     let state = 'before invocation'
     const saveSnapshot = vi.fn(async () => {})
     const agent = {
@@ -285,7 +285,7 @@ describe('StrandsChatBackend', () => {
       messages: [],
       model: new BedrockModel({ modelId: 'model' }),
       tools: [],
-      takeSnapshot: () => ({ id: 'before-invocation' }),
+      takeSnapshot: () => ({ id: 'before-invocation', data: {} }),
       loadSnapshot: () => {},
       sessionManager: { saveSnapshot: async () => Promise.reject(persistenceError) },
       cancel: () => {},

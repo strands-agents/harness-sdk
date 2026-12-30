@@ -133,6 +133,13 @@ export async function sendChatEvent(client: acp.AgentContext, sessionId: string,
         content: { type: 'text', text: event.text },
       })
       break
+    case 'notice':
+      // The client joins the chunks, so the answer needs its own paragraph.
+      await sendSessionUpdate(client, sessionId, {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: `${event.text}\n\n` },
+      })
+      break
     case 'media':
       await sendSessionUpdate(client, sessionId, {
         sessionUpdate: 'agent_message_chunk',

@@ -1,5 +1,6 @@
 import { mkdir, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { setImmediate } from 'node:timers'
 import { Agent, type BeforeToolCallEvent, type JSONValue } from '@strands-agents/sdk'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -38,6 +39,24 @@ describe('CedarPermissions', () => {
     broker.dispose()
     await backend.dispose()
   })
+
+  it.each([{ limit: 1.5 }, { text: '\ud83d' }])(
+    'asks about a call whose input Cedar cannot evaluate: %j',
+    async (input) => {
+      const broker = new ToolPermissionBroker()
+      const permissions = new CedarPermissions({ broker, cwd: process.cwd() })
+      const asked: unknown[] = []
+      broker.subscribe((request) => {
+        if (!request) return
+        asked.push(request.input)
+        broker.respond(request.id, asked.length === 1 ? 'allow-once' : 'deny')
+      })
+      await expect(permissions.beforeToolCall(toolEvent('search', input))).resolves.toMatchObject({ type: 'proceed' })
+      await expect(permissions.beforeToolCall(toolEvent('search', input))).resolves.toMatchObject({ type: 'deny' })
+      expect(asked).toEqual([input, input])
+      broker.dispose()
+    }
+  )
 
   it.each([false, true])('releases a cancelled SDK agent’s approval (already aborted: %s)', async (aborted) => {
     const broker = new ToolPermissionBroker()
@@ -265,6 +284,22 @@ describe('CedarPermissions', () => {
     ).resolves.toMatchObject({ type: 'deny', reason: expect.stringContaining('user configuration') })
     expect(config.snapshot().permissions.deny).toEqual(['write'])
   })
+
+  it('refuses the waiting calls that a new deny rule covers, and asks about the others', async () => {
+    const broker = new ToolPermissionBroker()
+    const permissions = new CedarPermissions({ broker, config: CliConfigStore.memory(), cwd: process.cwd() })
+    const shown: (string | undefined)[] = []
+    broker.subscribe((request) => {
+      if (!request) return
+      shown.push(request.action)
+      setImmediate(() => broker.respond(request.id, shown.length === 1 ? 'deny-always' : 'allow-once', 'shell(pwd)'))
+    })
+    const calls = ['pwd', 'ls', 'pwd'].map((command) => permissions.beforeToolCall(toolEvent('shell', { command })))
+    expect((await Promise.all(calls)).map(({ type }) => type)).toEqual(['deny', 'proceed', 'deny'])
+    expect(shown).toEqual(['pwd', 'ls'])
+    broker.dispose()
+  })
+
   it('permits workspace reads and sends writes through interactive approval', async () => {
     const workspace = await temporaryDirectory('strands-permissions-')
     await writeFile(join(workspace, 'inside.txt'), 'inside')
@@ -436,6 +471,8 @@ function toolEvent(name: string, input: JSONValue, readText?: (path: string) => 
     invocationState: {},
     agent: {
       cancelSignal: new AbortController().signal,
+      toolRegistry: { get: () => undefined },
+      addMiddleware: vi.fn(),
       appState: {
         get: (key: string): unknown => state.get(key),
         set: (key: string, value: unknown): void => {

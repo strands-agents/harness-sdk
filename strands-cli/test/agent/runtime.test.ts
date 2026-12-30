@@ -383,6 +383,44 @@ describe('interactive runtime lifecycle', () => {
     }
   })
 
+  it('asks only about an apply of the draft that the question shows', async () => {
+    const agent = fakeAgent('old')
+    mocks.createHarness.mockResolvedValueOnce(agent)
+    const controller = await createInteractiveChat({
+      config: CliConfigStore.memory(),
+      agentOptions: { backgroundTasks: false },
+      requestSetup: vi.fn(),
+    })
+    try {
+      const { tools, interventions } = mocks.createHarness.mock.calls[0]![0]
+      const configuration = tools.find((candidate: Tool) => candidate.name === 'strands_config')
+      const permissions = interventions.find((candidate: { name: string }) => candidate.name.includes('cedar'))
+      const update = (profile: object) => configuration.invoke({ action: 'update', profile }, { agent })
+      const apply = (revision: number) =>
+        permissions.beforeToolCall({
+          agent: {
+            cancelSignal: new AbortController().signal,
+            toolRegistry: { get: vi.fn() },
+            addMiddleware: vi.fn(),
+          },
+          toolUse: { name: 'strands_config', toolUseId: `apply-${revision}`, input: { action: 'apply', revision } },
+        })
+      await update({ name: 'First' })
+
+      await expect(apply(2)).resolves.toMatchObject({ type: 'deny', reason: expect.stringContaining('revision') })
+      expect(controller.getSnapshot().panel).toBeUndefined()
+
+      await update({ instructions: 'Second.' })
+      const answer = apply(2)
+      await vi.waitFor(() => expect(controller.getSnapshot().panel?.kind).toBe('permission'))
+      expect(JSON.stringify(controller.getSnapshot().panel)).toContain('Second.')
+      await controller.dispose()
+      await expect(answer).resolves.toMatchObject({ type: 'deny' })
+    } finally {
+      await controller.dispose()
+    }
+  })
+
   it.each(['writable', 'read-only', 'unrecognized'])(
     'keeps %s memory private during export and reload',
     async (kind) => {

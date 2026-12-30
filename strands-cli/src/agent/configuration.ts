@@ -102,6 +102,7 @@ export function createConfigurationTool(options: ConfigurationToolOptions): {
   tool: Tool
   profile(): HarnessAgentConfig
   preview(): ChatDiffPreview
+  revision(): number
   discard(expectedRevision: number): boolean
   takePending(): SetupChange | undefined
 } {
@@ -322,6 +323,7 @@ export function createConfigurationTool(options: ConfigurationToolOptions): {
       const serialize = (profile: HarnessAgentConfig): string => JSON.stringify(redactedProfile(profile), null, 2)
       return createDiffPreview(profilePath(options.config), serialize(options.profile()), serialize(current()))
     },
+    revision: () => revision,
     discard(expectedRevision: number): boolean {
       if (!draft || expectedRevision !== revision) return false
       draft = undefined

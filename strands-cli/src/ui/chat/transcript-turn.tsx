@@ -144,6 +144,13 @@ function CancelledLine({
 function stopReasonNotice(stopReason: string | undefined): ReactElement | undefined {
   if (!stopReason || ['endTurn', 'end_turn', 'cancelled'].includes(stopReason)) return undefined
   if (stopReason === 'maxTokens') return <Text color="yellow">Response reached its output limit.</Text>
+  if (stopReason === 'interrupt') {
+    return (
+      <Text color="yellow">
+        Stopped: a tool waits for an answer that the chat cannot give. Your next message goes on without it.
+      </Text>
+    )
+  }
   if (!SAFETY_STOP_REASONS.has(stopReason)) return <Text dimColor>Stopped: {stopReason}</Text>
   return (
     <>

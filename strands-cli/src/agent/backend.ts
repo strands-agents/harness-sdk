@@ -17,6 +17,7 @@ import type { BackgroundAgentActivity, BackgroundAgentActivityStore } from './ba
 import { FinishedTasks, hasReadyBackgroundResults, isBackgroundTaskTool, readBackgroundTasks } from './background.js'
 import { ContextBreakdownCapture, contextArchive } from './context.js'
 import { projectAgentEvent, projectAgentResult } from './events.js'
+import { dropPendingInterrupt } from './interventions.js'
 import { InputKeptError, peerMessage, type LiveSteering, type PeerMessage, type SteeringInput } from './messaging.js'
 import type { CedarPermissions, ToolPermissionBroker } from './permissions.js'
 import { ShellRunner } from './shell.js'
@@ -401,6 +402,8 @@ export class StrandsChatBackend implements ChatBackend {
 
   async *_streamAgent(args: Parameters<Agent['stream']>[0]): AsyncGenerator<ChatEvent, ChatRunResult, undefined> {
     await this._runtime.prepareInvocation()
+    const dropped = dropPendingInterrupt(this._runtime.agent)
+    if (dropped) yield { type: 'notice', text: dropped }
     const snapshot = this._runtime.agent.takeSnapshot({ preset: 'session' })
     const history = new Set(this._runtime.agent.messages)
     const tookInput = (): boolean => this._runtime.agent.messages.some((message) => !history.has(message))

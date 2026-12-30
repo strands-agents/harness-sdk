@@ -22,6 +22,7 @@ const { main } = await import('../../src/cli/run.js')
 function fakeAgent(): { sent: string[] } & {
   addHook: ReturnType<typeof vi.fn>
   shutdown: Agent['shutdown']
+  takeSnapshot: () => { data: object }
   stream: (message: string) => AsyncGenerator<AgentStreamEvent, unknown>
 } {
   const sent: string[] = []
@@ -30,7 +31,7 @@ function fakeAgent(): { sent: string[] } & {
     yield textEvent
     return { metrics: { accumulatedUsage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } } }
   }
-  return { sent, stream, addHook: vi.fn(), shutdown: async () => undefined }
+  return { sent, stream, addHook: vi.fn(), shutdown: async () => undefined, takeSnapshot: () => ({ data: {} }) }
 }
 
 const textEvent = {

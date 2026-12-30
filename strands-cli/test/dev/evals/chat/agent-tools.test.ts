@@ -427,7 +427,7 @@ describe('dev chat part', () => {
       ['strands_dev_run_background', false],
       ['strands_dev_stop_background', false],
       ['strands_dev_open_evals_ui', true],
-      ['strands_dev_open_file', true],
+      ['strands_dev_open_file', false],
       ['strands_dev_optimization_plan', false],
       ['strands_dev_single_select', false],
       ['strands_dev_multi_select', false],

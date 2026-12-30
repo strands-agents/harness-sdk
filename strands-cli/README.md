@@ -835,7 +835,8 @@ The Ink backend installs the Strands Harness SDK's Cedar intervention before con
 except `apply`. Every other built-in or MCP tool call opens a permission panel with **Allow once**, **Always allow**,
 **Deny once**, and **Always deny**. Saved choices let you select a specific action or the whole tool. Saved allow and
 deny rules are written to `~/.strands/cli.toml` and apply across launches. Shell scopes match command text; they do not
-sandbox what commands execute. A denial is returned to the agent as a denied tool call.
+sandbox what commands execute. A denial is returned to the agent as a denied tool call. Subagents and background agents
+follow the same permissions and rules.
 
 The CLI reads user-level permission settings from `~/.strands/cli.toml`:
 
@@ -847,6 +848,11 @@ allow = ["shell", "edit"]
 
 `permissions.mode` accepts `"default"` or `"bypassPermissions"`. Bypass mode skips approval prompts; saved deny rules
 still apply. It does not disable additional interventions supplied by the caller or an operating-system sandbox.
+
+An intervention that asks, such as `--interventions ask`, uses the same prompt, also in bypass mode and for tools that
+you always allow. The plain terminal chat asks with `[y/N]`, and `--acp-server` asks the ACP client. Print mode cannot
+ask: it refuses the call and exits with status 1.
+
 Permission configuration is user-owned; the CLI does not load a project config file that could silently enable bypass
 mode. Use `/permissions` to inspect or change the mode and remove saved tool grants. Use `/settings` to persist
 presentation preferences in the same file. Disabling animations also skips the startup intro on later launches.
@@ -855,8 +861,8 @@ preserved when saving.
 
 This approval layer is not an operating-system sandbox. Unless a caller supplies a Strands `sandbox`, the harness's
 shell, file, MCP, delegate, and Background Task work runs in the host process with the user's permissions. Plain, print,
-and ACP server modes have no permission UI and therefore use stock harness tool behavior; library consumers can pass
-their own `interventions` and `sandbox` options to `createHarness()`.
+and ACP server modes have no permission panel, so tool calls run without approval unless `interventions` is set; library
+consumers can pass their own `interventions` and `sandbox` options to `createHarness()`.
 
 An Ink `!<command>` shell escape is an explicit user action, so it does not pass through the agent's tool-approval
 intervention. It executes through the same `agent.sandbox` used by the harness's tools and inherits that sandbox's

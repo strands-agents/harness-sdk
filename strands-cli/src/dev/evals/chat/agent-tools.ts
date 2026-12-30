@@ -850,7 +850,6 @@ const openEvalsUiTool = (sessions: Sessions): DevChatTool => ({
 
 const openFileTool = (sessions: Sessions): DevChatTool => ({
   name: 'strands_dev_open_file',
-  readOnly: true,
   description:
     'Open a file in the editor of the developer, the way /config opens the agent: $STRANDS_EDITOR, $VISUAL, or ' +
     '$EDITOR, else the app of the system for the file. A terminal editor takes the screen and gives it back when ' +

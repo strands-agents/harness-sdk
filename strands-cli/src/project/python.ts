@@ -1,4 +1,3 @@
-import { isAuthorized } from '@cedar-policy/cedar-wasm/nodejs'
 import type { HarnessAgentConfig } from '@strands-agents/harness'
 import { Message, type ContentBlockData, type JSONValue, type MessageData } from '@strands-agents/sdk'
 import { spawn, type ChildProcess } from 'node:child_process'
@@ -17,6 +16,7 @@ import {
   DEFAULT_CEDAR_POLICIES,
   isConfigurationDraft,
   pathIsWithinWorkspace,
+  policiesAllow,
   requestToolPermission,
   savePermissionDecision,
   ToolPermissionBroker,
@@ -87,7 +87,13 @@ type WorkerMessage =
       input: Record<string, JSONValue>
       before?: string
       pathInWorkspace: boolean
+      /** Why an intervention asks. The user answers it in every mode. */
+      reason?: string
+      /** The user approved this same call for an intervention. */
+      approved?: boolean
     }
+  /** The agent that asked has ended. */
+  | { type: 'withdraw'; id: string }
   | { type: 'result'; result: ChatRunResult; state: PythonState; reload?: boolean }
   | { type: 'error'; message: string }
 
@@ -128,6 +134,8 @@ export class PythonBackend implements ChatBackend {
   private _disposed = false
   private _diagnostics = ''
   private _cancelTimeout: NodeJS.Timeout | undefined
+  /** The open questions of the worker, each of which stands for the agent that asks. */
+  private readonly _questions = new Map<string, object>()
 
   private constructor(
     private readonly _child: ChildProcess,
@@ -150,7 +158,7 @@ export class PythonBackend implements ChatBackend {
           !message ||
           typeof message !== 'object' ||
           !('type' in message) ||
-          !['ready', 'event', 'authorize', 'result', 'error', 'tool'].includes(String(message.type))
+          !['ready', 'event', 'authorize', 'withdraw', 'result', 'error', 'tool'].includes(String(message.type))
         ) {
           throw new Error('Unexpected Python message')
         }
@@ -158,7 +166,17 @@ export class PythonBackend implements ChatBackend {
           void this._callTool(message as ToolMessage)
           return
         }
-        this._messages.push(message as WorkerMessage)
+        const received = message as WorkerMessage
+        if (received.type === 'authorize') {
+          void this._answer(received)
+          return
+        }
+        if (received.type === 'withdraw') {
+          const question = this._questions.get(received.id)
+          if (question) this._permissions.cancelAll(question)
+          return
+        }
+        this._messages.push(received)
         this._wake?.()
       } catch {
         this._fail(new Error('The Python agent returned an invalid message.'))
@@ -300,10 +318,7 @@ export class PythonBackend implements ChatBackend {
           completed = true
           return message.result
         }
-        if (message.type === 'authorize') {
-          const approved = await this._authorize(message)
-          this._send({ type: 'permission', requestId: message.id, approved })
-        } else if (message.type === 'event') {
+        if (message.type === 'event' && !(this._cancelTimeout && message.event.type === 'permission')) {
           yield message.event
         }
       }
@@ -510,31 +525,28 @@ export class PythonBackend implements ChatBackend {
     this._fail(new Error('Python agent closed.'))
   }
 
+  /** Answers at once, because a background agent also asks while no turn reads the messages. */
+  private async _answer(message: Extract<WorkerMessage, { type: 'authorize' }>): Promise<void> {
+    this._questions.set(message.id, message)
+    const answer = await this._authorize(message).then(
+      (approved) => ({ approved }),
+      (error: unknown) => ({ approved: false, error: errorMessage(error) })
+    )
+    this._questions.delete(message.id)
+    if (!this._failure) this._send({ type: 'permission', requestId: message.id, ...answer })
+  }
+
   private async _authorize(message: Extract<WorkerMessage, { type: 'authorize' }>): Promise<boolean> {
+    if (this._cancelTimeout) return false
     const configured = this._config.snapshot().permissions
     const workspace = canonicalPath(this.cwd)
     const saved = permissionRuleDecision(message.name, message.input, configured, workspace)
     if (saved === 'deny') return false
-    if (configured.mode === 'bypassPermissions' || saved === 'allow') return true
-    if (isConfigurationDraft(message.name, message.input)) return true
-    const authorization = isAuthorized({
-      principal: { type: 'User', id: 'anonymous' },
-      action: { type: 'Action', id: message.name },
-      resource: { type: 'Resource', id: 'agent' },
-      entities: [],
-      context: {
-        input: message.input,
-        session: {
-          path_in_workspace:
-            message.pathInWorkspace && message.name === 'read' && pathIsWithinWorkspace(message.input.path, this.cwd),
-        },
-      },
-      policies: {
-        staticPolicies: DEFAULT_CEDAR_POLICIES + (this._extension ? extensionPolicies(this._extension.extension) : ''),
-      },
-    })
-    if (authorization.type === 'failure') throw new Error('Cedar permission evaluation failed.')
-    if (authorization.response.decision === 'allow') return true
+    if (message.reason === undefined) {
+      if (message.approved || configured.mode === 'bypassPermissions' || saved === 'allow') return true
+      if (isConfigurationDraft(message.name, message.input)) return true
+      if (this._policiesAllow(message)) return true
+    }
     const path = message.input.path
     const replacement = message.input.new_str
     const after =
@@ -547,9 +559,19 @@ export class PythonBackend implements ChatBackend {
       typeof path === 'string' && typeof after === 'string' && message.before !== undefined
         ? createDiffPreview(path, message.before, after)
         : undefined
-    const decision = await requestToolPermission(this._permissions, message.name, message.input, workspace, diff)
+    const decision = await requestToolPermission(this._permissions, message.name, message.input, workspace, {
+      agent: message,
+      ...(diff ? { diff } : {}),
+      ...(message.reason !== undefined ? { reason: message.reason } : {}),
+    })
     await savePermissionDecision(this._config, decision)
     return decision.type === 'allow-once' || decision.type === 'allow-always'
+  }
+
+  private _policiesAllow({ name, input, pathInWorkspace }: Extract<WorkerMessage, { type: 'authorize' }>): boolean {
+    const policies = DEFAULT_CEDAR_POLICIES + (this._extension ? extensionPolicies(this._extension.extension) : '')
+    const readsWorkspace = name === 'read' && pathInWorkspace && pathIsWithinWorkspace(input.path, this.cwd)
+    return policiesAllow(policies, name, input, readsWorkspace)
   }
 
   private async _callTool({ id, name, input }: ToolMessage): Promise<void> {

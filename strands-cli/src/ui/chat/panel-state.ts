@@ -8,7 +8,7 @@ import { sanitizeDiffPreview } from '../../agent/file-changes.js'
 import { PERMISSION_CHOICES, permissionToolDescription, permissionToolNames } from '../permission-options.js'
 import { sessionWorkspaceLabel, type ChatSessionRuntime } from '../../session/sessions.js'
 import type { SkillInfo } from '../../agent/skills.js'
-import { sanitizeTerminalText } from '../../terminal/text.js'
+import { escapePermissionText, sanitizeTerminalText } from '../../terminal/text.js'
 import { isActiveTask } from './state.js'
 import {
   type ChatBackend,
@@ -103,25 +103,6 @@ function permissionScopeRows(request: ChatPermissionRequest, stage: PermissionSt
     })),
     { label: '← Back', description: 'Return to the main choices', value: permissionValue(request.id, 'back') },
   ]
-}
-
-/** Shows control and bidirectional characters as escapes, so displayed input never hides what runs. */
-export function escapePermissionText(value: string): string {
-  return [...value].map((character) => (hiddenCharacter(character) ? unicodeEscape(character) : character)).join('')
-}
-
-function hiddenCharacter(character: string): boolean {
-  const code = character.codePointAt(0) ?? 0
-  return (
-    (code <= 0x1f && character !== '\n') ||
-    (code >= 0x7f && code <= 0x9f) ||
-    (code >= 0x202a && code <= 0x202e) ||
-    (code >= 0x2066 && code <= 0x2069)
-  )
-}
-
-function unicodeEscape(character: string): string {
-  return `\\u${(character.codePointAt(0) ?? 0).toString(16).padStart(4, '0')}`
 }
 
 export function formatPermissionPanelBody(request: ChatPermissionRequest): string {

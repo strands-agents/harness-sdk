@@ -14,6 +14,7 @@ const agent = {
   },
   async initialize() {},
   messages: [],
+  takeSnapshot: () => ({ data: {} }),
   model: { modelInfo: {}, getConfig: () => ({}) },
   memoryManager: {
     flush() {

@@ -17,7 +17,8 @@ import {
   type CliRunMode,
   type ParsedArgs,
 } from './arguments.js'
-import { runPlainChat, runTurn } from './console.js'
+import { buildWithApprovals } from '../agent/interventions.js'
+import { approvalNeeded, ConsoleApprover, runPlainChat, runTurn } from './console.js'
 import { invocationAgentForRun, pythonInvocationOptions, withDiscoveredSkills } from './invocation.js'
 import { buildTelemetryPing, sendTelemetryPing, telemetryEnabled } from './telemetry.js'
 import type { CliConfigStore } from '../config/store.js'
@@ -241,14 +242,16 @@ async function runConsole(
       Reflect.set(options, 'mcpServers', undefined)
       options.tools = [...(options.tools ?? []), ...loadedMcp.clients]
     }
-    agent = await buildWithContextWindowLimit(options, invocation.buildAgent ?? createHarness).catch(
-      rethrowWithProviderHint
-    )
+    const approver = new ConsoleApprover(() => agent?.cancel())
+    agent = await buildWithContextWindowLimit(options, (configured) =>
+      buildWithApprovals(configured, approver, invocation.buildAgent)
+    ).catch(rethrowWithProviderHint)
     await initializeAgentDefinition(agent)
     if (mode === 'print') {
       await runTurn(agent, request!)
+      if (approver.refusedTool !== undefined) throw new Error(approvalNeeded(approver.refusedTool))
     } else {
-      await runPlainChat(agent, request)
+      await runPlainChat(agent, request, undefined, approver)
     }
   } catch (err) {
     process.stderr.write(`error: ${args.dev ? await devLoadFailure(err, args) : modelErrorMessage(err)}\n`)

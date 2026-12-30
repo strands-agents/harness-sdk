@@ -94,6 +94,7 @@ export class TurnProjector {
       case 'tasks':
       case 'context':
       case 'permission':
+      case 'notice':
         break
     }
   }

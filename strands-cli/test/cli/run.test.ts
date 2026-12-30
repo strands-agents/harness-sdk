@@ -595,6 +595,7 @@ describe('plain interactive mode', () => {
     const sent: string[] = []
     const agent = {
       addHook() {},
+      takeSnapshot: () => ({ data: {} }),
       async *stream(message: string) {
         sent.push(message)
         yield {

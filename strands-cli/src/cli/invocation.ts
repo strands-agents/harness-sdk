@@ -59,7 +59,8 @@ export async function invocationAgentForRun(
     requireBedrockRegion(options.model)
     return {
       options,
-      buildAgent: authored.createAgent,
+      buildAgent: (built, prepare) =>
+        authored.createAgent(built, prepare, (current) => projectOverrides(args, cwd, current)),
       project,
       turnedOffState: turnedOff,
     }

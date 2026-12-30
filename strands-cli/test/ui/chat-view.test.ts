@@ -581,6 +581,23 @@ describe('ChatView', () => {
     ])
   })
 
+  it('shows why an intervention asks', () => {
+    const request = {
+      id: 'request',
+      toolName: 'shell',
+      input: { command: 'pwd' },
+      options: [],
+      action: 'pwd',
+      reason: 'Reads\u202e data',
+    }
+    const lines = permissionLines({ id: 'approval', kind: 'permission', title: '', rows: [], request }, 80)
+    expect(lines.slice(0, 3).map(({ label, text }) => [label, text])).toEqual([
+      ['Tool', 'shell'],
+      ['Action', 'pwd'],
+      ['Reason', 'Reads\\u202e data'],
+    ])
+  })
+
   it.each([undefined, { path: 'example.ts', lines: [], truncated: true }])(
     'shows raw input when the approval diff is absent or truncated',
     (diff) => {

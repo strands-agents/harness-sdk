@@ -118,6 +118,8 @@ export interface ChatPermissionRequest {
   action?: string
   /** Most specific first; the last covers the whole tool. */
   scopes?: readonly ChatPermissionScope[]
+  /** Why the call needs approval, when the agent's interventions ask for it. */
+  reason?: string
   diff?: ChatDiffPreview
 }
 
@@ -224,6 +226,10 @@ export type ChatEvent =
   | {
       type: 'permission'
       request: ChatPermissionRequest
+    }
+  | {
+      type: 'notice'
+      text: string
     }
 
 export interface ChatRunResult {

@@ -1,13 +1,14 @@
-import type { BeforeToolCallEvent } from '@strands-agents/sdk'
-import { InterventionActions, InterventionHandler } from '@strands-agents/sdk'
-import { CedarAuthorization } from '@strands-agents/sdk/vended-interventions/cedar'
+import { isAuthorized } from '@cedar-policy/cedar-wasm/nodejs'
+import type { BeforeToolCallEvent, JSONValue } from '@strands-agents/sdk'
+import { InterventionActions } from '@strands-agents/sdk'
 import { resolve } from 'node:path'
 
 import { CliConfigStore, type CliConfigSnapshot, type PermissionMode, type RuntimeConfig } from '../config/store.js'
 import { containsPath } from '../paths.js'
-import { sanitizeTerminalText } from '../terminal/text.js'
+import { errorMessage, sanitizeTerminalText } from '../terminal/text.js'
 import { isRecord } from '../values.js'
 import { buildFileChangePreview, sanitizeDiffPreview } from './file-changes.js'
+import { ToolCallGate, type ToolCallDecision } from './interventions.js'
 import { canonicalPath, permissionAction, permissionRuleDecision, permissionScopes } from './permission-rules.js'
 import { type ChatDiffPreview, type ChatPermissionOption, type ChatPermissionRequest } from './types.js'
 
@@ -59,19 +60,25 @@ interface PermissionRequestDetails {
   diff?: ChatDiffPreview
   action?: string
   scopes?: ChatPermissionRequest['scopes']
+  /** Set when an intervention asks. A saved allow rule does not answer for it, so the request offers none. */
+  reason?: string
+  /** Whether a deny rule covers the call. A new rule also refuses the calls that already wait. */
+  coveredBy?: (rule: string) => boolean
 }
 
 interface PendingPermission {
-  agent?: object
   request: ChatPermissionRequest
+  details: PermissionRequestDetails
   resolve: (decision: PermissionDecision) => void
 }
+
+const INTERVENTION_REASON = 'The interventions setting asks about this call.'
 
 const DENY: PermissionDecision = { type: 'deny' }
 
 export class ToolPermissionBroker {
   private readonly _listeners = new Set<PermissionListener>()
-  private readonly _queue: PendingPermission[] = []
+  private _queue: PendingPermission[] = []
   private _active: PendingPermission | undefined
   private _nextRequest = 1
   private _disposed = false
@@ -84,18 +91,21 @@ export class ToolPermissionBroker {
     if (this._disposed) {
       return Promise.resolve(DENY)
     }
-    const { diff, action, scopes = [{ rule: toolName, label: '*' }] } = details
+    const { diff, action, scopes = [{ rule: toolName, label: '*' }], reason } = details
     const request: ChatPermissionRequest = {
       id: `strands-permission-${this._nextRequest++}`,
       toolName: sanitizeTerminalText(toolName),
       input: globalThis.structuredClone(input),
-      options: PERMISSION_OPTIONS.map((option) => ({ ...option })),
+      options: PERMISSION_OPTIONS.filter(({ id }) => reason === undefined || id !== 'allow-always').map((option) => ({
+        ...option,
+      })),
       scopes: scopes.map((scope) => ({ ...scope })),
       ...(action !== undefined ? { action } : {}),
+      ...(reason !== undefined ? { reason: sanitizeTerminalText(reason) } : {}),
       ...(diff ? { diff } : {}),
     }
     return new Promise((resolveDecision) => {
-      this._queue.push({ request, resolve: resolveDecision, ...(details.agent ? { agent: details.agent } : {}) })
+      this._queue.push({ request, details, resolve: resolveDecision })
       this._activateNext()
     })
   }
@@ -109,6 +119,9 @@ export class ToolPermissionBroker {
     }
     this._active = undefined
     active.resolve(decision)
+    if (decision.type === 'deny-always') {
+      this._denyAll(this._queue.filter(({ details }) => details.coveredBy?.(decision.rule)))
+    }
     this._notify(undefined)
     void Promise.resolve().then(() => this._activateNext())
     return true
@@ -126,16 +139,11 @@ export class ToolPermissionBroker {
 
   cancelAll(agent?: object): void {
     const pending = [...(this._active ? [this._active] : []), ...this._queue].filter(
-      (permission) => !agent || permission.agent === agent
+      ({ details }) => !agent || details.agent === agent
     )
     const activeCancelled = this._active !== undefined && pending.includes(this._active)
     if (activeCancelled) this._active = undefined
-    for (let index = this._queue.length - 1; index >= 0; index--) {
-      if (pending.includes(this._queue[index]!)) this._queue.splice(index, 1)
-    }
-    for (const permission of pending) {
-      permission.resolve(DENY)
-    }
+    this._denyAll(pending)
     if (activeCancelled) this._notify(undefined)
     this._activateNext()
   }
@@ -147,6 +155,11 @@ export class ToolPermissionBroker {
     this._disposed = true
     this.cancelAll()
     this._listeners.clear()
+  }
+
+  private _denyAll(pending: readonly PendingPermission[]): void {
+    this._queue = this._queue.filter((permission) => !pending.includes(permission))
+    for (const permission of pending) permission.resolve(DENY)
   }
 
   private _activateNext(): void {
@@ -177,17 +190,20 @@ interface CedarPermissionsOptions {
   cwd: string
   policies?: string
   configurationPreview?: () => ChatDiffPreview | undefined
+  /** The revision that `configurationPreview` shows. */
+  configurationRevision?: () => number | undefined
   configurationDenied?: (revision: number) => void
 }
 
-export class CedarPermissions extends InterventionHandler {
+/** The gate of the chat: saved rules, the permission mode and the policies decide, and the user about the rest. */
+export class CedarPermissions extends ToolCallGate {
   readonly name = 'strands:cedar-permissions'
-  override readonly onError = 'deny'
 
   private readonly _broker: ToolPermissionBroker
   private readonly _config: PermissionConfig
-  private readonly _cedar: CedarAuthorization
+  private readonly _policies: string
   private readonly _configurationPreview: CedarPermissionsOptions['configurationPreview']
+  private readonly _configurationRevision: CedarPermissionsOptions['configurationRevision']
   private readonly _configurationDenied: CedarPermissionsOptions['configurationDenied']
   private readonly _workspace: string
 
@@ -196,21 +212,24 @@ export class CedarPermissions extends InterventionHandler {
     this._broker = options.broker
     this._config = options.config ?? CliConfigStore.memory()
     this._configurationPreview = options.configurationPreview
+    this._configurationRevision = options.configurationRevision
     this._configurationDenied = options.configurationDenied
-    const workspace = canonicalPath(options.cwd)
-    this._workspace = workspace
-    this._cedar = new CedarAuthorization({
-      policies: options.policies ?? DEFAULT_CEDAR_POLICIES,
-      onError: 'deny',
-      contextEnricher: ({ toolName, toolInput }): { workspace: string; path_in_workspace: boolean } => ({
-        workspace,
-        path_in_workspace: toolName === 'read' && pathIsWithinWorkspace(toolInput.path, workspace),
-      }),
-    })
+    this._workspace = canonicalPath(options.cwd)
+    this._policies = options.policies ?? DEFAULT_CEDAR_POLICIES
   }
 
-  override async beforeToolCall(event: BeforeToolCallEvent): Promise<ReturnType<CedarAuthorization['beforeToolCall']>> {
-    const action = await this._authorizeToolCall(event)
+  /** A saved deny rule. It also decides for the interventions, in every mode. */
+  override refuse(event: BeforeToolCallEvent): ToolCallDecision | undefined {
+    if (this._savedDecision(event) !== 'deny') return undefined
+    const toolName = sanitizeTerminalText(event.toolUse.name)
+    return this._discardIfDenied(event, InterventionActions.deny(`Tool call denied by user configuration: ${toolName}`))
+  }
+
+  override confirm(event: BeforeToolCallEvent, reason = INTERVENTION_REASON): Promise<ToolCallDecision> {
+    return super.confirm(event, reason)
+  }
+
+  private _discardIfDenied(event: BeforeToolCallEvent, action: ToolCallDecision): ToolCallDecision {
     const { name, input } = event.toolUse
     if (
       action.type === 'deny' &&
@@ -225,41 +244,59 @@ export class CedarPermissions extends InterventionHandler {
     return action
   }
 
-  private async _authorizeToolCall(
-    event: BeforeToolCallEvent
-  ): Promise<ReturnType<CedarAuthorization['beforeToolCall']>> {
+  private _savedDecision({ toolUse }: BeforeToolCallEvent): ReturnType<typeof permissionRuleDecision> {
+    const { permissions } = this._config.snapshot()
+    return permissionRuleDecision(sanitizeTerminalText(toolUse.name), toolUse.input, permissions, this._workspace)
+  }
+
+  protected override async judge(event: BeforeToolCallEvent): Promise<ToolCallDecision> {
     const toolName = sanitizeTerminalText(event.toolUse.name)
-    const input = event.toolUse.input
-    const configured = this._config.snapshot().permissions
-    const saved = permissionRuleDecision(toolName, input, configured, this._workspace)
-    if (saved === 'deny') {
-      return InterventionActions.deny(`Tool call denied by user configuration: ${toolName}`)
-    }
-    if (configured.mode === 'bypassPermissions') {
+    if (this._config.snapshot().permissions.mode === 'bypassPermissions') {
       return InterventionActions.proceed({ reason: 'Permission checks bypassed by user configuration' })
     }
-    if (saved === 'allow') {
+    if (this._savedDecision(event) === 'allow') {
       return InterventionActions.proceed({ reason: `Tool always allowed by user configuration: ${toolName}` })
     }
-    if (isConfigurationDraft(toolName, input)) {
+    if (isConfigurationDraft(toolName, event.toolUse.input)) {
       return InterventionActions.proceed({ reason: 'Configuration drafts and appearance changes need no approval' })
     }
-    const cedarDecision = this._cedar.beforeToolCall(event)
-    if (cedarDecision.type !== 'deny' || !cedarDecision.reason.startsWith('Access denied by Cedar policy')) {
-      return cedarDecision
-    }
+    const { name, input } = event.toolUse
+    const pathInWorkspace = name === 'read' && isRecord(input) && pathIsWithinWorkspace(input.path, this._workspace)
+    return policiesAllow(this._policies, name, input, pathInWorkspace) ? InterventionActions.proceed() : this.ask(event)
+  }
 
+  protected override async ask(event: BeforeToolCallEvent, reason?: string): Promise<ToolCallDecision> {
+    return this._discardIfDenied(event, await this._ask(event, reason))
+  }
+
+  private async _ask(event: BeforeToolCallEvent, reason?: string): Promise<ToolCallDecision> {
+    const toolName = sanitizeTerminalText(event.toolUse.name)
+    const { input } = event.toolUse
+    if (this._isStaleApply(toolName, input)) {
+      return InterventionActions.deny('Inspect the latest configuration and pass its revision to apply.')
+    }
     const diff = toolName === 'strands_config' ? this._configurationPreview?.() : await buildFileChangePreview(event)
     const signal = event.agent.cancelSignal
     const cancel = (): void => this._broker.cancelAll(event.agent)
     signal.addEventListener('abort', cancel, { once: true })
     try {
-      const pending = requestToolPermission(this._broker, toolName, input, this._workspace, diff, event.agent)
+      const pending = requestToolPermission(this._broker, toolName, input, this._workspace, {
+        ...(diff ? { diff } : {}),
+        ...(reason !== undefined ? { reason } : {}),
+        agent: event.agent,
+      })
       if (signal.aborted) cancel()
-      return applyPermissionDecision(this._config, toolName, await pending)
+      return await applyPermissionDecision(this._config, toolName, await pending)
     } finally {
       signal.removeEventListener('abort', cancel)
     }
+  }
+
+  /** An apply of a revision that the preview does not show, which could become the current one after the answer. */
+  private _isStaleApply(toolName: string, input: JSONValue): boolean {
+    if (toolName !== 'strands_config' || !isRecord(input) || input.action !== 'apply') return false
+    const revision = this._configurationRevision?.()
+    return revision !== undefined && input.revision !== revision
   }
 
   permissionStatus(): CliConfigSnapshot {
@@ -290,13 +327,13 @@ export function requestToolPermission(
   toolName: string,
   input: BeforeToolCallEvent['toolUse']['input'],
   workspace: string,
-  diff?: ChatDiffPreview,
-  agent?: object
+  details: Pick<PermissionRequestDetails, 'agent' | 'diff' | 'reason'> = {}
 ): Promise<PermissionDecision> {
   const action = permissionAction(toolName, input, workspace)
+  const call = globalThis.structuredClone(input)
   return broker.request(toolName, input, {
-    ...(agent ? { agent } : {}),
-    ...(diff ? { diff } : {}),
+    ...details,
+    coveredBy: (rule) => permissionRuleDecision(toolName, call, { allow: [], deny: [rule] }, workspace) === 'deny',
     ...(action !== undefined ? { action } : {}),
     scopes: permissionScopes(toolName, input, workspace),
   })
@@ -306,8 +343,14 @@ export async function savePermissionDecision(
   config: Pick<RuntimeConfig, 'allowTool' | 'denyTool'>,
   decision: PermissionDecision
 ): Promise<void> {
-  if (decision.type === 'allow-always') await config.allowTool(decision.rule)
-  if (decision.type === 'deny-always') await config.denyTool(decision.rule)
+  try {
+    if (decision.type === 'allow-always') await config.allowTool(decision.rule)
+    if (decision.type === 'deny-always') await config.denyTool(decision.rule)
+  } catch (error) {
+    // The model reads this, and the lines after the first can quote the configuration file.
+    const reason = errorMessage(error).split('\n', 1)[0]
+    throw new Error(`Your answer could not be saved: ${reason}`, { cause: error })
+  }
 }
 
 /** Saves a forever choice and returns the intervention action for the call being decided. */
@@ -315,7 +358,7 @@ export async function applyPermissionDecision(
   config: Pick<RuntimeConfig, 'allowTool' | 'denyTool'>,
   toolName: string,
   decision: PermissionDecision
-): Promise<ReturnType<CedarAuthorization['beforeToolCall']>> {
+): Promise<ToolCallDecision> {
   await savePermissionDecision(config, decision)
   if (decision.type === 'allow-always') {
     return InterventionActions.proceed({ reason: `Tool always allowed by user configuration: ${decision.rule}` })
@@ -344,9 +387,37 @@ function permissionDecision(
 
 const DRAFT_ACTIONS: readonly unknown[] = ['inspect', 'models', 'update', 'appearance']
 
+/** Cedar cannot evaluate some inputs, such as decimals, and throws on others. The user decides on those. */
+export function policiesAllow(policies: string, toolName: string, input: JSONValue, pathInWorkspace: boolean): boolean {
+  try {
+    const authorization = isAuthorized({
+      principal: { type: 'User', id: 'anonymous' },
+      action: { type: 'Action', id: toolName },
+      resource: { type: 'Resource', id: 'agent' },
+      entities: [],
+      context: { input: withoutNulls(input) ?? {}, session: { path_in_workspace: pathInWorkspace } },
+      policies: { staticPolicies: policies },
+    })
+    return authorization.type === 'success' && authorization.response.decision === 'allow'
+  } catch {
+    return false
+  }
+}
+
+/** Cedar has no null, which models send for fields they leave out. */
+function withoutNulls(value: JSONValue): JSONValue {
+  if (Array.isArray(value)) return value.filter((item) => item !== null).map(withoutNulls)
+  if (!isRecord(value)) return value
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([, item]) => item !== null)
+      .map(([key, item]) => [key, withoutNulls(item)])
+  )
+}
+
 /**
  * Whether a call only reads or drafts the configuration, or changes the look, which the user sees and can undo.
- * Checked outside Cedar, which fails on the nulls that models send for fields they leave out.
+ * Checked outside Cedar, which cannot evaluate a decimal, such as a temperature.
  */
 export function isConfigurationDraft(toolName: string, input: unknown): boolean {
   return toolName === 'strands_config' && isRecord(input) && DRAFT_ACTIONS.includes(input.action)
@@ -367,6 +438,7 @@ function clonePermissionRequest(request: ChatPermissionRequest): ChatPermissionR
     options: request.options.map((option) => ({ ...option })),
     ...(request.action !== undefined ? { action: request.action } : {}),
     ...(request.scopes ? { scopes: request.scopes.map((scope) => ({ ...scope })) } : {}),
+    ...(request.reason !== undefined ? { reason: request.reason } : {}),
     ...(request.diff ? { diff: sanitizeDiffPreview(request.diff) } : {}),
   }
 }

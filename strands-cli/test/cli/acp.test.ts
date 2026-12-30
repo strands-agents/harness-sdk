@@ -103,6 +103,7 @@ describe('ACP server', () => {
       shutdown: fakeShutdown,
       initialize,
       messages: [],
+      takeSnapshot: () => ({ data: {} }),
       model: new BedrockModel({ contextWindowLimit: 1_000 }),
       async *stream(input: ContentBlockData[]) {
         received = input
@@ -210,14 +211,16 @@ describe('ACP server', () => {
         expect.objectContaining({
           session: expect.objectContaining({ id: session.sessionId }),
           printer: false,
-        })
+        }),
+        expect.any(Function)
       )
       expect(buildAgent).toHaveBeenNthCalledWith(
         2,
         expect.objectContaining({
           session: expect.objectContaining({ id: secondSession.sessionId }),
           printer: false,
-        })
+        }),
+        expect.any(Function)
       )
       expect(initialize).toHaveBeenCalledTimes(2)
       expect(received).toEqual([
@@ -706,6 +709,7 @@ describe('ACP server', () => {
       initialize: vi.fn(async () => undefined),
       messages: [],
       appState: { get: () => [] },
+      takeSnapshot: () => ({ data: {} }),
       model: new BedrockModel({ modelId: 'test' }),
       memoryManager: { flush },
       async *stream() {

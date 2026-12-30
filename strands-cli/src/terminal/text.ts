@@ -184,3 +184,17 @@ export function isControlCharacter(character: string): boolean {
   const codePoint = character.codePointAt(0) ?? 0
   return codePoint <= 0x1f || (codePoint >= 0x7f && codePoint <= 0x9f)
 }
+
+/** Everything invisible, except a line break and the parts of an emoji. */
+const HIDDEN_CHARACTER =
+  /(?!\n|(?<=[\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f])(?:\u200d|\ufe0f))[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]/gu
+
+/** Shows control, bidirectional, and invisible characters as escapes, so displayed input never hides what runs. */
+export function escapePermissionText(value: string): string {
+  return value.replace(HIDDEN_CHARACTER, unicodeEscape)
+}
+
+function unicodeEscape(character: string): string {
+  const code = character.codePointAt(0) ?? 0
+  return code > 0xffff ? `\\u{${code.toString(16)}}` : `\\u${code.toString(16).padStart(4, '0')}`
+}

@@ -58,6 +58,18 @@ agent = create_harness(
 
   const configure = (backend: PythonBackend, input: object): Promise<string> =>
     toolResults(backend, { tool: 'strands_config', input })
+
+  /** Answers the questions of the chat in turn, and returns the actions that they show. */
+  function answer(backend: PythonBackend, ...answers: string[]): (string | undefined)[] {
+    const asked: (string | undefined)[] = []
+    backend.watchPermissions((request) => {
+      if (!request) return
+      asked.push(request.action)
+      backend.respondPermission(request.id, answers.shift()!)
+    })
+    return asked
+  }
+
   /** Has the agent make a tool call, and returns its results. */
   async function toolResults(backend: PythonBackend, call: { tool: string; input: object }): Promise<string> {
     const events: unknown[] = []
@@ -102,15 +114,16 @@ agent = create_harness(
     expect(second.info().description).toBe('v2')
   }, 30_000)
 
-  it('surfaces a source reload request after strands_config apply', async () => {
+  it('asks before strands_config apply, and surfaces the source reload request', async () => {
     const backend = await open(true)
+    const asked = answer(backend, 'deny', 'allow-once')
 
-    for await (const _event of backend.stream(
-      JSON.stringify({ tool: 'strands_config', input: { action: 'apply', revision: 0 } })
-    )) {
-      // Drain the deterministic tool turn.
-    }
-
+    expect(await configure(backend, { action: 'inspect' })).toContain('success')
+    expect(asked).toEqual([])
+    expect(await configure(backend, { action: 'apply', revision: 0 })).toContain('error')
+    expect(backend.takeReloadRequest()).toBeUndefined()
+    expect(await configure(backend, { action: 'apply', revision: 0 })).toContain('success')
+    expect(asked).toEqual(['apply', 'apply'])
     expect(backend.takeReloadRequest()).toMatchObject({ agentProject: entrypoint })
     expect(backend.takeReloadRequest()).toBeUndefined()
   }, 15_000)
