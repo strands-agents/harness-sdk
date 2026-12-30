@@ -574,19 +574,16 @@ function withContextOffloadThreshold(
   threshold: ContextOffloadThreshold
 ): HarnessAgentOptions {
   const contextManager = options.contextManager
-  if (
-    threshold === 'default' ||
-    (contextManager !== undefined && contextManager !== 'auto' && contextManager !== 'agentic')
-  ) {
+  // 'agentic' passes through: the SDK installs its agentic context tools only for that literal preset.
+  if (threshold === 'default' || (contextManager !== undefined && contextManager !== 'auto')) {
     return options
   }
-  const summarizeUtilization = contextManager === 'agentic' ? '100%' : '85%'
   return {
     ...options,
     contextManager: {
       strategies: [
         Offload.truncate('toolResults', { previewTokens: 750 }).when({ blockThreshold: threshold }),
-        Offload.summarize('*').when({ contextUtilization: summarizeUtilization, preserveRecent: 4 }),
+        Offload.summarize('*').when({ contextUtilization: '85%', preserveRecent: 4 }),
       ],
     },
   }
