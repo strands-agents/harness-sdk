@@ -609,9 +609,7 @@ export class ConversationManager implements ChatControllerApi {
       }
       const id = controller.peerEndpointId ?? `agent-${this._nextConversation++}`
       this._addConversation(id, target.agentName ?? `${controller.name} · ${workspace}`, controller, 'Saved session')
-      this._activeId = id
-      this._panel = undefined
-      this._emit()
+      this._switchConversation(id)
       return true
     } catch (error) {
       this._openError('session resume failed', target.sessionId, errorMessage(error))
@@ -663,9 +661,7 @@ export class ConversationManager implements ChatControllerApi {
       const id = controller.peerEndpointId ?? `agent-${this._nextConversation++}`
       const title = prompt ? conversationTitle(prompt) : `Fork ${id.slice('agent-'.length)}`
       this._addConversation(id, title, controller, `Fork of ${source.controller.name}`)
-      this._activeId = id
-      this._panel = undefined
-      this._emit()
+      this._switchConversation(id)
       return prompt ? controller.submit(prompt) : undefined
     } catch (error) {
       this._openError('fork failed', source.controller.name, errorMessage(error))
@@ -688,7 +684,11 @@ export class ConversationManager implements ChatControllerApi {
       controller,
       unsubscribe: controller.subscribe(() => {
         streamSpokenReply()
-        const panel = controller.getSnapshot().panel
+        const { panel, settings } = controller.getSnapshot()
+        // One look for all conversations. Each of these calls comes back here, and then finds nothing to change.
+        for (const { controller: other } of this._conversations.values()) {
+          if (other.getSnapshot().settings !== settings) other.applyExternalSettings(settings)
+        }
         if (this._taskOwnerId === endpointId && panel?.kind !== 'detail' && panel?.kind !== 'permission') {
           this._taskOwnerId = undefined
         }
@@ -789,7 +789,7 @@ export class ConversationManager implements ChatControllerApi {
     }
     // UI settings such as the theme need no agent reload, so they apply even when nothing else changed.
     const saved = watch.settings?.()
-    if (saved) for (const { controller } of this._conversations.values()) controller.applyExternalSettings?.(saved)
+    if (saved) this._active.controller.applyExternalSettings(saved)
     if (!reload) return
     this._changedPaths.set(basename(path), path)
     this._projectReloadPending = true
@@ -821,7 +821,10 @@ export class ConversationManager implements ChatControllerApi {
     if (!this._conversations.has(id)) {
       return false
     }
+    const { settings } = this._active.controller.getSnapshot()
     this._activeId = id
+    // Its last snapshot can be older than a change of the permission mode in another conversation.
+    this._active.controller.applyExternalSettings(settings)
     this._taskOwnerId = undefined
     this._panel = undefined
     this._emit()

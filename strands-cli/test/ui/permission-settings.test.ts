@@ -2,6 +2,7 @@ import { createElement } from 'react'
 import { expect, it, vi } from 'vitest'
 
 import { ChatController } from '../../src/ui/chat/controller.js'
+import { ConversationManager } from '../../src/ui/chat/conversations.js'
 import { type ChatBackend, type ChatPermissionRequest } from '../../src/agent/types.js'
 import { CliConfigStore } from '../../src/config/store.js'
 import { ChatApp } from '../../src/ui/chat/screen.js'
@@ -110,6 +111,20 @@ it('opens permission settings while an approval is pending and restores it on di
     await Promise.all([running, opening])
     await controller.dispose()
   }
+})
+
+it('shows the permission mode in force after a change in another conversation', async () => {
+  const config = CliConfigStore.memory()
+  const [first, second] = [0, 1].map(() => new ChatController(permissionBackend(config, {})))
+  const manager = new ConversationManager(first!, { fork: async () => second! })
+  await manager.submit('/fork')
+  // The first change gives both conversations the same settings, so the second one changes nothing else.
+  await manager.submit('/permissions default')
+  await manager.submit('/permissions bypass')
+  await manager.submit('/agents')
+  await manager.activatePanelRow({ label: '', description: '', value: 'conversation:agent-1' })
+  expect(manager.getSnapshot().permissionMode).toBe('bypassPermissions')
+  await manager.dispose()
 })
 
 function permissionBackend(config: CliConfigStore, overrides: Partial<ChatBackend>): ChatBackend {

@@ -306,7 +306,7 @@ export class ChatController implements ChatControllerApi {
   /** The peer messages wait for a newer one or for a turn that works, because their last turn failed. */
   private _peersHeld = false
   private _runtime: ChatRuntimeInfo
-  private _permissionMode: ChatPermissionMode | undefined
+  /** The choice in the open `/permissions`, which can be Custom before any tool is allowed. */
   private _permissionPreset: ChatPermissionPreset | undefined
   private _snapshot: ChatSnapshot
 
@@ -339,9 +339,6 @@ export class ChatController implements ChatControllerApi {
     this._copyText = options.copyText ?? copyTerminalText
     this._openUrl = options.openUrl ?? openExternalUrl
     const info = backend.info?.()
-    const permissionStatus = backend.permissionStatus?.()
-    this._permissionMode = permissionStatus?.mode
-    this._permissionPreset = permissionStatus ? permissionPreset(permissionStatus) : undefined
     this._runtime = {
       agent: backend.name,
       version: 'development',
@@ -1500,7 +1497,7 @@ export class ChatController implements ChatControllerApi {
   /** Settings already saved outside this chat, applied without writing them back. */
   applyExternalSettings(settings: ChatSettings): void {
     if (this._closed) return
-    this._settings = globalThis.structuredClone(settings)
+    this._settings = settings
     this._refreshSettingsRows()
     this._emit()
   }
@@ -1737,6 +1734,7 @@ export class ChatController implements ChatControllerApi {
   private _createSnapshot(): ChatSnapshot {
     const activeTurn = this._activeProjector?.snapshot()
     const devJobs = this._devJobs()
+    const permissions = this._backend.permissionStatus?.()
     return {
       completedTurns: [...this._completedTurns],
       ...(activeTurn ? { activeTurn } : {}),
@@ -1775,8 +1773,7 @@ export class ChatController implements ChatControllerApi {
       ...(this._configuration ? { configuration: this._configuration } : {}),
       ...(this._configurationDiffs ? { configurationDiffs: this._configurationDiffs } : {}),
       runtime: cloneRuntime(this._runtime),
-      ...(this._permissionMode ? { permissionMode: this._permissionMode } : {}),
-      ...(this._permissionPreset ? { permissionPreset: this._permissionPreset } : {}),
+      ...(permissions ? { permissionMode: permissions.mode, permissionPreset: permissionPreset(permissions) } : {}),
       settings: this._settings,
       ...(devJobs.length > 0 ? { devJobs } : {}),
       ...(this._exitCode !== undefined ? { exitCode: this._exitCode } : {}),
@@ -2742,7 +2739,6 @@ export class ChatController implements ChatControllerApi {
       )
       return
     }
-    this._permissionMode = status.mode
     if (!refresh || !this._permissionPreset) {
       this._permissionPreset = permissionPreset(status)
     }
@@ -2830,7 +2826,6 @@ export class ChatController implements ChatControllerApi {
       }
       const mode = preset === 'bypass' ? 'bypassPermissions' : 'default'
       await this._backend.setPermissionMode(mode)
-      this._permissionMode = mode
       this._permissionPreset = preset
       this._openPermissionsPanel(true)
       return true
@@ -2851,9 +2846,7 @@ export class ChatController implements ChatControllerApi {
     }
     try {
       await this._backend.setPermissionMode(mode)
-      this._permissionMode = mode
-      const status = this._backend.permissionStatus?.()
-      this._permissionPreset = status ? permissionPreset(status) : mode === 'default' ? 'ask' : 'bypass'
+      this._permissionPreset = undefined
       this._openPermissionsPanel(true)
       return true
     } catch (error) {
