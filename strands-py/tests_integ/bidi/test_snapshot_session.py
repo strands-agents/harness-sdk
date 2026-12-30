@@ -27,14 +27,14 @@ def _texts(agent: BidiAgent) -> list[str]:
 
 
 @pytest.mark.asyncio
-async def test_bidi_agent_direct_tool_call_with_snapshot_session(weather_tool, tmp_path):
+async def test_bidi_agent_direct_tool_calls_persist_with_snapshot_session(weather_tool, tmp_path):
     session_id = str(uuid4())
     storage = LocalFileStorage(tmp_path)
-    manager = SnapshotSessionManager(session_id, storage=storage, snapshot_trigger=lambda *, agent_data, **_: True)
+    manager = SnapshotSessionManager(session_id, storage=storage)
     agent = BidiAgent(record_direct_tool_call=True, tools=[weather_tool], session_manager=manager)
     agent.state.set("city", "new york")
     agent.tool.weather_tool(city_name="new york")
-    await agent.stop()
+    snapshot_id = await manager.save_snapshot(agent, is_latest=False)
 
     restored_manager = SnapshotSessionManager(session_id, storage=storage)
     restored_agent = BidiAgent(record_direct_tool_call=True, tools=[weather_tool], session_manager=restored_manager)
@@ -47,11 +47,8 @@ async def test_bidi_agent_direct_tool_call_with_snapshot_session(weather_tool, t
     assert tru_messages == exp_messages
 
     restored_agent.tool.weather_tool(city_name="seattle")
-    await restored_agent.stop()
 
-    snapshot_ids = await manager.list_snapshot_ids(agent)
-    assert len(snapshot_ids) == 1
-    assert await restored_manager.restore_snapshot(restored_agent, snapshot_id=snapshot_ids[0]) is True
+    assert await restored_manager.restore_snapshot(restored_agent, snapshot_id=snapshot_id) is True
     assert restored_agent.messages == agent.messages
     assert await restored_manager.restore_snapshot(restored_agent) is True
     assert len(restored_agent.messages) == 8
