@@ -2618,6 +2618,47 @@ class TestEstimateInputTokens:
         )
 
     @pytest.mark.asyncio
+    async def test_zero_usage_falls_back_to_full_request(self):
+        agent = unittest.mock.AsyncMock()
+        agent.messages = [
+            {"role": "user", "content": [{"text": "History"}]},
+            {
+                "role": "assistant",
+                "content": [],
+                "metadata": {"usage": {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0}},
+            },
+        ]
+        agent.tool_registry = MagicMock()
+        agent.model.count_tokens = AsyncMock(return_value=42)
+
+        assert await strands.event_loop.event_loop._estimate_input_tokens(agent) == 42
+        assert agent.model.count_tokens.await_args.args[0] == agent.messages
+
+    @pytest.mark.asyncio
+    async def test_zero_usage_preserves_earlier_cached_baseline(self):
+        agent = unittest.mock.AsyncMock()
+        agent.messages = [
+            {
+                "role": "assistant",
+                "content": [{"text": "Hello"}],
+                "metadata": {
+                    "usage": {"inputTokens": 0, "outputTokens": 4, "totalTokens": 104, "cacheReadInputTokens": 100}
+                },
+            },
+            {"role": "user", "content": [{"text": "Continue"}]},
+            {
+                "role": "assistant",
+                "content": [{"text": "Partial"}],
+                "metadata": {"usage": {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0}},
+            },
+            {"role": "user", "content": [{"text": "Retry"}]},
+        ]
+        agent.model.count_tokens = AsyncMock(return_value=7)
+
+        assert await strands.event_loop.event_loop._estimate_input_tokens(agent) == 111
+        agent.model.count_tokens.assert_awaited_once_with(agent.messages[1:])
+
+    @pytest.mark.asyncio
     async def test_baseline_only_no_new_messages(self):
         """When last message is assistant with usage and no new messages after, returns baseline."""
         agent = unittest.mock.AsyncMock()

@@ -117,8 +117,8 @@ async def _estimate_input_tokens(agent: "Agent") -> int:
     """Estimate the input token count for the next model call.
 
     Reads the total prompt the model processed (including cached tokens) plus outputTokens from the
-    last assistant message's metadata as a known baseline, then estimates only new messages added
-    after it. Falls back to full estimation when no metadata is available (cold start or first call).
+    last assistant message with nonzero usage as a known baseline, then estimates only new messages added
+    after it. Falls back to full estimation when no usable baseline is available.
     On cold start, tool specs are resolved lazily so that the caller does not need to resolve them
     before BeforeModelCallEvent.
 
@@ -130,17 +130,18 @@ async def _estimate_input_tokens(agent: "Agent") -> int:
     """
     messages = agent.messages
 
-    # Find the last assistant message with usage metadata
-    last_assistant_idx = -1
-    for i, msg in reversed(list(enumerate(messages))):
-        if msg.get("role") == "assistant" and msg.get("metadata", {}).get("usage"):
-            last_assistant_idx = i
-            break
-
-    if last_assistant_idx >= 0:
-        usage = messages[last_assistant_idx]["metadata"]["usage"]
+    # Cancellation before provider usage arrives leaves zero counters, even for a long history.
+    for i in range(len(messages) - 1, -1, -1):
+        msg = messages[i]
+        if msg.get("role") != "assistant":
+            continue
+        usage = msg.get("metadata", {}).get("usage")
+        if not usage:
+            continue
         known_baseline = _total_prompt_tokens(usage) + usage["outputTokens"]
-        new_messages = messages[last_assistant_idx + 1 :]
+        if not known_baseline:
+            continue
+        new_messages = messages[i + 1 :]
         if not new_messages:
             return known_baseline
         # System prompt and tool spec tokens are already included in the baseline
