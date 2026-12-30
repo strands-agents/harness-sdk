@@ -87,7 +87,6 @@
 //! | [`interrupt`] | Human-in-the-loop [`Interrupt`]s |
 //! | [`interventions`] | [`InterventionHandler`]s that gate the agent's lifecycle |
 //! | [`vended_interventions`] | Human-in-the-loop approval, Cedar policy authorization (feature `cedar`) and Dogwood policy authorization (feature `dogwood`) |
-//! | [`conversation_manager`] | Keeping history within the context window |
 //! | [`context_manager`] | The strategy-driven `ContextManager`, its presets, the archive and message pinning |
 //! | [`injection`] | Folding just-in-time text into the latest user message |
 //! | [`storage`] | The [`Storage`] trait, `InMemoryStorage`, `LocalFileStorage`, namespaces and keyword search |
@@ -164,7 +163,6 @@ mod callback;
 pub mod cancel;
 mod clock;
 pub mod context_manager;
-pub mod conversation_manager;
 pub mod error;
 pub mod hooks;
 pub mod injection;
@@ -204,11 +202,6 @@ pub use agent::{
 pub use async_trait::async_trait;
 pub use background_tasks::BackgroundTasksConfig;
 pub use cancel::{CancelHandle, CancelOptions, CancelSignal};
-pub use conversation_manager::{
-    ConversationManager, ConversationManagerReduceOptions, NullConversationManager, ProactiveCompression,
-    SlidingWindowConversationManager, SlidingWindowConversationManagerConfig, SummarizingConversationManager,
-    SummarizingConversationManagerConfig,
-};
 pub use error::{
     BoxError, ContextWindowOverflowError, DefaultNotConfiguredError, EmptyToolUseError, Error, JsonValidationError,
     MaxTokensError, ModelError, ModelNetworkError, ModelThrottledError, Result, SandboxAbortError,

@@ -7,7 +7,7 @@ use serde_json::json;
 
 use super::*;
 use crate::context_manager::ContextManagerStrategy;
-use crate::conversation_manager::compression::pin_message::pin_message;
+use crate::context_manager::compression::pin_message::pin_message;
 use crate::testing::{MockModel, MockTurn};
 use crate::types::{ToolResultBlock, ToolResultContent, ToolUseBlock};
 

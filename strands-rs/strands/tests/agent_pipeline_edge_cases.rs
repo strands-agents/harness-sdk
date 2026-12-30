@@ -1,6 +1,6 @@
 //! Model and tool pipeline edge cases: model state across middleware retries and
 //! short circuits, middleware interrupts and errors, panicking background tools, metrics for an
-//! early-dropped tool stream, conversation manager limits and snapshot loading.
+//! early-dropped tool stream, and snapshot loading.
 
 #![allow(
     clippy::unwrap_used,
@@ -27,9 +27,8 @@ use strands::testing::{MockModel, MockTurn};
 use strands::tools::{FunctionTool, ToolExecutorStrategy, ToolStream, ToolStreamEvent, ToolStreamItem};
 use strands::types::{ToolResultContent, ToolResultStatus, ToolSpec};
 use strands::{
-    Agent, BackgroundTasksConfig, ContentBlock, ConversationManager, ConversationManagerReduceOptions, Error,
-    Interrupt, Message, Model, ModelStreamEvent, NullConversationManager, Role, StopReason, StreamAggregatedResult,
-    Tool, ToolContext, ToolOutcome, ToolResultBlock,
+    Agent, BackgroundTasksConfig, ContentBlock, Error, Interrupt, Message, Model, ModelStreamEvent, Role, StopReason,
+    StreamAggregatedResult, Tool, ToolContext, ToolOutcome, ToolResultBlock,
 };
 
 /// Counts its calls in the model state it is given, then streams the next scripted turn.
@@ -419,63 +418,6 @@ async fn from_stream_future_keeps_the_events_of_next() {
 
     assert_eq!(agent.invoke("Hi").await.unwrap().to_string(), "Hello");
     assert_eq!(blocks.load(Ordering::SeqCst), 1);
-}
-
-struct ThresholdManager(f64);
-
-#[strands::async_trait]
-impl ConversationManager for ThresholdManager {
-    fn name(&self) -> &str {
-        "test:threshold"
-    }
-
-    async fn reduce(&self, _: ConversationManagerReduceOptions<'_>) -> strands::Result<bool> {
-        Ok(false)
-    }
-
-    fn compression_threshold(&self) -> Option<f64> {
-        Some(self.0)
-    }
-}
-
-#[tokio::test]
-async fn a_custom_manager_threshold_outside_zero_to_one_fails_initialization() {
-    let mut agent = Agent::builder()
-        .model(MockModel::new().with_turn("Hello"))
-        .conversation_manager(ThresholdManager(1.5))
-        .printer(false)
-        .build()
-        .unwrap();
-
-    let error = agent.invoke("Hi").await.unwrap_err();
-
-    assert_eq!(
-        error.to_string(),
-        "compressionThreshold must be between 0 (exclusive) and 1 (inclusive), got 1.5"
-    );
-}
-
-#[tokio::test]
-async fn the_builder_takes_a_conversation_manager_by_value_or_as_an_arc() {
-    for manager in [
-        Arc::new(NullConversationManager::new()) as Arc<dyn ConversationManager>,
-        Arc::new(ThresholdManager(0.5)),
-    ] {
-        let mut agent = Agent::builder()
-            .model(MockModel::new().with_turn("Hello"))
-            .conversation_manager(manager)
-            .printer(false)
-            .build()
-            .unwrap();
-        assert_eq!(agent.invoke("Hi").await.unwrap().to_string(), "Hello");
-    }
-    let mut agent = Agent::builder()
-        .model(MockModel::new().with_turn("Hello"))
-        .conversation_manager(ThresholdManager(1.0))
-        .printer(false)
-        .build()
-        .unwrap();
-    assert_eq!(agent.invoke("Hi").await.unwrap().to_string(), "Hello");
 }
 
 #[tokio::test(start_paused = true)]
