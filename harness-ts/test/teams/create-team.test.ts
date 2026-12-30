@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { Message, Model, TextBlock, type Agent, type BaseModelConfig, type ModelStreamEvent } from '@strands-agents/sdk'
 import { AgentSpec, Fixed } from '@strands-agents/sdk/multiagent'
 import { InMemoryStorage } from '@strands-agents/sdk/storage'
-import { createTeam, shutdownTeam, teamOf } from '../src/create-team.js'
-import type { TeamOptions } from '../src/create-team.js'
+import { createTeam, shutdownTeam, teamOf } from '../../src/teams/create-team.js'
+import type { TeamOptions } from '../../src/teams/create-team.js'
 
 /** One scripted assistant turn: either a tool call or the final text. */
 type Turn = { tool: string; input: object } | { text: string }

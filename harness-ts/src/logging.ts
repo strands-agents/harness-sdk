@@ -37,3 +37,8 @@ export function warnOnce(msg: string): void {
 export function resetWarnOnce(): void {
   warned.clear()
 }
+
+/** The message of a thrown value, whatever was thrown. */
+export function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}

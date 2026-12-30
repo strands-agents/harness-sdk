@@ -20,7 +20,7 @@
 import { InMemoryStorage } from '@strands-agents/sdk/storage'
 import { Todos } from '@strands-agents/sdk/vended-plugins/todos'
 import { MessageBoard } from '@strands-agents/sdk/vended-plugins/message-board'
-import { errorMessage, logger } from './logging.js'
+import { errorMessage, logger } from '../logging.js'
 import { Mailbox } from './mailbox.js'
 import type { Agent, Interrupt, InterruptResponseContent, LocalAgent } from '@strands-agents/sdk'
 import type { Storage } from '@strands-agents/sdk/storage'

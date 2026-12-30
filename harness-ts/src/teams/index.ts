@@ -2,7 +2,7 @@
  * Strands agent teams: a lead agent that staffs long-lived teammates at runtime.
  *
  * ```typescript
- * import { createTeam } from '@strands-agents/teams'
+ * import { createTeam } from '@strands-agents/harness/teams'
  * ```
  */
 
@@ -17,5 +17,3 @@ export type { TeamMessage, TeamMessageKind } from './mailbox.js'
 
 export { createLeadTools, createTeammateTools, TEAM_TOOL_NAMES } from './tools.js'
 export type { TeammateAxes } from './tools.js'
-
-export { configureLogging } from './logging.js'

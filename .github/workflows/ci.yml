@@ -24,7 +24,6 @@ jobs:
       mcp: ${{ steps.filter.outputs.mcp }}
       harness-py: ${{ steps.filter.outputs.harness-py }}
       harness-ts: ${{ steps.filter.outputs.harness-ts }}
-      teams-ts: ${{ steps.filter.outputs.teams-ts }}
       rust: ${{ steps.filter.outputs.rust }}
       rust-ts-fixtures: ${{ steps.filter.outputs.rust-ts-fixtures }}
       harness-rs: ${{ steps.filter.outputs.harness-rs }}
@@ -73,10 +72,6 @@ jobs:
             harness-ts:
               - 'harness-ts/**/!(*.md)'
               - '.github/workflows/harness-ts-*'
-              - '.github/workflows/ci.yml'
-            teams-ts:
-              - 'teams-ts/**/!(*.md)'
-              - '.github/workflows/teams-ts-*'
               - '.github/workflows/ci.yml'
             rust:
               - 'strands-rs/**/!(*.md)'
@@ -233,21 +228,9 @@ jobs:
       contents: read
     with:
       ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      local-strands-ts: ${{ needs.detect-changes.outputs.strands-ts-src == 'true' }}
-
-  teams-typescript:
-    name: Agent Teams TypeScript
-    needs: detect-changes
-    if: needs.detect-changes.outputs.teams-ts == 'true' || needs.detect-changes.outputs.strands-ts-src == 'true' || needs.detect-changes.outputs.harness-ts == 'true'
-    uses: ./.github/workflows/teams-ts-test-lint.yml
-    permissions:
-      contents: read
-    with:
-      ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      # Both peers are built from source for now: teams-ts tracks SDK and harness surface that is
-      # ahead of the published packages, so the published peers cannot satisfy it.
+      # Always from source: the teams module reads SDK internals that are ahead of the published
+      # package, so a published peer cannot satisfy this build.
       local-strands-ts: true
-      local-harness-ts: true
 
   rust:
     name: Rust
@@ -394,7 +377,6 @@ jobs:
         mcp,
         harness-python,
         harness-typescript,
-        teams-typescript,
         rust,
         harness-rust,
         cli,
@@ -410,5 +392,5 @@ jobs:
     steps:
       - uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # release/v1
         with:
-          allowed-skips: dependency-review, python, typescript, docs, mcp, harness-python, harness-typescript, teams-typescript, rust, harness-rust, cli, cli-tui-integration, cli-package, pr-metrics, integ-metrics, markdown, parity
+          allowed-skips: dependency-review, python, typescript, docs, mcp, harness-python, harness-typescript, rust, harness-rust, cli, cli-tui-integration, cli-package, pr-metrics, integ-metrics, markdown, parity
           jobs: ${{ toJSON(needs) }}

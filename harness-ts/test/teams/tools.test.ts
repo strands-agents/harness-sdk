@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { InterruptError, InterruptResponseContent } from '@strands-agents/sdk'
 import { AgentSpec, Inherit, Open, Preset } from '@strands-agents/sdk/multiagent'
-import { Team } from '../src/team.js'
-import { createLeadTools, createTeammateTools } from '../src/tools.js'
+import { Team } from '../../src/teams/team.js'
+import { createLeadTools, createTeammateTools } from '../../src/teams/tools.js'
 import type {
   Agent,
   Interrupt,
@@ -13,8 +13,8 @@ import type {
   Tool,
   ToolContext,
 } from '@strands-agents/sdk'
-import type { TeamMember } from '../src/team.js'
-import type { TeammateAxes } from '../src/tools.js'
+import type { TeamMember } from '../../src/teams/team.js'
+import type { TeammateAxes } from '../../src/teams/tools.js'
 
 const AXES: TeammateAxes = {
   presets: { teammate: new Preset({ description: 'a teammate', instructions: 'work your slice' }) },

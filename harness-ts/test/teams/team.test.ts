@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { Team } from '../src/team.js'
+import { Team } from '../../src/teams/team.js'
 import { InterruptResponseContent } from '@strands-agents/sdk'
 import { AgentSpec } from '@strands-agents/sdk/multiagent'
 import type { Agent, Interrupt, InvokeArgs } from '@strands-agents/sdk'

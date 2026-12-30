@@ -17,7 +17,7 @@
 
 import { AfterToolCallEvent, HookOrder, TextBlock } from '@strands-agents/sdk'
 import { ContextInjector } from '@strands-agents/sdk/vended-plugins/context-injector'
-import { logger } from './logging.js'
+import { logger } from '../logging.js'
 import { renderInbox } from './team.js'
 import type { LocalAgent, Plugin } from '@strands-agents/sdk'
 import type { BoardEntry } from '@strands-agents/sdk/vended-plugins/message-board'

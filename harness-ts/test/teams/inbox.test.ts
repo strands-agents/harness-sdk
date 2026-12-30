@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { AfterToolCallEvent, TextBlock, ToolResultBlock } from '@strands-agents/sdk'
 import { AgentSpec } from '@strands-agents/sdk/multiagent'
-import { TeamInbox } from '../src/inbox.js'
-import { Team } from '../src/team.js'
+import { TeamInbox } from '../../src/teams/inbox.js'
+import { Team } from '../../src/teams/team.js'
 import type { Agent, LocalAgent, ToolResultContent } from '@strands-agents/sdk'
 
 /** A hook callback as `addHook` receives it, narrowed to the one event the inbox registers for. */

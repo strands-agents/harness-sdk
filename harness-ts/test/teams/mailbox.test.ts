@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { Mailbox } from '../src/mailbox.js'
-import type { TeamMessage } from '../src/mailbox.js'
+import { Mailbox } from '../../src/teams/mailbox.js'
+import type { TeamMessage } from '../../src/teams/mailbox.js'
 
 function message(to: string, text = 'hello'): TeamMessage {
   return { from: 'lead', to, kind: 'message', text }

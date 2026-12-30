@@ -24,17 +24,17 @@
  * work, and an unanswered ask is reported to the lead rather than mistaken for a finished turn.
  */
 
-import { createHarness } from '@strands-agents/harness'
+import { createHarness } from '../agent.js'
 import { MemoryManager } from '@strands-agents/sdk'
 import { Inherit, Open, Preset } from '@strands-agents/sdk/multiagent'
 import { InMemoryStorage } from '@strands-agents/sdk/storage'
 import { MessageBoard } from '@strands-agents/sdk/vended-plugins/message-board'
 import { Todos } from '@strands-agents/sdk/vended-plugins/todos'
 import { TeamInbox } from './inbox.js'
-import { logger } from './logging.js'
+import { logger } from '../logging.js'
 import { BOARD_KEY, TASK_KEY, Team } from './team.js'
 import { createLeadTools, createTeammateTools, DEFAULT_AWAIT_TIMEOUT_SECONDS } from './tools.js'
-import type { HarnessAgentOptions } from '@strands-agents/harness'
+import type { HarnessAgentOptions } from '../agent.js'
 import type { Agent, Plugin, Tool } from '@strands-agents/sdk'
 import type { AgentSpec, Choice, Fixed } from '@strands-agents/sdk/multiagent'
 import type { Storage } from '@strands-agents/sdk/storage'
@@ -108,7 +108,7 @@ const teams = new WeakMap<Agent, Team>()
  *
  * @example
  * ```typescript
- * import { createTeam, shutdownTeam } from '@strands-agents/teams'
+ * import { createTeam, shutdownTeam } from '@strands-agents/harness/teams'
  *
  * const lead = await createTeam({ model: 'anthropic/claude-opus-5' })
  * await lead.invoke(
