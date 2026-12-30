@@ -183,6 +183,37 @@ impl AgentResult {
             .and_then(|metrics| metrics.projected_context_size)
     }
 
+    /// The user-facing text of the last message with reasoning removed.
+    ///
+    /// Excludes [`ContentBlock::Reasoning`] blocks, strips inline `<thinking>...</thinking>` and
+    /// `<think>...</think>` tag blocks (such as those Amazon Nova models emit inside text
+    /// responses), and unwraps outer `<response>...</response>` or `<answer>...</answer>` wrapper
+    /// tags when present.
+    #[must_use]
+    pub fn text_without_reasoning(&self) -> String {
+        let mut parts = Vec::new();
+        for block in &self.inner.last_message.content {
+            match block {
+                ContentBlock::Text(text) => {
+                    let cleaned = strip_reasoning_tags(&text.text);
+                    if !cleaned.is_empty() {
+                        parts.push(cleaned);
+                    }
+                }
+                ContentBlock::Citations(citations) => {
+                    for content in &citations.content {
+                        let cleaned = strip_reasoning_tags(&content.text);
+                        if !cleaned.is_empty() {
+                            parts.push(cleaned);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        parts.join("\n")
+    }
+
     fn text_parts(&self) -> Vec<String> {
         let mut parts = Vec::new();
         for block in &self.inner.last_message.content {
@@ -216,6 +247,54 @@ fn block_type(block: &ContentBlock) -> &'static str {
         ContentBlock::Injected(_) => "injectedBlock",
         ContentBlock::Summary(_) => "summaryBlock",
         _ => "unknownBlock",
+    }
+}
+
+/// Removes `<thinking>...</thinking>` and `<think>...</think>` blocks (case-insensitive) and
+/// unwraps outer `<response>...</response>` / `<answer>...</answer>` tags.
+fn strip_reasoning_tags(input: &str) -> String {
+    let mut text = strip_tag_block(input, "thinking");
+    text = strip_tag_block(&text, "think");
+    let trimmed = text.trim();
+    for wrapper in ["response", "answer"] {
+        if let Some(unwrapped) = unwrap_outer_tag(trimmed, wrapper) {
+            return unwrapped.trim().to_owned();
+        }
+    }
+    trimmed.to_owned()
+}
+
+fn strip_tag_block(input: &str, tag: &str) -> String {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let lower = input.to_ascii_lowercase();
+    let mut result = String::with_capacity(input.len());
+    let mut cursor = 0;
+    while let Some(rel_start) = lower[cursor..].find(&open) {
+        let start = cursor + rel_start;
+        let after_open = start + open.len();
+        if let Some(rel_end) = lower[after_open..].find(&close) {
+            result.push_str(&input[cursor..start]);
+            cursor = after_open + rel_end + close.len();
+        } else {
+            break;
+        }
+    }
+    result.push_str(&input[cursor..]);
+    result
+}
+
+fn unwrap_outer_tag<'a>(input: &'a str, tag: &str) -> Option<&'a str> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    if input.len() < open.len() + close.len() {
+        return None;
+    }
+    let lower = input.to_ascii_lowercase();
+    if lower.starts_with(&open) && lower.ends_with(&close) {
+        Some(&input[open.len()..input.len() - close.len()])
+    } else {
+        None
     }
 }
 
@@ -565,5 +644,45 @@ mod tests {
             .structured_output::<Answer>()
             .unwrap_err();
         assert_eq!(error.to_string(), NO_STRUCTURED_OUTPUT);
+    }
+
+    #[test]
+    fn text_without_reasoning_strips_nova_thinking_and_wrapper_tags() {
+        let result = AgentResult::new(
+            StopReason::EndTurn,
+            assistant(vec![
+                ReasoningBlock::new().with_text("internal reasoning").into(),
+                ContentBlock::text("<thinking>Step 1\nStep 2</thinking>\n\nThe answer is 42."),
+            ]),
+        );
+        assert_eq!(result.text_without_reasoning(), "The answer is 42.");
+        // Display remains unchanged for backwards compatibility.
+        assert!(result.to_string().contains("<thinking>"));
+
+        let wrapped = AgentResult::new(
+            StopReason::EndTurn,
+            assistant(vec![ContentBlock::text(
+                "<THINKING>check</THINKING>\n<response>Hello world</response>",
+            )]),
+        );
+        assert_eq!(wrapped.text_without_reasoning(), "Hello world");
+
+        let answer_wrapped = AgentResult::new(
+            StopReason::EndTurn,
+            assistant(vec![ContentBlock::text("<think>draft</think><answer>Final</answer>")]),
+        );
+        assert_eq!(answer_wrapped.text_without_reasoning(), "Final");
+    }
+
+    #[test]
+    fn text_without_reasoning_preserves_plain_and_unclosed_text() {
+        let plain = AgentResult::new(StopReason::EndTurn, assistant(vec![ContentBlock::text("Plain reply")]));
+        assert_eq!(plain.text_without_reasoning(), "Plain reply");
+
+        let unclosed = AgentResult::new(
+            StopReason::EndTurn,
+            assistant(vec![ContentBlock::text("Literal <thinking> without close")]),
+        );
+        assert_eq!(unclosed.text_without_reasoning(), "Literal <thinking> without close");
     }
 }
