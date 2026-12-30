@@ -563,10 +563,7 @@ describe('runInkChat', () => {
     }
   }
 
-  it.each<[string, string, Partial<SetupChange>, number]>([
-    ['SaveTheProfile', 'AProfileChangeArrives', {}, 1],
-    ['KeepCliTomlAsItIs', 'CliTomlIsReloaded', { reloadedFiles: ['cli.toml'], profileSaved: true }, 0],
-  ])('should%sWhen%s', async (_outcome, _event, reload, saves) => {
+  it('shouldSaveTheProfileWhenAProfileChangeArrives', async () => {
     const config = CliConfigStore.memory()
     const saveProfile = vi.spyOn(config, 'saveProfile').mockResolvedValue()
     const conversation = (): ChatController =>
@@ -586,10 +583,10 @@ describe('runInkChat', () => {
     try {
       await vi.waitFor(() => expect(requestSetup).toBeDefined())
 
-      requestSetup!({ profile: config.snapshot().profile, ...reload } as SetupChange)
+      requestSetup!({ profile: config.snapshot().profile })
 
       await vi.waitFor(() => expect(disposed).toHaveBeenCalled())
-      expect(saveProfile).toHaveBeenCalledTimes(saves)
+      expect(saveProfile).toHaveBeenCalledOnce()
     } finally {
       await stop()
     }

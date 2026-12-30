@@ -490,6 +490,10 @@ def host_tool(spec):
     )
 
 
+def skills_plugin(agent):
+    return next((plugin for plugin in agent._plugin_registry._plugins.values() if isinstance(plugin, AgentSkills)), None)
+
+
 def extension_skill(spec):
     if "url" not in spec:
         return Skill(**spec)
@@ -932,9 +936,10 @@ class Runtime:
         main_agents.add(agent)
         agent.hooks.add_callback(AfterToolsEvent, keep_tool_results)
         agent.hooks.add_callback(BeforeToolCallEvent, authorize_tool, order=HookOrder.INTERVENTION_INPUT)
-        if interactive:
-            if not any(spec["name"] == "strands_config" for spec in agent.tool_registry.get_all_tool_specs()):
-                agent.tool_registry.process_tools([self.configuration_tool()])
+        if interactive and not any(
+            spec["name"] == "strands_config" for spec in agent.tool_registry.get_all_tool_specs()
+        ):
+            agent.tool_registry.process_tools([self.configuration_tool()])
         if self.mcp_servers:
             existing = {getattr(provider, "client_name", None) for provider in agent.tool_registry._tool_providers}
             servers = {name: value for name, value in self.mcp_servers.items() if name not in existing}
@@ -947,10 +952,7 @@ class Runtime:
                     )
                 )
         if self.skill_paths:
-            skills = next(
-                (plugin for plugin in agent._plugin_registry._plugins.values() if isinstance(plugin, AgentSkills)),
-                None,
-            )
+            skills = skills_plugin(agent)
             if skills:
                 authored_skills = {skill.name: skill for skill in skills.get_available_skills(agent)}
                 skills.set_available_skills([*authored_skills.values(), *self.skill_paths])
@@ -971,10 +973,7 @@ class Runtime:
             agent.tool_registry.process_tools(tools)
         added = [skill for spec in self.extension.get("skills", []) if (skill := extension_skill(spec))]
         if added:
-            skills = next(
-                (plugin for plugin in agent._plugin_registry._plugins.values() if isinstance(plugin, AgentSkills)),
-                None,
-            )
+            skills = skills_plugin(agent)
             if skills:
                 names = {skill.name for skill in added}
                 current = [skill for skill in skills.get_available_skills(agent) if skill.name not in names]
@@ -1101,12 +1100,6 @@ class Runtime:
         if isinstance(manager, SnapshotSessionManager):
             await manager.save_snapshot(agent, is_latest=True)
 
-    def skills(self):
-        return next(
-            (plugin for plugin in self.agent._plugin_registry._plugins.values() if isinstance(plugin, AgentSkills)),
-            None,
-        )
-
     def context_window(self):
         tokens = self.agent.model.context_window_limit
         return tokens if tokens and tokens > 0 else None
@@ -1127,7 +1120,7 @@ class Runtime:
         session_paths = local_storage_paths(storage)
         session_directory = session_paths[0] if session_paths else None
         managed_session = session_directory is not None
-        skills = self.skills()
+        skills = skills_plugin(self.agent)
         active = skills.get_activated_skills(self.agent) if skills else []
         # The chat keeps a copy, so that it can reload the agent after this process has stopped.
         # Reading media would freeze the chat after each turn.
@@ -1429,7 +1422,7 @@ class Runtime:
             else:
                 self.result({"stopReason": "compacted", "context": context})
         elif kind == "skill":
-            skills = self.skills()
+            skills = skills_plugin(self.agent)
             if not skills:
                 raise ValueError("This agent has no skills")
             content = await skills.skills(

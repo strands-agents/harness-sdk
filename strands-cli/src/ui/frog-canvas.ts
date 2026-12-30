@@ -1,6 +1,6 @@
 import hexToAnsi256 from '#ink/ansi256'
 import { blockGlyphsLeaveGaps, supportsTrueColor } from '../terminal/terminal.js'
-import { hexColor } from './animation.js'
+import { hexColor } from '../terminal/colors.js'
 import type { FrogTheme, ResolvedColorMode } from './chat/types.js'
 
 const ESC = '\u001b['
@@ -29,8 +29,7 @@ const BASE_PALETTE = {
 } as const
 
 export type Color = keyof typeof BASE_PALETTE
-type Rgb = readonly [number, number, number]
-type FrogPalette = Record<Color, Rgb>
+type FrogPalette = Record<Color, readonly number[]>
 
 export interface FrogRenderOptions {
   colorMode?: ResolvedColorMode
@@ -397,7 +396,7 @@ function frogPalette(theme: FrogTheme, options: FrogRenderOptions): FrogPalette 
   if (options.colorMode === 'light') {
     for (const name of COLOR_NAMES) {
       if (name !== 'ink') {
-        palette[name] = mixColor(palette[name], [0, 0, 0], 0.3)
+        palette[name] = palette[name].map((channel) => Math.round(channel - channel * 0.3))
       }
     }
     palette.gray = [88, 94, 102]
@@ -412,14 +411,6 @@ function frogPalette(theme: FrogTheme, options: FrogRenderOptions): FrogPalette 
     }
   }
   return palette
-}
-
-function mixColor(from: Rgb, to: Rgb, amount: number): Rgb {
-  return [
-    Math.round(from[0] + (to[0] - from[0]) * amount),
-    Math.round(from[1] + (to[1] - from[1]) * amount),
-    Math.round(from[2] + (to[2] - from[2]) * amount),
-  ]
 }
 
 function colorCodes(palette: FrogPalette, prefix: 38 | 48): readonly string[] {

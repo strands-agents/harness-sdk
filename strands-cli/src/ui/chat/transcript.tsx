@@ -239,10 +239,6 @@ export const TranscriptViewport = memo(function TranscriptViewport({
       }),
     [expandedToolGroups, noticesByTurn, turns]
   )
-  const activeNotices = useMemo(
-    () => (activeTurn ? notices.filter((notice) => notice.afterTurnId === activeTurn.id) : []),
-    [activeTurn, notices]
-  )
   const activeExpandedKey = activeTurn ? expandedKey(activeTurn, expandedToolGroups) : ''
   // Other rows can change the height of the header too, by less than a screen. Closed output can shrink the active turn
   // by all it has.
@@ -398,7 +394,7 @@ export const TranscriptViewport = memo(function TranscriptViewport({
               expandedToolGroups={expandedToolGroups}
               {...(onToolGroupElement ? { onToolGroupElement } : {})}
             />
-            <Notices notices={activeNotices} />
+            <Notices notices={noticesByTurn.get(activeTurn.id)?.notices ?? []} />
           </Box>
         ) : null}
         {coveredBottomRows > 0 ? (

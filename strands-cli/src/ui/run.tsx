@@ -292,7 +292,7 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
         await config!.saveSetup(launch.configuration, { agentProject: launch.agentProject })
       } else if (environment) {
         await config!.saveProviderEnvironment(environment)
-      } else if (launch?.profile && !launch.profileSaved) {
+      } else if (launch?.profile) {
         if (!config) throw new Error('Configuration is unavailable.')
         await config.saveProfile(launch.profile)
       }

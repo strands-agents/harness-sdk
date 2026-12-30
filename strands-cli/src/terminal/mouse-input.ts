@@ -1,10 +1,11 @@
 import stringWidth from 'string-width'
 
+import { graphemes } from './text.js'
+
 // Ink can pass mouse reports with the leading escape byte removed.
 // eslint-disable-next-line no-control-regex
 const SGR_MOUSE_PATTERN = /^\u001b?\[<(\d+);(\d+);(\d+)([Mm])$/
 const MOUSE_MOVE_INTERVAL_MS = 33
-const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 
 export interface MouseInput {
   button: number
@@ -98,7 +99,7 @@ function sliceScreenLine(line: string, from: number, to: number): { column: numb
   let column = 0
   let selectedColumn = from
   let text = ''
-  for (const { segment } of GRAPHEME_SEGMENTER.segment(line)) {
+  for (const segment of graphemes(line)) {
     const width = Math.max(1, stringWidth(segment))
     const nextColumn = column + width
     if (nextColumn > from && column < to) {

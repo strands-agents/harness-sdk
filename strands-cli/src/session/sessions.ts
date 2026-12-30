@@ -3,7 +3,7 @@ import { SessionManager } from '@strands-agents/sdk'
 import { promises as fs } from 'node:fs'
 import { basename, join, posix, resolve, win32 } from 'node:path'
 import { isMissingPathError } from '../paths.js'
-import { errorMessage, graphemes, sanitizeTerminalText } from '../terminal/text.js'
+import { errorMessage, graphemes, oneLine, sanitizeTerminalText } from '../terminal/text.js'
 import { isRecord } from '../values.js'
 import type { SessionRootCatalog } from './catalog.js'
 
@@ -30,10 +30,6 @@ export function sessionSettings(session: HarnessAgentOptions['session']): Sessio
     ...(session.id !== undefined ? { id: session.id } : {}),
     ...(session.dir !== undefined ? { dir: session.dir } : {}),
   }
-}
-
-export function sessionId(options: Pick<HarnessAgentOptions, 'session'>): string | undefined {
-  return sessionSettings(options.session).id
 }
 
 export function sessionDir(options: Pick<HarnessAgentOptions, 'session'>): string | undefined {
@@ -260,7 +256,7 @@ export class FileSessionRuntime implements ChatSessionRuntime {
       throw new Error('The current session is not file-backed.')
     }
     const sessionId = sanitizeSessionId(this._host.sessionId)
-    const normalizedName = normalizeSessionText(name)
+    const normalizedName = oneLine(name)
     if (!normalizedName) {
       throw new Error(`${field === 'name' ? 'Session' : 'Agent'} names cannot be empty.`)
     }
@@ -366,8 +362,8 @@ async function readSessionNames(sessionDirectory: string): Promise<SessionNameDo
     if (isRecord(document) && document.version === 1) {
       return {
         version: 1,
-        ...(typeof document.name === 'string' ? { name: normalizeSessionText(document.name) } : {}),
-        ...(typeof document.agentName === 'string' ? { agentName: normalizeSessionText(document.agentName) } : {}),
+        ...(typeof document.name === 'string' ? { name: oneLine(document.name) } : {}),
+        ...(typeof document.agentName === 'string' ? { agentName: oneLine(document.agentName) } : {}),
       }
     }
   } catch {
@@ -385,10 +381,6 @@ async function writeSessionNames(
   await fs.writeFile(join(sessionDirectory, SESSION_METADATA_FILE), `${JSON.stringify(document, null, 2)}\n`, {
     mode: 0o600,
   })
-}
-
-function normalizeSessionText(text: string): string {
-  return sanitizeTerminalText(text).replace(/\s+/g, ' ').trim()
 }
 
 async function readSessionMetadata(sessionDirectory: string): Promise<SessionMetadata | undefined> {
@@ -455,7 +447,7 @@ function messagePreview(messages: readonly unknown[]): string | undefined {
     const text = message.content
       .flatMap((block) => (isRecord(block) && typeof block.text === 'string' ? [block.text] : []))
       .join(' ')
-    const normalized = normalizeSessionText(text)
+    const normalized = oneLine(text)
     if (normalized) {
       const characters = graphemes(normalized)
       return characters.length <= 120 ? normalized : `${characters.slice(0, 117).join('')}...`

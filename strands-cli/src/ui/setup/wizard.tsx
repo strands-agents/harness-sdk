@@ -958,10 +958,7 @@ function SetupWizardContent({
               </Text>
             </Box>
             {showCapabilityDescriptions ? (
-              <Text
-                {...(row.descriptionColor ? { color: row.descriptionColor } : { dimColor: true })}
-                wrap="truncate-end"
-              >
+              <Text dimColor wrap="truncate-end">
                 {row.description}
               </Text>
             ) : null}
@@ -3460,10 +3457,7 @@ function SetupWizardContent({
                             />
                           </Box>
                         ) : (
-                          <Text
-                            {...(row.descriptionColor ? { color: row.descriptionColor } : { dimColor: true })}
-                            wrap="truncate-end"
-                          >
+                          <Text dimColor wrap="truncate-end">
                             {row.description}
                           </Text>
                         )}

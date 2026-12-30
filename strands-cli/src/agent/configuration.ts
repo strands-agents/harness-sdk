@@ -33,7 +33,6 @@ export type WorkspaceAction = 'edit'
 
 export type SetupChange = {
   reloadedFiles?: readonly string[]
-  profileSaved?: true
   conversationId?: string
   onFailure?: (message: string) => Promise<void>
   /** Replaces the saved provider environment, and nothing else of what is saved. */

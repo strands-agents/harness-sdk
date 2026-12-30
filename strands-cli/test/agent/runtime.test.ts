@@ -52,7 +52,7 @@ import { createInteractiveChat as createInteractiveChatRuntime } from '../../src
 import { createInteractiveRuntime } from '../../src/agent/runtime.js'
 import { interactiveBackgroundTasks } from '../../src/agent/background.js'
 import { CliConfigStore } from '../../src/config/store.js'
-import { sessionId, SessionRootCatalog } from '../../src/session/sessions.js'
+import { sessionSettings, SessionRootCatalog } from '../../src/session/sessions.js'
 import { StrandsChatBackend } from '../../src/agent/backend.js'
 import { LiveSteering } from '../../src/agent/messaging.js'
 import { defineHarnessAgentConfig } from '@strands-agents/harness'
@@ -1125,7 +1125,7 @@ describe('interactive runtime lifecycle', () => {
           effort: 'low',
         })
       )
-      expect(sessionId(mocks.createHarness.mock.calls[1]![0])).toMatch(/^\d{8}t\d{6}z-[0-9a-f]{8}$/)
+      expect(sessionSettings(mocks.createHarness.mock.calls[1]![0].session).id).toMatch(/^\d{8}t\d{6}z-[0-9a-f]{8}$/)
       expect(mocks.createHarness.mock.calls[1]?.[0]).not.toHaveProperty('sessionManager')
       expect(forkAgent.messages).toHaveLength(1)
       expect(forkAgent.messages[0]).not.toBe(clonedMessage)

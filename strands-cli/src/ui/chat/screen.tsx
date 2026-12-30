@@ -23,6 +23,8 @@ import { listedBackgroundTasks } from './state.js'
 import { filePathsFromPaste, loadAttachments, mergeAttachments } from './attachments.js'
 import { splitArguments } from '../../terminal/arguments.js'
 import {
+  AWS_PROFILE_TOGGLE,
+  AWS_PROFILE_VALUE,
   CONTEXT_WINDOW_SETTING,
   EFFORT_VALUE,
   PERMISSION_PRESET_VALUE,
@@ -98,20 +100,14 @@ import {
   sliderOptionAtMouse,
   type MetadataTarget,
   type ModelPanelFocus,
+  WHEEL_ROWS,
 } from '../interaction.js'
 import { parseFrogCommand, type FrogVariant } from '../frog.js'
 import { CONFIGURATION_OPEN_CONTROL, passiveConfigurationDockHeight } from '../panels/configuration.js'
 import type { ChatPanel, ChatPanelRow, ChatPanelSlider } from './types.js'
 import { ThemeProvider } from '../theme.js'
 import { DevPanelClicks } from '../panels/dev.js'
-import {
-  AWS_PROFILE_TOGGLE,
-  EFFORT_ROW,
-  panelKeys,
-  revealPanelRow,
-  shownPanelSelection,
-  SPEED_ROW,
-} from '../panels/panel-keys.js'
+import { EFFORT_ROW, panelKeys, revealPanelRow, shownPanelSelection, SPEED_ROW } from '../panels/panel-keys.js'
 import { configurationScrollBounds, panelScroll, scrollByKey } from '../panels/panel-scroll.js'
 import { handlePanelKey, panelListFocus } from '../panel-navigation.js'
 import { UpdatePrompt } from '../update.js'
@@ -178,9 +174,9 @@ export function ChatApp({
   const [editor, setEditorState] = useState<EditorState>(composer.editor)
   const [inputRevision, setInputRevision] = useState(0)
   const [attachments, setAttachmentState] = useState<readonly ChatAttachment[]>(composer.attachments)
-  const [suggestionSelection, setSuggestionSelection] = useState(0)
+  const [suggestionSelection, suggestionSelectionRef, setSuggestionSelection] = useLatestState(0)
   const [dismissedSuggestions, setDismissedSuggestions] = useState<string>()
-  const [panelSelection, setPanelSelection] = useState(0)
+  const [panelSelection, panelSelectionRef, setPanelSelection] = useLatestState(0)
   // A sticky panel stays open when the developer clicks away; the keyboard goes to the chat input instead.
   const [panelKeyboard, setPanelKeyboard] = useState(true)
   const panelId = snapshot.panel?.id
@@ -195,14 +191,10 @@ export function ChatApp({
   const [modelPanelFocus, setModelPanelFocus] = useState<ModelPanelFocus>('providers')
   const [modelProfileSelection, setModelProfileSelection] = useState(0)
   // The digits typed into a number setting and not saved yet, with the setting they belong to.
-  // The input handler reads the ref, because it outlives the render that set the state.
-  const [settingDraft, setSettingDraftState] = useState<{ key: string; text: string }>()
-  const settingDraftRef = useRef(settingDraft)
-  const setSettingDraft = useCallback((draft: { key: string; text: string } | undefined) => {
-    settingDraftRef.current = draft
-    setSettingDraftState(draft)
-  }, [])
-  const [panelViewportStart, setPanelViewportStart] = useState(0)
+  const [settingDraft, settingDraftRef, setSettingDraft] = useLatestState<{ key: string; text: string } | undefined>(
+    undefined
+  )
+  const [panelViewportStart, panelViewportStartRef, setPanelViewportStart] = useLatestState(0)
   const [detailScroll, setDetailScroll] = useState(0)
   const [statusScroll, setStatusScroll] = useState(0)
   const [pressedMetadata, setPressedMetadata] = useState<MetadataTarget>()
@@ -268,9 +260,6 @@ export function ChatApp({
     row: -1,
     acceptedAt: Number.NEGATIVE_INFINITY,
   })
-  const suggestionSelectionRef = useRef(0)
-  const panelSelectionRef = useRef(0)
-  const panelViewportStartRef = useRef(0)
   const shownPanelRef = useRef<ChatPanel | undefined>(undefined)
   const permissionReturnRef = useRef<{ id: string; selection: number } | undefined>(undefined)
   const [permissionNotice, setPermissionNotice] = useState<string>()
@@ -376,8 +365,6 @@ export function ChatApp({
     }
   }, [])
   const resetPanelPosition = useCallback((): void => {
-    panelSelectionRef.current = 0
-    panelViewportStartRef.current = 0
     setPanelSelection(0)
     setPanelViewportStart(0)
   }, [])
@@ -489,13 +476,12 @@ export function ChatApp({
     [controller, editingQueuedPromptId, editQueuedPrompt, finishQueuedPromptEdit]
   )
   const revealSelectedRow = useCallback((): void => {
-    const start = revealPanelRow(viewPropsRef.current, panelSelectionRef.current, panelViewportStartRef.current)
-    panelViewportStartRef.current = start
-    setPanelViewportStart(start)
+    setPanelViewportStart(
+      revealPanelRow(viewPropsRef.current, panelSelectionRef.current, panelViewportStartRef.current)
+    )
   }, [])
   const selectPanelRow = useCallback(
     (selection: number): void => {
-      panelSelectionRef.current = selection
       setPanelSelection(selection)
       revealSelectedRow()
     },
@@ -635,33 +621,15 @@ export function ChatApp({
   }
   const viewPropsRef = useRef(viewProps)
   viewPropsRef.current = viewProps
-  const registerPanelElement = useCallback((element: DOMElement | null): void => {
-    panelElement.current = element ?? undefined
-  }, [])
-  const registerDockElement = useCallback((element: DOMElement | null): void => {
-    dockElement.current = element ?? undefined
-  }, [])
-  const registerStatusElement = useCallback((element: DOMElement | null): void => {
-    statusElement.current = element ?? undefined
-  }, [])
-  const registerBackgroundTaskElement = useCallback((element: DOMElement | null): void => {
-    backgroundTaskElement.current = element ?? undefined
-  }, [])
-  const registerDevJobsElement = useCallback((element: DOMElement | null): void => {
-    devJobsElement.current = element ?? undefined
-  }, [])
-  const registerPanelSearchElement = useCallback((element: DOMElement | null): void => {
-    panelSearchElement.current = element ?? undefined
-  }, [])
-  const registerPanelSliderElement = useCallback((element: DOMElement | null): void => {
-    panelSliderElement.current = element ?? undefined
-  }, [])
-  const registerFrogElement = useCallback((element: DOMElement | null): void => {
-    frogElement.current = element ?? undefined
-  }, [])
-  const registerJumpToBottomElement = useCallback((element: DOMElement | null): void => {
-    jumpToBottomElement.current = element ?? undefined
-  }, [])
+  const registerPanelElement = useElementSetter(panelElement)
+  const registerDockElement = useElementSetter(dockElement)
+  const registerStatusElement = useElementSetter(statusElement)
+  const registerBackgroundTaskElement = useElementSetter(backgroundTaskElement)
+  const registerDevJobsElement = useElementSetter(devJobsElement)
+  const registerPanelSearchElement = useElementSetter(panelSearchElement)
+  const registerPanelSliderElement = useElementSetter(panelSliderElement)
+  const registerFrogElement = useElementSetter(frogElement)
+  const registerJumpToBottomElement = useElementSetter(jumpToBottomElement)
   const removeAttachment = useCallback(
     (path: string): void => {
       setFocusedAttachment(undefined)
@@ -874,7 +842,6 @@ export function ChatApp({
   }, [inputRevision])
 
   useEffect(() => {
-    suggestionSelectionRef.current = 0
     setSuggestionSelection(0)
     setDismissedSuggestions(undefined)
   }, [editor.input])
@@ -894,24 +861,18 @@ export function ChatApp({
       const { id, defaultName } = snapshot.panel.renameInput
       setAgentNameEditor({ ...emptyEditor(), input: defaultName, cursor: graphemes(defaultName).length })
       const selected = snapshot.panel.rows.findIndex((row) => row.value === `conversation:${encodeURIComponent(id)}`)
-      panelSelectionRef.current = Math.max(0, selected)
-      setPanelSelection(panelSelectionRef.current)
+      setPanelSelection(Math.max(0, selected))
       const { capacity, columns } = agentGridLayout(width, height)
-      const start = revealAgentGridSelection(selected, 0, capacity, snapshot.panel.rows.length, columns)
-      panelViewportStartRef.current = start
-      setPanelViewportStart(start)
+      setPanelViewportStart(revealAgentGridSelection(selected, 0, capacity, snapshot.panel.rows.length, columns))
     }
     if (snapshot.panel?.kind === 'permission') {
       // A prompt that another panel covered keeps its highlight, so Enter never falls back to its first choice, Allow.
       const kept = permissionReturnRef.current
-      const selected = kept?.id === snapshot.panel.id ? kept.selection : (snapshot.panel.selected ?? 0)
-      panelSelectionRef.current = selected
-      setPanelSelection(selected)
+      setPanelSelection(kept?.id === snapshot.panel.id ? kept.selection : (snapshot.panel.selected ?? 0))
     }
     if (snapshot.panel?.kind === 'voice-setup' && snapshot.panel.rows[0]?.value !== VOICE_CHECK) {
       // It can open while the user types a message, whose Enter must not press its button.
-      panelSelectionRef.current = editor.input || typedOverSetup ? 1 : 0
-      setPanelSelection(panelSelectionRef.current)
+      setPanelSelection(editor.input || typedOverSetup ? 1 : 0)
     }
     // What the user typed while the models loaded searches them.
     const loaded = left?.kind === 'models' && left.loading && snapshot.panel?.kind === 'models'
@@ -924,29 +885,23 @@ export function ChatApp({
       const rows = filterPanelRows(snapshot.panel.rows, detailReturn.query, detailReturn.filter)
       const selected = Math.max(0, Math.min(detailReturn.selection, rows.length - 1))
       const capacity = panelRowCapacity(snapshot.panel.kind, composerPanelHeight(snapshot, height, party, width))
-      const start = revealPanelSelection(selected, detailReturn.viewport, capacity, rows.length)
       setPanelQuery(detailReturn.query)
       setPanelFilter(detailReturn.filter)
       setModelPanelFocus('models')
-      panelSelectionRef.current = selected
       setPanelSelection(selected)
-      panelViewportStartRef.current = start
-      setPanelViewportStart(start)
+      setPanelViewportStart(revealPanelSelection(selected, detailReturn.viewport, capacity, rows.length))
     }
     if (snapshot.panel?.kind !== 'help-detail' && snapshot.panel?.kind !== 'detail') {
       detailReturnRef.current = undefined
     }
-    setPressedPanelFilter(undefined)
-    setPressedPanelRow(undefined)
-    setPressedPanelControl(undefined)
+    resetPressed()
     resetHover()
-    setPressedQueuedPrompt(undefined)
     setFocusedQueuedPrompt(undefined)
     setFocusedStatus(undefined)
     setDetailScroll(0)
     panelSliderDraggingRef.current = false
     panelSliderValueRef.current = activeSliderOption(snapshot.panel)
-  }, [controller, snapshot.panel?.id, resetPanelPosition, resetHover])
+  }, [controller, snapshot.panel?.id, resetPanelPosition, resetHover, resetPressed])
 
   useEffect(() => {
     if (!snapshot.activeTurn && snapshot.completedTurns.length === 0) {
@@ -1052,32 +1007,25 @@ export function ChatApp({
         setScreenSelection([])
         transcript.clearSelection()
         panelSliderDraggingRef.current = false
-        setPressedPanelRow(undefined)
-        setPressedPanelControl(undefined)
-        setPressedSuggestion(undefined)
+        resetPressed()
         const statusRows = composerStatusLayout(snapshot, terminalHeight, width).maxScroll
         const textScroll = panelScroll({ ...viewPropsRef.current, panelSelection: panelSelectionRef.current })
         const overPanel = panelElement.current !== undefined && elementContainsMouse(panelElement.current, mouse)
         if (statusRows > 0 && statusElement.current && elementContainsMouse(statusElement.current, mouse)) {
-          setStatusScroll((value) => scrollDetail(value, scroll, statusRows, false, 3))
+          setStatusScroll((value) => scrollDetail(value, scroll, statusRows, false))
         } else if (snapshot.panel?.kind === 'permission' && !overPanel && transcript.contains(mouse)) {
           // An approval sits under the chat that explains it, and the agent waits on it.
           transcript.scroll(scroll)
         } else if (textScroll) {
           const { maxScroll, followTail, page } = textScroll
-          setDetailScroll((value) => scrollDetail(value, scroll, maxScroll, followTail, Math.min(3, page)))
+          setDetailScroll((value) => scrollDetail(value, scroll, maxScroll, followTail, Math.min(WHEEL_ROWS, page)))
         } else if (snapshot.panel?.kind === 'agents') {
           if (snapshot.panel.renameInput) return
           const { capacity, columns } = agentGridLayout(terminalWidth, terminalHeight)
-          const nextStart = scrollAgentGridViewport(
-            panelViewportStartRef.current,
-            scroll,
-            panelRows?.length ?? 0,
-            capacity,
-            columns
+          const total = panelRows?.length ?? 0
+          setPanelViewportStart(
+            scrollAgentGridViewport(panelViewportStartRef.current, scroll, total, capacity, columns)
           )
-          panelViewportStartRef.current = nextStart
-          setPanelViewportStart(nextStart)
         } else if (snapshot.panel?.kind === 'voice') {
           const rows = panelRows ?? []
           const hoveredIndex = elementAtMouse(panelRowElements, mouse)
@@ -1095,13 +1043,12 @@ export function ChatApp({
             1
           )
           if (nextSelection !== undefined) {
-            panelSelectionRef.current = nextSelection
             setPanelSelection(nextSelection)
           }
         } else if (
           snapshot.panel?.kind === 'models' &&
           snapshot.panel.awsProfile?.open &&
-          elementAtMouse(panelFilterElements, mouse)?.startsWith('aws-profile:')
+          elementAtMouse(panelFilterElements, mouse)?.startsWith(AWS_PROFILE_VALUE)
         ) {
           const total = snapshot.panel.awsProfile.options.length
           setModelPanelFocus('profiles')
@@ -1116,9 +1063,7 @@ export function ChatApp({
             snapshot.panel.kind,
             composerHeight === undefined ? terminalHeight : composerPanelContentHeight(snapshot.panel, composerHeight)
           )
-          const nextStart = scrollPanelViewport(panelViewportStartRef.current, scroll, rows.length, capacity)
-          panelViewportStartRef.current = nextStart
-          setPanelViewportStart(nextStart)
+          setPanelViewportStart(scrollPanelViewport(panelViewportStartRef.current, scroll, rows.length, capacity))
         } else if (snapshot.configuration && dockElement.current && elementContainsMouse(dockElement.current, mouse)) {
           const configuration = snapshot.configuration
           const dockWidth = configurationDockWidth(terminalWidth, false)
@@ -1136,7 +1081,7 @@ export function ChatApp({
             dockHeight,
             (language) => snapshot.configurationDiffs?.[language]
           )
-          setDockScroll((value) => scrollDetail(value ?? 0, scroll, maxScroll, false, 3))
+          setDockScroll((value) => scrollDetail(value ?? 0, scroll, maxScroll, false))
         } else if (suggestions.length > 0) {
           const nextSelection = moveSelection(
             suggestionSelectionRef.current,
@@ -1145,7 +1090,6 @@ export function ChatApp({
             suggestions.length
           )
           if (nextSelection !== undefined) {
-            suggestionSelectionRef.current = nextSelection
             setSuggestionSelection(nextSelection)
           }
         } else {
@@ -1255,7 +1199,7 @@ export function ChatApp({
         } else if (sliderHit && snapshot.panel?.kind === 'permissions') {
           setModelPanelFocus('providers')
         } else if (panelFilterId) {
-          setModelPanelFocus(panelFilterId.startsWith('aws-profile:') ? 'profiles' : 'providers')
+          setModelPanelFocus(panelFilterId.startsWith(AWS_PROFILE_VALUE) ? 'profiles' : 'providers')
         } else if (panelRowIndex !== undefined) {
           setModelPanelFocus('models')
         }
@@ -1288,7 +1232,6 @@ export function ChatApp({
         if (rowValue) {
           const index = panelRows?.findIndex((row) => row.value === rowValue) ?? -1
           if (index >= 0) {
-            panelSelectionRef.current = index
             setPanelSelection(index)
           }
         }
@@ -1369,7 +1312,7 @@ export function ChatApp({
       } else if (jumpToBottomHit) {
         transcript.follow()
       } else if (panelFilterId) {
-        if (snapshot.panel?.kind === 'models' && panelFilterId.startsWith('aws-profile:')) {
+        if (snapshot.panel?.kind === 'models' && panelFilterId.startsWith(AWS_PROFILE_VALUE)) {
           activateProfile(panelFilterId)
         } else if (snapshot.panel?.kind === 'effort') {
           selectPanelRow(SPEED_ROW)
@@ -1398,7 +1341,6 @@ export function ChatApp({
         if (!row?.value || !target) {
           return
         }
-        panelSelectionRef.current = target.index
         setPanelSelection(target.index)
         void activateRow({
           ...row,
@@ -1411,7 +1353,6 @@ export function ChatApp({
         })
       } else if (panelRowIndex !== undefined) {
         if (snapshot.panel?.kind === 'agents' && snapshot.panel.renameInput) return
-        panelSelectionRef.current = panelRowIndex
         setPanelSelection(panelRowIndex)
         const row = panelRows?.[panelRowIndex]
         if (row?.value && (!['settings', 'voice'].includes(snapshot.panel?.kind ?? '') || !row.control)) {
@@ -1421,7 +1362,6 @@ export function ChatApp({
         if (snapshot.panel.kind === 'dev' && snapshot.panel.sticky) setPanelKeyboard(false)
         else controller.dismissPanel()
       } else if (suggestionIndex !== undefined) {
-        suggestionSelectionRef.current = suggestionIndex
         setSuggestionSelection(suggestionIndex)
         const suggestion = suggestions[suggestionIndex]
         if (suggestion) {
@@ -1617,10 +1557,7 @@ export function ChatApp({
       selectionDragRef.current = undefined
       setScreenSelection([])
       resetHover()
-      setPressedPanelRow(undefined)
-      setPressedPanelControl(undefined)
-      setPressedSuggestion(undefined)
-      setPressedQueuedPrompt(undefined)
+      resetPressed()
       if (!snapshot.panel && editingQueuedPromptId && key.ctrl && character === 'd') {
         controller.removeQueuedPrompt(editingQueuedPromptId)
         finishQueuedPromptEdit()
@@ -1762,7 +1699,6 @@ export function ChatApp({
         const current = Math.min(suggestionSelectionRef.current, suggestions.length - 1)
         const next = moveSelection(current, key, suggestions.length, suggestions.length)
         if (next !== undefined) {
-          suggestionSelectionRef.current = next
           setSuggestionSelection(next)
           return
         }
@@ -2006,6 +1942,21 @@ function sameStatus(left: StatusFocus, right: StatusFocus): boolean {
 function openStatus(controller: ChatControllerApi, focus: StatusFocus): void {
   if (focus.kind === 'background') controller.openTask(focus.id)
   else controller.openDevCommand?.(focus.job.command, { job: focus.job.id })
+}
+
+/** State that input handlers read through its ref: several keys can come in one read, before the next render. */
+function useLatestState<T>(initial: T): [T, { readonly current: T }, (next: T) => void] {
+  const latest = useRef(initial)
+  const [value, setValue] = useState(initial)
+  const set = useCallback((next: T): void => {
+    latest.current = next
+    setValue(next)
+  }, [])
+  return [value, latest, set]
+}
+
+function useElementSetter(ref: { current: DOMElement | undefined }): (element: DOMElement | null) => void {
+  return useCallback((element) => void (ref.current = element ?? undefined), [ref])
 }
 
 function useElementMap<K>(): [Map<K, DOMElement>, (key: K, element: DOMElement | null) => void] {

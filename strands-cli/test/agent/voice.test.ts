@@ -35,13 +35,12 @@ describe('PythonVoiceSession', () => {
     await vi.waitFor(() =>
       expect(session.getSnapshot()).toMatchObject({
         inputLevel: 0.58,
-        inputLevelDb: -25.2,
       })
     )
 
     expect(session.toggleMuted()).toBe(true)
     await vi.waitFor(() => expect(session.getSnapshot().status).toBe('muted'))
-    expect(session.getSnapshot()).toMatchObject({ inputLevel: 0, inputLevelDb: -60 })
+    expect(session.getSnapshot()).toMatchObject({ inputLevel: 0 })
 
     expect(session.narrate('Finished the task.')).toBe(true)
 
@@ -50,7 +49,6 @@ describe('PythonVoiceSession', () => {
       status: 'off',
       muted: false,
       inputLevel: 0,
-      inputLevelDb: -60,
       endpointingSensitivity: 'LOW',
       provider: 'bedrock',
       voice: 'tiffany',

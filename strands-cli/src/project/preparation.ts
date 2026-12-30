@@ -210,11 +210,7 @@ const runPreparation = async (
       ])
         Reflect.deleteProperty(env, key)
       env.UV_NO_CONFIG = '1'
-
       env.UV_PROJECT_ENVIRONMENT = join(plan.project.root, '.venv')
-      delete env.VIRTUAL_ENV
-      delete env.UV_WORKING_DIR
-      delete env.UV_PROJECT
     }
     await new Promise<void>((resolvePromise, reject) => {
       const child = spawn(invocation.command, invocation.args, {

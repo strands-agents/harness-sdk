@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from 'react'
 import { useStdout } from '#ink'
+import { colorChannels, hexColor, mixHexColors } from '../terminal/colors.js'
 
 const FadeContext = createContext<{ background: string; progress: number } | undefined>(undefined)
 const FADE_DURATION_MS = 400
@@ -50,37 +51,44 @@ export function FadeIn({
   background: string
   children: ReactNode
 }): ReactElement {
-  const enabled = useMotion(animate)
-  const [progress, setProgress] = useState(0)
-  const progressRef = useRef(0)
-  useEffect(() => {
-    if (!enabled) {
-      progressRef.current = 1
-      setProgress(1)
-      return
-    }
-    const from = progressRef.current
-    if (from === 1) {
-      return
-    }
-    const startedAt = Date.now()
-    const timer = setInterval(() => {
-      const elapsed = Math.min(1, (Date.now() - startedAt) / FADE_DURATION_MS)
-      const next = from + (1 - from) * (1 - (1 - elapsed) ** 3)
-      progressRef.current = next
-      setProgress(next)
-      if (elapsed === 1) {
-        clearInterval(timer)
-      }
-    }, 32)
-    return (): void => clearInterval(timer)
-  }, [enabled])
-
   return (
-    <Fade background={background} progress={enabled ? progress : 1}>
+    <Fade background={background} progress={useTween(1, animate, FADE_DURATION_MS, easeOutCubic, 0)}>
       {children}
     </Fade>
   )
+}
+
+export const easeOutCubic = (elapsed: number): number => 1 - (1 - elapsed) ** 3
+export const smoothStep = (elapsed: number): number => elapsed * elapsed * (3 - 2 * elapsed)
+
+/** Moves from the value on screen to `target`, starting at `initial`. */
+export function useTween(
+  target: number,
+  animate: boolean,
+  durationMs: number,
+  ease: (elapsed: number) => number,
+  initial = target
+): number {
+  const enabled = useMotion(animate)
+  const current = useRef(initial)
+  const [value, setValue] = useState(initial)
+  useEffect(() => {
+    const show = (next: number): void => {
+      current.current = next
+      setValue(next)
+    }
+    if (!enabled) return show(target)
+    const from = current.current
+    if (from === target) return
+    const startedAt = Date.now()
+    const timer = setInterval(() => {
+      const elapsed = Math.min(1, (Date.now() - startedAt) / durationMs)
+      show(from + (target - from) * ease(elapsed))
+      if (elapsed === 1) clearInterval(timer)
+    }, 32)
+    return (): void => clearInterval(timer)
+  }, [enabled, target, durationMs, ease])
+  return enabled ? value : target
 }
 
 export function useFadeTransition(animate: boolean): {
@@ -120,8 +128,7 @@ export function useFadeTransition(animate: boolean): {
         setProgress(from)
         timer.current = setInterval(() => {
           const elapsed = Math.min(1, (Date.now() - startedAt) / duration)
-          const eased = elapsed * elapsed * (3 - 2 * elapsed)
-          setProgress(from + (to - from) * eased)
+          setProgress(from + (to - from) * smoothStep(elapsed))
           if (elapsed === 1) {
             clearInterval(timer.current)
             timer.current = undefined
@@ -165,23 +172,6 @@ export function useFadeAnsi(text: string): string {
       return `\u001b[${layer};2;${colorChannels(blended).join(';')}m`
     }
   )
-}
-
-export function colorChannels(hex: string): number[] {
-  return [1, 3, 5].map((offset) => Number.parseInt(hex.slice(offset, offset + 2), 16))
-}
-
-export function hexColor(channels: readonly number[]): string {
-  return `#${channels.map((channel) => channel.toString(16).padStart(2, '0')).join('')}`
-}
-
-export function mixHexColors(from: string, to: string, progress: number): string {
-  if (!/^#[0-9a-f]{6}$/iu.test(from) || !/^#[0-9a-f]{6}$/iu.test(to)) {
-    return to
-  }
-  const amount = Math.max(0, Math.min(1, progress))
-  const ends = colorChannels(to)
-  return hexColor(colorChannels(from).map((start, index) => Math.round(start + (ends[index]! - start) * amount)))
 }
 
 export const PARTY_FRAME_INTERVAL_MS = 80

@@ -4,6 +4,7 @@ import { parentPort, workerData } from 'node:worker_threads'
 import jpeg from 'jpeg-js'
 import { PNG } from 'pngjs'
 
+import { hexColor } from '../terminal/colors.js'
 import type { Thumbnail, ThumbnailRequest } from './thumbnail.js'
 
 const MAX_MEGAPIXELS = 50
@@ -53,13 +54,7 @@ function averageColor({ data, width }: Bitmap, [left, right]: number[], [top, bo
     }
   }
   if (opacity < ((right! - left!) * (bottom! - top!) * 255) / 2) return undefined
-  return `#${sum
-    .map((value) =>
-      Math.round(value / opacity)
-        .toString(16)
-        .padStart(2, '0')
-    )
-    .join('')}`
+  return hexColor(sum.map((value) => Math.round(value / opacity)))
 }
 
 const request = workerData as ThumbnailRequest

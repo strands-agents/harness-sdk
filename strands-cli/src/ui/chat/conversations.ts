@@ -53,9 +53,7 @@ export interface ConversationManagerOptions {
   projectPrivatePaths?: readonly string[] | null
   /** A watch that started before the agent loaded. Reloads then wait for the first `allowReload`. */
   projectWatch?: ProjectWatch
-  reloadProject?(conversationId: string): void
-  /** A dev chat's reload, which also names the files that changed. */
-  reloadProjectFiles?(conversationId: string, paths: readonly string[]): void
+  reloadProject?(conversationId: string, changedPaths: readonly string[]): void
   /** `alsoWatch` is asked again after each change, since a change to `path` can name other files. */
   configWatch?: {
     path: string
@@ -84,7 +82,6 @@ export class ConversationManager implements ChatControllerApi {
   private readonly _stopAgentMessaging: (() => void) | undefined
   private readonly _voice: ConversationVoice
   private readonly _reloadProject: ConversationManagerOptions['reloadProject']
-  private readonly _reloadProjectFiles: ConversationManagerOptions['reloadProjectFiles']
   private readonly _stopProjectWatch: (() => void) | undefined
   private _stopConfigWatch: (() => void) | undefined
   private _watchedConfig: readonly string[] = []
@@ -125,7 +122,6 @@ export class ConversationManager implements ChatControllerApi {
     this._disposeShared = options.dispose
     this._agentMessaging = options.agentMessaging
     this._reloadProject = options.reloadProject
-    this._reloadProjectFiles = options.reloadProjectFiles
     this._voice = new ConversationVoice(options.voice, () => this._active, {
       panel: (panel): void => {
         this._panel = panel && this._makePanel(panel)
@@ -152,11 +148,10 @@ export class ConversationManager implements ChatControllerApi {
     }
     this._snapshot = this._buildSnapshot()
     const project = options.project
-    const reloads = Boolean(options.reloadProject ?? options.reloadProjectFiles)
     this._projectRoot = project?.root ?? ''
     this._reloadHeld = options.projectWatch !== undefined
     const privatePaths = options.projectPrivatePaths
-    const watches = project && reloads && privatePaths !== null
+    const watches = project && options.reloadProject && privatePaths !== null
     this._sourceWatching = Boolean(watches)
     this._stopProjectWatch = watches
       ? watchAgentProject(
@@ -174,7 +169,7 @@ export class ConversationManager implements ChatControllerApi {
     if (watches) this._projectWatch = options.projectWatch
     else options.projectWatch?.stop()
     if (options.configWatch) this._watchConfig(options.configWatch)
-    if (project && reloads && privatePaths === null) {
+    if (project && options.reloadProject && privatePaths === null) {
       this._openError(
         'live reload unavailable',
         project.root,
@@ -760,7 +755,7 @@ export class ConversationManager implements ChatControllerApi {
   }
 
   private _projectChanged(paths: readonly string[]): void {
-    if (this._reloadProjectFiles) this.clearReloadStatus()
+    this.clearReloadStatus()
     for (const path of paths) this._changedPaths.set(path, resolve(this._projectRoot, path))
     for (const { controller } of this._conversations.values()) controller.refreshConfiguration()
     this._projectReloadPending = true
@@ -802,7 +797,7 @@ export class ConversationManager implements ChatControllerApi {
     if (
       !this._projectReloadPending ||
       this._reloadHeld ||
-      !(this._reloadProject ?? this._reloadProjectFiles) ||
+      !this._reloadProject ||
       this._closed ||
       this._disposed ||
       this._opening ||
@@ -816,8 +811,7 @@ export class ConversationManager implements ChatControllerApi {
     const paths = [...this._changedPaths.keys()]
     this._loadedSources?.remember(this._changedPaths.values())
     this._changedPaths.clear()
-    if (this._reloadProjectFiles) this._reloadProjectFiles(this._activeId, paths)
-    else this._reloadProject?.(this._activeId)
+    this._reloadProject(this._activeId, paths)
   }
 
   private _switchConversation(id: string): boolean {

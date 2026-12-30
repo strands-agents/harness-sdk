@@ -1,6 +1,5 @@
 import type { ChatEvent, ChatRunResult } from '../../agent/types.js'
-
-const SEGMENTER = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+import { graphemes } from '../../terminal/text.js'
 
 export interface StreamPresentationOptions {
   frameIntervalMs?: number
@@ -75,7 +74,7 @@ export async function* presentChatStream(
         const event = next.value
         if (event.type === 'reasoningDelta' || event.type === 'textDelta') {
           const previous = queue.at(-1)
-          const content = [...SEGMENTER.segment(event.text)].map((segment) => segment.segment)
+          const content = graphemes(event.text)
           bufferedText += content.length
           if (content.length > 0 && previous?.kind === 'text' && previous.type === event.type) {
             for (const grapheme of content) {

@@ -18,7 +18,8 @@ import {
   type ThemeColors,
 } from './chat/types.js'
 import { currentCanvasColor, currentColorMode, subscribeColorMode } from '../terminal/theme-detection.js'
-import { colorChannels, hexColor, mixHexColors, useFadeAnsi, useFadeColor } from './animation.js'
+import { colorChannels, hexColor, mixHexColors } from '../terminal/colors.js'
+import { useFadeAnsi, useFadeColor } from './animation.js'
 
 // `canvas` is the terminal's reported background color; the palette background stands in when the terminal does not report one.
 // `band` is behind the messages of the user, and `surface`, half as strong, behind code and previews. Both are a step from

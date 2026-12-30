@@ -9,7 +9,7 @@ import {
   type ChatPanelSlider,
   type ChatSnapshot,
 } from './chat/controller.js'
-import { VOICE_CHECK } from './chat/panel-state.js'
+import { AWS_PROFILE_TOGGLE, awsProfileValue, VOICE_CHECK } from './chat/panel-state.js'
 import { listedBackgroundTasks } from './chat/state.js'
 import { chatActivity } from './chat/turn-status.js'
 import { resolveModelTarget } from '../model/selection.js'
@@ -132,31 +132,15 @@ const SECTIONED_PANEL_KINDS = new Set<ChatPanel['kind']>([
   'settings',
 ])
 
+/** The rows that one turn of the mouse wheel scrolls. */
+export const WHEEL_ROWS = 3
+
 export type ModelPanelFocus = 'providers' | 'profiles' | 'search' | 'models'
 export type SettingsPanelFocus = 'categories' | 'settings'
 
 /** Panels that render inside the prompt editor instead of over the conversation. */
 export function isComposerPanel(kind: ChatPanel['kind'] | undefined): boolean {
-  return (
-    kind === 'help' ||
-    kind === 'help-detail' ||
-    kind === 'detail' ||
-    kind === 'models' ||
-    kind === 'effort' ||
-    kind === 'settings' ||
-    kind === 'voice' ||
-    kind === 'voice-setup' ||
-    kind === 'context' ||
-    kind === 'sessions' ||
-    kind === 'export' ||
-    kind === 'tools' ||
-    kind === 'mcp' ||
-    kind === 'skills' ||
-    kind === 'tasks' ||
-    kind === 'permission' ||
-    kind === 'permissions' ||
-    kind === 'error'
-  )
+  return kind !== undefined && kind !== 'agents' && kind !== 'config' && kind !== 'dev'
 }
 
 /** Composer panels that use the prompt editor's accent border instead of drawing their own sections. */
@@ -438,7 +422,7 @@ export function scrollDetail(
   direction: -1 | 1,
   maximum: number,
   followTail: boolean,
-  step = 3
+  step = WHEEL_ROWS
 ): number {
   const start = Math.max(0, Math.min(maximum, current))
   return Math.max(0, Math.min(maximum, start + (followTail ? -direction : direction) * step))
@@ -475,12 +459,12 @@ export function awsProfileItems(panel: ChatModelPanel, filter: string): { id: st
   const current = profile.options.find((option) => option.value === profile.value)?.label ?? profile.value
   return [
     {
-      id: 'aws-profile:toggle',
+      id: AWS_PROFILE_TOGGLE,
       label: `${sanitizeTerminalText(profile.value ? current : 'Environment')} ${profile.open ? '▴' : '▾'}`,
     },
     ...(profile.open
       ? profile.options.map((option) => ({
-          id: `aws-profile:select:${encodeURIComponent(option.value)}`,
+          id: awsProfileValue(option.value),
           label: `${sanitizeTerminalText(option.label)}${option.value === profile.value ? ' ✓' : ''}`,
         }))
       : []),

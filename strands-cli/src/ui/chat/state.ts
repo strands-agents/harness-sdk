@@ -1,4 +1,4 @@
-import { graphemes, sanitizeTerminalText } from '../../terminal/text.js'
+import { graphemes, oneLine, sanitizeTerminalText } from '../../terminal/text.js'
 import { type ChatRuntimeInfo } from './types.js'
 import { type ChatTask } from '../../agent/types.js'
 import { type ChatSnapshot } from './controller.js'
@@ -115,9 +115,9 @@ export function readConversationValue(value: string | undefined): string | undef
 }
 
 export function conversationTitle(prompt: string): string {
-  const oneLine = sanitizeTerminalText(prompt).replace(/\s+/g, ' ').trim()
-  const characters = graphemes(oneLine)
-  return characters.length <= 48 ? oneLine || 'Fork' : `${characters.slice(0, 45).join('')}...`
+  const title = oneLine(prompt)
+  const characters = graphemes(title)
+  return characters.length <= 48 ? title || 'Fork' : `${characters.slice(0, 45).join('')}...`
 }
 
 export function conversationStatus(snapshot: ChatSnapshot): {

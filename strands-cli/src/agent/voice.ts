@@ -96,7 +96,6 @@ export interface VoiceSessionSnapshot {
   status: VoiceSessionStatus
   muted: boolean
   inputLevel: number
-  inputLevelDb: number
   endpointingSensitivity: VoiceEndpointingSensitivity
   provider: VoiceProvider
   voice: VoiceId
@@ -154,7 +153,6 @@ interface SidecarEvent {
   code?: unknown
   silent?: unknown
   level?: unknown
-  db?: unknown
   reason?: unknown
   request_id?: unknown
   action?: unknown
@@ -194,7 +192,6 @@ export class PythonVoiceSession implements VoiceInput {
     status: 'off',
     muted: false,
     inputLevel: 0,
-    inputLevelDb: -60,
     endpointingSensitivity: 'LOW',
     provider: 'bedrock',
     voice: 'tiffany',
@@ -353,7 +350,6 @@ export class PythonVoiceSession implements VoiceInput {
       status: enabled ? 'connecting' : 'off',
       muted: enabled && this._snapshot.muted,
       inputLevel: 0,
-      inputLevelDb: -60,
     })
     this._lifecycleTask ??= this._reconcile()
     return this._lifecycleTask
@@ -516,8 +512,6 @@ export class PythonVoiceSession implements VoiceInput {
     if (type === 'input_level' && typeof event.level === 'number' && Number.isFinite(event.level)) {
       if (this._process?.phase === 'connected') this._watchProgress(this._process)
       const inputLevel = Math.max(0, Math.min(1, event.level))
-      const inputLevelDb =
-        typeof event.db === 'number' && Number.isFinite(event.db) ? Math.max(-60, Math.min(0, event.db)) : -60
       const displayedInputLevel = this._snapshot.muted ? 0 : inputLevel
       if (voiceMeterFill(displayedInputLevel) === voiceMeterFill(this._snapshot.inputLevel)) {
         return
@@ -525,7 +519,6 @@ export class PythonVoiceSession implements VoiceInput {
       this._setSnapshot({
         ...this._snapshot,
         inputLevel: displayedInputLevel,
-        inputLevelDb: this._snapshot.muted ? -60 : inputLevelDb,
       })
       return
     }
@@ -602,7 +595,6 @@ export class PythonVoiceSession implements VoiceInput {
       status: 'error',
       muted: false,
       inputLevel: 0,
-      inputLevelDb: -60,
       message,
       ...(detail ? { detail } : {}),
     })
@@ -674,7 +666,6 @@ export class PythonVoiceSession implements VoiceInput {
           : 'connecting',
       muted,
       inputLevel: muted ? 0 : this._snapshot.inputLevel,
-      inputLevelDb: muted ? -60 : this._snapshot.inputLevelDb,
     })
   }
 
@@ -683,7 +674,6 @@ export class PythonVoiceSession implements VoiceInput {
       status: snapshot.status,
       muted: snapshot.muted,
       inputLevel: snapshot.inputLevel ?? this._snapshot.inputLevel,
-      inputLevelDb: snapshot.inputLevelDb ?? this._snapshot.inputLevelDb,
       endpointingSensitivity: snapshot.endpointingSensitivity ?? this._snapshot.endpointingSensitivity,
       provider: snapshot.provider ?? this._snapshot.provider,
       voice: snapshot.voice ?? this._snapshot.voice,

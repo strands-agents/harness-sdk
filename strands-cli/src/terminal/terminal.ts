@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { fstatSync, writeSync } from 'node:fs'
 
 import { POP_KEYBOARD_PROTOCOL, popKeyboardProtocol, pushKeyboardProtocol } from './keyboard.js'
-import { sanitizeTerminalText } from './text.js'
+import { oneLine } from './text.js'
 
 // Some terminals draw an emoji wider than Ink counts, and a row that then wraps would push down all rows below it.
 const DISABLE_AUTOWRAP = '\u001b[?7l'
@@ -34,14 +34,14 @@ export interface TerminalOutput {
 
 export function setTerminalTitle(title: string, output: TerminalOutput = process.stdout): void {
   if (!output.isTTY) return
-  const text = sanitizeTerminalText(title).replace(/\s+/gu, ' ').trim() || 'Strands'
+  const text = oneLine(title) || 'Strands'
   output.write(`\u001b]2;${text}\u0007`)
 }
 
 /** Names the terminal tab (the icon name), which a shell otherwise leaves as the command it ran. */
 export function setTerminalTabTitle(title: string, output: TerminalOutput = process.stdout): void {
   if (!output.isTTY) return
-  const text = sanitizeTerminalText(title).replace(/\s+/gu, ' ').trim() || 'strands'
+  const text = oneLine(title) || 'strands'
   output.write(`\u001b]1;${text}\u0007`)
 }
 

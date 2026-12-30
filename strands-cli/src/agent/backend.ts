@@ -11,7 +11,7 @@ import { contextWindowLimit } from '../model/metadata.js'
 import type { AgentModelRuntime } from '../model/runtime.js'
 import { effortDisplayLabel } from '../model/selection.js'
 import { clearStoredContext, persistContext, restoreContext, storeContext } from '../session/context.js'
-import { sanitizeTerminalText } from '../terminal/text.js'
+import { oneLine, sanitizeTerminalText } from '../terminal/text.js'
 import { latestRootModelUsage, RunUsage } from '../usage.js'
 import type { BackgroundAgentActivity, BackgroundAgentActivityStore } from './background.js'
 import { FinishedTasks, hasReadyBackgroundResults, isBackgroundTaskTool, readBackgroundTasks } from './background.js'
@@ -222,7 +222,7 @@ export class StrandsChatBackend implements ChatBackend {
     const text = result.lastMessage.content
       .flatMap((block) => (block.type === 'textBlock' ? [block.text] : []))
       .join(' ')
-    const name = sanitizeTerminalText(text).replace(/\s+/g, ' ').trim()
+    const name = oneLine(text)
     if (result.stopReason !== 'endTurn' || !/^(?:\p{L}[\p{L}\p{N}]* ){2}\p{L}[\p{L}\p{N}]*$/u.test(name)) {
       throw new Error('The model did not return a three-word name. Try /sessions rename again.')
     }

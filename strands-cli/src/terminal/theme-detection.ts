@@ -2,6 +2,7 @@ import { Transform } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
 
 import type { ResolvedColorMode } from '../ui/chat/types.js'
+import { colorChannels, hexColor } from './colors.js'
 import { KEYBOARD_QUERY, resetKeyboardSupport, setProtocolSupported } from './keyboard.js'
 import { restoreTerminalModes, setAppleTerminalReplied } from './terminal.js'
 
@@ -209,12 +210,12 @@ function parseBackgroundColor(response: string): string | undefined {
   const channels = [match[1]!, match[2]!, match[3]!].map((value) =>
     Math.round((Number.parseInt(value, 16) / (16 ** value.length - 1)) * 255)
   )
-  return `#${channels.map((channel) => channel.toString(16).padStart(2, '0')).join('')}`
+  return hexColor(channels)
 }
 
 function backgroundMode(canvas: string): ResolvedColorMode {
-  const linear = [1, 3, 5].map((offset) => {
-    const channel = Number.parseInt(canvas.slice(offset, offset + 2), 16) / 255
+  const linear = colorChannels(canvas).map((value) => {
+    const channel = value / 255
     return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
   })
   const luminance = linear[0]! * 0.2126 + linear[1]! * 0.7152 + linear[2]! * 0.0722

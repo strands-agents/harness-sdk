@@ -9,8 +9,9 @@ import {
   type ReactElement,
   type ReactNode,
 } from 'react'
-import { Box, type DOMElement, useStdin, useStdout } from '#ink'
+import { Box, type DOMElement, useStdin } from '#ink'
 import { blockGlyphsLeaveGaps, subscribeBlockGlyphs } from '../terminal/terminal.js'
+import { easeOutCubic, smoothStep, useTween } from './animation.js'
 import { useTerminalInput } from './input.js'
 import { type FrogTheme } from './chat/controller.js'
 import {
@@ -109,7 +110,7 @@ export function StartupView({
     lockupWidth,
     lockupHeight
   )
-  const horizontalOffset = useLockupSlide(-reservedRightWidth / 2, animate)
+  const horizontalOffset = useTween(-reservedRightWidth / 2, animate, LOCKUP_SLIDE_DURATION_MS, smoothStep, 0)
   const lockupLeft = startupLockupLeft(maxWidth, lockupWidth, horizontalOffset)
   const animationOrigin = frogBrandElapsedMs === undefined ? { x: 0, y: 0 } : { x: lockupLeft, y: lockupTop }
   const brandProgress = animate ? brandElapsedMs / FROG_BRAND_EASTER_EGG_DURATION_MS : brandElapsedMs < 800 ? 0.54 : 1
@@ -178,39 +179,6 @@ export function StartupView({
   )
 }
 
-function useLockupSlide(target: number, animate: boolean): number {
-  const { stdout } = useStdout()
-  const enabled = animate && 'isTTY' in stdout && stdout.isTTY === true
-  const current = useRef(0)
-  const [offset, setOffset] = useState(0)
-
-  useEffect(() => {
-    if (!enabled) {
-      current.current = target
-      setOffset(target)
-      return
-    }
-    const from = current.current
-    if (from === target) {
-      return
-    }
-    const startedAt = Date.now()
-    const timer = setInterval(() => {
-      const elapsed = Math.min(1, (Date.now() - startedAt) / LOCKUP_SLIDE_DURATION_MS)
-      const eased = elapsed * elapsed * (3 - 2 * elapsed)
-      const next = from + (target - from) * eased
-      current.current = next
-      setOffset(next)
-      if (elapsed === 1) {
-        clearInterval(timer)
-      }
-    }, 32)
-    return (): void => clearInterval(timer)
-  }, [enabled, target])
-
-  return enabled ? offset : target
-}
-
 export function useStartupIntro(startedAt: number | undefined, animate: boolean): number {
   const [elapsedMs, setElapsedMs] = useState(() =>
     startedAt === undefined ? FROG_INTRO_DURATION_MS : Math.min(FROG_INTRO_DURATION_MS, Date.now() - startedAt)
@@ -242,8 +210,6 @@ export function useIntroPlaying(startedAt: number | undefined, animate: boolean)
   }, [playing, startedAt])
   return playing
 }
-
-const easeOutCubic = (progress: number): number => 1 - (1 - progress) ** 3
 
 export function RisingStartupCard({
   introStartedAt,

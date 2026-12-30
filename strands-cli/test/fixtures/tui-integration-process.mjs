@@ -336,7 +336,6 @@ let voiceSnapshot = {
   status: 'off',
   muted: false,
   inputLevel: 0,
-  inputLevelDb: -60,
   endpointingSensitivity: 'LOW',
   provider: 'bedrock',
   voice: 'tiffany',

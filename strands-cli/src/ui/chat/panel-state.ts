@@ -124,6 +124,10 @@ export const VOICE_INSTALL = 'voice:install'
 export const VOICE_CHECK = 'voice:check'
 export const SPEED_STANDARD = 'speed:standard'
 export const SPEED_ULTRAFAST = 'speed:ultrafast'
+/** Before the values of the AWS profile list in `/model`. */
+export const AWS_PROFILE_VALUE = 'aws-profile:'
+export const AWS_PROFILE_TOGGLE = `${AWS_PROFILE_VALUE}toggle`
+export const awsProfileValue = (profile: string): string => `${AWS_PROFILE_VALUE}select:${encodeURIComponent(profile)}`
 /** Before the id of a stop on the effort or the permission slider. */
 export const EFFORT_VALUE = 'effort:'
 export const PERMISSION_PRESET_VALUE = 'permissions:preset:'

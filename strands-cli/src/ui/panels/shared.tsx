@@ -39,20 +39,16 @@ export function PanelItemHeader({
   pressed = false,
   clickable = false,
   bold = false,
-  color,
-  wrap = 'truncate-end',
 }: {
   label: string
   active: boolean
   pressed?: boolean
   clickable?: boolean
   bold?: boolean
-  color?: string
-  wrap?: 'truncate-end' | 'wrap'
 }): ReactElement {
   const { accent } = useTheme()
-  const markerColor = active || (pressed && clickable) ? (color ?? accent) : undefined
-  const labelColor = active || pressed ? (color ?? accent) : undefined
+  const markerColor = active || (pressed && clickable) ? accent : undefined
+  const labelColor = active || pressed ? accent : undefined
   return (
     <Box flexShrink={1} overflow="hidden">
       <Box flexShrink={0}>
@@ -60,7 +56,7 @@ export function PanelItemHeader({
           {active && clickable ? '› ' : '  '}
         </Text>
       </Box>
-      <Text {...(labelColor ? { color: labelColor } : {})} bold={bold || (active && !pressed)} wrap={wrap}>
+      <Text {...(labelColor ? { color: labelColor } : {})} bold={bold || (active && !pressed)} wrap="truncate-end">
         {label}
       </Text>
     </Box>

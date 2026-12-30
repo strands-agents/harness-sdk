@@ -4,6 +4,7 @@ import stringWidth from 'string-width'
 
 import type { ChatPanel, ChatPanelRow, ChatPanelSlider } from '../chat/controller.js'
 import type { FrogTheme } from '../chat/types.js'
+import { mixHexColors } from '../../terminal/colors.js'
 import {
   PANEL_SECTION_BORDER_COLUMNS,
   PANEL_SECTION_PADDING_X,
@@ -509,17 +510,5 @@ export function SettingsControl({
 }
 
 function hoverBackground(color: string, mode: Theme['mode']): string {
-  const channels = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/iu.exec(color)
-  if (!channels) {
-    return color
-  }
-  return `#${channels
-    .slice(1)
-    .map((channel) => {
-      const value = Number.parseInt(channel, 16)
-      return Math.round(value + ((mode === 'light' ? 0 : 255) - value) * 0.2)
-        .toString(16)
-        .padStart(2, '0')
-    })
-    .join('')}`
+  return mixHexColors(color, mode === 'light' ? '#000000' : '#ffffff', 0.2)
 }

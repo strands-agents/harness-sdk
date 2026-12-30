@@ -8,9 +8,8 @@ import {
   type ScreenSelectionSegment,
 } from '../../terminal/mouse-input.js'
 import { sanitizeTerminalText } from '../../terminal/text.js'
-import { elementBounds, mouseScrollDirection } from '../interaction.js'
+import { elementBounds, mouseScrollDirection, WHEEL_ROWS } from '../interaction.js'
 
-const WHEEL_ROWS = 3
 const DRAG_INTERVAL_MS = 40
 const MAX_EDGE_ROWS = 4
 const LEFT_BUTTON = 0

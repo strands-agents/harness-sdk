@@ -3,8 +3,9 @@ import { usePaste, type Key } from '#ink'
 import { useInput } from '../input.js'
 
 import { emptyEditor, reduceInputSequence, type EditorState } from '../../terminal/composer.js'
-import { graphemes, sanitizeTerminalText } from '../../terminal/text.js'
+import { graphemes, oneLine, sanitizeTerminalText } from '../../terminal/text.js'
 import type { DevChatPanelProps } from '../chat/types.js'
+import { WHEEL_ROWS } from '../interaction.js'
 import { EditableText } from '../text-input.js'
 import { Box, Text, useTheme } from '../theme.js'
 import { useDevPanelClicks } from './dev.js'
@@ -37,8 +38,6 @@ interface ListItem {
 
 // The cursor and the mark that a list row draws before its label.
 const LIST_MARK_COLUMNS = 4
-
-const oneLine = (text: string): string => sanitizeTerminalText(text).replace(/\s+/gu, ' ').trim()
 
 const indented = (text: string): string => `${/^ */u.exec(text)?.[0] ?? ''}${oneLine(text)}`
 
@@ -411,7 +410,6 @@ const rowHints = (
 
 const DIFF_INDENT = ' '.repeat(2)
 const DIFF_MARK_COLUMNS = 2
-const WHEEL_ROWS = 3
 const MIN_ROOM_FOR_POSITION = 3
 
 const diffPosition = (above: number, below: number, keys: boolean): string =>

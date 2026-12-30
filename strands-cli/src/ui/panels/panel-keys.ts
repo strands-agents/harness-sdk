@@ -1,6 +1,7 @@
 import type { Key } from '#ink'
 import type { ChatPanel, ChatPanelRow, ChatSnapshot } from '../chat/controller.js'
 import {
+  AWS_PROFILE_TOGGLE,
   EFFORT_VALUE,
   PERMISSION_PRESET_VALUE,
   permissionEscapeRow,
@@ -36,7 +37,6 @@ import {
 } from '../panel-navigation.js'
 import { agentGridLayout, moveAgentGridSelection, revealAgentGridSelection } from './agents.js'
 
-export const AWS_PROFILE_TOGGLE = 'aws-profile:toggle'
 export const EFFORT_ROW = 0
 export const SPEED_ROW = 1
 

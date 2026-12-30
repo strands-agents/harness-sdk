@@ -135,7 +135,7 @@ const loadDevChat = async (
       }
     },
     manager: {
-      reloadProjectFiles: (conversationId, paths): void =>
+      reloadProject: (conversationId, paths): void =>
         requestSetup({ agentProject: project.entrypoint, conversationId, reloadedFiles: paths }),
       ...(baseCli
         ? {

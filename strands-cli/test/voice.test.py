@@ -485,7 +485,7 @@ class VoiceRuntimeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(emit.call_count, 2)
             for event in emit.call_args_list:
                 self.assertEqual(event.args, ("input_level",))
-                self.assertEqual(event.kwargs, {"level": 0.0, "db": -60.0})
+                self.assertEqual(event.kwargs, {"level": 0.0})
 
     async def test_unmuting_restores_captured_audio(self) -> None:
         captured = b"\x01\x02" * 160

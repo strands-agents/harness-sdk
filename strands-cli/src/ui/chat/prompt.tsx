@@ -15,7 +15,7 @@ import {
 } from '../../terminal/composer.js'
 import { shortNewlineKey } from '../../terminal/keyboard.js'
 import { useNewlineKey } from '../input.js'
-import { mixHexColors } from '../animation.js'
+import { mixHexColors } from '../../terminal/colors.js'
 import { Cursor, InputCursor } from '../text-input.js'
 import { DraftAttachments, draftAttachmentRows, type AttachmentRemoval } from '../media.js'
 import { type ChatAttachment } from '../../agent/types.js'

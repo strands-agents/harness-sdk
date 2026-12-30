@@ -30,6 +30,9 @@ import {
   mcpOptions,
   CONTEXT_WINDOW_SETTING,
   SETTINGS_SETUP_ACTION,
+  AWS_PROFILE_TOGGLE,
+  AWS_PROFILE_VALUE,
+  awsProfileValue,
   EFFORT_VALUE,
   SPEED_STANDARD,
   SPEED_ULTRAFAST,
@@ -72,7 +75,7 @@ import { modelControlErrorMessage, profileEffort } from '../../model/selection.j
 import { isExpiredModelCredential, isModelCredentialFailure } from '../../model/credential-failure.js'
 import { presentChatStream, type StreamPresentationOptions } from './stream-presentation.js'
 import { SCREEN_CONTEXT_CLOSE, SCREEN_CONTEXT_OPEN } from '../../session/desktop-profile.js'
-import { errorMessage, sanitizeTerminalText } from '../../terminal/text.js'
+import { errorMessage, oneLine, sanitizeTerminalText } from '../../terminal/text.js'
 import { canUseNativePicker, chooseDirectory } from '../../terminal/directory-picker.js'
 import { copyTerminalText } from '../../terminal/terminal.js'
 import { openExternalUrl } from '../../terminal/open-url.js'
@@ -432,7 +435,7 @@ export class ChatController implements ChatControllerApi {
   }
 
   async renameAgent(name: string): Promise<void> {
-    const normalized = sanitizeTerminalText(name).replace(/\s+/g, ' ').trim()
+    const normalized = oneLine(name)
     if (!normalized) throw new Error('Agent names cannot be empty.')
     if (this._resourceChanging) throw new Error('Wait for the current change to finish before renaming the agent.')
     this._resourceChanging = true
@@ -712,16 +715,14 @@ export class ChatController implements ChatControllerApi {
   }
 
   steerQueued(id = this._pendingSubmissions.find((pending) => pending.kind === 'user')?.id): boolean {
-    if (!id || this._closed) return false
-    const index = this._pendingSubmissions.findIndex((pending) => pending.kind === 'user' && pending.id === id)
-    const pending = this._pendingSubmissions[index]
-    if (pending?.kind !== 'user') return false
+    const pending = this._queuedPrompt(id)
+    if (!pending || this._closed) return false
     const { text, attachments } = pending.input
-    if (attachments.length === 0 && !isCommand(text) && this._queueLiveSteering(text)) {
-      this._pendingSubmissions.splice(index, 1)
+    const steered = attachments.length === 0 && !isCommand(text) && this._queueLiveSteering(text)
+    this._removePending([pending])
+    if (steered) {
       pending.resolve(undefined)
     } else {
-      this._pendingSubmissions.splice(index, 1)
       this._pendingSubmissions.unshift(pending)
       if (!this._steeringDrain) this.cancel()
     }
@@ -758,9 +759,7 @@ export class ChatController implements ChatControllerApi {
 
   updateQueuedPrompt(id: string, prompt: string): boolean {
     const normalized = prompt.trim()
-    const pending = this._pendingSubmissions.find(
-      (candidate): candidate is PendingUserSubmission => candidate.kind === 'user' && candidate.id === id
-    )
+    const pending = this._queuedPrompt(id)
     if (!pending) return false
     if (!normalized && pending.input.attachments.length === 0) return this.removeQueuedPrompt(id)
     pending.input = { ...pending.input, text: normalized }
@@ -769,10 +768,9 @@ export class ChatController implements ChatControllerApi {
   }
 
   removeQueuedPrompt(id: string): boolean {
-    const index = this._pendingSubmissions.findIndex((pending) => pending.kind === 'user' && pending.id === id)
-    const pending = this._pendingSubmissions[index]
-    if (pending?.kind !== 'user') return false
-    this._pendingSubmissions.splice(index, 1)
+    const pending = this._queuedPrompt(id)
+    if (!pending) return false
+    this._removePending([pending])
     pending.resolve(undefined)
     this._emit()
     return true
@@ -879,6 +877,12 @@ export class ChatController implements ChatControllerApi {
 
   private _peerSubmission(message: PeerMessage): PendingPeerSubmission {
     return { kind: 'peer', id: `queued-${this._nextSubmission++}`, message, failures: 0 }
+  }
+
+  private _queuedPrompt(id: string | undefined): PendingUserSubmission | undefined {
+    return this._pendingSubmissions.find(
+      (pending): pending is PendingUserSubmission => pending.kind === 'user' && pending.id === id
+    )
   }
 
   private _removePending(submissions: readonly PendingSubmission[]): void {
@@ -1085,13 +1089,15 @@ export class ChatController implements ChatControllerApi {
 
   private _failureRecoveryHint(error: unknown): string {
     const message = errorMessage(error)
-    const guidance = this._ultrafastRejected(message)
-      ? ULTRAFAST_REJECTED_GUIDANCE
-      : this._runtime.devWorkspace
-        ? TURN_FAILURE_GUIDANCE[this._turnFailure(message)]
-        : /credentials?|expiredtoken|security token|sso.*expired/i.test(message)
-          ? 'Refresh your credentials, then resend your message.'
-          : 'Check your connection and provider, then resend your message.'
+    const guidance = this._backend.stopped
+      ? 'Save the source of the agent to reload it, or use /clear to start over.'
+      : this._ultrafastRejected(message)
+        ? ULTRAFAST_REJECTED_GUIDANCE
+        : this._runtime.devWorkspace
+          ? TURN_FAILURE_GUIDANCE[this._turnFailure(message)]
+          : TURN_FAILURE_GUIDANCE[
+              /credentials?|expiredtoken|security token|sso.*expired/i.test(message) ? 'credentials' : 'other'
+            ]
     const session = this.resumeSession
     return session ? `${guidance}\nTo resume after restarting: ${sessionResumeCommand(session)}` : guidance
   }
@@ -1507,7 +1513,7 @@ export class ChatController implements ChatControllerApi {
       }
       case 'effort':
       case 'models':
-        if (row.value.startsWith('aws-profile:')) {
+        if (row.value.startsWith(AWS_PROFILE_VALUE)) {
           return this._selectAwsProfile(row.value, row.filter)
         }
         if (row.value === SPEED_STANDARD || row.value === SPEED_ULTRAFAST) {
@@ -2003,14 +2009,12 @@ export class ChatController implements ChatControllerApi {
     const panel = this._panel
     if (panel?.kind !== 'models' || !panel.awsProfile || !this._awsProfile) return false
     const profile = panel.awsProfile
-    if (value === 'aws-profile:toggle') {
+    if (value === AWS_PROFILE_TOGGLE) {
       this._panel = { ...panel, awsProfile: { ...profile, open: !profile.open } }
       this._emit()
       return true
     }
-    const selected = profile.options.find(
-      (option) => value === `aws-profile:select:${encodeURIComponent(option.value)}`
-    )
+    const selected = profile.options.find((option) => value === awsProfileValue(option.value))
     if (!selected) return false
     // Choosing can reload the agent, which keeps this panel on screen, so its list closes first.
     this._panel = { ...panel, focusModels: filter, awsProfile: { ...profile, open: false } }
@@ -3485,7 +3489,7 @@ export class ChatController implements ChatControllerApi {
       return [
         {
           command: spec.name,
-          jobs: listed.map((job) => ({ ...job, label: sanitizeTerminalText(job.label).replace(/\s+/gu, ' ').trim() })),
+          jobs: listed.map((job) => ({ ...job, label: oneLine(job.label) })),
           ...(working && backgroundTools.length > 0 ? { covers: backgroundTools } : {}),
         },
       ]

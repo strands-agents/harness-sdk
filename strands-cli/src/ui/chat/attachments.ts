@@ -8,7 +8,7 @@ import type { ContentBlockData, DocumentFormat, ImageFormat } from '@strands-age
 
 import type { ChatAttachment } from '../../agent/types.js'
 import { splitArguments } from '../../terminal/arguments.js'
-import { sanitizeTerminalText } from '../../terminal/text.js'
+import { oneLine } from '../../terminal/text.js'
 
 const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
 const MAX_ATTACHMENTS = 10
@@ -114,7 +114,7 @@ function resolveFilePath(input: string, cwd: string): string {
 }
 
 async function loadAttachment(path: string, size: number): Promise<ChatAttachment> {
-  const name = sanitizeTerminalText(basename(path)).replace(/\s+/g, ' ').trim() || 'attachment'
+  const name = oneLine(basename(path)) || 'attachment'
   const extension = extname(path).slice(1).toLowerCase()
   const bytes = new Uint8Array(await readFile(path))
   if (IMAGE_EXTENSIONS.has(extension)) {

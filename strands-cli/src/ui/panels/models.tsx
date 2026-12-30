@@ -23,7 +23,7 @@ import {
   ProviderList,
 } from './shared.js'
 import { Box, Text, useTheme } from '../theme.js'
-import { mixHexColors } from '../animation.js'
+import { mixHexColors } from '../../terminal/colors.js'
 import stringWidth from 'string-width'
 import { PanelHelpFooter } from '../footer.js'
 import { SPEED_STANDARD, SPEED_ULTRAFAST } from '../chat/panel-state.js'

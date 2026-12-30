@@ -9,11 +9,10 @@ export function graphemes(value: string): string[] {
 
 export function wrapCells(value: string, width: number): string[] {
   const lines: string[] = []
-  const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
   for (const line of value.split('\n')) {
     let current = ''
     let cells = 0
-    for (const { segment } of segmenter.segment(line)) {
+    for (const { segment } of SEGMENTER.segment(line)) {
       const size = stringWidth(segment)
       if (current && cells + size > width) {
         lines.push(current)
@@ -173,6 +172,11 @@ export function lastOutput(output: string): string {
     .slice(-12)
     .map((line) => truncateText(line, 300))
     .join('\n')
+}
+
+/** Untrusted text for one line of the screen. */
+export function oneLine(text: string): string {
+  return sanitizeTerminalText(text).replace(/\s+/gu, ' ').trim()
 }
 
 export function errorMessage(error: unknown): string {

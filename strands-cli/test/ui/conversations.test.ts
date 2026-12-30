@@ -39,17 +39,17 @@ describe('ConversationManager', () => {
       return () => undefined
     })
     const primary = new ChatController(backend('primary', emptyRun))
-    const reloadProjectFiles = vi.fn()
+    const reloadProject = vi.fn()
     const manager = new ConversationManager(primary, {
       fork: async () => primary,
       project: { root: '/project', entrypoint: '/project/agent.ts', language: 'typescript' },
       projectPrivatePaths: [],
-      reloadProjectFiles,
+      reloadProject,
     })
     try {
       manager.markReloaded(['earlier.ts'])
       changed(['agent.ts'])
-      expect(reloadProjectFiles).toHaveBeenCalledExactlyOnceWith('agent-1', ['agent.ts'])
+      expect(reloadProject).toHaveBeenCalledExactlyOnceWith('agent-1', ['agent.ts'])
       expect(manager.getSnapshot().runtime.reloadStatus).toBeUndefined()
       manager.markReloaded(['agent.ts'])
       expect(manager.getSnapshot().runtime.reloadStatus).toBe('↻ agent.ts reloaded · session kept')
@@ -65,7 +65,7 @@ describe('ConversationManager', () => {
     check: (chat: {
       manager: ConversationManager
       primary: ChatController
-      reloadProjectFiles: ReturnType<typeof vi.fn>
+      reloadProject: ReturnType<typeof vi.fn>
       watcher: unknown
     }) => Promise<void>
   ): Promise<void> => {
@@ -75,15 +75,15 @@ describe('ConversationManager', () => {
       return () => undefined
     })
     const primary = new ChatController(backend('primary', emptyRun))
-    const reloadProjectFiles = vi.fn()
+    const reloadProject = vi.fn()
     const manager = new ConversationManager(primary, {
       fork: async () => primary,
-      reloadProjectFiles,
+      reloadProject,
       configWatch: { path: '/home/.strands/cli.toml', ...watch },
     })
     try {
       changed()
-      await check({ manager, primary, reloadProjectFiles, watcher })
+      await check({ manager, primary, reloadProject, watcher })
     } finally {
       await manager.dispose()
       watcher.mockRestore()
@@ -95,10 +95,10 @@ describe('ConversationManager', () => {
     ['the profile is unchanged', false, []],
   ])('shouldReloadTheChatOnlyWhenACliTomlChangeMeans%s', async (_name, profileChanged, reloads) => {
     const profileReloaded = vi.fn(async () => profileChanged)
-    await afterCliTomlChanged({ changed: profileReloaded }, async ({ reloadProjectFiles, watcher }) => {
+    await afterCliTomlChanged({ changed: profileReloaded }, async ({ reloadProject, watcher }) => {
       await vi.waitFor(() => expect(profileReloaded).toHaveBeenCalledOnce())
       await new Promise((resolve) => setTimeout(resolve, 0))
-      expect(reloadProjectFiles.mock.calls).toEqual(reloads)
+      expect(reloadProject.mock.calls).toEqual(reloads)
       expect(watcher).toHaveBeenCalledWith('/home/.strands/cli.toml', expect.any(Function))
     })
   })
@@ -115,7 +115,7 @@ describe('ConversationManager', () => {
     let harness = '/harnesses/first/harness.json'
     const manager = new ConversationManager(primary, {
       fork: async () => primary,
-      reloadProjectFiles: reloadProject,
+      reloadProject,
       configWatch: { path: '/cli.toml', alsoWatch: () => [harness], changed: async () => true },
     })
     onTestFinished(() => manager.dispose())
@@ -128,9 +128,9 @@ describe('ConversationManager', () => {
 
   it('shouldApplySavedSettingsToTheOpenChatWithoutAReload', async () => {
     const settings = (): ChatSettings => ({ ...DEFAULT_CHAT_SETTINGS, frogTheme: 'spectre' })
-    await afterCliTomlChanged({ changed: async () => false, settings }, async ({ primary, reloadProjectFiles }) => {
+    await afterCliTomlChanged({ changed: async () => false, settings }, async ({ primary, reloadProject }) => {
       await vi.waitFor(() => expect(primary.getSnapshot().settings.frogTheme).toBe('spectre'))
-      expect(reloadProjectFiles).not.toHaveBeenCalled()
+      expect(reloadProject).not.toHaveBeenCalled()
     })
   })
 
@@ -138,7 +138,7 @@ describe('ConversationManager', () => {
     const changed = async (): Promise<boolean> => {
       throw new Error('invalid TOML on line 3')
     }
-    await afterCliTomlChanged({ changed }, async ({ manager, reloadProjectFiles }) => {
+    await afterCliTomlChanged({ changed }, async ({ manager, reloadProject }) => {
       await vi.waitFor(() =>
         expect(manager.getSnapshot().panel).toMatchObject({
           kind: 'error',
@@ -146,7 +146,7 @@ describe('ConversationManager', () => {
           rows: [{ label: '/home/.strands/cli.toml', description: 'invalid TOML on line 3' }],
         })
       )
-      expect(reloadProjectFiles).not.toHaveBeenCalled()
+      expect(reloadProject).not.toHaveBeenCalled()
     })
   })
 
@@ -275,12 +275,16 @@ describe('ConversationManager', () => {
 
       finish()
       await running
-      await vi.waitFor(() => expect(reloadProject).toHaveBeenCalledWith('agent-1'), { timeout: 5_000 })
+      await vi.waitFor(() => expect(reloadProject).toHaveBeenCalledWith('agent-1', expect.any(Array)), {
+        timeout: 5_000,
+      })
 
       reloadProject.mockClear()
       await writeFile(helper, "export const name = 'After'\n")
       changed()
-      await vi.waitFor(() => expect(reloadProject).toHaveBeenCalledWith('agent-1'), { timeout: 5_000 })
+      await vi.waitFor(() => expect(reloadProject).toHaveBeenCalledWith('agent-1', expect.any(Array)), {
+        timeout: 5_000,
+      })
     } finally {
       finish()
       await manager.dispose()
@@ -357,7 +361,7 @@ describe('ConversationManager', () => {
       expect(reloadProject).not.toHaveBeenCalled()
       finish(fork)
       await forking
-      expect(reloadProject).toHaveBeenCalledExactlyOnceWith('agent-2')
+      expect(reloadProject).toHaveBeenCalledExactlyOnceWith('agent-2', expect.any(Array))
     } finally {
       finish(fork)
       await forking
@@ -747,14 +751,13 @@ describe('ConversationManager', () => {
     const unsubscribeMeter = manager.voice!.subscribe(meterUpdate)
     const snapshot = manager.getSnapshot()
 
-    voice.emitLevel(0.5, -30)
+    voice.emitLevel(0.5)
 
     expect(meterUpdate).toHaveBeenCalledOnce()
     expect(conversationUpdate).not.toHaveBeenCalled()
     expect(manager.getSnapshot()).toBe(snapshot)
     expect(manager.voice?.getSnapshot()).toMatchObject({
       inputLevel: 0.5,
-      inputLevelDb: -30,
     })
 
     voice.toggleMuted()
@@ -1370,7 +1373,6 @@ function fakeVoiceInput(status: VoiceSessionSnapshot['status'] = 'off') {
     status,
     muted: false,
     inputLevel: 0,
-    inputLevelDb: -60,
     endpointingSensitivity: 'LOW',
     provider: 'bedrock',
     voice: 'tiffany',
@@ -1388,7 +1390,6 @@ function fakeVoiceInput(status: VoiceSessionSnapshot['status'] = 'off') {
       status: 'off',
       muted: false,
       inputLevel: 0,
-      inputLevelDb: -60,
       endpointingSensitivity: snapshot.endpointingSensitivity,
       provider: snapshot.provider,
       voice: snapshot.voice,
@@ -1457,8 +1458,8 @@ function fakeVoiceInput(status: VoiceSessionSnapshot['status'] = 'off') {
       return true
     }),
     dispose: vi.fn(reset),
-    emitLevel: (inputLevel: number, inputLevelDb: number) => {
-      snapshot = { ...snapshot, inputLevel, inputLevelDb }
+    emitLevel: (inputLevel: number) => {
+      snapshot = { ...snapshot, inputLevel }
       emit()
     },
     emitStatus: (status: VoiceSessionSnapshot['status'], details: Partial<VoiceSessionSnapshot> = {}) => {

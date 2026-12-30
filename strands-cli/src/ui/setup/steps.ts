@@ -809,7 +809,6 @@ export interface WizardRow {
   field?: EditableField
   selectOptions?: readonly SelectOption[]
   status?: 'success' | 'warning' | 'error'
-  descriptionColor?: string
   choices?: readonly { label: string; value?: string | number | boolean; active: boolean; activate(): void }[]
   /** Draws the choices as the stops of a slider. */
   slider?: true

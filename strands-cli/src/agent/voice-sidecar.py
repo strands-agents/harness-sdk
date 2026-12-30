@@ -725,11 +725,7 @@ class MutableAudioInput:
     async def __call__(self) -> AudioDelta:
         """Return captured audio, replacing it with silence while muted."""
         event = await self._input_stream()
-        if not isinstance(event, AudioDelta):
-            raise TypeError(f"Expected audio input, received {type(event).__name__}.")
-        audio = event.source.get("bytes")
-        if not isinstance(audio, bytes):
-            raise TypeError("Expected microphone audio bytes.")
+        audio = event.source["bytes"]
         self._report_input_level(audio)
         if not self._muted:
             return event
@@ -740,7 +736,7 @@ class MutableAudioInput:
         self._muted = muted
         if muted:
             self._smoothed_level = 0.0
-            self._emit_input_level(0.0, INPUT_LEVEL_FLOOR_DB)
+            self._emit_input_level(0.0)
 
     def _report_input_level(self, audio: bytes) -> None:
         now = time.monotonic()
@@ -748,15 +744,11 @@ class MutableAudioInput:
             return
         self._last_level_emit = now
         if self._muted:
-            self._emit_input_level(0.0, INPUT_LEVEL_FLOOR_DB)
-            return
-        if len(audio) < 2:
-            self._smoothed_level = 0.0
-            self._emit_input_level(0.0, INPUT_LEVEL_FLOOR_DB)
+            self._emit_input_level(0.0)
             return
 
         samples = array("h")
-        samples.frombytes(audio[: len(audio) - (len(audio) % 2)])
+        samples.frombytes(audio)
         if sys.byteorder != "little":
             samples.byteswap()
 
@@ -765,12 +757,11 @@ class MutableAudioInput:
         level = (db - INPUT_LEVEL_FLOOR_DB) / -INPUT_LEVEL_FLOOR_DB
         smoothing = 0.45 if level > self._smoothed_level else 0.2
         self._smoothed_level += (level - self._smoothed_level) * smoothing
-        smoothed_db = INPUT_LEVEL_FLOOR_DB + self._smoothed_level * -INPUT_LEVEL_FLOOR_DB
-        self._emit_input_level(self._smoothed_level, smoothed_db)
+        self._emit_input_level(self._smoothed_level)
 
     @staticmethod
-    def _emit_input_level(level: float, db: float) -> None:
-        emit("input_level", level=round(level, 3), db=round(db, 1))
+    def _emit_input_level(level: float) -> None:
+        emit("input_level", level=round(level, 3))
 
 
 class SidecarControl:
@@ -814,15 +805,10 @@ class JsonEventOutput:
         """Emit the subset of events consumed by the Node parent."""
         if isinstance(event, BidiConnectionStartEvent):
             self.connected_at = time.monotonic()
-            emit("connection_start", connection_id=event.connection_id, model=event.model)
+            emit("connection_start", model=event.model)
         elif isinstance(event, BidiConnectionRestartEvent):
             self._transcripts.clear()
-            emit(
-                "connection_restart",
-                reason=event.reason,
-                turn_interrupted=event.turn_interrupted,
-                error=str(event.timeout_error) if event.timeout_error is not None else None,
-            )
+            emit("connection_restart", reason=event.reason)
         elif isinstance(event, BidiTranscriptDeltaEvent):
             transcript = f"{self._transcripts.get(event.content_id, '')}{event.delta}"
             self._transcripts[event.content_id] = transcript
@@ -842,7 +828,7 @@ class JsonEventOutput:
             )
         elif isinstance(event, BidiConnectionStopEvent):
             self._transcripts.clear()
-            emit("connection_stop", connection_id=event.connection_id, reason=event.reason)
+            emit("connection_stop", reason=event.reason)
 
 
 class ControlledAudioOutput:
