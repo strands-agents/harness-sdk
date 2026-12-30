@@ -16,18 +16,17 @@ import type {
   ChatInputWithAttachments,
   ChatConfigurationProject,
   ChatConfigurationLanguage,
-  ChatConfigurationSource,
-  ChatDiffPreview,
 } from '../../agent/types.js'
 import type { ChatControllerApi, ChatSnapshot, DevJobTarget } from './controller.js'
 import { commandAssistance, parseCommandInvocation } from './commands.js'
-import { isConfigurationTool, listedBackgroundTasks } from './state.js'
+import { listedBackgroundTasks } from './state.js'
 import { filePathsFromPaste, loadAttachments, mergeAttachments } from './attachments.js'
 import { splitArguments } from '../../terminal/arguments.js'
 import {
   CONTEXT_WINDOW_SETTING,
+  EFFORT_VALUE,
+  PERMISSION_PRESET_VALUE,
   SETTINGS_UPDATE_ACTION,
-  permissionEscapeRow,
   settingsUpdateRow,
   type SettingsUpdateStatus,
 } from './panel-state.js'
@@ -65,65 +64,52 @@ import {
   type QueuedPromptTarget,
 } from './view.js'
 import { useTranscriptScroll } from './transcript-scroll.js'
-import {
-  agentGridLayout,
-  moveAgentGridSelection,
-  revealAgentGridSelection,
-  scrollAgentGridViewport,
-} from '../panels/agents.js'
+import { agentGridLayout, revealAgentGridSelection, scrollAgentGridViewport } from '../panels/agents.js'
 import { panelModelId, type FooterAction } from '../footer.js'
 import {
-  errorPanelLayout,
   errorPanelText,
   activateMetadataTarget,
-  adjacentSliderOption,
   composerPanelContentHeight,
   composerPanelHeight,
   composerStatusLayout,
-  configurationDockCodeSize,
   configurationDockHeight,
   configurationDockWidth,
-  cycleMultiColumnPanelSelection,
-  cyclePanelFilter,
-  detailPageSize,
   elementAtMouse,
   elementContainsMouse,
   filterPanelRows,
   initialPanelFilter,
+  initialPanelFocus,
   isComposerPanel,
   mouseScrollDirection,
-  moveMultiColumnPanelSelection,
-  movePermissionSelection,
+  moveVoiceSelection,
   moveSelection,
   panelRowCapacity,
   parsePanelControlTarget,
-  permissionPanelLayout,
   registerElement,
   revealPanelSelection,
   scrollDetail,
   scrollPanelViewport,
-  settingArrowValue,
   shouldToggleVoiceMute,
   rowSlider,
   sliderOptionAtMouse,
   type MetadataTarget,
   type ModelPanelFocus,
-  type SettingsPanelFocus,
 } from '../interaction.js'
 import { parseFrogCommand, type FrogVariant } from '../frog.js'
-import { maxDetailScroll, maxPermissionScroll } from '../presentation.js'
-import {
-  CONFIGURATION_OPEN_CONTROL,
-  configurationDocument,
-  maxConfigurationScroll,
-  passiveConfigurationDockHeight,
-} from '../panels/configuration.js'
+import { CONFIGURATION_OPEN_CONTROL, passiveConfigurationDockHeight } from '../panels/configuration.js'
 import type { ChatPanel, ChatPanelRow, ChatPanelSlider } from './types.js'
 import { ThemeProvider } from '../theme.js'
 import { DevPanelClicks } from '../panels/dev.js'
-import { AWS_PROFILE_TOGGLE, handleModelPanelKey, modelListFocus } from '../panels/model-navigation.js'
-import { EFFORT_ROW, handleEffortPanelKey, SPEED_ROW } from '../panels/effort-navigation.js'
-import { queryEdit } from '../panel-navigation.js'
+import {
+  AWS_PROFILE_TOGGLE,
+  EFFORT_ROW,
+  panelKeys,
+  revealPanelRow,
+  shownPanelSelection,
+  SPEED_ROW,
+} from '../panels/panel-keys.js'
+import { configurationScrollBounds, panelScroll, scrollByKey } from '../panels/panel-scroll.js'
+import { handlePanelKey, panelListFocus } from '../panel-navigation.js'
 import { UpdatePrompt } from '../update.js'
 
 type PendingInput = { kind: 'key'; text: string; key: Key } | { kind: 'paste'; text: string }
@@ -185,7 +171,6 @@ export function ChatApp({
   const [dockScroll, setDockScroll] = useState<number | undefined>(undefined)
   const [modelPanelFocus, setModelPanelFocus] = useState<ModelPanelFocus>('providers')
   const [modelProfileSelection, setModelProfileSelection] = useState(0)
-  const [settingsPanelFocus, setSettingsPanelFocus] = useState<SettingsPanelFocus>('categories')
   // The digits typed into a number setting and not saved yet, with the setting they belong to.
   // The input handler reads the ref, because it outlives the render that set the state.
   const [settingDraft, setSettingDraftState] = useState<{ key: string; text: string }>()
@@ -262,6 +247,8 @@ export function ChatApp({
   const suggestionSelectionRef = useRef(0)
   const panelSelectionRef = useRef(0)
   const panelViewportStartRef = useRef(0)
+  const shownPanelRef = useRef<ChatPanel | undefined>(undefined)
+  const permissionReturnRef = useRef<{ id: string; selection: number } | undefined>(undefined)
   const detailReturnRef = useRef<
     | {
         id: string
@@ -430,7 +417,7 @@ export function ChatApp({
         )
       )
       setModelPanelFocus(
-        value === AWS_PROFILE_TOGGLE ? 'profiles' : modelListFocus(viewPropsRef.current.panelRows ?? [])
+        value === AWS_PROFILE_TOGGLE ? 'profiles' : panelListFocus(viewPropsRef.current.panelRows ?? [])
       )
       void controller.activatePanelRow({ label: '', description: '', value, filter: panelFilter })
     },
@@ -484,13 +471,19 @@ export function ChatApp({
     },
     [controller, editingQueuedPromptId, editQueuedPrompt, finishQueuedPromptEdit]
   )
-  const selectPanelRow = useCallback((selection: number, capacity: number, rowCount: number): void => {
-    panelSelectionRef.current = selection
-    setPanelSelection(selection)
-    const start = revealPanelSelection(selection, panelViewportStartRef.current, capacity, rowCount)
+  const revealSelectedRow = useCallback((): void => {
+    const start = revealPanelRow(viewPropsRef.current, panelSelectionRef.current, panelViewportStartRef.current)
     panelViewportStartRef.current = start
     setPanelViewportStart(start)
   }, [])
+  const selectPanelRow = useCallback(
+    (selection: number): void => {
+      panelSelectionRef.current = selection
+      setPanelSelection(selection)
+      revealSelectedRow()
+    },
+    [revealSelectedRow]
+  )
   const resetHover = useCallback((): void => {
     setHoveredPanelRow(undefined)
     setHoveredPanelControl(undefined)
@@ -583,7 +576,7 @@ export function ChatApp({
   const settingsCategory = snapshot.panel?.kind === 'settings' ? snapshot.panel.settingsCategory : undefined
   useEffect(() => {
     setSettingDraft(undefined)
-  }, [snapshot.panel?.id, settingsCategory, panelSelection, settingsPanelFocus, setSettingDraft])
+  }, [snapshot.panel?.id, settingsCategory, panelSelection, modelPanelFocus, setSettingDraft])
   const viewProps = {
     agentNameEditor,
     snapshot: shownPanel && shownPanel !== snapshot.panel ? { ...snapshot, panel: shownPanel } : snapshot,
@@ -597,10 +590,9 @@ export function ChatApp({
     panelFilter,
     modelPanelFocus,
     modelProfileSelection,
-    settingsPanelFocus,
     panelViewportStart,
     suggestionSelection,
-    panelSelection,
+    panelSelection: shownPanelSelection(snapshot.panel?.kind, panelSelection, panelRows ?? []),
     detailScroll,
     ...(dockLanguage ? { dockLanguage } : {}),
     ...(dockScroll !== undefined ? { dockScroll } : {}),
@@ -795,35 +787,8 @@ export function ChatApp({
   )
 
   useLayoutEffect(() => {
-    const { snapshot, terminalWidth, terminalHeight, panelRows, composerHeight } = viewPropsRef.current
-    if (snapshot.panel && panelRows) {
-      if (snapshot.panel.kind === 'agents') {
-        const { capacity, columns } = agentGridLayout(terminalWidth, terminalHeight)
-        const start = revealAgentGridSelection(
-          panelSelectionRef.current,
-          panelViewportStartRef.current,
-          capacity,
-          panelRows.length,
-          columns
-        )
-        panelViewportStartRef.current = start
-        setPanelViewportStart(start)
-        return
-      }
-      const capacity = panelRowCapacity(
-        snapshot.panel.kind,
-        composerHeight === undefined ? terminalHeight : composerPanelContentHeight(snapshot.panel, composerHeight)
-      )
-      const start = revealPanelSelection(
-        panelSelectionRef.current,
-        panelViewportStartRef.current,
-        capacity,
-        panelRows.length
-      )
-      panelViewportStartRef.current = start
-      setPanelViewportStart(start)
-    }
-  }, [width, height, composerHeight])
+    if (viewPropsRef.current.snapshot.panel) revealSelectedRow()
+  }, [width, height, composerHeight, revealSelectedRow])
 
   useEffect(() => {
     if (snapshot.status === 'closed') {
@@ -852,6 +817,11 @@ export function ChatApp({
   }, [editor.input])
 
   useLayoutEffect(() => {
+    const left = shownPanelRef.current
+    shownPanelRef.current = snapshot.panel
+    if (left?.kind === 'permission') {
+      permissionReturnRef.current = { id: left.id, selection: panelSelectionRef.current }
+    }
     resetPanelPosition()
     if (snapshot.panel?.kind === 'agents' && snapshot.panel.renameInput) {
       const { id, defaultName } = snapshot.panel.renameInput
@@ -864,25 +834,17 @@ export function ChatApp({
       panelViewportStartRef.current = start
       setPanelViewportStart(start)
     }
-    if (snapshot.panel?.kind === 'permission' && snapshot.panel.selected !== undefined) {
-      panelSelectionRef.current = snapshot.panel.selected
-      setPanelSelection(snapshot.panel.selected)
+    if (snapshot.panel?.kind === 'permission') {
+      // A prompt that another panel covered keeps its highlight, so Enter never falls back to its first choice, Allow.
+      const kept = permissionReturnRef.current
+      const selected = kept?.id === snapshot.panel.id ? kept.selection : (snapshot.panel.selected ?? 0)
+      panelSelectionRef.current = selected
+      setPanelSelection(selected)
     }
     setPanelQuery('')
     setModelProfileSelection(0)
     setPanelFilter(initialPanelFilter(snapshot.panel))
-    setModelPanelFocus(
-      snapshot.panel?.kind === 'models' && snapshot.panel.focusModels
-        ? 'models'
-        : snapshot.panel?.kind === 'permissions'
-          ? 'providers'
-          : (snapshot.panel?.kind === 'models' ||
-                snapshot.panel?.kind === 'sessions' ||
-                snapshot.panel?.kind === 'help') &&
-              snapshot.panel.filters?.length
-            ? 'providers'
-            : 'models'
-    )
+    setModelPanelFocus(initialPanelFocus(snapshot.panel))
     const detailReturn = detailReturnRef.current
     if (snapshot.panel && snapshot.panel.id === detailReturn?.id) {
       const rows = filterPanelRows(snapshot.panel.rows, detailReturn.query, detailReturn.filter)
@@ -900,7 +862,6 @@ export function ChatApp({
     if (snapshot.panel?.kind !== 'help-detail' && snapshot.panel?.kind !== 'detail') {
       detailReturnRef.current = undefined
     }
-    setSettingsPanelFocus('categories')
     setPressedPanelFilter(undefined)
     setPressedPanelRow(undefined)
     setPressedPanelControl(undefined)
@@ -1009,48 +970,16 @@ export function ChatApp({
         setPressedPanelControl(undefined)
         setPressedSuggestion(undefined)
         const statusRows = composerStatusLayout(snapshot, terminalHeight).maxScroll
+        const textScroll = panelScroll({ ...viewPropsRef.current, panelSelection: panelSelectionRef.current })
         const overPanel = panelElement.current !== undefined && elementContainsMouse(panelElement.current, mouse)
         if (statusRows > 0 && statusElement.current && elementContainsMouse(statusElement.current, mouse)) {
           setStatusScroll((value) => scrollDetail(value, scroll, statusRows, false, 3))
         } else if (snapshot.panel?.kind === 'permission' && !overPanel && transcript.contains(mouse)) {
           // An approval sits under the chat that explains it, and the agent waits on it.
           transcript.scroll(scroll)
-        } else if (
-          snapshot.panel?.kind === 'detail' ||
-          snapshot.panel?.kind === 'help-detail' ||
-          snapshot.panel?.kind === 'error'
-        ) {
-          const maxScroll =
-            snapshot.panel.kind === 'detail' || snapshot.panel.kind === 'help-detail'
-              ? maxDetailScroll(snapshot.panel, terminalWidth, composerHeight)
-              : errorPanelLayout(snapshot.panel, Math.max(1, terminalWidth - 2), composerHeight).maxScroll
-          const followTail = 'followTail' in snapshot.panel && snapshot.panel.followTail === true
-          setDetailScroll((value) => scrollDetail(value, scroll, maxScroll, followTail, 3))
-        } else if (snapshot.panel?.kind === 'config') {
-          const { maxScroll } = configurationScrollBounds(
-            snapshot.panel.configuration,
-            viewPropsRef.current.panelFilter,
-            configurationDockWidth(terminalWidth, true),
-            configurationDockHeight(snapshot, terminalHeight, party),
-            (language) => activeConfigurationDiff(snapshot, language)
-          )
-          setDetailScroll((value) => scrollDetail(value, scroll, maxScroll, false, 3))
-        } else if (snapshot.panel?.kind === 'permission') {
-          const maxScroll = maxPermissionScroll(
-            snapshot.panel,
-            terminalHeight,
-            terminalWidth,
-            composerHeight,
-            panelSelectionRef.current
-          )
-          const previewHeight = permissionPanelLayout(
-            Math.max(1, terminalWidth - 2),
-            composerHeight ?? terminalHeight,
-            snapshot.panel.rows.length
-          ).previewHeight
-          setDetailScroll((value) =>
-            scrollDetail(value, scroll, maxScroll, false, Math.min(3, Math.max(1, previewHeight - 1)))
-          )
+        } else if (textScroll) {
+          const { maxScroll, followTail, page } = textScroll
+          setDetailScroll((value) => scrollDetail(value, scroll, maxScroll, followTail, Math.min(3, page)))
         } else if (snapshot.panel?.kind === 'agents') {
           if (snapshot.panel.renameInput) return
           const { capacity, columns } = agentGridLayout(terminalWidth, terminalHeight)
@@ -1073,8 +1002,7 @@ export function ChatApp({
             hoveredIndex !== undefined && speakerSection(hoveredIndex) !== speakerSection(current)
               ? hoveredIndex
               : current
-          const nextSelection = moveMultiColumnPanelSelection(
-            'voice',
+          const nextSelection = moveVoiceSelection(
             rows,
             selected,
             scroll < 0 ? { upArrow: true } : { downArrow: true },
@@ -1177,15 +1105,7 @@ export function ChatApp({
       const devPanelClick = snapshot.panel?.kind === 'dev' ? devPanelClicks.at(mouse) : undefined
       const sliderElement = panelSlider(snapshot.panel) ? panelSliderElement.current : undefined
       const sliderHit = sliderElement ? elementContainsMouse(sliderElement, mouse) : false
-      const searchElement =
-        snapshot.panel?.kind === 'models' ||
-        snapshot.panel?.kind === 'sessions' ||
-        snapshot.panel?.kind === 'help' ||
-        snapshot.panel?.kind === 'tasks' ||
-        snapshot.panel?.kind === 'permissions'
-          ? panelSearchElement.current
-          : undefined
-      const searchHit = searchElement ? elementContainsMouse(searchElement, mouse) : false
+      const searchHit = panelSearchElement.current ? elementContainsMouse(panelSearchElement.current, mouse) : false
       const frogHit =
         !snapshot.panel && suggestions.length === 0 && frogElement.current
           ? elementContainsMouse(frogElement.current, mouse)
@@ -1257,10 +1177,8 @@ export function ChatApp({
           setModelPanelFocus('providers')
         } else if (panelFilterId) {
           setModelPanelFocus(panelFilterId.startsWith('aws-profile:') ? 'profiles' : 'providers')
-          setSettingsPanelFocus('categories')
         } else if (panelRowIndex !== undefined) {
           setModelPanelFocus('models')
-          setSettingsPanelFocus('settings')
         }
       }
       const leftRelease = mouse.action === 'release' && leftMouseDownRef.current
@@ -1295,7 +1213,7 @@ export function ChatApp({
             setPanelSelection(index)
           }
         }
-        if (snapshot.panel?.kind === 'effort') selectPanelRow(EFFORT_ROW, 1, SPEED_ROW + 1)
+        if (snapshot.panel?.kind === 'effort') selectPanelRow(EFFORT_ROW)
         const option = sliderOptionAtMouse(slider, sliderElement, mouse, snapshot.panel?.kind !== 'settings')
         if (!option || option.id === panelSliderValueRef.current) {
           return
@@ -1306,10 +1224,10 @@ export function ChatApp({
           description: option.label,
           value:
             snapshot.panel?.kind === 'permissions'
-              ? `permissions:preset:${option.id}`
+              ? `${PERMISSION_PRESET_VALUE}${option.id}`
               : rowValue
                 ? `${rowValue}=${option.id}`
-                : `effort:${option.id}`,
+                : `${EFFORT_VALUE}${option.id}`,
         })
       }
 
@@ -1375,7 +1293,7 @@ export function ChatApp({
         if (snapshot.panel?.kind === 'models' && panelFilterId.startsWith('aws-profile:')) {
           activateProfile(panelFilterId)
         } else if (snapshot.panel?.kind === 'effort') {
-          selectPanelRow(SPEED_ROW, 1, SPEED_ROW + 1)
+          selectPanelRow(SPEED_ROW)
           void activateRow({ label: '', description: '', value: panelFilterId })
         } else if (snapshot.panel?.kind === 'settings' && snapshot.panel.settingsCategory) {
           void activateRow({ label: '', description: '', value: panelFilterId })
@@ -1401,10 +1319,8 @@ export function ChatApp({
         if (!row?.value || !target) {
           return
         }
-        if (snapshot.panel?.kind === 'voice') {
-          panelSelectionRef.current = target.index
-          setPanelSelection(target.index)
-        }
+        panelSelectionRef.current = target.index
+        setPanelSelection(target.index)
         void activateRow({
           ...row,
           value:
@@ -1490,22 +1406,104 @@ export function ChatApp({
     ]
   )
 
+  const handlePanelInput = useCallback(
+    (character: string, key: Key): void => {
+      const view = { ...viewPropsRef.current, panelSelection: panelSelectionRef.current }
+      const panel = view.snapshot.panel!
+      const modelId = panelModelId(panel, view.panelRows?.[hoveredPanelRow ?? view.panelSelection])
+      if (modelId && isCopyShortcut(character, key)) {
+        copyText(modelId)
+        return
+      }
+      const keys = panelKeys(view)
+      if (!keys) return
+      handlePanelKey(character, key, keys, {
+        close: () => void controller.dismissPanel(),
+        focus: (area) => {
+          setSettingDraft(undefined)
+          setModelPanelFocus(area)
+        },
+        select: (index) => {
+          setSettingDraft(undefined)
+          selectPanelRow(index)
+        },
+        setFilter: (filter) => {
+          if (panel.kind === 'settings') {
+            void activateRow({ label: '', description: '', value: filter })
+            return
+          }
+          setPanelFilter(filter)
+          setDetailScroll(0)
+          resetPanelPosition()
+        },
+        setQuery: (edit) => {
+          setPanelQuery(edit)
+          resetPanelPosition()
+        },
+        activate: (row) => void activateRow(typeof row === 'string' ? { label: '', description: '', value: row } : row),
+        scroll: (pressed) => {
+          const scroll = panelScroll(view)
+          if (scroll) setDetailScroll((value) => scrollByKey(value, pressed, scroll))
+        },
+        openDetails: (name) => {
+          rememberDetailParent()
+          if (panel.kind === 'mcp') controller.openMcpDetail(name)
+          else controller.openSkillDetail(name)
+        },
+        retryMcpServer: (name) => void controller.retryMcpServer(name),
+        selectProfile: setModelProfileSelection,
+        activateProfile,
+        editNumber: ({ value: setting = '', control }, edit) => {
+          const draft = settingDraftRef.current
+          const digits = draft?.key === setting ? draft.text : control?.kind === 'number' ? control.value : ''
+          const text = edit(digits)
+          if (text !== undefined) setSettingDraft({ key: setting, text })
+        },
+        saveNumber: (row) => {
+          const draft = settingDraftRef.current
+          if (draft?.key !== row.value) return
+          setSettingDraft(undefined)
+          void activateRow({ ...row, value: `${row.value}=${draft?.text || '0'}` })
+        },
+        dropNumber: () => {
+          const dropped = settingDraftRef.current !== undefined
+          setSettingDraft(undefined)
+          return dropped
+        },
+        editAgentName: (text, pressed) =>
+          setAgentNameEditor(
+            (current) => reduceInputSequence(current, text.replace(/\r?\n/g, ' '), pressed as Key, 'idle').state
+          ),
+        toggleVoiceMute: () => void controller.toggleVoiceMute?.(),
+        openProject: openConfigurationProject,
+        copyError: () => copyText(errorPanelText(panel)),
+        fixError: () => {
+          if (panel.kind === 'error' && panel.fixDirectory) fixErrorInNewTab(errorPanelText(panel), panel.fixDirectory)
+        },
+        setUpModel: () => {
+          controller.dismissPanel()
+          void controller.submit('/setup')
+        },
+      })
+    },
+    [
+      activateProfile,
+      activateRow,
+      controller,
+      copyText,
+      fixErrorInNewTab,
+      hoveredPanelRow,
+      openConfigurationProject,
+      rememberDetailParent,
+      resetPanelPosition,
+      selectPanelRow,
+      setSettingDraft,
+    ]
+  )
+
   const handleInput = useCallback(
     (character: string, key: Key): void => {
-      const {
-        snapshot,
-        terminalWidth,
-        terminalHeight,
-        suggestions,
-        panelRows,
-        panelQuery,
-        panelFilter,
-        modelPanelFocus,
-        modelProfileSelection,
-        settingsPanelFocus,
-        composerHeight,
-        party,
-      } = viewPropsRef.current
+      const { snapshot, terminalHeight, suggestions } = viewPropsRef.current
       const currentEditor = editorRef.current
       const mouse = parseMouseInput(character)
       if (mouse) {
@@ -1552,588 +1550,8 @@ export function ChatApp({
         return
       }
 
-      if (
-        snapshot.panel?.kind === 'voice' &&
-        shouldToggleVoiceMute(character, key, currentEditor.input, snapshot.voice?.status)
-      ) {
-        controller.toggleVoiceMute?.()
-        return
-      }
-
       if (snapshot.panel && !inputHasKeyboard) {
-        if (snapshot.panel.kind === 'agents' && snapshot.panel.renameInput) {
-          if (key.escape) {
-            controller.dismissPanel()
-          } else if (key.return) {
-            void activateRow({ label: 'Save', description: '', value: 'rename:save' })
-          } else if (!key.tab) {
-            setAgentNameEditor(
-              (current) => reduceInputSequence(current, character.replace(/\r?\n/g, ' '), key, 'idle').state
-            )
-          }
-          return
-        }
-        if (
-          snapshot.panel.kind === 'detail' ||
-          snapshot.panel.kind === 'help-detail' ||
-          snapshot.panel.kind === 'error'
-        ) {
-          if (key.escape || key.return || key.backspace || key.delete || character === '\u007f') {
-            controller.dismissPanel()
-            return
-          }
-          if (snapshot.panel.kind === 'error' && snapshot.panel.copyable && isCopyShortcut(character, key)) {
-            copyText(errorPanelText(snapshot.panel))
-            return
-          }
-          if (snapshot.panel.kind === 'error' && snapshot.panel.fixDirectory && character.toLowerCase() === 'f') {
-            fixErrorInNewTab(errorPanelText(snapshot.panel), snapshot.panel.fixDirectory)
-            return
-          }
-          if (snapshot.panel.kind === 'error' && snapshot.panel.modelSetup && character.toLowerCase() === 's') {
-            controller.dismissPanel()
-            void controller.submit('/setup')
-            return
-          }
-          const errorLayout =
-            snapshot.panel.kind === 'error'
-              ? errorPanelLayout(snapshot.panel, Math.max(1, terminalWidth - 2), composerHeight)
-              : undefined
-          const page = errorLayout?.contentHeight ?? detailPageSize(composerHeight ?? terminalHeight)
-          const maxScroll =
-            snapshot.panel.kind === 'detail' || snapshot.panel.kind === 'help-detail'
-              ? maxDetailScroll(snapshot.panel, terminalWidth, composerHeight)
-              : errorLayout!.maxScroll
-          const followTail = 'followTail' in snapshot.panel && snapshot.panel.followTail === true
-          if (key.upArrow) {
-            setDetailScroll((value) => scrollDetail(value, -1, maxScroll, followTail, 1))
-          } else if (key.downArrow) {
-            setDetailScroll((value) => scrollDetail(value, 1, maxScroll, followTail, 1))
-          } else if (key.pageUp) {
-            setDetailScroll((value) => scrollDetail(value, -1, maxScroll, followTail, page))
-          } else if (key.pageDown) {
-            setDetailScroll((value) => scrollDetail(value, 1, maxScroll, followTail, page))
-          } else if (key.home) {
-            setDetailScroll(followTail ? maxScroll : 0)
-          } else if (key.end) {
-            setDetailScroll(followTail ? 0 : maxScroll)
-          }
-          return
-        }
-
-        if (snapshot.panel.kind === 'config') {
-          if (key.escape) {
-            controller.dismissPanel()
-            return
-          }
-          if (character.toLowerCase() === 'e' && snapshot.panel.configuration.project) {
-            openConfigurationProject()
-            return
-          }
-          if (key.leftArrow || key.rightArrow || key.tab) {
-            setPanelFilter(
-              cyclePanelFilter(
-                snapshot.panel.filters ?? [],
-                panelFilter,
-                key.leftArrow || (key.tab && key.shift) ? -1 : 1
-              )
-            )
-            setDetailScroll(0)
-            return
-          }
-          const { maxScroll, codeSize } = configurationScrollBounds(
-            snapshot.panel.configuration,
-            panelFilter,
-            configurationDockWidth(terminalWidth, true),
-            configurationDockHeight(snapshot, terminalHeight, party),
-            (language) => activeConfigurationDiff(snapshot, language)
-          )
-          if (key.upArrow) {
-            setDetailScroll((value) => scrollDetail(value, -1, maxScroll, false, 1))
-          } else if (key.downArrow) {
-            setDetailScroll((value) => scrollDetail(value, 1, maxScroll, false, 1))
-          } else if (key.pageUp) {
-            setDetailScroll((value) => scrollDetail(value, -1, maxScroll, false, codeSize.height))
-          } else if (key.pageDown) {
-            setDetailScroll((value) => scrollDetail(value, 1, maxScroll, false, codeSize.height))
-          } else if (key.home) {
-            setDetailScroll(0)
-          } else if (key.end) {
-            setDetailScroll(maxScroll)
-          }
-          return
-        }
-
-        if (snapshot.panel.kind === 'export' && snapshot.panel.nameInput) {
-          if (key.escape) {
-            controller.dismissPanel()
-          } else if (key.return) {
-            const name = panelQuery.trim() || snapshot.panel.nameInput.defaultName
-            void activateRow({
-              label: 'Continue',
-              description: name,
-              value: `export:name:${snapshot.panel.nameInput.language}:${encodeURIComponent(name)}`,
-            })
-          } else {
-            const edit = queryEdit(character, key, ' ')
-            if (edit) setPanelQuery(edit)
-          }
-          return
-        }
-
-        const rows = panelRows ?? []
-        const rowCapacity =
-          snapshot.panel.kind === 'agents'
-            ? agentGridLayout(terminalWidth, terminalHeight).capacity
-            : panelRowCapacity(
-                snapshot.panel.kind,
-                composerHeight === undefined
-                  ? terminalHeight
-                  : composerPanelContentHeight(snapshot.panel, composerHeight)
-              )
-        if (snapshot.panel.kind === 'permission' && key.escape) {
-          const escapeRow = permissionEscapeRow(rows, snapshot.panel.stage)
-          if (escapeRow) {
-            void activateRow(escapeRow)
-          }
-          return
-        }
-        if (snapshot.panel.kind === 'permission' && (key.pageUp || key.pageDown || key.home || key.end)) {
-          const maximum = maxPermissionScroll(
-            snapshot.panel,
-            terminalHeight,
-            terminalWidth,
-            composerHeight,
-            panelSelectionRef.current
-          )
-          const pageSize = Math.max(
-            1,
-            permissionPanelLayout(
-              Math.max(1, terminalWidth - 2),
-              composerHeight ?? terminalHeight,
-              snapshot.panel.rows.length
-            ).previewHeight - 1
-          )
-          if (key.home) {
-            setDetailScroll(0)
-          } else if (key.end) {
-            setDetailScroll(maximum)
-          } else {
-            setDetailScroll((value) => scrollDetail(value, key.pageUp ? -1 : 1, maximum, false, pageSize))
-          }
-          return
-        }
-        if (key.escape && snapshot.panel.kind !== 'models') {
-          if (snapshot.panel.kind === 'settings' && settingDraftRef.current) {
-            setSettingDraft(undefined)
-            return
-          }
-          if (
-            (snapshot.panel.kind === 'sessions' ||
-              snapshot.panel.kind === 'help' ||
-              snapshot.panel.kind === 'tasks' ||
-              snapshot.panel.kind === 'permissions' ||
-              snapshot.panel.kind === 'mcp') &&
-            modelPanelFocus === 'search'
-          ) {
-            setPanelQuery('')
-            setModelPanelFocus('models')
-            resetPanelPosition()
-          } else if (panelQuery) {
-            setPanelQuery('')
-          } else {
-            controller.dismissPanel()
-          }
-          return
-        }
-        const copyableModelId = panelModelId(snapshot.panel, rows[hoveredPanelRow ?? panelSelectionRef.current])
-        if (copyableModelId && isCopyShortcut(character, key)) {
-          copyText(copyableModelId)
-          return
-        }
-        if (snapshot.panel.kind === 'models') {
-          handleModelPanelKey(
-            character,
-            key,
-            {
-              panel: snapshot.panel,
-              rows,
-              query: panelQuery,
-              filter: panelFilter,
-              focus: modelPanelFocus,
-              profileSelected: modelProfileSelection,
-              rowSelected: panelSelectionRef.current,
-              pageSize: rowCapacity,
-            },
-            {
-              focus: setModelPanelFocus,
-              setFilter: (filter): void => {
-                setPanelFilter(filter)
-                resetPanelPosition()
-              },
-              setQuery: (edit): void => {
-                setPanelQuery(edit)
-                resetPanelPosition()
-              },
-              selectProfile: setModelProfileSelection,
-              selectRow: (index): void => selectPanelRow(index, rowCapacity, rows.length),
-              activateRow: (row): void => void activateRow(row),
-              activateProfile,
-              close: (): void => void controller.dismissPanel(),
-            }
-          )
-          return
-        }
-        if (snapshot.panel.kind === 'mcp') {
-          if (modelPanelFocus === 'search') {
-            if (key.return || key.downArrow) {
-              setModelPanelFocus('models')
-              return
-            }
-            const edit = queryEdit(character, key)
-            if (edit) {
-              setPanelQuery(edit)
-              resetPanelPosition()
-            }
-            return
-          }
-          const selected = rows[Math.min(panelSelectionRef.current, rows.length - 1)]
-          const name = selected?.value?.startsWith('mcp:toggle:')
-            ? decodeURIComponent(selected.value.slice('mcp:toggle:'.length))
-            : undefined
-          if (key.rightArrow) {
-            if (name) {
-              rememberDetailParent()
-              controller.openMcpDetail(name)
-            }
-            return
-          }
-          if (character === 'R' && !key.ctrl && !key.meta && !key.super) {
-            if (name && snapshot.panel.canRetry) {
-              void controller.retryMcpServer(name)
-            }
-            return
-          }
-          if (key.return) {
-            if (selected?.control) void activateRow(selected)
-            return
-          }
-          if (character === '/') {
-            setModelPanelFocus('search')
-            return
-          }
-          const nextSelection = moveSelection(panelSelectionRef.current, key, rows.length, rowCapacity)
-          if (nextSelection !== undefined) {
-            selectPanelRow(nextSelection, rowCapacity, rows.length)
-            return
-          }
-          const edit = snapshot.panel.searchable ? queryEdit(character, key) : undefined
-          if (edit) {
-            setModelPanelFocus('search')
-            setPanelQuery(edit)
-            resetPanelPosition()
-          }
-          return
-        }
-        if (snapshot.panel.kind === 'effort') {
-          handleEffortPanelKey(
-            character,
-            key,
-            { panel: snapshot.panel, row: panelSelectionRef.current },
-            {
-              selectRow: (row): void => selectPanelRow(row, rowCapacity, SPEED_ROW + 1),
-              apply: (value): void => void activateRow({ label: '', description: '', value }),
-              close: (): void => {
-                controller.dismissPanel()
-              },
-            }
-          )
-          return
-        }
-        if (snapshot.panel.kind === 'tasks' || snapshot.panel.kind === 'permissions') {
-          if (key.tab) {
-            setModelPanelFocus(
-              snapshot.panel.kind === 'tasks'
-                ? modelPanelFocus === 'models'
-                  ? 'search'
-                  : 'models'
-                : modelPanelFocus === 'providers'
-                  ? 'models'
-                  : 'providers'
-            )
-            return
-          }
-          if (snapshot.panel.kind === 'permissions' && modelPanelFocus === 'providers') {
-            if (key.leftArrow || key.rightArrow) {
-              const option = adjacentSliderOption(snapshot.panel.slider, key.leftArrow ? -1 : 1)
-              if (option) {
-                void activateRow({
-                  label: snapshot.panel.slider.label,
-                  description: option.label,
-                  value: `permissions:preset:${option.id}`,
-                })
-              }
-            }
-            return
-          }
-          if (modelPanelFocus === 'search' && (key.downArrow || key.return)) {
-            setModelPanelFocus('models')
-            return
-          }
-          if (modelPanelFocus === 'models') {
-            const selected = rows[Math.min(panelSelectionRef.current, rows.length - 1)]
-            const activate = key.return || (snapshot.panel.kind === 'permissions' && character === ' ')
-            if (activate && selected?.value) {
-              void activateRow(selected)
-              return
-            }
-            const nextSelection = moveSelection(panelSelectionRef.current, key, rows.length, rowCapacity)
-            if (nextSelection !== undefined) {
-              selectPanelRow(nextSelection, rowCapacity, rows.length)
-              return
-            }
-            if (character === '/') {
-              setModelPanelFocus('search')
-            }
-            return
-          }
-          const edit = queryEdit(character, key)
-          if (edit) {
-            setPanelQuery(edit)
-            resetPanelPosition()
-          }
-          return
-        }
-        if (snapshot.panel.kind === 'sessions' || snapshot.panel.kind === 'help') {
-          if (snapshot.panel.kind === 'help' && character === '/' && modelPanelFocus !== 'search') {
-            setModelPanelFocus('search')
-            return
-          }
-          if (key.tab) {
-            setModelPanelFocus(
-              modelPanelFocus === 'providers' ? 'models' : modelPanelFocus === 'models' ? 'providers' : 'models'
-            )
-            return
-          }
-          if (modelPanelFocus === 'search' && (key.downArrow || key.return)) {
-            setModelPanelFocus('models')
-            return
-          }
-          if (snapshot.panel.kind === 'help' && modelPanelFocus === 'providers' && (key.return || key.rightArrow)) {
-            setModelPanelFocus('models')
-            return
-          }
-          if (modelPanelFocus === 'providers' && snapshot.panel.filters?.length && (key.upArrow || key.downArrow)) {
-            setPanelFilter(cyclePanelFilter(snapshot.panel.filters, panelFilter, key.upArrow ? -1 : 1))
-            resetPanelPosition()
-            return
-          }
-          if (modelPanelFocus === 'models') {
-            const selected = rows[Math.min(panelSelectionRef.current, rows.length - 1)]
-            if (key.return && selected?.value) {
-              void activateRow(selected)
-              return
-            }
-            const nextSelection = moveSelection(panelSelectionRef.current, key, rows.length, rowCapacity)
-            if (nextSelection !== undefined) {
-              selectPanelRow(nextSelection, rowCapacity, rows.length)
-              return
-            }
-          }
-          if (modelPanelFocus === 'models' && character === '/') {
-            setModelPanelFocus('search')
-            return
-          }
-          const edit =
-            modelPanelFocus === 'search' || snapshot.panel.kind === 'help' ? queryEdit(character, key) : undefined
-          if (edit) {
-            if (snapshot.panel.kind === 'help') setModelPanelFocus('search')
-            setPanelQuery(edit)
-            resetPanelPosition()
-          }
-          return
-        }
-        if (snapshot.panel.kind === 'settings') {
-          if (key.tab) {
-            setSettingsPanelFocus(settingsPanelFocus === 'categories' ? 'settings' : 'categories')
-            return
-          }
-          if (settingsPanelFocus === 'categories') {
-            if ((key.upArrow || key.downArrow) && snapshot.panel.filters?.length) {
-              const category = cyclePanelFilter(
-                snapshot.panel.filters,
-                `settings:${snapshot.panel.settingsCategory}`,
-                key.upArrow ? -1 : 1
-              )
-              void activateRow({ label: '', description: '', value: category })
-            } else if (key.return || key.rightArrow) {
-              setSettingsPanelFocus('settings')
-            }
-            return
-          }
-          const selected = rows[Math.min(panelSelectionRef.current, rows.length - 1)]
-          if (selected?.value && selected.control?.kind === 'number') {
-            const draft = settingDraftRef.current?.key === selected.value ? settingDraftRef.current.text : undefined
-            const text = numberSettingEdit(draft ?? selected.control.value, selected.control.max, character, key)
-            if (text !== undefined) {
-              setSettingDraft({ key: selected.value, text })
-              return
-            }
-            if (key.return) {
-              if (draft !== undefined) {
-                setSettingDraft(undefined)
-                void activateRow({ ...selected, value: `${selected.value}=${draft || '0'}` })
-              }
-              return
-            }
-            // Any other printable key is not a digit: the field takes whole numbers only.
-            if (character && !key.ctrl && !key.meta && !key.tab && !key.upArrow && !key.downArrow) return
-          }
-          setSettingDraft(undefined)
-          if (key.leftArrow || key.rightArrow) {
-            const value = selected && settingArrowValue(selected, key.leftArrow ? -1 : 1)
-            if (selected && value) {
-              void activateRow({ ...selected, value })
-            }
-            return
-          }
-          if ((key.return || character === ' ') && selected?.value) {
-            void activateRow(selected)
-            return
-          }
-          const nextSelection = moveSelection(panelSelectionRef.current, key, rows.length, rowCapacity)
-          if (nextSelection !== undefined) {
-            selectPanelRow(nextSelection, rowCapacity, rows.length)
-          }
-          return
-        }
-        if (key.tab) {
-          const nextSelection = cycleMultiColumnPanelSelection(
-            snapshot.panel.kind,
-            rows,
-            panelSelectionRef.current,
-            key.shift ? -1 : 1
-          )
-          if (nextSelection !== undefined) {
-            selectPanelRow(nextSelection, rowCapacity, rows.length)
-            return
-          }
-        }
-        if (key.tab && snapshot.panel.filters?.length) {
-          setPanelFilter(cyclePanelFilter(snapshot.panel.filters, panelFilter, key.shift ? -1 : 1))
-          resetPanelPosition()
-          return
-        }
-        if (snapshot.panel.kind === 'voice') {
-          if (key.leftArrow || key.rightArrow) {
-            const selected = rows[Math.min(panelSelectionRef.current, rows.length - 1)]
-            const value = selected && settingArrowValue(selected, key.leftArrow ? -1 : 1)
-            if (selected && value) {
-              void activateRow({ ...selected, value })
-            }
-            return
-          }
-          const nextSelection = moveMultiColumnPanelSelection(
-            snapshot.panel.kind,
-            rows,
-            panelSelectionRef.current,
-            key,
-            Math.max(1, Math.floor(rowCapacity / 2))
-          )
-          if (nextSelection !== undefined) {
-            selectPanelRow(nextSelection, rowCapacity, rows.length)
-            return
-          }
-        }
-        if (snapshot.panel.kind === 'export' && (key.leftArrow || key.rightArrow)) {
-          const nextSelection = Math.max(
-            0,
-            Math.min(rows.length - 1, panelSelectionRef.current + (key.leftArrow ? -1 : 1))
-          )
-          selectPanelRow(nextSelection, rowCapacity, rows.length)
-          return
-        }
-        if ((snapshot.panel.kind === 'voice' || snapshot.panel.kind === 'tools') && character === ' ') {
-          const selected = rows[Math.min(panelSelectionRef.current, rows.length - 1)]
-          if (selected?.value) {
-            void activateRow(selected)
-          }
-          return
-        }
-        if (snapshot.panel.kind === 'agents') {
-          const selected = rows[Math.min(panelSelectionRef.current, rows.length - 1)]
-          if (
-            character.toLowerCase() === 'r' &&
-            !key.ctrl &&
-            !key.meta &&
-            selected?.value?.startsWith('conversation:')
-          ) {
-            void activateRow({ ...selected, value: `${selected.value}=rename` })
-            return
-          }
-          if (key.return) {
-            if (selected?.value) void activateRow(selected)
-            return
-          }
-          const { columns } = agentGridLayout(terminalWidth, terminalHeight)
-          const next =
-            key.tab && rows.length > 0
-              ? (panelSelectionRef.current + (key.shift ? -1 : 1) + rows.length) % rows.length
-              : moveAgentGridSelection(panelSelectionRef.current, key, rows.length, columns, rowCapacity)
-          if (next !== undefined) {
-            panelSelectionRef.current = next
-            setPanelSelection(next)
-            const start = revealAgentGridSelection(
-              next,
-              panelViewportStartRef.current,
-              rowCapacity,
-              rows.length,
-              columns
-            )
-            panelViewportStartRef.current = start
-            setPanelViewportStart(start)
-            return
-          }
-        }
-        if (snapshot.panel.kind === 'permission' && (key.upArrow || key.downArrow || key.leftArrow || key.rightArrow)) {
-          const layout = permissionPanelLayout(
-            Math.max(1, terminalWidth - 2),
-            composerHeight ?? terminalHeight,
-            rows.length
-          )
-          const next = movePermissionSelection(panelSelectionRef.current, key, rows.length, layout.optionGrid)
-          if (next !== undefined) {
-            selectPanelRow(next, layout.optionCapacity, rows.length)
-          }
-          return
-        }
-        if (key.rightArrow && snapshot.panel.kind === 'skills') {
-          const selected = rows[Math.min(panelSelectionRef.current, rows.length - 1)]
-          if (selected?.value) {
-            rememberDetailParent()
-            controller.openSkillDetail(decodeURIComponent(selected.value))
-          }
-          return
-        }
-        if (key.return) {
-          const selected = rows[Math.min(panelSelectionRef.current, rows.length - 1)]
-          if (selected?.value) {
-            void activateRow(selected)
-          } else if (!snapshot.panel.searchable) {
-            controller.dismissPanel()
-          }
-          return
-        }
-        const nextSelection = moveSelection(panelSelectionRef.current, key, rows.length, rowCapacity)
-        if (nextSelection !== undefined) {
-          selectPanelRow(nextSelection, rowCapacity, rows.length)
-          return
-        }
-        const edit = snapshot.panel.searchable ? queryEdit(character, key) : undefined
-        if (edit) {
-          setPanelQuery(edit)
-          resetPanelPosition()
-        }
+        handlePanelInput(character, key)
         return
       }
 
@@ -2289,12 +1707,9 @@ export function ChatApp({
       }
     },
     [
-      activateProfile,
-      activateRow,
       activateQueuedPrompt,
       attachmentElements,
       controller,
-      copyText,
       dispatchPrompt,
       editingQueuedPromptId,
       editQueuedPrompt,
@@ -2305,16 +1720,12 @@ export function ChatApp({
       frog,
       handleExit,
       handleMouse,
-      openConfigurationProject,
-      hoveredPanelRow,
+      handlePanelInput,
       panelKeyboard,
-      rememberDetailParent,
       resetHover,
       removeAttachment,
-      resetPanelPosition,
       restoreMessage,
       queuedPromptElements,
-      selectPanelRow,
       setEditor,
       transcript,
     ]
@@ -2498,34 +1909,6 @@ function useElementMap<K>(): [Map<K, DOMElement>, (key: K, element: DOMElement |
   return [elements, register]
 }
 
-function configurationScrollBounds(
-  configuration: ChatConfigurationSource,
-  language: string,
-  dockWidth: number,
-  dockHeight: number,
-  diffFor: (language: ChatConfigurationLanguage) => ChatDiffPreview | undefined
-): { maxScroll: number; codeSize: { width: number; height: number } } {
-  const selected = configurationDocument(configuration, language)
-  const codeSize = configurationDockCodeSize(dockWidth, dockHeight)
-  const maxScroll = maxConfigurationScroll(
-    selected.document.source,
-    codeSize.width,
-    codeSize.height,
-    diffFor(selected.language)
-  )
-  return { maxScroll, codeSize }
-}
-
-function activeConfigurationDiff(
-  snapshot: ChatSnapshot,
-  language: ChatConfigurationLanguage
-): ChatDiffPreview | undefined {
-  const active = (snapshot.activeTurn ?? snapshot.completedTurns.at(-1))?.entries.some(
-    (entry) => entry.type === 'tool' && isConfigurationTool(entry.name)
-  )
-  return active ? snapshot.configurationDiffs?.[language] : undefined
-}
-
 function parseQueuedPromptTarget(target: QueuedPromptTarget): { id: string; action: QueuedPromptAction } | undefined {
   const separator = target.lastIndexOf(':')
   const id = target.slice(0, separator)
@@ -2534,18 +1917,6 @@ function parseQueuedPromptTarget(target: QueuedPromptTarget): { id: string; acti
     return undefined
   }
   return { id, action }
-}
-
-/**
- * The digits of a number setting after a key, or `undefined` when the key does not edit them. Only digits go in:
- * a key or a paste with anything else changes nothing, and a number over the maximum is not taken.
- */
-export function numberSettingEdit(text: string, max: number, character: string, key: Partial<Key>): string | undefined {
-  if (key.backspace || key.delete || character === '\u007f') return text.slice(0, -1)
-  if (key.ctrl && character === 'u') return ''
-  if (key.ctrl || key.meta || key.super || !/^\d+$/u.test(character)) return undefined
-  const digits = `${text}${character}`.replace(/^0+(?=\d)/u, '')
-  return Number(digits) <= max ? digits : text
 }
 
 /** The snapshot with the unsaved digits of a number setting shown in its row. */

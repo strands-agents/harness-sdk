@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useSyncExternalStore, type ReactElement, type ReactNode } from 'react'
 import type { DOMElement } from '#ink'
+import stringWidth from 'string-width'
 import { isRecord } from '../../values.js'
 
 import type { ChatAttachment, ChatConfigurationLanguage, ChatTask } from '../../agent/types.js'
@@ -34,7 +35,6 @@ import {
   isOutlinedComposerPanel,
   type MetadataTarget,
   type ModelPanelFocus,
-  type SettingsPanelFocus,
 } from '../interaction.js'
 import { attachmentsWidth, PromptEditor, promptContentSize, CommandPalette } from './prompt.js'
 import { ResourcePanel } from '../panels/panel.js'
@@ -55,6 +55,9 @@ import { PARTY_FRAME_INTERVAL_MS, usePartyFrame, useSpinner, FadeIn } from '../a
 import { Box, Text, ThemeProvider, useTheme } from '../theme.js'
 import { ComposerFooter, PanelHelpContext, type FooterAction } from '../footer.js'
 import { isMaxEffort } from '../panels/models.js'
+import { panelHintLine, panelHints, type PanelHint } from '../panel-navigation.js'
+import { panelKeys, type PanelView } from '../panels/panel-keys.js'
+import { panelScroll } from '../panels/panel-scroll.js'
 import { draftAttachmentRows, type AttachmentRemoval } from '../media.js'
 import { clipboardNoticeText, type ClipboardNotice } from '../clipboard.js'
 import {
@@ -119,7 +122,6 @@ function ChatViewContent({
   panelFilter = 'all',
   modelPanelFocus = 'models',
   modelProfileSelection = 0,
-  settingsPanelFocus = 'settings',
   detailScroll = 0,
   dockLanguage,
   dockScroll,
@@ -205,7 +207,6 @@ function ChatViewContent({
   panelFilter?: string
   modelPanelFocus?: ModelPanelFocus
   modelProfileSelection?: number
-  settingsPanelFocus?: SettingsPanelFocus
   detailScroll?: number
   dockLanguage?: ChatConfigurationLanguage
   dockScroll?: number
@@ -297,6 +298,27 @@ function ChatViewContent({
     ...(onPanelBlur ? { blur: onPanelBlur } : {}),
     ...(devPanelClicks ? { clicks: devPanelClicks } : {}),
   }
+  const keyView = {
+    snapshot,
+    input,
+    terminalWidth,
+    terminalHeight,
+    panelQuery,
+    panelFilter,
+    modelPanelFocus,
+    modelProfileSelection,
+    panelSelection,
+    party,
+    ...(panelRows ? { panelRows } : {}),
+    ...(composerHeight === undefined ? {} : { composerHeight }),
+  } satisfies PanelView & { party: boolean }
+  const keys = panelKeys(keyView)
+  // Measuring wraps the whole text, which can be a long log.
+  const scrollable = useMemo(
+    () => (panelScroll(keyView)?.maxScroll ?? 0) > 0,
+    [snapshot, terminalWidth, terminalHeight, composerHeight, panelFilter, panelSelection, party]
+  )
+  const keyHints = keys ? panelHints(keys).filter(({ scrolls }) => !scrolls || scrollable) : []
   const maxEffort = composerPanel?.kind === 'effort' && isMaxEffort(composerPanel.slider)
   const composerPanelOutlined = isOutlinedComposerPanel(composerPanel)
   const showCommandPicker = resolvedCommandAssistance !== undefined && !snapshot.panel
@@ -471,7 +493,7 @@ function ChatViewContent({
     const start = clampAgentGridViewport(panelViewportStart, rows.length, capacity, columns)
     return (
       <Box width={terminalWidth} height={terminalHeight} overflow="hidden" position="relative">
-        <PanelHelpContext value={snapshot.panel}>
+        <PanelHelpContext value={{ panel: snapshot.panel, hints: keyHints }}>
           <AgentsPanel
             panel={snapshot.panel}
             rows={rows.slice(start, start + capacity)}
@@ -506,7 +528,7 @@ function ChatViewContent({
   }
   const panelView =
     snapshot.panel && snapshot.panel.kind !== 'config' && snapshot.panel.kind !== 'dev' ? (
-      <PanelHelpContext value={snapshot.panel}>
+      <PanelHelpContext value={{ panel: snapshot.panel, hints: keyHints }}>
         <ResourcePanel
           panel={snapshot.panel}
           context={snapshot.context}
@@ -524,7 +546,6 @@ function ChatViewContent({
           filter={panelFilter}
           modelPanelFocus={modelPanelFocus}
           modelProfileSelection={modelProfileSelection}
-          settingsPanelFocus={settingsPanelFocus}
           detailScroll={detailScroll}
           rows={panelRows ?? snapshot.panel.rows}
           energyFrame={partyFrame}
@@ -739,7 +760,7 @@ function ChatViewContent({
               {...(actionableCommandToken ? { actionableCommandToken } : {})}
               {...(snapshot.composerStatus ? { busyStatus: `${composerSpinner} ${snapshot.composerStatus}` } : {})}
               {...(snapshot.panel && !composerPanel && !openDevPanel?.sticky
-                ? { panelStatus: panelEditorStatus(snapshot.panel) }
+                ? { panelStatus: panelEditorStatus(snapshot.panel, keyHints, editorWidth - 4) }
                 : {})}
               {...(focusedQueuedPrompt ? { panelStatus: 'Queue · Tab/Shift+Tab move · Enter choose · Esc back' } : {})}
               {...(focusedBackgroundTask || focusedDevJob ? { panelStatus: '←→ choose · Enter view · Esc back' } : {})}
@@ -1225,9 +1246,10 @@ function QueueButton({
   )
 }
 
-function panelEditorStatus(panel: ChatPanel): string {
-  if (panel.kind === 'config' && panel.configuration.project) {
-    return 'Viewing Configuration · E open'
-  }
-  return `Viewing ${panel.title}`
+/** Names the panel shown above the prompt, and its keys when it has no hint line of its own. */
+function panelEditorStatus(panel: ChatPanel, hints: readonly PanelHint[], width: number): string {
+  const title = `Viewing ${panel.title}`
+  if (panel.kind !== 'config') return title
+  const full = `${title} · ${panelHintLine(hints, Infinity)}`
+  return stringWidth(full) <= width ? full : panelHintLine(hints, width)
 }

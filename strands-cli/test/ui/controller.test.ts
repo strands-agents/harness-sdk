@@ -3729,7 +3729,7 @@ describe('ChatController', () => {
       description: `stdio | ${summary}`,
     })
     expect(panel.rows[0]?.control).toBeUndefined()
-    expect(panel).toHaveProperty('canRetry', false)
+    expect(panel).toHaveProperty('retryable', [])
     expect(controller.openMcpDetail('failing/server')).toBe(true)
     expect(controller.getSnapshot().panel).toMatchObject({
       kind: 'detail',
@@ -3788,7 +3788,7 @@ describe('ChatController', () => {
     expect(controller.getSnapshot().panel).toMatchObject({
       id: panelId,
       kind: 'mcp',
-      canRetry: false,
+      retryable: [],
       rows: [{ badge: { text: 'connected' }, control: { checked: true } }],
     })
     expect(controller.getSnapshot().composerStatus).toBeUndefined()

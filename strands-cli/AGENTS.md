@@ -122,6 +122,13 @@ npm run check        # lint + format:check + type-check + test:coverage
 - **Renderer reads the typed event union.** `TurnRenderer` switches on `AgentStreamEvent.type` (`modelStreamUpdateEvent`
   deltas, `beforeToolCallEvent`, `toolResultEvent`, and the returned `AgentResult` for usage). Prefer
   `beforeToolCallEvent` over the streaming `toolUseStart` for tool calls: it carries the fully-assembled input.
+- **Slash panels share one set of keys.** A panel never reads a key itself: `ui/panels/panel-keys.ts` describes what its
+  keys do, and `ui/panel-navigation.ts` runs them and writes the hint line.
+  - Tab and Shift+Tab only move between areas, and arrows stay inside one.
+  - Enter or Space acts on the highlighted row. Space never closes a panel, grants a tool call, or runs an install.
+  - In a panel with a search field, typing searches, so a shortcut takes Ctrl. In others, a letter can be a shortcut if
+    the hint line names it.
+  - Esc undoes one thing per press: an open dropdown or edit, then the search, then the panel.
 - **Verify against a real model.** Unit tests mock the agent; before shipping a rendering or run-mode change, run the
   built binary against Bedrock end to end, including a tool-using turn.
 - **Style**: eslint + prettier (no semicolons, single quotes, width 120), matching `harness-ts`.

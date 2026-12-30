@@ -37,8 +37,8 @@ const CONTROLS = [
   ],
   [
     'Browse panels',
-    '↑↓ / Enter',
-    '↑/↓ selects a row; Enter or a click opens it. Type to search searchable panels. Esc clears a search, then goes back or closes.',
+    'Tab / ↑↓ / Enter',
+    'Tab and Shift+Tab go between sections, and ↑/↓ moves in one. ←/→ changes the highlighted row. Enter, Space, or a click opens, chooses, or toggles it. Type or press / to search. Esc clears a search, then closes. The bottom line names the keys that work now; a permission prompt ignores Space.',
   ],
   [
     'Read details',

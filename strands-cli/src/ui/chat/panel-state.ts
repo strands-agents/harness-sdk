@@ -140,6 +140,9 @@ export function modelFilters(catalogs: readonly string[], protocol: ChatBackend[
 
 export const SPEED_STANDARD = 'speed:standard'
 export const SPEED_ULTRAFAST = 'speed:ultrafast'
+/** Before the id of a stop on the effort or the permission slider. */
+export const EFFORT_VALUE = 'effort:'
+export const PERMISSION_PRESET_VALUE = 'permissions:preset:'
 
 export function effortSlider(efforts: readonly ChatEffortOption[]): ChatPanelSlider | undefined {
   if (efforts.length === 0) {
@@ -277,7 +280,7 @@ export function settingsUpdateRow(version: string, status: SettingsUpdateStatus)
   return {
     label: 'CLI version',
     description,
-    value: SETTINGS_UPDATE_ACTION,
+    ...(status === 'available' ? { value: SETTINGS_UPDATE_ACTION } : {}),
   }
 }
 

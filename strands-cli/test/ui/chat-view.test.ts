@@ -945,7 +945,7 @@ describe('ChatView', () => {
       id: 'mcp',
       kind: 'mcp',
       title: 'MCP servers (1)',
-      canRetry: true,
+      retryable: ['docs'],
       searchable: true,
       rows: mcpRows(
         [
@@ -964,9 +964,8 @@ describe('ChatView', () => {
       { snapshot: snapshot({ panel: list }), terminalWidth: width, terminalHeight: 24 },
       { columns: width }
     )
-    expect(listOutput).toContain('Enter toggle')
-    expect(listOutput).toContain(width < 66 ? '→ info' : '→ details')
-    expect(listOutput).toContain(width < 66 ? 'R ·' : 'R retry')
+    expect(listOutput).toContain('Ctrl+R retry')
+    expect(listOutput).toContain(width < 66 ? '→ · Enter' : '→ details · Enter toggle')
     const panel: ChatDetailPanel = {
       id: 'mcp-detail',
       kind: 'detail',
@@ -974,7 +973,7 @@ describe('ChatView', () => {
       rows: [
         {
           label: 'Next step',
-          description: 'Check the server command and environment, then press R in the server list.',
+          description: 'Check the server command and environment, then press Ctrl+R in the server list.',
         },
         { label: 'Source', description: '/Users/test/.strands/mcp.json' },
         { label: 'Transport', description: 'stdio' },
@@ -2380,8 +2379,8 @@ describe('ChatView', () => {
     expect(lines.length).toBeLessThanOrEqual(24)
     expect(output).toContain('Classic')
     expect(output).toContain('━━● On')
-    expect(output).toContain('←→ change')
-    expect(output).toContain('Esc back')
+    expect(output).toContain(width < 53 ? '←→' : '←→ change')
+    expect(output).toContain('Esc close')
     expect(output).not.toContain('Enter send')
     // The panel replaces the prompt, so the composer footer stays on the last row.
     expect(lines.at(-1)).toContain('/settings')
@@ -2518,7 +2517,7 @@ describe('ChatView', () => {
     expect(output).not.toContain('Behavior')
     expect(output).toContain('Search tasks')
     expect(output).not.toContain('Wait for completion')
-    expect(output).toContain(width < 53 ? '/ search · ↑↓' : 'Enter open')
+    expect(output).toContain(width < 53 ? 'Enter open · Esc close' : 'Enter open · / or type to search')
     expect(output).not.toContain('Viewing Tasks')
     if (width >= 80) {
       expect(output).toContain('Review authentication')
@@ -2584,7 +2583,7 @@ describe('ChatView', () => {
         snapshot: snapshot({ panel: settingsPanel('Auto-Discovery') }),
         terminalWidth,
         terminalHeight: 30,
-        settingsPanelFocus: 'categories',
+        modelPanelFocus: 'providers',
       })
     )
     const lines = output.split('\n')
@@ -2734,7 +2733,7 @@ describe('ChatView', () => {
     expect(bash).toMatch(/bash {2,4}━━●/)
     expect(write).toMatch(/write {2,4}●━━/)
     expect(bash.indexOf('━━●')).toBe(write.indexOf('●━━'))
-    expect(output).toContain(width < 53 ? 'Tab · / · ←→ · ↑↓ · Enter · Esc' : '/ search tools')
+    expect(output).toContain(width < 53 ? 'Enter toggle · Tab · Esc close' : '/ or type to search')
     expect(output).not.toContain('Viewing permissions')
     expect(output).not.toContain('Runs without a permission prompt.')
     expect(output).not.toContain('Uses Cedar policy')
@@ -2968,7 +2967,8 @@ describe('ChatView', () => {
       } else {
         expect(output).toContain('‹')
       }
-      expect(output).toContain('Space mute')
+      expect(output).toContain(width < 64 ? '↑↓ · ←→ · Enter' : '←→ change')
+      expect(output).not.toContain('Space mute')
       if (width >= 80) {
         expect(output).toContain('Nova 2.5 Sonic')
       }

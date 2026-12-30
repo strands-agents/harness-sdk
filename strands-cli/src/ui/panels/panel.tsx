@@ -4,9 +4,8 @@ import stringWidth from 'string-width'
 import { type ChatPanelRow, type ChatPanel, type ChatSettings } from '../chat/controller.js'
 import { type ChatContextUsage } from '../../agent/types.js'
 import { PanelHelpFooter, panelModelId } from '../footer.js'
-import { badgeColor, TONE_COLORS, type PanelRowsProps, PanelSection } from './shared.js'
+import { badgeColor, PanelSearchHeader, TONE_COLORS, type PanelRowsProps, PanelSection } from './shared.js'
 import { SettingsControl, SettingsPicker } from './settings.js'
-import { Cursor } from '../text-input.js'
 import { Box, Text, useTheme } from '../theme.js'
 import { type ChatDetailPanel } from '../chat/types.js'
 import {
@@ -16,11 +15,9 @@ import {
   COMPOSER_RESOURCE_PANEL_HEIGHT,
   panelRowCapacity,
   type ModelPanelFocus,
-  type SettingsPanelFocus,
 } from '../interaction.js'
 import { detailLines } from '../presentation.js'
 import { ContextPanel } from './context.js'
-import { modelPanelHints } from './model-navigation.js'
 import { EffortPanel, ModelPicker } from './models.js'
 import { ExportPanel } from './export.js'
 import { HelpPanel } from './help.js'
@@ -38,7 +35,7 @@ export function ComposerListPanel({
   width,
   height,
   query,
-  searchFocused = true,
+  focus,
   pressedRow,
   hoveredRow,
   pressedControl,
@@ -46,14 +43,16 @@ export function ComposerListPanel({
   onPanelElement,
   onRowElement,
   onControlElement,
+  onSearchElement,
 }: PanelRowsProps & {
   allRows: readonly ChatPanelRow[]
   height: number
   query: string
-  searchFocused?: boolean
+  focus: ModelPanelFocus
   pressedControl?: string
   hoveredControl?: string
   onControlElement?: (key: string, element: DOMElement | null) => void
+  onSearchElement?: (element: DOMElement | null) => void
 }): ReactElement {
   const { accent, selection } = useTheme()
   const meta =
@@ -79,15 +78,13 @@ export function ComposerListPanel({
         }
       >
         {panel.searchable ? (
-          <Box paddingX={1} flexShrink={0}>
-            <Box flexShrink={0} marginRight={1}>
-              <Text color={accent}>/</Text>
-            </Box>
-            <Text {...(query ? {} : { dimColor: true })} wrap={query ? 'truncate-start' : 'truncate-end'}>
-              {query || searchLabel}
-              {searchFocused ? <Cursor /> : null}
-            </Text>
-          </Box>
+          <PanelSearchHeader
+            query={query}
+            placeholder={searchLabel}
+            focused={focus === 'search'}
+            paddingX={1}
+            {...(onSearchElement ? { onElement: onSearchElement } : {})}
+          />
         ) : null}
         {rows.length === 0 ? (
           <Box paddingX={1} flexDirection="column">
@@ -100,7 +97,7 @@ export function ComposerListPanel({
         ) : (
           rows.map((row, visibleIndex) => {
             const index = start + visibleIndex
-            const active = index === selected && row.value !== undefined
+            const active = focus !== 'search' && index === selected && row.value !== undefined
             const pressed = index === pressedRow
             const background = index === hoveredRow || pressed || active ? selection : undefined
             const rowColor = TONE_COLORS[row.tone ?? 'normal']
@@ -247,7 +244,7 @@ export function ErrorPanel({
           ))}
         </Box>
       </PanelSection>
-      <PanelHelpFooter width={width} scrollable={layout.maxScroll > 0} />
+      <PanelHelpFooter width={width} />
     </Box>
   )
 }
@@ -265,7 +262,6 @@ export function ResourcePanel({
   filter,
   modelPanelFocus,
   modelProfileSelection = 0,
-  settingsPanelFocus,
   pressedFilter,
   hoveredFilter,
   pressedRow,
@@ -295,7 +291,6 @@ export function ResourcePanel({
   filter: string
   modelPanelFocus: ModelPanelFocus
   modelProfileSelection?: number
-  settingsPanelFocus: SettingsPanelFocus
   pressedFilter?: string
   hoveredFilter?: string
   pressedRow?: number
@@ -484,20 +479,14 @@ export function ResourcePanel({
           <SettingsPicker
             {...sectionProps}
             panel={panel}
-            focus={settingsPanelFocus}
+            focus={modelPanelFocus === 'providers' ? 'categories' : 'settings'}
             {...(pressedControl ? { pressedControl } : {})}
             {...(hoveredControl ? { hoveredControl } : {})}
             {...(onControlElement ? { onControlElement } : {})}
             {...(onSliderElement ? { onSliderElement } : {})}
           />
         )}
-        <PanelHelpFooter
-          width={width}
-          {...(modelId ? { modelId } : {})}
-          {...(panel.kind === 'models'
-            ? { hints: modelPanelHints({ panel, filter, focus: modelPanelFocus, query, rows }) }
-            : {})}
-        />
+        <PanelHelpFooter width={width} {...(modelId ? { modelId } : {})} />
       </Box>
     )
   }
@@ -576,7 +565,7 @@ export function ResourcePanel({
         width={width}
         height={height}
         query={query}
-        searchFocused={panel.kind !== 'mcp' || modelPanelFocus === 'search'}
+        focus={modelPanelFocus}
         {...(pressedRow !== undefined ? { pressedRow } : {})}
         {...(hoveredRow !== undefined ? { hoveredRow } : {})}
         {...(pressedControl ? { pressedControl } : {})}
@@ -584,6 +573,7 @@ export function ResourcePanel({
         {...(onPanelElement ? { onPanelElement } : {})}
         {...(onRowElement ? { onRowElement } : {})}
         {...(onControlElement ? { onControlElement } : {})}
+        {...(onSearchElement ? { onSearchElement } : {})}
       />
     )
   }

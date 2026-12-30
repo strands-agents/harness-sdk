@@ -361,7 +361,7 @@ describe('mounted panel resizing', () => {
         // Narrow terminals truncate the label beside its control.
         expect(view.screen()).toContain(width >= 80 ? '› Send anonymous usage data' : '› Send')
         expect(view.screen()).toContain('━━● On')
-        expect(view.screen()).toContain('Esc back')
+        expect(view.screen()).toContain('Esc close')
         expect(view.screen()).not.toContain('/help')
       })
     }

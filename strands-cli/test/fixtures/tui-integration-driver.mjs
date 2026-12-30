@@ -464,13 +464,17 @@ async function main() {
       for (const [command, markers, tabMarker] of [
         ['/help', ['Send a message', 'Search help', '› Controls'], undefined],
         ['/agents', ['Agents', 'Current', 'idle', '1/1', 'Enter open'], undefined],
-        ['/mcp', ['fixture-mcp', 'failed', 'Server is not accepting connections', '→ details', 'R retry'], undefined],
+        [
+          '/mcp',
+          ['fixture-mcp', 'failed', 'Server is not accepting connections', '→ details', 'Ctrl+R retry'],
+          undefined,
+        ],
         ['/model', ['Fixture Model Alpha', 'Fixture Model Beta'], '› Fixture Model Alpha'],
         ['/effort', ['Reasoning effort', 'Medium'], undefined],
         ['/tasks', ['Search tasks', 'Fixture background task', 'completed', 'Enter open'], undefined],
         ['/settings', ['Appearance', 'Auto-Discovery'], '› Theme'],
         ['/permissions', ['Permissions', 'Search tools', 'Ask', 'Bypass', 'Custom', 'Custom to edit'], undefined],
-        ['/voice', ['Off', 'On', 'Speaker', 'Nova', 'OpenAI', 'Nova 2.5 Sonic', 'tiffany', 'Space mute'], '› Provider'],
+        ['/voice', ['Off', 'On', 'Speaker', 'Nova', 'OpenAI', 'Nova 2.5 Sonic', 'tiffany', 'Enter next'], '› Provider'],
         ['/export', ['Export Lifecycle Fixture', 'Python', 'TypeScript'], undefined],
         [
           '/sessions ',
@@ -492,7 +496,7 @@ async function main() {
           ]) {
             const resizeStart = transcript.length
             resizeTerminal(columns, height)
-            await waitForStableScreen(['Agents', '1/1', columns < 30 ? 'Arrows' : 'Enter open'], 8_000, resizeStart)
+            await waitForStableScreen(['Agents', '1/1', columns < 30 ? 'Enter · R' : 'Enter open'], 8_000, resizeStart)
           }
           const chatStart = transcript.length
           terminal.write('\r')
@@ -509,7 +513,7 @@ async function main() {
           await waitFor(['› Send a message'], 8_000, false, tabStart)
           const detailStart = transcript.length
           terminal.write('\r')
-          await waitFor(['Send your message', 'scroll'], 8_000, false, detailStart)
+          await waitFor(['Send your message', 'Esc back'], 8_000, false, detailStart)
           const helpStart = transcript.length
           terminal.write('\u001b')
           await waitFor(['Search help', '› Send a message'], 8_000, false, helpStart)
@@ -533,9 +537,9 @@ async function main() {
           )
           const listStart = transcript.length
           terminal.write('\u001b')
-          await waitFor(['MCP servers (1)', 'R retry'], 8_000, false, listStart)
+          await waitFor(['MCP servers (1)', 'Ctrl+R retry'], 8_000, false, listStart)
           const retryStart = transcript.length
-          terminal.write('R')
+          terminal.write('\u0012')
           await waitFor(['fixture-mcp', 'connected', '1 tools'], 8_000, false, retryStart)
         }
         if (command === '/sessions ') {
@@ -545,7 +549,7 @@ async function main() {
         if (command === '/export') {
           const exportStart = transcript.length
           const selectedStyle = screen.locate('Python').style
-          terminal.write('\t')
+          terminal.write('\u001b[C')
           await waitForStyle('TypeScript', selectedStyle)
           terminal.write('\r')
           await waitFor(['Name exported folder'], 8_000, false, exportStart)

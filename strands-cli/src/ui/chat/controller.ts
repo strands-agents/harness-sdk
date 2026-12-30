@@ -30,6 +30,7 @@ import {
   mcpOptions,
   CONTEXT_WINDOW_SETTING,
   SETTINGS_SETUP_ACTION,
+  EFFORT_VALUE,
   SPEED_STANDARD,
   SPEED_ULTRAFAST,
 } from './panel-state.js'
@@ -1472,8 +1473,8 @@ export class ChatController implements ChatControllerApi {
         if (row.value === SPEED_STANDARD || row.value === SPEED_ULTRAFAST) {
           return this._selectSpeed(row.value === SPEED_ULTRAFAST)
         }
-        return row.value.startsWith('effort:')
-          ? this._selectEffort(row.value.slice('effort:'.length))
+        return row.value.startsWith(EFFORT_VALUE)
+          ? this._selectEffort(row.value.slice(EFFORT_VALUE.length))
           : this._selectModel(row.value)
       case 'tasks':
         return this.openTask(readTaskValue(row.value) ?? '')
@@ -2354,7 +2355,7 @@ export class ChatController implements ChatControllerApi {
         kind: 'skills',
         title: `Skills (${skills.length})`,
         rows: skillRows(skills),
-        searchable: true,
+        searchable: skills.length > 0,
       })
     } catch (error) {
       if (this._panel?.id === loading.id) {
@@ -2518,7 +2519,7 @@ export class ChatController implements ChatControllerApi {
                     {
                       label: 'Retry',
                       description:
-                        'Esc back, then R retries with the loaded settings. It does not reread configuration.',
+                        'Esc back, then Ctrl+R retries with the loaded settings. It does not reread configuration.',
                     },
                   ]
                 : []),
@@ -2559,11 +2560,13 @@ export class ChatController implements ChatControllerApi {
       kind: 'mcp',
       title: `MCP servers (${servers.length})`,
       rows: mcpRows(servers, toggles),
-      canRetry:
-        toggles &&
-        servers.some(
-          (server) => server.canRetry !== false && (server.state === 'failed' || server.state === 'disconnected')
-        ),
+      retryable: toggles
+        ? servers
+            .filter(
+              (server) => server.canRetry !== false && (server.state === 'failed' || server.state === 'disconnected')
+            )
+            .map(({ name }) => name)
+        : [],
       ...mcpOptions(servers, this._mcp?.paths ?? [], this._mcp?.warnings ?? []),
     }
   }

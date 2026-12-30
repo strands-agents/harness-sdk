@@ -249,7 +249,8 @@ export type NewChatPanel =
     })
   | (ChatPanelBase & {
       kind: 'mcp'
-      canRetry?: boolean
+      /** Names of the servers whose failed connection can be retried. */
+      retryable?: readonly string[]
     })
   | (ChatPanelBase & {
       kind: 'export'

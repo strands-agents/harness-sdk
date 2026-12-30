@@ -381,7 +381,7 @@ export function PermissionsPanel({
         ) : (
           rows.map((row, visibleIndex) => {
             const index = start + visibleIndex
-            const active = custom && focus === 'models' && index === selected
+            const active = focus === 'models' && index === selected
             const pressed = index === pressedRow
             return (
               <Box
@@ -397,7 +397,7 @@ export function PermissionsPanel({
                   <Text
                     {...(pressed || active ? { color: accent } : row.tone === 'danger' ? { color: error } : {})}
                     bold={active}
-                    dimColor={!custom}
+                    dimColor={!custom && !active}
                     wrap="truncate-end"
                   >
                     {active ? '› ' : '  '}

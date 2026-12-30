@@ -48,7 +48,7 @@ describe('voice input', () => {
 })
 
 describe('MCP panel input', () => {
-  it('keeps uppercase R searchable and retries the selected server only after leaving search', async () => {
+  it('searches for R from any area and retries the highlighted server with Ctrl+R', async () => {
     const input = ttyInput()
     const output = ttyOutput(100, 24)
     const frame = captureFrame(output)
@@ -80,7 +80,7 @@ describe('MCP panel input', () => {
     })
     try {
       await controller.submit('/mcp')
-      await vi.waitFor(() => expect(frame().join('\n')).toContain('R retry'))
+      await vi.waitFor(() => expect(frame().join('\n')).toContain('Ctrl+R retry'))
       input.write('/')
       await instance.waitUntilRenderFlush()
       input.write('R')
@@ -91,9 +91,12 @@ describe('MCP panel input', () => {
       expect(frame().join('\n')).toContain('Research/docs')
       expect(frame().join('\n')).not.toContain('› Docs')
 
+      input.write('\u0012')
+      await instance.waitUntilRenderFlush()
+      expect(setEnabled).not.toHaveBeenCalled()
       input.write('\u001b[B')
       await instance.waitUntilRenderFlush()
-      input.write('R')
+      input.write('\u0012')
       await vi.waitFor(() => expect(setEnabled).toHaveBeenCalledExactlyOnceWith('Research/docs', true))
       await vi.waitFor(() => expect(controller.getSnapshot().composerStatus).toBeUndefined())
       input.write('\u001b[C')
@@ -444,6 +447,7 @@ describe('panel helpers', () => {
     expect(scrollDetail(2, 1, 12, true, 8)).toBe(0)
     expect(scrollDetail(0, 1, 12, false)).toBe(3)
     expect(scrollDetail(3, -1, 12, false)).toBe(0)
+    expect(scrollDetail(20, -1, 12, false)).toBe(9)
   })
 
   it('windows measured transcript turns without changing their total height', () => {

@@ -2719,11 +2719,15 @@ function SetupWizardContent({
             : 'Mouse click: switch controls · Ctrl+U: clear · Esc: cancel',
       ]
     : [
-        width < 32
-          ? 'Click/Enter · ↑↓'
-          : width < 60
-            ? `Click/Enter ${isReview ? 'edit' : 'choose'} · ↑↓ move`
-            : `Click or Enter to ${isReview ? 'edit' : 'choose'} · Arrow keys (↑↓) to move`,
+        selection === sliderRowIndex && !focusedAction && !modelSearchFocused
+          ? width < 32
+            ? '←→ · ↑↓'
+            : '←→ change · ↑↓ move'
+          : width < 32
+            ? 'Click/Enter · ↑↓'
+            : width < 60
+              ? `Click/Enter ${isReview ? 'edit' : 'choose'} · ↑↓ move`
+              : `Click or Enter to ${isReview ? 'edit' : 'choose'} · Arrow keys (↑↓) to move`,
         width < 32
           ? 'Shift+Tab'
           : width < 60

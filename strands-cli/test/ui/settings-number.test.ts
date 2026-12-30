@@ -2,7 +2,8 @@ import { createElement } from 'react'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { ChatApp, numberSettingEdit } from '../../src/ui/chat/screen.js'
+import { ChatApp } from '../../src/ui/chat/screen.js'
+import { numberSettingEdit } from '../../src/ui/panels/panel-keys.js'
 import { ChatController } from '../../src/ui/chat/controller.js'
 import { settingArrowValue } from '../../src/ui/interaction.js'
 import { idleBackend } from '../fixtures/chat-backend.js'
@@ -114,14 +115,14 @@ describe('auto-optimize in the workspace settings', () => {
     await press('3', '7')
 
     expect(line()).toMatch(/\[ 37\s+\]/u)
-    expect(footer()).toContain('Enter save · Esc cancel')
+    expect(footer()).toMatch(/Enter save .*0-9 type a whole number · Esc cancel/u)
     expect(setSettings).not.toHaveBeenCalled()
 
     await press('\r')
 
     await vi.waitFor(() => expect(setSettings).toHaveBeenCalledExactlyOnceWith({ autoOptimize: 37 }))
     expect(controller.getSnapshot().settings.autoOptimize).toBe(37)
-    await vi.waitFor(() => expect(footer()).not.toContain('Enter save · Esc cancel'))
+    await vi.waitFor(() => expect(footer()).not.toMatch(/Enter save|Esc cancel/u))
     expect(line()).toMatch(/\[ 37\s+\]/u)
   })
 

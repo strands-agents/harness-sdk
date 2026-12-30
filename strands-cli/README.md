@@ -765,7 +765,7 @@ servers run with their stderr discarded, so server diagnostics never print over 
 
 In `/mcp`, select a server and press **→** for its full error, configuration source, and recovery steps. **Enter**
 enables or disables it; the switch shows whether the server is enabled, while the status shows whether it connected.
-Press **R** to retry a failed connection with the loaded settings. Use **/** to search.
+Press **Ctrl+R** to retry a failed connection with the loaded settings. Use **/** to search.
 
 Retry does not reread configuration or environment files. After editing those files, open `/setup` and save to rebuild
 the agent, or restart Strands. New environment variables exported in another shell require a restart. Remote servers

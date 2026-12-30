@@ -64,7 +64,7 @@ describe('error panel layout', () => {
       expect(first).toContain(start)
       expect(first).not.toContain(end)
       expect(first).toContain('界👩‍💻e\u0301')
-      expect(first).toContain('↑↓ / PgUp / PgDn scroll')
+      expect(first).toContain('↑↓ scroll · PgUp/PgDn page · Esc close')
 
       instance.rerender(view(Number.MAX_SAFE_INTEGER))
       await instance.waitUntilRenderFlush()

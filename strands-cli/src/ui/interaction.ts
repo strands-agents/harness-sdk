@@ -333,8 +333,8 @@ export function scrollDetail(
   followTail: boolean,
   step = 3
 ): number {
-  const next = followTail ? Math.max(0, Math.min(current, maximum)) - direction * step : current + direction * step
-  return Math.max(0, Math.min(maximum, next))
+  const start = Math.max(0, Math.min(maximum, current))
+  return Math.max(0, Math.min(maximum, start + (followTail ? -direction : direction) * step))
 }
 
 export function filterPanelRows(
@@ -415,65 +415,39 @@ export function initialPanelFilter(panel: ChatPanel | undefined): string {
   return 'all'
 }
 
-export function cyclePanelFilter(filters: readonly { id: string }[], current: string, direction: number): string {
-  if (filters.length === 0) {
-    return current
-  }
-  const index = Math.max(
-    0,
-    filters.findIndex((filter) => filter.id === current)
-  )
-  return filters[(index + direction + filters.length) % filters.length]!.id
+/** The first area of a panel, or the rows that a panel opens for. */
+export function initialPanelFocus(panel: ChatPanel | undefined): ModelPanelFocus {
+  if (panel?.kind === 'permissions' || panel?.kind === 'settings') return 'providers'
+  if (panel?.kind === 'models' && panel.focusModels) return 'models'
+  return panel?.filters?.length ? 'providers' : 'models'
 }
 
-export function cycleMultiColumnPanelSelection(
-  kind: ChatPanel['kind'],
-  rows: readonly ChatPanelRow[],
-  selected: number,
-  direction: number
-): number | undefined {
-  const columns = multiColumnPanelRows(kind, rows)
-  if (columns.length < 2) {
-    return undefined
-  }
-  const columnIndex = Math.max(
-    0,
-    columns.findIndex((column) => column.includes(selected))
-  )
-  const column = columns[columnIndex]!
-  const rowIndex = Math.max(0, column.indexOf(selected))
-  const nextColumn = columns[(columnIndex + (direction < 0 ? -1 : 1) + columns.length) % columns.length]!
-  return nextColumn[Math.min(rowIndex, nextColumn.length - 1)]
-}
-
-export function moveMultiColumnPanelSelection(
-  kind: ChatPanel['kind'],
+/** The next row of the voice column that holds `selected`. */
+export function moveVoiceSelection(
   rows: readonly ChatPanelRow[],
   selected: number,
   key: Partial<Key>,
   pageSize: number
 ): number | undefined {
-  const column = multiColumnPanelRows(kind, rows).find((candidate) => candidate.includes(selected))
+  const column = voiceColumns(rows).find((candidate) => candidate.includes(selected))
   if (!column) {
     return undefined
   }
-  const next = moveSelection(Math.max(0, column.indexOf(selected)), key, column.length, pageSize)
+  const next = moveSelection(column.indexOf(selected), key, column.length, pageSize)
   return next === undefined ? undefined : column[next]
 }
 
-function multiColumnPanelRows(kind: ChatPanel['kind'], rows: readonly ChatPanelRow[]): number[][] {
-  if (kind === 'voice') {
-    const controls: number[] = []
-    const speakers: number[] = []
-    rows.forEach((row, index) => {
-      if (row.value) {
-        const column = row.section === 'Voice' || row.section === 'Model' ? speakers : controls
-        column.push(index)
-      }
-    })
-    return [controls, speakers].filter((column) => column.length > 0)
-  }
-  return kind === 'export' ? rows.map((_, index) => [index]) : []
+/** Row indexes of the voice panel's two columns, controls then speakers, without an empty column. */
+export function voiceColumns(rows: readonly ChatPanelRow[]): number[][] {
+  const controls: number[] = []
+  const speakers: number[] = []
+  rows.forEach((row, index) => {
+    if (row.value) {
+      const column = row.section === 'Voice' || row.section === 'Model' ? speakers : controls
+      column.push(index)
+    }
+  })
+  return [controls, speakers].filter((column) => column.length > 0)
 }
 
 export function panelPageSize(terminalHeight: number): number {

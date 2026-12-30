@@ -26,7 +26,7 @@ import { useSpinner, mixHexColors } from '../animation.js'
 import stringWidth from 'string-width'
 import { PanelHelpFooter } from '../footer.js'
 import { SPEED_STANDARD, SPEED_ULTRAFAST } from '../chat/panel-state.js'
-import { EFFORT_ROW, effortPanelHints, SPEED_ROW } from './effort-navigation.js'
+import { EFFORT_ROW, SPEED_ROW } from './panel-keys.js'
 import { hash01 } from '../frog-drawing.js'
 
 export function ModelPicker({
@@ -430,7 +430,7 @@ export function EffortPanel({
         />
       ) : null}
       <Box marginTop={gap} width={contentWidth} flexShrink={0}>
-        <PanelHelpFooter width={contentWidth} centered hints={effortPanelHints(panel)} />
+        <PanelHelpFooter width={contentWidth} centered />
       </Box>
     </Box>
   )
