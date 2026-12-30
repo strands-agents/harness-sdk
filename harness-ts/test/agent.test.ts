@@ -856,6 +856,34 @@ describe('createHarness', () => {
       )
       expect(readdirSync(outside)).toEqual([])
     })
+
+    it('refuses a session folder reached through a link in the working directory', async () => {
+      const root = makeTempDir()
+      const outside = join(root, 'outside')
+      mkdirSync(join(root, 'project'), { recursive: true })
+      mkdirSync(outside)
+      symlinkSync(outside, join(root, 'project', '.agent'))
+      const cwd = process.cwd()
+      process.chdir(join(root, 'project'))
+      try {
+        const agent = await createHarness({
+          model: new RetrievingModel(),
+          session: { id: 'linked' },
+          builtinTools: [],
+          builtinPlugins: [],
+          memory: false,
+          skills: false,
+          printer: false,
+        })
+
+        await expect(agent.initialize()).rejects.toThrow(
+          `Refusing to use session folder ${join('.agent', 'sessions', 'linked')}: ${join(process.cwd(), '.agent')} is a symbolic link.`
+        )
+        expect(readdirSync(outside)).toEqual([])
+      } finally {
+        process.chdir(cwd)
+      }
+    })
   })
 
   it.each([
