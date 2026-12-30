@@ -1,0 +1,20 @@
+name: Auto Triage
+
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  id-token: write
+
+jobs:
+  triage:
+    runs-on: strands-agents_ubuntu-latest_4-core
+    timeout-minutes: 5
+    steps:
+      - uses: strands-agents/devtools/strands-factory/action@main
+        with:
+          url: ${{ vars.STRANDLY_ACTIONS_URL }}
+          prompt: |
+            Use the first-response skill on issue #${{ github.event.issue.number }} in this repository, then post the draft reply as one comment on the issue.
+            Do not apply labels or close the issue.
