@@ -13,15 +13,16 @@ import { elementBounds, mouseScrollDirection } from '../interaction.js'
 const WHEEL_ROWS = 3
 const DRAG_INTERVAL_MS = 40
 const MAX_EDGE_ROWS = 4
+const LEFT_BUTTON = 0
 const NO_BUTTON = 3
-/** Set for the wheel and for the buttons past the third. */
-const EXTRA_BUTTONS = 64 | 128
+/** Set in the button of a report for Shift, Alt, Ctrl, and motion. */
+const MODIFIERS = 4 | 8 | 16 | 32
 const NO_SELECTION: readonly ScreenSelectionSegment[] = []
 
 type Point = Pick<MouseInput, 'column' | 'row'>
 type ElementBounds = NonNullable<ReturnType<typeof elementBounds>>
 
-export interface TranscriptScrollState {
+interface TranscriptScrollState {
   /** The first content row on screen, or `undefined` to follow the end. */
   readonly top: number | undefined
   /** A drag is selecting, so the transcript keeps the content it had when the drag began. */
@@ -41,17 +42,16 @@ interface TranscriptDrag {
   /** Rows seen so far, contiguous from content row `first`. Rows that scroll out of view stay here for the copy. */
   first: number
   lines: string[]
-  /** The rows on screen when `lines` was last filled. */
-  visible: { top: number; height: number }
   applied: Point
   timer: ReturnType<typeof setInterval> | undefined
   /** Output arrived during the drag. */
   outdated: boolean
 }
 
-const boxChildren = (element: DOMElement): DOMElement[] =>
+const laidOutChildren = (element: DOMElement): DOMElement[] =>
   element.childNodes.filter(
-    (child): child is DOMElement => child.nodeName === 'ink-box' && child.style.position !== 'absolute'
+    (child): child is DOMElement =>
+      (child.nodeName === 'ink-box' || child.nodeName === 'ink-text') && child.style.position !== 'absolute'
   )
 
 export interface RowAnchor {
@@ -66,7 +66,7 @@ export function anchorsAtRow(content: DOMElement, row: number): RowAnchor[] {
   let element = content
   let offset = row
   while (offset >= 0) {
-    const child = boxChildren(element).find(({ yogaNode }) => {
+    const child = laidOutChildren(element).find(({ yogaNode }) => {
       const height = yogaNode?.getComputedHeight() ?? 0
       return height > 0 && yogaNode!.getComputedTop() + height > offset
     })
@@ -89,7 +89,7 @@ export function rowWithin(element: DOMElement, content: DOMElement): number | un
 }
 
 const topRow = (viewport: DOMElement): number => {
-  const [content] = boxChildren(viewport)
+  const [content] = laidOutChildren(viewport)
   return content?.yogaNode ? 0 - content.yogaNode.getComputedTop() : 0
 }
 
@@ -124,7 +124,7 @@ function selectRows(drag: TranscriptDrag, focus: Point, from: number, to: number
 }
 
 /** Where the transcript is scrolled to, and the drag that selects its text. */
-export class TranscriptScroll {
+class TranscriptScroll {
   private readonly _copyText: (text: string) => void
   private readonly _listeners = new Set<() => void>()
   private _state: TranscriptScrollState = { top: undefined, held: false, selection: NO_SELECTION }
@@ -212,7 +212,6 @@ export class TranscriptScroll {
       leftPressRow: false,
       first: top,
       lines,
-      visible: { top, height: bounds.height },
       applied: mouse,
       timer: undefined,
       outdated: false,
@@ -229,9 +228,8 @@ export class TranscriptScroll {
       this._ignoreRelease = false
       return mouse.action === 'release'
     }
-    const button = mouse.button & 3
-    const otherButton = button === 1 || button === 2 || (mouse.button & EXTRA_BUTTONS) !== 0
-    if (mouse.action !== 'move' && scroll === undefined && otherButton) return true
+    const button = mouse.button & ~MODIFIERS
+    if (mouse.action !== 'move' && scroll === undefined && button !== LEFT_BUTTON) return true
     if (mouse.action === 'press' && scroll === undefined) {
       this.cancel()
       this._ignoreRelease = false
@@ -317,7 +315,7 @@ export class TranscriptScroll {
       return undefined
     }
     const top = topRow(this._viewport)
-    if ((top !== drag.visible.top || bounds.height !== drag.visible.height) && !this._readRows(drag, top, bounds)) {
+    if (!this._readRows(drag, top, bounds)) {
       this.cancel()
       return undefined
     }
@@ -345,14 +343,13 @@ export class TranscriptScroll {
       ]
       drag.first = Math.min(drag.first, top)
     }
-    drag.visible = { top, height }
     return true
   }
 
   private _moveTo(row: number): void {
     const drag = this._drag
     // A drag moves at most one screen past what it has read, so the copy has no gap.
-    const lowest = drag ? Math.max(0, drag.first - drag.visible.height) : 0
+    const lowest = drag ? Math.max(0, drag.first - (this._visibleBounds()?.height ?? 0)) : 0
     const highest = drag ? drag.first + drag.lines.length : this._maximum
     const top = Math.max(lowest, Math.min(highest, row))
     this._update({ top: top >= this._maximum ? undefined : top })

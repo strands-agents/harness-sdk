@@ -52,6 +52,7 @@ export async function mountChat({
     settings: { animations: false },
     runtime: { model: 'model-00', cwd: '/work' },
     devCommands,
+    nextWorkingWord: () => 'Working',
   })
   const view = await mountElement(createElement(ChatApp, { controller }), columns, rows)
   mounted.push({ instance: view.instance, controller })

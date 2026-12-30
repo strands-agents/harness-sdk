@@ -5,6 +5,7 @@ import {
   useEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactElement,
   type ReactNode,
 } from 'react'
@@ -159,12 +160,19 @@ export function useFadeAnsi(text: string): string {
     // eslint-disable-next-line no-control-regex -- ANSI color sequences begin with ESC.
     /\u001b\[(38|48);2;(\d+);(\d+);(\d+)m/g,
     (_match: string, layer: string, red: string, green: string, blue: string): string => {
-      const color = `#${[red, green, blue].map((channel) => Number(channel).toString(16).padStart(2, '0')).join('')}`
+      const color = hexColor([red, green, blue].map(Number))
       const blended = mixHexColors(fade.background, color, fade.progress)
-      const channels = [1, 3, 5].map((offset) => Number.parseInt(blended.slice(offset, offset + 2), 16))
-      return `\u001b[${layer};2;${channels.join(';')}m`
+      return `\u001b[${layer};2;${colorChannels(blended).join(';')}m`
     }
   )
+}
+
+export function colorChannels(hex: string): number[] {
+  return [1, 3, 5].map((offset) => Number.parseInt(hex.slice(offset, offset + 2), 16))
+}
+
+export function hexColor(channels: readonly number[]): string {
+  return `#${channels.map((channel) => channel.toString(16).padStart(2, '0')).join('')}`
 }
 
 export function mixHexColors(from: string, to: string, progress: number): string {
@@ -172,14 +180,8 @@ export function mixHexColors(from: string, to: string, progress: number): string
     return to
   }
   const amount = Math.max(0, Math.min(1, progress))
-  const channels = [1, 3, 5].map((offset) => {
-    const start = Number.parseInt(from.slice(offset, offset + 2), 16)
-    const end = Number.parseInt(to.slice(offset, offset + 2), 16)
-    return Math.round(start + (end - start) * amount)
-      .toString(16)
-      .padStart(2, '0')
-  })
-  return `#${channels.join('')}`
+  const ends = colorChannels(to)
+  return hexColor(colorChannels(from).map((start, index) => Math.round(start + (ends[index]! - start) * amount)))
 }
 
 export const PARTY_FRAME_INTERVAL_MS = 80
@@ -201,14 +203,32 @@ export function usePartyFrame(active: boolean): number {
 
 const SPINNER_FRAMES = ['|', '/', '-', '\\'] as const
 
+const SPINNER_INTERVAL_MS = 100
+
+let spinnerFrame = 0
+let spinnerTimer: ReturnType<typeof setInterval> | undefined
+const spinnerListeners = new Set<() => void>()
+
+/** All spinners share one clock, so that a tick draws the screen once however many of them turn. */
+function subscribeSpinner(listener: () => void): () => void {
+  spinnerListeners.add(listener)
+  spinnerTimer ??= setInterval(() => {
+    spinnerFrame++
+    for (const notify of spinnerListeners) notify()
+  }, SPINNER_INTERVAL_MS)
+  return () => {
+    spinnerListeners.delete(listener)
+    if (spinnerListeners.size > 0) return
+    clearInterval(spinnerTimer)
+    spinnerTimer = undefined
+  }
+}
+
+const subscribeNothing = (): (() => void) => () => {}
+
 export function useSpinner(active: boolean, animate: boolean): string {
-  const [frame, setFrame] = useState(0)
-  useEffect(() => {
-    if (!active || !animate) {
-      return
-    }
-    const timer = setInterval(() => setFrame((value) => value + 1), 100)
-    return (): void => clearInterval(timer)
-  }, [active, animate])
+  const turning = active && animate
+  const getFrame = (): number => (turning ? spinnerFrame : 0)
+  const frame = useSyncExternalStore(turning ? subscribeSpinner : subscribeNothing, getFrame, getFrame)
   return animate ? SPINNER_FRAMES[frame % SPINNER_FRAMES.length]! : '*'
 }

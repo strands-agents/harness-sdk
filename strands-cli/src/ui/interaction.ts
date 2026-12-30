@@ -11,6 +11,7 @@ import {
 } from './chat/controller.js'
 import { VOICE_CHECK } from './chat/panel-state.js'
 import { listedBackgroundTasks } from './chat/state.js'
+import { chatActivity } from './chat/turn-status.js'
 import { resolveModelTarget } from '../model/selection.js'
 import { COMPOSER_PANEL_HEIGHT, MIN_PROMPT_HEIGHT } from '../terminal/composer.js'
 import { type MouseInput } from '../terminal/mouse-input.js'
@@ -192,6 +193,11 @@ export function composerPanelHeight(
     party ? 3 : 1,
     terminalHeight - composerStatusLayout(snapshot, terminalHeight, terminalWidth).height - 2
   )
+  return panelHeightIn(availableHeight, snapshot, terminalWidth, party)
+}
+
+/** The rows that the open panel takes of `availableHeight`. */
+function panelHeightIn(availableHeight: number, snapshot: ChatSnapshot, terminalWidth: number, party = false): number {
   if (snapshot.panel?.kind === 'error') {
     return errorPanelLayout(snapshot.panel, Math.max(1, terminalWidth - 2), Math.min(10, availableHeight)).height
   }
@@ -234,29 +240,45 @@ function voiceStatusRows(snapshot: ChatSnapshot, terminalWidth: number): number 
 function composerStatusRows(snapshot: ChatSnapshot, terminalWidth: number): number {
   return (
     snapshot.pendingSteering.length +
-    (snapshot.queuedPrompts.length > 0 || snapshot.status === 'interrupting'
-      ? Math.max(1, snapshot.queuedPrompts.length)
-      : 0) +
+    snapshot.queuedPrompts.length +
     Number(snapshot.mcpStartup !== undefined) +
     voiceStatusRows(snapshot, terminalWidth)
   )
 }
 
+/**
+ * The rows of the line that says what the chat does, in at most `room` rows. The blank row below it is the place of the
+ * first waiting message, so that neither that message nor the end of the turn moves the conversation.
+ */
+function turnStatusRows(snapshot: ChatSnapshot, room: number): number {
+  const activity = chatActivity(snapshot)
+  if (!activity) return 0
+  const messages = snapshot.pendingSteering.length + snapshot.queuedPrompts.length
+  const rows = activity === 'waitingForResponse' || messages === 0 ? 2 : 1
+  return Math.max(0, Math.min(rows, room))
+}
+
+/** The rows around the message box: `turnRows` for what the chat does, then those that scroll, then those below it. */
 export function composerStatusLayout(
   snapshot: ChatSnapshot,
   terminalHeight: number,
   terminalWidth: number
-): { height: number; viewportHeight: number; maxScroll: number } {
+): { height: number; turnRows: number; viewportHeight: number; maxScroll: number } {
   const rows = composerStatusRows(snapshot, terminalWidth)
   const height = Math.min(rows, Math.max(2, Math.floor(terminalHeight / 3)))
   const viewportHeight = height - Number(rows > height)
   const backgroundHeight = Number(listedBackgroundTasks(snapshot).length > 0)
+  const otherRows =
+    height + backgroundHeight + Number(snapshot.parentAgent !== undefined) + Number((snapshot.devJobs?.length ?? 0) > 0)
+  const room = terminalHeight - otherRows - 2
+  // A panel in the message box comes first: an approval must show its choices, and no panel is resized when a turn ends.
+  const boxRows = isComposerPanel(snapshot.panel?.kind)
+    ? panelHeightIn(Math.max(1, room), snapshot, terminalWidth)
+    : MIN_PROMPT_HEIGHT
+  const turnRows = turnStatusRows(snapshot, room - boxRows)
   return {
-    height:
-      height +
-      backgroundHeight +
-      Number(snapshot.parentAgent !== undefined) +
-      Number((snapshot.devJobs?.length ?? 0) > 0),
+    height: turnRows + otherRows,
+    turnRows,
     viewportHeight,
     maxScroll: rows - viewportHeight,
   }

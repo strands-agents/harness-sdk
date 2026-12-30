@@ -14,8 +14,8 @@ What the patch changes, by file in `build/`:
   Shift+Enter is read from terminals that send the xterm "modify other keys" form (`CSI 27;2;13~`).
 - `colorize.js`: on 256-color terminals, as in tmux or over SSH, hex colors use the closest palette entry
   (`ansi256.js`). Chalk turns near-black backgrounds bright green, teal, or gray.
-- `measure-text.js`, `wrap-text.js`: the global caches are gone, because they hold thousands of versions of a reply that
-  streams in.
+- `wrap-text.js`: the space that a row breaks at does not start the next row. The global cache is gone, as in
+  `measure-text.js`, because it holds thousands of versions of a reply that streams in.
 - `line-update.js`: a changed line whose unchanged start is not ASCII is written whole, because terminals disagree on
   its width.
 - `ink.js`: a resize draws one frame, after the components have measured themselves, and replaces a fullscreen frame row

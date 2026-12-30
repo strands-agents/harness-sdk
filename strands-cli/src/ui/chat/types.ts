@@ -388,6 +388,8 @@ export interface ChatSnapshot {
   tasks: readonly ChatTask[]
   context: ChatContextUsage
   status: 'idle' | 'running' | 'interrupting' | 'closed'
+  /** What the status line calls the plain work of the running turn. */
+  workingWord?: string
   /** Present only while MCP servers are still connecting. */
   mcpStartup?: ChatMcpStartup
   composerStatus?: string
@@ -448,6 +450,8 @@ export interface ChatControllerOptions {
   useExportedProject?: (path: string) => void
   saveAgentOptions?: (change: { model?: string; effort?: ProfileEffort }) => Promise<unknown>
   peerEndpointId?: string
+  /** Names the plain work of a turn that starts; a random word by default. */
+  nextWorkingWord?: () => string
 }
 
 export interface ChatErrorOptions {

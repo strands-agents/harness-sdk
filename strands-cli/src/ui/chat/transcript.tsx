@@ -146,7 +146,6 @@ function measuredHeight(cache: TranscriptMeasurementCache, turn: ChatTurn, heigh
 export const TranscriptViewport = memo(function TranscriptViewport({
   header,
   approvalToolName,
-  interruptKey,
   settings,
   top,
   held = false,
@@ -166,7 +165,6 @@ export const TranscriptViewport = memo(function TranscriptViewport({
   activeTurn?: ChatTurn
   /** The tool whose call is paused on an open approval prompt. */
   approvalToolName?: string
-  interruptKey?: string
   notices: readonly ChatNotice[]
   settings: ChatSnapshot['settings']
   /** The first content row to show; without it the view follows the end. */
@@ -259,6 +257,7 @@ export const TranscriptViewport = memo(function TranscriptViewport({
     margin
   )
   renderedPlanRef.current = plan
+  const hasTurns = turns.length > 0 || activeTurn !== undefined
   const visibleUnits = completedUnits.slice(plan.window.start, plan.window.end)
   const inputs = [cache, completedUnits, activeTurn, activeExpandedKey, top, rows, header, settings]
   if (inputs.some((input, index) => input !== measurementRenders.current.inputs[index])) {
@@ -360,17 +359,13 @@ export const TranscriptViewport = memo(function TranscriptViewport({
             </Box>
             <Box flexGrow={1} />
             <Box ref={rootNoticesRef} flexDirection="column">
-              {rootNotices.map((notice) => (
-                <NoticeView key={notice.id} notice={notice} />
-              ))}
+              <Notices notices={rootNotices} last={!hasTurns} />
             </Box>
           </>
         ) : (
           <Box ref={rootNoticesRef} flexDirection="column">
             {header}
-            {rootNotices.map((notice) => (
-              <NoticeView key={notice.id} notice={notice} />
-            ))}
+            <Notices notices={rootNotices} last={!hasTurns} />
           </Box>
         )}
         {plan.window.before > 0 ? <Box height={plan.window.before} flexShrink={0} /> : null}
@@ -389,9 +384,7 @@ export const TranscriptViewport = memo(function TranscriptViewport({
               expandedToolGroups={expandedToolGroups}
               {...(onToolGroupElement ? { onToolGroupElement } : {})}
             />
-            {turnNotices.map((notice) => (
-              <NoticeView key={notice.id} notice={notice} />
-            ))}
+            <Notices notices={turnNotices} />
           </Box>
         ))}
         {plan.window.after > 0 ? <Box height={plan.window.after} flexShrink={0} /> : null}
@@ -401,14 +394,11 @@ export const TranscriptViewport = memo(function TranscriptViewport({
               turn={activeTurn}
               settings={settings}
               {...(approvalToolName !== undefined ? { approvalToolName } : {})}
-              {...(interruptKey ? { interruptKey } : {})}
               active
               expandedToolGroups={expandedToolGroups}
               {...(onToolGroupElement ? { onToolGroupElement } : {})}
             />
-            {activeNotices.map((notice) => (
-              <NoticeView key={notice.id} notice={notice} />
-            ))}
+            <Notices notices={activeNotices} />
           </Box>
         ) : null}
         {coveredBottomRows > 0 ? (
@@ -443,6 +433,18 @@ export function SelectionOverlay({
         </Box>
       ))}
     </>
+  )
+}
+
+/** Like a turn, notices leave a blank row below them. */
+function Notices({ notices, last = false }: { notices: readonly ChatNotice[]; last?: boolean }): ReactElement | null {
+  if (notices.length === 0) return null
+  return (
+    <Box flexDirection="column" marginBottom={last ? 0 : 1}>
+      {notices.map((notice) => (
+        <NoticeView key={notice.id} notice={notice} />
+      ))}
+    </Box>
   )
 }
 

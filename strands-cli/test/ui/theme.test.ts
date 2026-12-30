@@ -311,7 +311,7 @@ describe('themed Ink output', () => {
     const watcher = observeTerminalColorMode(source, output)
     source.write('\u001b]11;rgb:0000/0000/0000\u001b\\')
     await watcher.ready
-    const child = h(Markdown, { children: '# Stable **heading**' })
+    const child = h(Markdown, { children: '- Stable **item**' })
     const tree = (config = settings()) => h(ThemeProvider, { settings: config, children: child })
     const instance = render(tree(), {
       stdin: watcher.input,

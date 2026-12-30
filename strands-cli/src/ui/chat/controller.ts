@@ -87,6 +87,7 @@ import {
   readyBackgroundGeneration,
 } from './state.js'
 import { TurnProjector, projectFailedTurns, projectMessages } from './projector.js'
+import { nextWorkingWord } from './working-words.js'
 import {
   type ChatBackend,
   type ChatInput,
@@ -204,6 +205,7 @@ interface TurnExecution {
   sent?: ChatInputWithAttachments
   /** The peer messages given to the model in this turn. */
   peers: PendingPeerSubmission[]
+  workingWord?: string
 }
 
 export class ChatController implements ChatControllerApi {
@@ -215,6 +217,7 @@ export class ChatController implements ChatControllerApi {
   private readonly _panelStack: ChatPanel[] = []
   private readonly _skillDetails = new Map<string, SkillInfo>()
   private readonly _sessions: ChatSessionRuntime | undefined
+  private readonly _nextWorkingWord: () => string
 
   private _sessionCache: SessionList | undefined
   private _sessionRefresh: Promise<SessionList> | undefined
@@ -300,6 +303,7 @@ export class ChatController implements ChatControllerApi {
     this.peerEndpointId = options.peerEndpointId
     this._backend = backend
     this._sessions = options.sessions
+    this._nextWorkingWord = options.nextWorkingWord ?? nextWorkingWord
     this._skills = options.skills
     for (const name of options.skillNames ?? []) {
       this._skillNames.add(name.toLowerCase())
@@ -920,6 +924,8 @@ export class ChatController implements ChatControllerApi {
       presentationAbort,
       ...(sent ? { sent } : {}),
       peers: [...peers],
+      // The status line of a turn with a source names the source instead.
+      ...(turnSource ? {} : { workingWord: this._nextWorkingWord() }),
     }
     let failed = false
     let toolOutputEmitTimer: ReturnType<typeof setTimeout> | undefined
@@ -1712,6 +1718,7 @@ export class ChatController implements ChatControllerApi {
       tasks: this._tasks.map(cloneTask),
       context: { ...this._context },
       status: this._closed ? 'closed' : (this._execution?.phase ?? 'idle'),
+      ...(this._execution?.workingWord ? { workingWord: this._execution.workingWord } : {}),
       ...(this._mcpStartup ? { mcpStartup: { ...this._mcpStartup } } : {}),
       ...(this._composerStatus ? { composerStatus: this._composerStatus } : {}),
       ...(this._panel ? { panel: makePanel(this._panel.id, this._panel) } : {}),

@@ -14,6 +14,8 @@ import {
   normalizeDetailText,
   sanitizeTerminalText,
   truncateText,
+  trimBlankLines,
+  trimProse,
   wrapCells,
   wrapWords,
 } from '../terminal/text.js'
@@ -172,10 +174,10 @@ function activityDetailLines(activity: BackgroundAgentActivity, width: number, p
     if (entry.type !== 'tool') {
       if (entry.type === 'reasoning') {
         push('◇ Reasoning', { color: palette.warning, bold: true })
-        push(entry.text, { dimColor: true }, '  ')
+        push(trimProse(entry.text), { dimColor: true }, '  ')
       } else {
         push(`◆ ${activity.name}`, { color: palette.accent, bold: true })
-        push(entry.text, {}, '  ')
+        push(trimBlankLines(entry.text), {}, '  ')
       }
       continue
     }
@@ -189,7 +191,6 @@ function activityDetailLines(activity: BackgroundAgentActivity, width: number, p
       backgroundColor: palette.surface,
     })
     if (entry.result) {
-      push('result', { dimColor: true }, '  ')
       for (const resultLine of normalizeDetailText(entry.result).split('\n')) {
         push(resultLine, { dimColor: true }, '  │ ')
       }
@@ -362,13 +363,17 @@ export function metadataPlacements(
 export function formatTurnMetrics(durationMs: number | undefined, totalTokens: number | undefined): string {
   return [
     durationMs !== undefined ? `Worked for ${formatDuration(durationMs)}` : undefined,
-    totalTokens !== undefined ? `${totalTokens.toLocaleString('en-US')} tokens used` : undefined,
+    formatTokensUsed(totalTokens),
   ]
     .filter((value) => value !== undefined)
     .join(' · ')
 }
 
-function formatDuration(durationMs: number): string {
+export function formatTokensUsed(totalTokens: number | undefined): string | undefined {
+  return totalTokens === undefined ? undefined : `${totalTokens.toLocaleString('en-US')} tokens used`
+}
+
+export function formatDuration(durationMs: number): string {
   if (durationMs < 100) {
     return '<0.1s'
   }

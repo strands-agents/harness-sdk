@@ -1826,8 +1826,10 @@ describe('ChatView', () => {
       .split('\n')
       .map((line) => line.trim())
     const prompt = lines.indexOf('inspect this')
-    expect(lines[prompt + 1]).toBe('')
-    expect(lines[prompt + 2]).toContain('Tool activity')
+    // Comfortable spacing ends the band around the prompt with a row of its own, above the gap.
+    const blank = transcriptSpacing === 'compact' ? [''] : ['', '']
+    expect(lines.slice(prompt + 1, prompt + 1 + blank.length)).toEqual(blank)
+    expect(lines[prompt + 1 + blank.length]).toContain('Tools · 4 calls')
   })
 
   // https://github.com/strands-agents/harness-sdk/issues/4839
@@ -2164,9 +2166,11 @@ describe('ChatView', () => {
       terminalHeight: 30,
     })
 
-    expect(output).toContain('Interrupting')
-    expect(output).toContain('1/1')
-    expect(output).toContain('Use a different approach')
+    const lines = output.split('\n')
+    const interrupting = lines.findIndex((line) => line.includes('Interrupting'))
+    expect(interrupting).toBeGreaterThan(-1)
+    expect(lines[interrupting + 1]).toContain('◇ Queued · Use a different approach')
+    expect(output.match(/Interrupting/gu)).toHaveLength(1)
     expect(output).toContain('Edit')
   })
 

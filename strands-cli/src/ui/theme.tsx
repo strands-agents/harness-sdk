@@ -18,10 +18,15 @@ import {
   type ThemeColors,
 } from './chat/types.js'
 import { currentCanvasColor, currentColorMode, subscribeColorMode } from '../terminal/theme-detection.js'
-import { useFadeAnsi, useFadeColor } from './animation.js'
+import { colorChannels, hexColor, mixHexColors, useFadeAnsi, useFadeColor } from './animation.js'
 
 // `canvas` is the terminal's reported background color; the palette background stands in when the terminal does not report one.
-export type Theme = ThemeColors & { mode: ResolvedColorMode; canvas: string }
+// `band` is behind the messages of the user, a step from `canvas` so that it shows on any terminal background, and from
+// the palette background on a darker one, so that it stays lighter than `surface`.
+export type Theme = ThemeColors & { mode: ResolvedColorMode; canvas: string; band: string }
+
+// Less in light gives a white terminal of 256 colors the same gray for the band and `surface`.
+const BAND_STRENGTH = { dark: 0.14, light: 0.12 } satisfies Record<ResolvedColorMode, number>
 
 const BASE_COLORS = {
   dark: {
@@ -59,6 +64,13 @@ const BASE_COLORS = {
 // The closest of 256 colors to either dark diff background is a gray, which hides whether a line was added or removed.
 const DARK_DIFF_256 = { diffAdd: 'ansi256(22)', diffRemove: 'ansi256(52)' }
 
+function bandColor(mode: ResolvedColorMode, canvas: string): string {
+  const { background, foreground } = BASE_COLORS[mode]
+  const floor = mode === 'dark' ? colorChannels(background) : [0, 0, 0]
+  const from = hexColor(colorChannels(canvas).map((channel, index) => Math.max(channel, floor[index]!)))
+  return mixHexColors(from, foreground, BAND_STRENGTH[mode])
+}
+
 const ACCENTS = {
   green: { light: '#007439', dark: '#00cc60' },
   minimal: { light: '#35424a', dark: '#d2d9dd' },
@@ -74,11 +86,13 @@ export function getTheme(settings: ThemeSettings, detectedMode?: ResolvedColorMo
   const mode = detectedMode ?? currentColorMode()
   // A supplied mode renders a preview, not the live terminal, so the detected canvas does not apply.
   const detectedCanvas = detectedMode === undefined ? currentCanvasColor() : undefined
+  const shownCanvas = canvas ?? detectedCanvas ?? BASE_COLORS[mode].background
   return {
     ...BASE_COLORS[mode],
     ...(chalk.level === 2 && mode === 'dark' ? DARK_DIFF_256 : {}),
     accent: ACCENTS[settings.frogTheme][mode],
-    canvas: canvas ?? detectedCanvas ?? BASE_COLORS[mode].background,
+    canvas: shownCanvas,
+    band: bandColor(mode, shownCanvas),
     mode,
   }
 }

@@ -45,16 +45,22 @@
 \ No newline at end of file
 --- a/build/wrap-text.js
 +++ b/build/wrap-text.js
-@@ -1,8 +1,6 @@
+@@ -1,8 +1,12 @@
  import wrapAnsi from 'wrap-ansi';
  import cliTruncate from 'cli-truncate';
  import { styledCharsFromTokens, styledCharsToString, tokenize, } from '@alcalzone/ansi-tokenize';
 -import QuickLRU from 'quick-lru';
 -export const wrapTextCache = new QuickLRU({ maxSize: 4096 });
++const STYLE = '(?:\u001B\\[[\\d;:]*m|\u001B\\]8;[^\u0007\u001B]*(?:\u0007|\u001B\\\\))';
++const ROW_START = new RegExp(`\n(?:${STYLE}| )+`, 'g');
++const SPACES = new RegExp(`(${STYLE})| `, 'g');
++const EMPTY_ROW = new RegExp(`\n(${STYLE}*)(?=\n|$)`, 'g');
++// `rows` is one wrapped line. A space that does not fit any more is the line break itself, so it starts no row and takes none of its own.
++const dropBreakSpaces = (rows) => rows.replace(ROW_START, start => start.replace(SPACES, '$1')).replace(EMPTY_ROW, '$1');
  const wrapText = (text, maxWidth, wrapType) => {
      // `wrapAnsi` only breaks a row once something is on it, so wrapping into zero columns puts every character on its own row and the layout height grows to the character count. Text with no room keeps its natural width instead, like any other content that does not fit. Truncation is left alone: it cuts to nothing at zero columns.
      if (maxWidth <= 0 && (wrapType === 'wrap' || wrapType === 'hard')) {
-@@ -12,14 +10,6 @@
+@@ -12,20 +16,12 @@
      if (maxWidth > 0 && maxWidth < 1) {
          maxWidth = 1;
      }
@@ -68,8 +74,18 @@
 -    }
      let wrappedText = text;
      if (wrapType === 'wrap') {
+-        wrappedText = wrapAnsi(text, maxWidth, {
+-            trim: false,
+-            hard: true,
+-        });
++        wrappedText = text
++            .split('\n')
++            .map(line => dropBreakSpaces(wrapAnsi(line, maxWidth, { trim: false, hard: true })))
++            .join('\n');
+     }
+     else if (wrapType === 'hard') {
          wrappedText = wrapAnsi(text, maxWidth, {
-@@ -60,7 +50,6 @@
+@@ -60,7 +56,6 @@
              .map(line => cliTruncate(line, maxWidth, { position }))
              .join('\n');
      }
@@ -160,14 +176,14 @@
 +        let lineCount = 1;
 +        for (let index = text.indexOf('\n'); index !== -1; index = text.indexOf('\n', index + 1)) {
 +            lineCount++;
-         }
--        let lines = characterLines.map(line => styledCharsToString(line));
++        }
 +        if (y + lineCount <= 0 || y >= output.length ||
 +            (clip && (isClipEmpty(clip) ||
 +                (typeof clip.y1 === 'number' && typeof clip.y2 === 'number' &&
 +                    (y + lineCount <= clip.y1 || y >= clip.y2))))) {
 +            return;
-+        }
+         }
+-        let lines = characterLines.map(line => styledCharsToString(line));
 +        // Rows keep the styles that were open at their start, so they can be clipped one by one.
 +        let lines = getRows(text);
          if (clip) {

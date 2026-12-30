@@ -88,6 +88,16 @@ export function expandTabs(value: string): string {
   return value.replaceAll('\t', '    ')
 }
 
+/** Drops the blank lines at both ends, and keeps the indentation of the first line. */
+export function trimBlankLines(value: string): string {
+  return value.replace(/^\s*\n/u, '').trimEnd()
+}
+
+/** Also leaves at most one blank line between two paragraphs. */
+export function trimProse(value: string): string {
+  return trimBlankLines(value).replace(/\n\s*\n/gu, '\n\n')
+}
+
 export function normalizeDetailText(value: string): string {
   return expandTabs(value).replaceAll('\r', '')
 }

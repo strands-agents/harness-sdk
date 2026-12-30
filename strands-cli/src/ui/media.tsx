@@ -6,7 +6,7 @@ import type { ChatAttachment, ChatAttachmentSummary, ChatMediaContent, ChatToolR
 import { Box, Text, useTheme } from './theme.js'
 import { Box as InkBox, Text as InkText, type DOMElement } from '#ink'
 import { formatValue } from './presentation.js'
-import { expandTabs, sanitizeTerminalText } from '../terminal/text.js'
+import { expandTabs, sanitizeTerminalText, trimBlankLines } from '../terminal/text.js'
 import { useThumbnail, type Thumbnail } from './thumbnail.js'
 
 const REMOVE_LABEL = ' ✕ '
@@ -249,7 +249,7 @@ export function ToolResultContentView({ content }: { content: readonly ChatToolR
         if (item.type === 'text' || item.type === 'json') {
           return (
             <Text key={`${item.type}-${index}`} dimColor>
-              {item.type === 'text' ? expandTabs(item.text) : formatValue(item.value)}
+              {item.type === 'text' ? trimBlankLines(expandTabs(item.text)) : formatValue(item.value)}
             </Text>
           )
         }

@@ -1,9 +1,9 @@
-import { useCallback, useMemo, useSyncExternalStore, type ReactElement, type ReactNode, type Ref } from 'react'
+import { useCallback, useMemo, useRef, useSyncExternalStore, type ReactElement, type ReactNode, type Ref } from 'react'
 import type { DOMElement } from '#ink'
 import stringWidth from 'string-width'
 import { isRecord } from '../../values.js'
 
-import type { ChatAttachment, ChatConfigurationLanguage, ChatTask } from '../../agent/types.js'
+import type { ChatAttachment, ChatConfigurationLanguage, ChatTask, ChatTurn } from '../../agent/types.js'
 import type {
   ChatMcpStartup,
   ChatPanel,
@@ -58,6 +58,7 @@ import {
   useIntroPlaying,
 } from '../startup.js'
 import { SelectionOverlay, TranscriptViewport } from './transcript.js'
+import { TurnStatusLine } from './turn-status.js'
 import { MarkdownWidthContext } from '../markdown.js'
 import { PARTY_FRAME_INTERVAL_MS, usePartyFrame, useSpinner, FadeIn } from '../animation.js'
 import { Box, Text, ThemeProvider, useTheme } from '../theme.js'
@@ -335,7 +336,6 @@ function ChatViewContent({
   const maxEffort = composerPanel?.kind === 'effort' && isMaxEffort(composerPanel.slider)
   const composerPanelOutlined = isOutlinedComposerPanel(composerPanel)
   const showCommandPicker = resolvedCommandAssistance !== undefined && !snapshot.panel
-  const showQueueStatus = snapshot.queuedPrompts.length > 0 || snapshot.status === 'interrupting'
   const showVoiceStatus = snapshot.voice !== undefined && snapshot.voice.status !== 'off'
   const activeBackgroundTasks = listedBackgroundTasks(snapshot)
   const backgroundTaskIndex = Math.max(
@@ -347,7 +347,11 @@ function ChatViewContent({
   const composerSpinner = useSpinner(Boolean(snapshot.composerStatus), snapshot.settings.animations)
   const mcpStartupSpinner = useSpinner(snapshot.mcpStartup !== undefined, snapshot.settings.animations)
   const partyFrame = usePartyFrame((party || maxEffort) && snapshot.settings.animations)
-  const statusLayout = composerStatusLayout(snapshot, terminalHeight, terminalWidth)
+  const currentStatusLayout = composerStatusLayout(snapshot, terminalHeight, terminalWidth)
+  const statusLayoutRef = useRef(currentStatusLayout)
+  // Rows that come or go above the message box would move the text being selected.
+  if (!transcriptHeld) statusLayoutRef.current = currentStatusLayout
+  const statusLayout = statusLayoutRef.current
   const statusOffset = Math.max(0, Math.min(statusScroll, statusLayout.maxScroll))
   const canConfigure = snapshot.runtime.tools.some(({ name }) => isConfigurationTool(name))
   const showConfigurationHint =
@@ -359,16 +363,19 @@ function ChatViewContent({
     !snapshot.composerStatus &&
     !clipboardNotice &&
     statusLayout.height === 0
-  const composerStatusRows = statusLayout.height + Number(showConfigurationHint)
+  const { turnRows } = statusLayout
+  // A turn that starts or ends resizes neither the message box nor what is sized with it, so these leave out its rows.
+  const waitingRows = statusLayout.height - turnRows + Number(showConfigurationHint)
+  const composerStatusRows = turnRows + waitingRows
   const editorWidth = Math.max(1, terminalWidth - 2)
-  const suggestionCapacity = Math.max(1, Math.min(5, terminalHeight - composerStatusRows - 10))
+  const suggestionCapacity = Math.max(1, Math.min(5, terminalHeight - waitingRows - 10))
   const suggestionRows = showCommandPicker
     ? Math.min(suggestionCapacity, resolvedSuggestions.length) +
       Number(resolvedCommandAssistance.signature !== undefined) +
       Number(resolvedCommandAssistance.message !== undefined) +
       2
     : 0
-  const editorMaxRows = composerMaxRows(terminalHeight, composerStatusRows + suggestionRows)
+  const editorMaxRows = composerMaxRows(terminalHeight, waitingRows + suggestionRows)
   const editorMaxHeight = Math.max(party ? 3 : 1, terminalHeight - composerStatusRows - suggestionRows - 2)
   const attachmentRows =
     !composerPanel && !snapshot.composerStatus && !snapshot.panel
@@ -393,7 +400,10 @@ function ChatViewContent({
     : editorHeight
   // A panel that would dock to be read (a change to review) keeps that claim when the terminal is too narrow to dock.
   const devPanelShare = devPanel
-    ? devPanelHeight(terminalHeight, composerStatusRows + restingEditorHeight + 2, devPanel.dock?.() === true)
+    ? Math.min(
+        devPanelHeight(terminalHeight, waitingRows + restingEditorHeight + 2, devPanel.dock?.() === true),
+        Math.max(0, terminalHeight - composerStatusRows - restingEditorHeight - 2)
+      )
     : 0
   const devPanelWanted = devPanel?.contentRows?.(Math.max(1, editorWidth - DEV_PANEL_FRAME_COLUMNS))
   const devPanelRows =
@@ -403,6 +413,7 @@ function ChatViewContent({
   const expandedCommandDeckHeight = composerStatusRows + suggestionRows + editorHeight + 2 + devPanelRows
   // An approval waits on the reader, so the chat ends above it instead of continuing underneath.
   const reservedDeckHeight = composerPanel?.kind === 'permission' ? expandedCommandDeckHeight : commandDeckHeight
+  const coveredRows = Math.max(0, expandedCommandDeckHeight - reservedDeckHeight)
   // The dock stays up after a configuration turn ends, until the next prompt starts a turn.
   const configurationTurn = (snapshot.activeTurn ?? snapshot.completedTurns.at(-1))?.entries.some(
     (entry) =>
@@ -434,7 +445,7 @@ function ChatViewContent({
     liveConfiguration !== undefined &&
     (explicitConfiguration || configurationTurn) &&
     (explicitConfiguration || terminalWidth >= CONFIG_DOCK_MIN_TERMINAL_WIDTH) &&
-    topHeight >= (explicitConfiguration ? CONFIG_DOCK_CHROME_HEIGHT : CONFIG_DOCK_MIN_HEIGHT)
+    topHeight + turnRows >= (explicitConfiguration ? CONFIG_DOCK_CHROME_HEIGHT : CONFIG_DOCK_MIN_HEIGHT)
   const wideConfigurationDock =
     (showConfigurationDock || showDockedDevPanel) && terminalWidth >= CONFIG_DOCK_MIN_TERMINAL_WIDTH
   const configDockWidth =
@@ -445,7 +456,7 @@ function ChatViewContent({
   const startupReservedRightWidth = wideConfigurationDock ? configDockWidth + CONFIG_DOCK_GAP : 0
   // The transcript reflows into the space left of the dock instead of running underneath it.
   const transcriptReservedRightWidth = hasActivity ? startupReservedRightWidth : 0
-  const startupRows = terminalHeight - commandDeckHeight
+  const startupRows = terminalHeight - commandDeckHeight + turnRows
   const startupAvailableHeight = startupRows + devPanelRows
   const startupHeader = startupHeaderLayout(
     terminalWidth,
@@ -454,7 +465,8 @@ function ChatViewContent({
     startupContent ? Math.min(startupRows, terminalHeight - STARTUP_CARD_MIN_ROWS) : startupRows
   )
   const startupCard = startupCardLayout(terminalHeight, startupHeader)
-  const voiceFrogTop = terminalHeight - expandedCommandDeckHeight - VOICE_FROG_HEIGHT
+  // The turn line ends beside the frog, which therefore stays put when a turn starts.
+  const voiceFrogTop = terminalHeight - expandedCommandDeckHeight + turnRows - VOICE_FROG_HEIGHT
   const voiceFrogCoversLogo =
     !hasActivity &&
     voiceFrogTop <= startupHeader.paddingTop + startupHeader.lockupHeight &&
@@ -470,6 +482,10 @@ function ChatViewContent({
   const startupLogoRows = Math.min(
     startupContent ? startupCard.top + startupCard.padding : conversationLogoRows,
     startupRows
+  )
+  const shownTurns = useMemo(
+    () => (snapshot.status === 'interrupting' ? withLastTurnRunning(snapshot.completedTurns) : snapshot.completedTurns),
+    [snapshot.status, snapshot.completedTurns]
   )
   // A stable header element keeps the memoized transcript from re-rendering on spinner ticks.
   const { settings } = snapshot
@@ -597,8 +613,7 @@ function ChatViewContent({
               <MarkdownWidthContext value={Math.max(1, terminalWidth - 2 - transcriptReservedRightWidth)}>
                 <TranscriptViewport
                   header={startupView}
-                  turns={snapshot.completedTurns}
-                  interruptKey={snapshot.parentAgent ? 'ctrl+c' : 'esc'}
+                  turns={shownTurns}
                   {...(snapshot.panel?.kind === 'permission'
                     ? { approvalToolName: snapshot.panel.request.toolName }
                     : {})}
@@ -612,7 +627,7 @@ function ChatViewContent({
                   {...(snapshot.runtime.devWorkspace
                     ? {
                         noticesAboveTurns: true,
-                        coveredBottomRows: Math.max(0, expandedCommandDeckHeight - reservedDeckHeight),
+                        coveredBottomRows: coveredRows,
                       }
                     : {})}
                   {...(expandedToolGroups ? { expandedToolGroups } : {})}
@@ -692,9 +707,17 @@ function ChatViewContent({
           width={editorWidth}
           height={expandedCommandDeckHeight}
           flexDirection="column"
-          backgroundColor={canvas}
+          // Painted only over text it covers, because every update of a painted row writes the row to its end.
+          {...(coveredRows > 0 ? { backgroundColor: canvas } : {})}
         >
           <Box width="100%" flexShrink={0} flexDirection="column">
+            {turnRows > 0 ? (
+              <TurnStatusLine
+                snapshot={snapshot}
+                width={Math.max(1, editorWidth - (showVoiceFrog ? VOICE_FROG_WIDTH : 0))}
+                rows={turnRows}
+              />
+            ) : null}
             {devPanel ? (
               <DevPanelFrame panel={devPanel} width={editorWidth} height={devPanelRows} {...devPanelFrame} />
             ) : null}
@@ -720,10 +743,9 @@ function ChatViewContent({
                 marginBottom={statusOffset - statusLayout.maxScroll}
               >
                 {snapshot.pendingSteering.length > 0 ? <SteeringSummary prompts={snapshot.pendingSteering} /> : null}
-                {showQueueStatus ? (
+                {snapshot.queuedPrompts.length > 0 ? (
                   <QueuedPromptSummary
                     prompts={snapshot.queuedPrompts}
-                    interrupting={snapshot.status === 'interrupting'}
                     {...(pressedQueuedPrompt ? { pressed: pressedQueuedPrompt } : {})}
                     {...(editingQueuedPromptId ? { editingId: editingQueuedPromptId } : {})}
                     {...(focusedQueuedPrompt ? { focused: focusedQueuedPrompt } : {})}
@@ -937,6 +959,12 @@ function ChatViewContent({
   )
 }
 
+/** Until an interruption is over, the line above the message box says so, and the turn must not say that it ended. */
+function withLastTurnRunning(turns: readonly ChatTurn[]): readonly ChatTurn[] {
+  const last = turns.at(-1)
+  return last?.status === 'cancelled' ? [...turns.slice(0, -1), { ...last, status: 'running' }] : turns
+}
+
 function McpStartupStatus({ startup, spinner }: { startup: ChatMcpStartup; spinner: string }): ReactElement {
   const { foreground, error } = useTheme()
   if (startup.settled) {
@@ -1143,75 +1171,61 @@ function SteeringSummary({ prompts }: { prompts: ChatSnapshot['pendingSteering']
 
 function QueuedPromptSummary({
   prompts,
-  interrupting,
   pressed,
   editingId,
   focused,
   onActionElement,
 }: {
   prompts: ChatSnapshot['queuedPrompts']
-  interrupting: boolean
   pressed?: QueuedPromptTarget
   editingId?: string
   focused?: QueuedPromptTarget
   onActionElement?: (target: QueuedPromptTarget, element: DOMElement | null) => void
 }): ReactElement {
-  const { warning, accent } = useTheme()
+  const { accent } = useTheme()
   const userPrompts = prompts.filter((prompt) => prompt.source !== 'peer')
   return (
     <Box flexDirection="column" flexShrink={0}>
-      {prompts.length === 0 ? (
-        <Box height={1} paddingX={1}>
-          <Text color={warning}>◇ Interrupting</Text>
-        </Box>
-      ) : (
-        prompts.map((prompt, index) => {
-          const userIndex = prompt.source === 'peer' ? -1 : userPrompts.findIndex((item) => item.id === prompt.id)
-          const prefix =
-            index === 0
-              ? interrupting
-                ? `◇ Interrupting · ${index + 1}/${prompts.length}`
-                : prompts.length === 1
-                  ? '◇ Queued'
-                  : `◇ Queued ${index + 1}/${prompts.length}`
-              : `  Queued ${index + 1}/${prompts.length}`
-          const label =
-            prompt.source === 'peer'
-              ? `Message from ${prompt.from ?? 'agent'}: ${prompt.prompt}`
-              : editingId === prompt.id
-                ? `${queuedPromptLabel(prompt)} · editing · Ctrl+D delete`
-                : queuedPromptLabel(prompt)
-          return (
-            <Box key={prompt.id} height={1} flexShrink={0} paddingX={1}>
-              <Box flexShrink={1} minWidth={0}>
-                <Text wrap="truncate-end">
-                  <Text color={index === 0 && interrupting ? warning : accent}>{prefix}</Text>
-                  <Text dimColor> · {sanitizeTerminalText(label).replaceAll('\n', ' ')}</Text>
-                </Text>
-              </Box>
-              {prompt.source !== 'peer' ? (
-                <Box flexShrink={0}>
-                  {QUEUED_PROMPT_ACTIONS.map(({ action, label }) => (
-                    <QueueButton
-                      key={action}
-                      target={`${prompt.id}:${action}`}
-                      label={label}
-                      disabled={
-                        (action === 'up' && userIndex === 0) ||
-                        (action === 'down' && userIndex === userPrompts.length - 1)
-                      }
-                      active={action === 'edit' && editingId === prompt.id}
-                      {...(pressed ? { pressed } : {})}
-                      {...(focused ? { focused } : {})}
-                      {...(onActionElement ? { onElement: onActionElement } : {})}
-                    />
-                  ))}
-                </Box>
-              ) : null}
+      {prompts.map((prompt, index) => {
+        const userIndex = prompt.source === 'peer' ? -1 : userPrompts.findIndex((item) => item.id === prompt.id)
+        const prefix =
+          prompts.length === 1 ? '◇ Queued' : `${index === 0 ? '◇' : ' '} Queued ${index + 1}/${prompts.length}`
+        const label =
+          prompt.source === 'peer'
+            ? `Message from ${prompt.from ?? 'agent'}: ${prompt.prompt}`
+            : editingId === prompt.id
+              ? `${queuedPromptLabel(prompt)} · editing · Ctrl+D delete`
+              : queuedPromptLabel(prompt)
+        return (
+          <Box key={prompt.id} height={1} flexShrink={0} paddingX={1}>
+            <Box flexShrink={1} minWidth={0}>
+              <Text wrap="truncate-end">
+                <Text color={accent}>{prefix}</Text>
+                <Text dimColor> · {sanitizeTerminalText(label).replaceAll('\n', ' ')}</Text>
+              </Text>
             </Box>
-          )
-        })
-      )}
+            {prompt.source !== 'peer' ? (
+              <Box flexShrink={0}>
+                {QUEUED_PROMPT_ACTIONS.map(({ action, label }) => (
+                  <QueueButton
+                    key={action}
+                    target={`${prompt.id}:${action}`}
+                    label={label}
+                    disabled={
+                      (action === 'up' && userIndex === 0) ||
+                      (action === 'down' && userIndex === userPrompts.length - 1)
+                    }
+                    active={action === 'edit' && editingId === prompt.id}
+                    {...(pressed ? { pressed } : {})}
+                    {...(focused ? { focused } : {})}
+                    {...(onActionElement ? { onElement: onActionElement } : {})}
+                  />
+                ))}
+              </Box>
+            ) : null}
+          </Box>
+        )
+      })}
     </Box>
   )
 }

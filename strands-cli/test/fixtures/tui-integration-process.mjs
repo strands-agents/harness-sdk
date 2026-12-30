@@ -248,6 +248,7 @@ const backend = {
 
 const controller = new ChatController(backend, {
   settings: { animations: false },
+  nextWorkingWord: () => 'Working',
   ...(editorProject
     ? {
         configurationSource: () => ({

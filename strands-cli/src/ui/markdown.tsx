@@ -9,7 +9,7 @@ import { layoutDiagram, NO_BREAK_SPACE, unfencedDiagram } from './markdown-diagr
 import { parseMarkdown, type ParsedMarkdown } from './markdown-parse.js'
 import { layoutTable, withoutPartialRow, type Span, type SpanStyle } from './markdown-table.js'
 import { Text, useTheme, type Theme } from './theme.js'
-import { expandTabs } from '../terminal/text.js'
+import { expandTabs, trimBlankLines } from '../terminal/text.js'
 import { hyperlinkEscapes } from '../terminal/terminal.js'
 
 marked.use({ breaks: true, gfm: true, extensions: [unfencedDiagram] })
@@ -30,8 +30,8 @@ export const Markdown = memo(function Markdown({
   parsed.current = parseMarkdown(streaming ? withoutPartialRow(children) : children, parsed.current)
   const { tokens, definitions } = parsed.current
   return (
-    <Box flexDirection="column">
-      {tokens.map((token, index) => (
+    <Box flexDirection="column" gap={1}>
+      {tokens.filter(isDrawn).map((token, index) => (
         <Block key={`block-${index}`} token={token} width={width} definitions={definitions} />
       ))}
     </Box>
@@ -40,8 +40,24 @@ export const Markdown = memo(function Markdown({
 
 const Block = memo(function Block({ token, ...context }: { token: Token } & Omit<BlockContext, 'theme'>): ReactNode {
   const theme = useTheme()
-  return token.type === 'space' ? <Box height={1} /> : renderBlock(token, 'block', { theme, ...context })
+  return renderBlock(token, 'block', { theme, ...context })
 })
+
+/** The marker of a list item draws its checkbox. */
+const NOT_DRAWN: ReadonlySet<string> = new Set(['space', 'def', 'checkbox'])
+const isDrawn = ({ type }: Token): boolean => !NOT_DRAWN.has(type)
+
+/** A list inside an item sits right under the text that it belongs to. */
+const isBelowGap = (token: Token, above: Token | undefined): boolean =>
+  above !== undefined && !(token.type === 'list' && (above.type === 'text' || above.type === 'paragraph'))
+
+/** Whether a list item holds more than one paragraph and lists, so a blank row sets the next item apart. */
+const isSpacious = ({ tokens }: Tokens.ListItem): boolean =>
+  tokens
+    .filter(isDrawn)
+    .some((token, index) =>
+      token.type === 'list' ? (token as Tokens.List).items.some(isSpacious) : index > 0 || token.type === 'code'
+    )
 
 interface BlockContext {
   theme: Theme
@@ -52,16 +68,12 @@ interface BlockContext {
 function renderBlock(token: Token, key: string, context: BlockContext): ReactNode {
   const { theme, width } = context
   switch (token.type) {
-    case 'def':
-      return null
     case 'heading': {
       const heading = token as Tokens.Heading
       return (
-        <Box key={key} marginTop={heading.depth > 2 ? 0 : 1}>
-          <Prose bold {...(heading.depth <= 2 ? { color: theme.accent } : {})}>
-            {renderInline(heading.tokens, theme, width)}
-          </Prose>
-        </Box>
+        <Prose key={key} bold underline={heading.depth <= 2}>
+          {renderInline(heading.tokens, theme, width)}
+        </Prose>
       )
     }
     case 'paragraph': {
@@ -74,22 +86,22 @@ function renderBlock(token: Token, key: string, context: BlockContext): ReactNod
     }
     case 'code': {
       const { lang = '', text } = token as Tokens.Code
-      return <CodeBlock key={key} language={lang} text={text} width={width - 2} />
+      return <CodeBlock key={key} language={lang} text={text.trimEnd()} width={width - 2} />
     }
     case 'blockquote': {
       const blockquote = token as Tokens.Blockquote
       return (
-        <Box key={key} paddingLeft={1} marginY={1} flexDirection="column" backgroundColor={theme.surface}>
-          {blockquote.tokens.map((child, index) =>
-            renderBlock(child, `${key}-${index}`, { ...context, width: width - 1 })
-          )}
+        <Box key={key} paddingLeft={1} gap={1} flexDirection="column" backgroundColor={theme.surface}>
+          {blockquote.tokens
+            .filter(isDrawn)
+            .map((child, index) => renderBlock(child, `${key}-${index}`, { ...context, width: width - 1 }))}
         </Box>
       )
     }
     case 'list': {
       const list = token as Tokens.List
       return (
-        <Box key={key} flexDirection="column" marginY={1}>
+        <Box key={key} flexDirection="column">
           {list.items.map((item, index) => renderListItem(list, item, index, `${key}-${index}`, context))}
         </Box>
       )
@@ -104,7 +116,9 @@ function renderBlock(token: Token, key: string, context: BlockContext): ReactNod
       )
     default:
       return (
-        <Text key={key}>{expandTabs('text' in token && typeof token.text === 'string' ? token.text : token.raw)}</Text>
+        <Text key={key}>
+          {trimBlankLines(expandTabs('text' in token && typeof token.text === 'string' ? token.text : token.raw))}
+        </Text>
       )
   }
 }
@@ -118,15 +132,25 @@ function renderListItem(
 ): ReactElement {
   const first = list.start === '' ? 1 : list.start
   const marker = item.task ? (item.checked ? '[x]' : '[ ]') : list.ordered ? `${first + index}.` : '•'
+  const previous = list.items[index - 1]
   return (
-    <Box key={key}>
+    <Box key={key} marginTop={previous && isSpacious(previous) ? 1 : 0}>
       <Box width={marker.length + 1} flexShrink={0}>
         <Text color={context.theme.accent}>{marker} </Text>
       </Box>
       <Box flexDirection="column" flexGrow={1}>
-        {item.tokens.map((token, tokenIndex) =>
-          renderBlock(token, `${key}-${tokenIndex}`, { ...context, width: context.width - marker.length - 1 })
-        )}
+        {item.tokens.filter(isDrawn).map((token, tokenIndex, tokens) => {
+          const block = renderBlock(token, `${key}-${tokenIndex}`, {
+            ...context,
+            width: context.width - marker.length - 1,
+          })
+          if (!isBelowGap(token, tokens[tokenIndex - 1])) return block
+          return (
+            <Box key={`${key}-${tokenIndex}`} flexDirection="column" marginTop={1}>
+              {block}
+            </Box>
+          )
+        })}
       </Box>
     </Box>
   )
@@ -144,7 +168,7 @@ const CodeBlock = memo(function CodeBlock({
   const theme = useTheme()
   const diagram = layoutDiagram(text, language, width)
   return (
-    <Box backgroundColor={theme.surface} paddingX={1} marginY={1} flexDirection="column">
+    <Box backgroundColor={theme.surface} paddingX={1} flexDirection="column">
       {language ? <Text dimColor>{expandTabs(language)}</Text> : null}
       <Text color="green">{diagram?.text ?? expandTabs(text)}</Text>
       {diagram?.cutFrom ? <Text dimColor>Cut to fit. Full width: {diagram.cutFrom} columns.</Text> : null}
@@ -164,7 +188,7 @@ const Table = memo(
       width - 2
     )
     return (
-      <Box backgroundColor={theme.surface} paddingX={1} marginY={1}>
+      <Box backgroundColor={theme.surface} paddingX={1}>
         <Text wrap="truncate">{lines.map((line) => paintSpans(line, theme)).join('\n')}</Text>
       </Box>
     )
@@ -176,7 +200,7 @@ const Table = memo(
 )
 
 /** Text whose no-break spaces only guide the wrapping, so that copied text has plain ones. */
-function Prose({ children, ...style }: { children: string; bold?: boolean; color?: string }): ReactElement {
+function Prose({ children, ...style }: { children: string; bold?: boolean; underline?: boolean }): ReactElement {
   return (
     <Transform transform={(line) => line.replaceAll(NO_BREAK_SPACE, ' ')}>
       <Text {...style}>{children}</Text>
@@ -207,7 +231,8 @@ function renderInline(tokens: readonly Token[], theme: Theme, width: number): st
       ? { ...span, text: padCode(span.text, spans[index - 1]?.text ?? '', spans[index + 1]?.text ?? '', width) }
       : span
   )
-  return paintSpans(padded, theme)
+  // A `<br>` on a line of its own is three line breaks.
+  return paintSpans(padded, theme).replace(/\n{3,}/gu, '\n\n')
 }
 
 /** One styled string costs Ink far less to lay out and redraw than an element for each run of text. */
@@ -247,6 +272,8 @@ function inlineSpans(tokens: readonly Token[], style: SpanStyle = {}): Span[] {
         const image = token as Tokens.Image
         return [{ text: `[image: ${expandTabs(image.text || image.href)}]`, style: { ...style, color: 'accent' } }]
       }
+      case 'checkbox':
+        return []
       case 'br':
         return [{ text: '\n', style }]
       case 'html':

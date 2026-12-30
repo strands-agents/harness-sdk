@@ -6,19 +6,16 @@ import { toolActivity, toolGroupActivity } from '../../src/ui/chat/transcript-tu
 import { TurnView } from '../../src/ui/chat/transcript-turn.js'
 import { DEFAULT_CHAT_SETTINGS } from '../../src/ui/chat/types.js'
 import { type ChatTurn } from '../../src/agent/types.js'
-import { sanitizeTerminalText } from '../../src/terminal/text.js'
-import { TURN_ACTIVITY, turnActivity, turnActivityText } from '../../src/ui/chat/transcript-turn.js'
+import { TURN_ACTIVITY, turnActivity, turnActivityText } from '../../src/ui/chat/turn-status.js'
 import { isOnScreenQuestionTool } from '../../src/ui/chat/state.js'
 
-const turn = (source?: ChatTurn['source']): ChatTurn => ({
+const turn: ChatTurn = {
   id: 'turn-1',
   prompt: 'go',
   agentName: 'Strands harness',
   entries: [],
   status: 'running',
-  ...(source ? { source } : {}),
-  ...(source === 'peer' ? { peer: { id: 'peer-1', name: 'Reviewer' } } : {}),
-})
+}
 
 describe('activity status', () => {
   it('pauses only a running tool call and ranks a group by its most pressing member', () => {
@@ -32,31 +29,22 @@ describe('activity status', () => {
     expect(toolGroupActivity(['success'], false)).toBe('succeeded')
   })
 
-  it.each([60, 100])('renders the delayed-response recovery hint at %i columns', (columns) => {
-    const render = (props: Partial<Parameters<typeof TurnView>[0]> = {}): string =>
-      sanitizeTerminalText(
-        renderToString(
-          createElement(TurnView, {
-            turn: { ...turn(), responseDelayed: true },
-            settings: { ...DEFAULT_CHAT_SETTINGS, animations: false },
-            expandedToolGroups: new Set<string>(),
-            active: true,
-            ...props,
-          }),
-          { columns }
-        )
-      ).replace(/\s+/g, ' ')
-
-    expect(render()).toContain('Waiting for model response (esc to interrupt)')
-    expect(render()).toContain('No response for 30s. /exit to close, then resume.')
-    expect(render({ approvalToolName: 'shell' })).not.toContain('No response for 30s')
-    const failed = render({
-      turn: { ...turn(), status: 'error', error: 'Request failed.', recoveryHint: 'Refresh credentials, then retry.' },
-    })
+  it('shows an error and how to recover once the turn failed', () => {
+    const failed = renderToString(
+      createElement(TurnView, {
+        turn: {
+          ...turn,
+          status: 'error',
+          error: 'Request failed.',
+          recoveryHint: 'Refresh credentials, then retry.',
+        },
+        settings: { ...DEFAULT_CHAT_SETTINGS, animations: false },
+        expandedToolGroups: new Set<string>(),
+        active: true,
+      })
+    )
     expect(failed).toContain('Error: Request failed.')
     expect(failed).toContain('Refresh credentials, then retry.')
-    expect(failed).not.toContain('Waiting for model response')
-    expect(render({ active: false })).not.toContain('No response for 30s')
   })
 })
 
@@ -72,7 +60,7 @@ describe('isOnScreenQuestionTool', () => {
 
 describe('the turn line while a question is on screen', () => {
   const asking = (status: 'running' | 'success'): ChatTurn => ({
-    ...turn(),
+    ...turn,
     entries: [{ id: 'tool-1', type: 'tool', toolUseId: 'use-1', name: 'strands_dev_confirm', status, input: {} }],
   })
 

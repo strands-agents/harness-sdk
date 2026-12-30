@@ -615,7 +615,7 @@ describe('a real ask call with its question on screen', () => {
 
     expect(shown).toContain('Describe the optimization you want')
     expect(shown).not.toContain('Ask ×')
-    expect(shown).not.toContain('3 tool calls')
+    expect(shown).not.toContain('3 calls')
     expect(shown).not.toContain('Waiting for your answer')
     expect(shown).not.toContain('Viewing /ask')
     expect(shown).toContain('Enter to send')
