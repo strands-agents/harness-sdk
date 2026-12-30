@@ -1,8 +1,9 @@
 import { systemOpenCommand } from '../../src/terminal/open-url.js'
 import { ChildProcess, spawn } from 'node:child_process'
 import { PassThrough } from 'node:stream'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
+import { resetKeyboardSupport } from '../../src/terminal/keyboard.js'
 import {
   copyTerminalText,
   enterAlternateScreen,
@@ -75,6 +76,20 @@ describe('terminal lifecycle', () => {
     expect(writes[1]).toContain('?25h')
   })
 
+  it('leaves the keyboard and the line wrapping to other programs as they were', () => {
+    resetKeyboardSupport()
+    onTestFinished(resetKeyboardSupport)
+    let written = ''
+    // The second visit is the return from an editor.
+    for (let visit = 1; visit <= 2; visit++) {
+      enterAlternateScreen({ write: (value: string) => (written += value) })()
+      const screens = written.split('\u001b[?1049h').slice(1)
+      expect(screens).toHaveLength(visit)
+      // Each screen has a keyboard protocol of its own.
+      expect(screens.at(-1)).toMatch(/\[>5u.*\[<u.*\[\?1049l.*\[\?7h/su)
+    }
+  })
+
   it('enables all-motion reporting only for hoverable surfaces', () => {
     const writes: string[] = []
     const output = { write: (value: string) => writes.push(value) }
@@ -82,7 +97,7 @@ describe('terminal lifecycle', () => {
     setTerminalMouseMotion(true, output)
     setTerminalMouseMotion(false, output)
 
-    expect(writes).toEqual(['\u001b[?1002l\u001b[?1003h', '\u001b[?1003l\u001b[?1002h'])
+    expect(writes).toEqual(['\u001b[?1002l\u001b[?1003h\u001b[?1006h', '\u001b[?1003l\u001b[?1002h\u001b[?1006h'])
   })
 
   it('shouldStopMouseReportsUntilResumedWhenMouseReportingIsPaused', () => {
@@ -91,7 +106,7 @@ describe('terminal lifecycle', () => {
     const resume = pauseMouseReporting({ write: (value) => writes.push(value) })
     resume()
 
-    expect(writes).toEqual(['\u001b[?1003l\u001b[?1002l', '\u001b[?1003l\u001b[?1002h'])
+    expect(writes).toEqual(['\u001b[?1003l\u001b[?1002l', '\u001b[?1003l\u001b[?1002h\u001b[?1006h'])
   })
 })
 

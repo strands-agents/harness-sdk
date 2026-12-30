@@ -232,11 +232,9 @@ export function ChatApp({
   const editingQueuedPromptId = composer.editing?.id
   const [screenSelection, setScreenSelection] = useState<readonly ScreenSelectionSegment[]>([])
   const { copyText, clipboardNotice } = useClipboard()
-  const [transcript, transcriptState] = useTranscriptScroll(
-    copyText,
-    [width, height, snapshot.conversationId, snapshot.panel?.id],
-    [snapshot.activeTurn, snapshot.completedTurns.length, snapshot.notices.length]
-  )
+  const screenShown = [width, height, snapshot.conversationId, snapshot.panel?.id]
+  const contentShown = [snapshot.activeTurn, snapshot.completedTurns.length, snapshot.notices.length]
+  const [transcript, transcriptState] = useTranscriptScroll(copyText, screenShown, contentShown)
   const [frog, setFrog] = useState<{ id: number; variant: FrogVariant }>()
   const [frogBrandAnimationId, setFrogBrandAnimationId] = useState<number>()
   const [party, setParty] = useState(false)
@@ -257,6 +255,10 @@ export function ChatApp({
   const selectionDragRef = useRef<{ anchor: Pick<MouseInput, 'column' | 'row'>; lines: readonly string[] } | undefined>(
     undefined
   )
+  // The highlight repeats the text that it was dragged over, which would hide what is there now.
+  useLayoutEffect(() => {
+    setScreenSelection((current) => (current.length > 0 ? [] : current))
+  }, [...screenShown, ...contentShown])
   const screenRef = useRef<DOMElement>(null)
   const overlayRef = useRef<DOMElement>(null)
   const panelSliderDraggingRef = useRef(false)

@@ -120,6 +120,7 @@ export function expectRestoredTerminal(result: TuiResult): void {
     mouseTrackingMode: 'none',
     bracketedPasteMode: false,
     synchronizedOutputMode: false,
+    wraparoundMode: true,
   })
   const modes = new Map<string, boolean>()
   for (const [, parameters, action] of controls) {

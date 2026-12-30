@@ -4,14 +4,19 @@ import { fstatSync, writeSync } from 'node:fs'
 import { POP_KEYBOARD_PROTOCOL, popKeyboardProtocol, pushKeyboardProtocol } from './keyboard.js'
 import { sanitizeTerminalText } from './text.js'
 
-const ENTER_ALTERNATE_SCREEN = '\u001b[?1049h\u001b[2J\u001b[H'
+// Some terminals draw an emoji wider than Ink counts, and a row that then wraps would push down all rows below it.
+const DISABLE_AUTOWRAP = '\u001b[?7l'
+const ENABLE_AUTOWRAP = '\u001b[?7h'
+const ENTER_ALTERNATE_SCREEN = `\u001b[?1049h${DISABLE_AUTOWRAP}\u001b[2J\u001b[H`
 const RESET_KITTY_KEYBOARD = POP_KEYBOARD_PROTOCOL.repeat(16)
-const ENABLE_MOUSE = '\u001b[?1002h\u001b[?1006h'
-const ENABLE_MOUSE_MOTION = '\u001b[?1002l\u001b[?1003h'
-const ENABLE_MOUSE_CLICKS = '\u001b[?1003l\u001b[?1002h'
+// Without the SGR format, a report ends in plain characters that are typed into the message.
+const SGR_MOUSE_FORMAT = '\u001b[?1006h'
+const ENABLE_MOUSE = `\u001b[?1002h${SGR_MOUSE_FORMAT}`
+const ENABLE_MOUSE_MOTION = `\u001b[?1002l\u001b[?1003h${SGR_MOUSE_FORMAT}`
+const ENABLE_MOUSE_CLICKS = `\u001b[?1003l\u001b[?1002h${SGR_MOUSE_FORMAT}`
 const PAUSE_MOUSE_REPORTING = '\u001b[?1003l\u001b[?1002l'
 const DISABLE_MOUSE = '\u001b[?1006l\u001b[?1003l\u001b[?1002l'
-const LEAVE_ALTERNATE_SCREEN = `${DISABLE_MOUSE}\u001b[?25h\u001b[?1049l\u001b[?25h`
+const LEAVE_ALTERNATE_SCREEN = `${DISABLE_MOUSE}\u001b[?25h\u001b[?1049l${ENABLE_AUTOWRAP}\u001b[?25h`
 const SYNCHRONIZED_OUTPUT_START = '\u001b[?2026h'
 const SYNCHRONIZED_OUTPUT_END = '\u001b[?2026l'
 const SAVE_CURSOR = '\u001b7'
