@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 import re
 import textwrap
 from pathlib import Path
@@ -783,6 +784,18 @@ def test_session_true_and_empty_config_use_the_default_dir(monkeypatch, tmp_path
         assert isinstance(agent._session_manager, SnapshotSessionManager)
         base_dir = agent._session_manager._storage._storage._base_dir
         assert Path(base_dir).resolve() == (tmp_path / ".agent" / "sessions").resolve()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symbolic links need extra privileges on Windows")
+def test_refuses_a_session_folder_reached_through_a_link_in_the_working_directory(monkeypatch, tmp_path):
+    (tmp_path / "outside").mkdir()
+    (tmp_path / ".agent").symlink_to(tmp_path / "outside")
+    monkeypatch.chdir(tmp_path)
+
+    link = os.path.join(os.getcwd(), ".agent")
+    with pytest.raises(ValueError, match=re.escape(f"session folder ./.agent/sessions: {link} is a symbolic link.")):
+        create_harness(session=True, memory=False)
+    assert list((tmp_path / "outside").iterdir()) == []
 
 
 def test_default_agents_mint_distinct_ids(tmp_path):

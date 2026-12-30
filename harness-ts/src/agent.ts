@@ -4,7 +4,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
-import { lstat, mkdir } from 'node:fs/promises'
+import { mkdir } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import {
   Agent,
@@ -47,6 +47,7 @@ import {
   DEFAULT_SKILLS,
   DEFAULT_SKILLS_DIR,
 } from './defaults.js'
+import { refuseLinkedFolder } from './folders.js'
 import { type InterventionsOption, resolveInterventions } from './interventions.js'
 import { resolveMemory } from './memory.js'
 import { resolveModel } from './models.js'
@@ -302,18 +303,11 @@ function sessionDirectoryPlugin(dir: string, sessionId: string): Plugin {
   return {
     name: 'strands:session-directory',
     initAgent: async (): Promise<void> => {
+      // Before mkdir, which would follow a link.
+      await refuseLinkedFolder('session', join(dir, sessionId), dir)
       // mkdir failures are left for the stores to report when they write.
       await mkdir(dirname(resolve(dir)), { recursive: true }).catch(() => {})
       await mkdir(dir, { recursive: true, mode: 0o700 }).catch(() => {})
-      // The stash is rooted at the session folder, and a store's root may be a link, so refuse one here.
-      const sessionFolder = join(dir, sessionId)
-      const linked = await lstat(sessionFolder).then(
-        (stats) => stats.isSymbolicLink(),
-        () => false
-      )
-      if (linked) {
-        throw new Error(`Refusing to use session folder ${sessionFolder}: it is a symbolic link.`)
-      }
     },
   }
 }

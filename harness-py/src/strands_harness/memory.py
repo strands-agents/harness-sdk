@@ -29,6 +29,7 @@ from strands.storage import LocalFileStorage
 from strands.vended_memory_stores.file_memory_store import FileMemoryStore
 
 from strands_harness.defaults import DEFAULT_MEMORY_DIR
+from strands_harness.folders import _refuse_linked_folder
 from strands_harness.models import resolve_web_fetch_model
 
 # Store name, surfaced as the ``source`` attribute on each injected ``<memory>`` entry.
@@ -94,6 +95,7 @@ def _build_default_store(
     writable: bool,
 ) -> FileMemoryStore:
     """The default file-backed store, writing markdown directly under ``memory_dir``."""
+    _refuse_linked_folder("memory", memory_dir)
     storage = LocalFileStorage(memory_dir).namespace("")
     if not writable:
         return FileMemoryStore(name=MEMORY_STORE_NAME, storage=storage, writable=False)
