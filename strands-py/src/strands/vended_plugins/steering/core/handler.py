@@ -26,7 +26,9 @@ Implementation:
 SteeringAction handling for steer_before_tool:
     Proceed: Tool executes immediately
     Guide: Tool cancelled, agent receives contextual feedback to explore alternatives
-    Interrupt: Tool execution paused for human input via interrupt system
+    Interrupt: Tool execution paused for human input via interrupt system. The tool runs only when the
+    interrupt response is an explicit approval (True, "y" or "yes"); anything else, including "n", "no"
+    or {"approved": False}, cancels it.
 
 SteeringAction handling for steer_after_model:
     Proceed: Model response accepted without modification
@@ -45,6 +47,7 @@ from typing import TYPE_CHECKING, Any
 from ....agent.invocation_context import _invocation_context_kwargs
 from ....hooks.events import AfterModelCallEvent, BeforeToolCallEvent
 from ....interrupt import InterruptException
+from ....interventions.actions import default_evaluate
 from ....interventions.handler import OnError
 from ....interventions.registry import _resolve_handler_error
 from ....plugins import Plugin, hook
@@ -137,10 +140,15 @@ class SteeringHandler(Plugin):
             event.cancel_tool = f"Tool call cancelled. {action.reason} You MUST follow this guidance immediately."
         elif isinstance(action, Interrupt):
             logger.debug("tool_name=<%s> | tool call requires human input: %s", tool_name, action.reason)
-            can_proceed: bool = event.interrupt(name=f"steering_input_{tool_name}", reason={"message": action.reason})
+            response: Any = event.interrupt(name=f"steering_input_{tool_name}", reason={"message": action.reason})
             logger.debug("tool_name=<%s> | received human input for tool call", tool_name)
 
-            if not can_proceed:
+            # Fail closed: the response is whatever the application passes back (a typed
+            # string, JSON, a bool), so a truthiness test would treat denials such as "n",
+            # "no" or {"approved": False} as approvals. Use the same evaluator as the
+            # Confirm intervention: only True, "y" or "yes" (case-insensitive, trimmed)
+            # approve; everything else denies.
+            if not default_evaluate(response):
                 event.cancel_tool = f"Manual approval denied: {action.reason}"
                 logger.debug("tool_name=<%s> | tool call denied by manual approval", tool_name)
             else:

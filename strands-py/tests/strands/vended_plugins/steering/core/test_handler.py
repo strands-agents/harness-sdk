@@ -185,6 +185,50 @@ async def test_interrupt_action_denied_flow():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "response",
+    ["n", "no", "deny", "", "maybe", "N\n", "true", 1, {"approved": False}, {"approved": "n"}, None],
+)
+async def test_interrupt_action_denies_every_response_but_an_explicit_approval(response):
+    """A denial or ambiguous answer must cancel the tool, never run it (fail closed)."""
+
+    class InterruptHandler(SteeringHandler):
+        async def steer_before_tool(self, *, agent, tool_use, **kwargs):
+            return Interrupt(reason="Need approval")
+
+    event = Mock()
+    event.tool_use = {"name": "test_tool"}
+    event.cancel_tool = None
+    event.interrupt = Mock(return_value=response)
+
+    await InterruptHandler().provide_tool_steering_guidance(event)
+
+    event.interrupt.assert_called_once()
+    assert isinstance(event.cancel_tool, str)
+    assert event.cancel_tool.startswith("Manual approval denied:")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("response", [True, "y", "Y", "yes", "YES", " y ", "Yes\n"])
+async def test_interrupt_action_approves_explicit_approvals(response):
+    """True, "y" and "yes" in any case or surrounding whitespace approve the tool call."""
+
+    class InterruptHandler(SteeringHandler):
+        async def steer_before_tool(self, *, agent, tool_use, **kwargs):
+            return Interrupt(reason="Need approval")
+
+    event = Mock()
+    event.tool_use = {"name": "test_tool"}
+    event.cancel_tool = None
+    event.interrupt = Mock(return_value=response)
+
+    await InterruptHandler().provide_tool_steering_guidance(event)
+
+    event.interrupt.assert_called_once()
+    assert event.cancel_tool is None
+
+
+@pytest.mark.asyncio
 async def test_unknown_action_flow():
     """Test complete flow with unknown action type raises error."""
 
