@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use strands::sandbox::{ExecutionResult, ExecutionStream, FileInfo, NotASandboxLocalEnvironment, PosixShellSandbox};
+use strands::sandbox::{ExecutionResult, ExecutionStream, FileInfo, NotASandboxLocalEnvironment};
 use strands::testing::MockModel;
 use strands::types::ContentBlock;
 use strands::{Agent, Error};
@@ -192,7 +192,7 @@ async fn reports_the_real_working_directory_from_the_local_sandbox_shell() {
 struct ShellIn(String);
 
 #[cfg(unix)]
-impl PosixShellSandbox for ShellIn {
+impl strands::sandbox::PosixShellSandbox for ShellIn {
     fn execute_streaming(&self, command: &str, mut options: ExecuteOptions) -> ExecutionStream {
         options.cwd.get_or_insert_with(|| self.0.clone());
         Sandbox::execute_streaming(&NotASandboxLocalEnvironment::new(), command, options)
