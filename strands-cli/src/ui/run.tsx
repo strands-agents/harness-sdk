@@ -177,6 +177,7 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
       replacementTask = undefined
       resumeVoice?.()
       if (!cleanedUp) handOver(waiting, previous)
+      if (pendingExitCode !== undefined) await previous.dispose()
     }
   }
   const completeSetup = (exitCode: 0 | 130, changed: boolean, launch?: ChatLaunch): void => {
@@ -201,10 +202,14 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
       previousController.clearReloadStatus?.()
       previousController.holdReload?.()
       const resumeVoiceInput = previousController.pauseVoiceInput?.(launch?.configuration !== undefined)
+      const unsent = previousController.takeUnsent?.() ?? []
       const waiting = waitFor(previousController, 'Reloading agent...')
+      waiting.queueMessages(unsent)
       renderChat()
       replacementTask = (async (): Promise<void> => {
         const conversations = await previousController.captureConversations?.()
+        // They would be lost with the previous chat, and the agent on screen is not the one they are for.
+        composer.giveBack(previousController.takeHiddenUnsent?.() ?? [])
         const { panel } = previousController.getSnapshot()
         const replacement = await initializeController(launch, conversations)
         replacement.adoptVoice?.(previousController)
@@ -324,6 +329,7 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
       startupAbort.abort(new Error(`Startup cancelled with exit code ${pendingExitCode}.`))
       resolveStartupExit(pendingExitCode)
     }
+    trustRequest?.resolve(false)
     controller?.close(pendingExitCode)
     instance?.unmount()
   }

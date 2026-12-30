@@ -10,6 +10,7 @@ import { ImageBlock, Message } from '@strands-agents/sdk'
 import { strToU8, unzipSync, zipSync } from 'fflate'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { ChatConversations } from '../../src/agent/types.js'
 import { parseArgs } from '../../src/cli/arguments.js'
 import { CliConfigStore } from '../../src/config/store.js'
 import { AgentMessaging, InputKeptError, readPeerMessageMetadata } from '../../src/agent/messaging.js'
@@ -650,6 +651,62 @@ agent.model = new ScriptedToolModel()
     }
   }, 60_000)
 
+  it('reloads and clears an agent whose process has stopped', async () => {
+    await writeFile(join(root, 'value.ts'), "export const value = 'ready'\n")
+    await writeFile(project().entrypoint, source(undefined, true))
+    const config = CliConfigStore.memory({}, { mcpDiscovery: false, skillDiscovery: false, agentMessaging: false })
+    const options = { args: parseArgs([]), cwd: root, initialWorkspace: root, mcpPaths: [], mcpStrictPaths: [] }
+    const openChat = (conversations?: ChatConversations): ReturnType<typeof createTypescriptChat> =>
+      createTypescriptChat(project().entrypoint, config, options, AbortSignal.timeout(30_000), vi.fn(), conversations)
+    const stopAgent = async (chat: Awaited<ReturnType<typeof openChat>>): Promise<void> => {
+      const pid = (await pids()).at(-1)!
+      process.kill(pid, 'SIGKILL')
+      await stopped(pid)
+      await chat.submit('lost')
+      expect(chat.getSnapshot().completedTurns.at(-1)?.error).toContain('TypeScript agent')
+    }
+    const lastTurn = (chat: Awaited<ReturnType<typeof openChat>>): string =>
+      JSON.stringify(chat.getSnapshot().completedTurns.at(-1)?.entries)
+    const chat = await openChat()
+    let reloaded: typeof chat | undefined
+    try {
+      await chat.submit('first')
+      await stopAgent(chat)
+
+      reloaded = await openChat(await chat.captureConversations())
+      await reloaded.submit('second')
+      expect(lastTurn(reloaded)).toContain('first|second')
+
+      await stopAgent(reloaded)
+      await reloaded.submit('/clear')
+      expect(reloaded.getSnapshot().completedTurns).toEqual([])
+      await reloaded.submit('third')
+      expect(lastTurn(reloaded)).toContain(';ready;third')
+    } finally {
+      await chat.dispose()
+      await reloaded?.dispose()
+    }
+  }, 60_000)
+
+  it('refuses to clear the session of a custom manager after the process has stopped', async () => {
+    await writeFile(
+      project().entrypoint,
+      `import { createHarness } from '@strands-agents/harness'
+import { FileStorage, SessionManager } from '@strands-agents/sdk'
+import { appendFileSync } from 'node:fs'
+appendFileSync(${JSON.stringify(join(root, 'pids'))}, process.pid + '\\n')
+const sessionManager = new SessionManager({ sessionId: 'own', storage: { snapshot: new FileStorage(${JSON.stringify(join(root, 'own'))}) } })
+export const agent = await createHarness({ ...${JSON.stringify(defaults)}, sessionManager })
+`
+    )
+    const backend = await open()
+    const pid = (await pids()).at(-1)!
+    process.kill(pid, 'SIGKILL')
+    await stopped(pid)
+
+    await vi.waitFor(() => expect(backend.clear()).rejects.toThrow('The custom session manager owns this session.'))
+  })
+
   it.each([
     ['restarts for a model without the chosen effort', "'bedrock/us.openai.gpt-6.1-sol'", 'high', 'max', 'restart'],
     ['keeps an own model object', "new BedrockModel({ modelId: 'us.openai.gpt-6.3-astra' })", 'off', undefined, 'live'],
@@ -689,6 +746,22 @@ export const agent = await createHarness({ ...${JSON.stringify(defaults)}, model
     await backend.dispose()
     await stopped(previous)
   }, 60_000)
+
+  it('says why the agent stopped', async () => {
+    await writeFile(
+      project().entrypoint,
+      `import { createHarness } from '@strands-agents/harness'
+import { ScriptedToolModel } from ${SCRIPTED_MODEL}
+const model = new ScriptedToolModel(() => {
+  console.error('missing DATABASE_URL')
+  process.exit(3)
+})
+export const agent = await createHarness({ ...${JSON.stringify(defaults)}, effort: 'auto', model })
+`
+    )
+    const backend = await open()
+    await expect(answer(backend, 'hello')).rejects.toThrow('TypeScript agent exited (3). missing DATABASE_URL')
+  })
 
   it('shouldLeaveTheDevWorkspaceOutOfExportsWhenItIsInsideTheProject', async () => {
     await writeFile(join(root, 'value.ts'), "export const value = 'exported'\n")

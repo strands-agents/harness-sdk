@@ -744,11 +744,15 @@ export class ChatController implements ChatControllerApi {
 
   /** What the user wrote for the cleared conversation must not go to the one that could not be cleared. */
   private _clearFailed(title: string, message: string): void {
+    this._withholdMessages()
+    this._openError(title, 'clear', message)
+  }
+
+  private _withholdMessages(): void {
     const waiting = this._pendingSubmissions.filter((pending) => pending.kind === 'user')
     this._removePending(waiting)
     for (const { resolve } of waiting) resolve(undefined)
-    this._unsent = waiting.map(({ id, input }) => ({ id, input }))
-    this._openError(title, 'clear', message)
+    this._unsent = [...this._unsent, ...waiting.map(({ id, input }) => ({ id, input }))]
   }
 
   updateQueuedPrompt(id: string, prompt: string): boolean {
@@ -1315,12 +1319,15 @@ export class ChatController implements ChatControllerApi {
     const failed = (error: unknown): void => {
       // The model may have these, so they come back only if the turn is rolled back.
       const unconfirmed: string[] = []
-      for (const { input } of this._pendingSteering.splice(0)) {
+      const pending = this._pendingSteering.splice(0)
+      for (const { input } of pending) {
         if (typeof input === 'string') unconfirmed.push(input)
         else this._execution?.peers.push(this._peerSubmission(input))
       }
-      if (!this._closed) {
-        const reason = `Steering delivery could not be confirmed: ${errorMessage(error)}`
+      if (!this._closed && pending.length > 0) {
+        // The turn itself tells why its agent has stopped.
+        const cause = this._backend.stopped ? '.' : `: ${errorMessage(error)}`
+        const reason = `Steering delivery could not be confirmed${cause}`
         this._addNotice('error', [reason, ...unconfirmed].join('\n'))
         this._emit()
       }
@@ -1744,7 +1751,8 @@ export class ChatController implements ChatControllerApi {
       ...(this._execution?.workingWord ? { workingWord: this._execution.workingWord } : {}),
       ...(this._mcpStartup ? { mcpStartup: { ...this._mcpStartup } } : {}),
       ...(this._composerStatus ? { composerStatus: this._composerStatus } : {}),
-      ...(this._unsent.length > 0 ? { unsent: this._unsent } : {}),
+      // The reload of a stopped agent begins once it is no longer busy, and takes these on to the next agent.
+      ...(this._unsent.length > 0 && !(this._backend.stopped && this.busy) ? { unsent: this._unsent } : {}),
       ...(this._panel ? { panel: makePanel(this._panel.id, this._panel) } : {}),
       ...(this._configuration ? { configuration: this._configuration } : {}),
       ...(this._configurationDiffs ? { configurationDiffs: this._configurationDiffs } : {}),
@@ -2520,6 +2528,8 @@ export class ChatController implements ChatControllerApi {
     } catch (error) {
       this._clearFailed('clear failed', errorMessage(error))
     } finally {
+      // A reload replaces an agent that is still stopped now, and takes the messages on to the next one.
+      if (this._backend.stopped) this._withholdMessages()
       this._composerStatus = undefined
       this._finishResourceChange()
     }

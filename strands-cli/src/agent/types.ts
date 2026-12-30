@@ -329,6 +329,8 @@ export interface ChatBackend {
   readonly name: string
   readonly protocol: 'strands' | 'acp'
   readonly sessionIdentity?: ChatConversation['session']
+  /** Set once the agent's process has ended or no longer answers. */
+  readonly stopped?: boolean
   reconstructable?(): boolean
   stream(prompt: string | ContentBlockData[]): AsyncGenerator<ChatEvent, ChatRunResult, undefined>
   /** Delivers every message, oldest first, in one turn. */

@@ -504,6 +504,8 @@ export interface ChatControllerApi {
   queueMessages(messages: readonly QueuedMessage[]): void
   /** Returns the `unsent` messages and forgets them. */
   takeUnsent?(): readonly QueuedMessage[]
+  /** The same for the conversations that are not on screen. */
+  takeHiddenUnsent?(): readonly QueuedMessage[]
   updateQueuedPrompt(id: string, prompt: string): boolean
   removeQueuedPrompt(id: string): boolean
   moveQueuedPrompt(id: string, direction: -1 | 1): boolean

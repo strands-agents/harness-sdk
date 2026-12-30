@@ -3,7 +3,7 @@ import { Text, type Instance } from '#ink'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { RequestSetup } from '../../src/agent/configuration.js'
-import type { ChatConversation } from '../../src/agent/types.js'
+import type { ChatBackend, ChatConversation } from '../../src/agent/types.js'
 import { CliConfigStore } from '../../src/config/store.js'
 import * as attachmentFiles from '../../src/ui/chat/attachments.js'
 import { ChatController } from '../../src/ui/chat/controller.js'
@@ -44,6 +44,7 @@ async function openChat({
   nextId = 'agent-1',
   trust,
   cwd = '/work',
+  first = {},
   options = {},
 }: {
   /** Whether the first agent waits for `ready` too. */
@@ -51,10 +52,12 @@ async function openChat({
   nextId?: string
   trust?: (answer: boolean) => void
   cwd?: string
+  /** What the first agent does differently. */
+  first?: Partial<ChatBackend>
   options?: Parameters<typeof runInkChat>[1]
 } = {}) {
   /** What each agent was asked. */
-  const agents: { manager: ConversationManager; prompts: unknown[] }[] = []
+  const agents: { controller: ChatController; manager: ConversationManager; prompts: unknown[] }[] = []
   const fork = async (): Promise<never> => Promise.reject(new Error('Unused'))
   const openAgent = (id: string): ConversationManager => {
     const prompts: unknown[] = []
@@ -66,12 +69,13 @@ async function openChat({
           yield { type: 'textDelta', text: 'the answer' }
           return { stopReason: 'endTurn' }
         },
+        ...(agents.length === 0 ? first : {}),
       }),
       { settings: { animations: false }, runtime: { cwd }, requestSetup: () => requestSetup() }
     )
     const entries = [{ id, title: 'Strands', description: '', controller }]
     const manager = new ConversationManager({ activeId: id, entries }, { fork })
-    agents.push({ manager, prompts })
+    agents.push({ controller, manager, prompts })
     return manager
   }
   let requestSetup!: RequestSetup
@@ -208,6 +212,16 @@ describe('typing while the agent reloads', () => {
     void chat.ready().catch(() => {})
     expect(await chat.ended).toBe(130)
     expect(chat.agents.flatMap(({ prompts }) => prompts)).toEqual([])
+  })
+
+  it('ends the old agent when the chat is closed at the question about MCP', async () => {
+    const chat = await openChat({ trust: () => {} })
+    const dispose = vi.spyOn(chat.agents[0]!.manager, 'dispose')
+    await chat.reload()
+    await chat.ready()
+    await chat.press('\u0003')
+    expect(await chat.ended).toBe(130)
+    expect(dispose).toHaveBeenCalled()
   })
 })
 

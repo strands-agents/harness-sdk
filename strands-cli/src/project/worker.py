@@ -700,6 +700,20 @@ def display_messages(agent):
     return messages
 
 
+def without_media(content):
+    """The content with a note such as [image] in place of each block that holds the bytes of media."""
+    blocks = []
+    for block in content:
+        kind = next((kind for kind in ("image", "document", "video", "audio") if kind in block), None)
+        if kind and "bytes" in block[kind].get("source", {}):
+            block = {"text": f"[{kind}]"}
+        elif "toolResult" in block:
+            result = block["toolResult"]
+            block = {"toolResult": {**result, "content": without_media(result.get("content", []))}}
+        blocks.append(block)
+    return blocks
+
+
 def local_storage_paths(storage):
     parts = []
     while isinstance(storage, getattr(storage_types, "_NamespacedStorage", ())):
@@ -1115,8 +1129,14 @@ class Runtime:
         managed_session = session_directory is not None
         skills = self.skills()
         active = skills.get_activated_skills(self.agent) if skills else []
+        # The chat keeps a copy, so that it can reload the agent after this process has stopped.
+        # Reading media would freeze the chat after each turn.
+        conversation = None
+        with contextlib.suppress(TypeError, ValueError):
+            conversation = self.conversation(media=False)
         return {
             "name": self.agent.name or "Agent",
+            **({"conversation": conversation} if conversation else {}),
             "reconstructable": callable(self.factory),
             "description": self.agent.description or "",
             "model": model,
@@ -1170,6 +1190,22 @@ class Runtime:
             if skills
             else [],
         }
+
+    def conversation(self, *, media=True):
+        snapshot = self.agent.take_snapshot(include=["messages", "state", "conversation_manager_state"])
+        if not media:
+            for message in snapshot.data["messages"]:
+                message["content"] = without_media(message["content"])
+        return json.dumps(
+            {
+                "scope": snapshot.scope,
+                "schemaVersion": snapshot.schema_version,
+                "createdAt": snapshot.created_at,
+                "data": snapshot.data,
+                "appData": {},
+            },
+            default=encode,
+        )
 
     def result(self, result, *, reload=False):
         send({"type": "result", "result": result, "state": self.state(), "reload": reload})
@@ -1334,22 +1370,7 @@ class Runtime:
                 manager = getattr(self.agent, "memory_manager", None)
                 if manager:
                     await manager.flush()
-                snapshot = self.agent.take_snapshot(include=["messages", "state", "conversation_manager_state"])
-                self.result(
-                    {
-                        "stopReason": "snapshot",
-                        "finalText": json.dumps(
-                            {
-                                "scope": snapshot.scope,
-                                "schemaVersion": snapshot.schema_version,
-                                "createdAt": snapshot.created_at,
-                                "data": snapshot.data,
-                                "appData": {},
-                            },
-                            default=encode,
-                        ),
-                    }
-                )
+                self.result({"stopReason": "snapshot", "finalText": self.conversation()})
         elif kind == "reload-failed":
             self.agent.messages.append(
                 {
@@ -1625,6 +1646,8 @@ async def main():
                 send({"type": "error", "message": "The Python agent is busy"})
             elif kind == "prompt":
                 running = asyncio.create_task(runtime.turn(command["prompt"]))
+                # A task that is cancelled before it starts never answers, so let it reach the code that does.
+                await asyncio.sleep(0)
             else:
                 try:
                     await runtime.command(command)

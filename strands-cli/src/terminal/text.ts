@@ -164,6 +164,17 @@ export function sanitizeTerminalText(text: string): string {
   return result
 }
 
+/** The end of what a process printed before it stopped, which tells why. */
+export function lastOutput(output: string): string {
+  const lines = sanitizeTerminalText(output)
+    .split('\n')
+    .filter((line) => /[\p{L}\p{N}]/u.test(line))
+  return lines
+    .slice(-12)
+    .map((line) => truncateText(line, 300))
+    .join('\n')
+}
+
 export function errorMessage(error: unknown): string {
   return sanitizeTerminalText(error instanceof Error ? error.message : String(error))
 }

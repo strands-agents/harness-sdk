@@ -1,3 +1,5 @@
+import type { ChildProcess } from 'node:child_process'
+import { once } from 'node:events'
 import { existsSync } from 'node:fs'
 import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -6,7 +8,7 @@ import { fileURLToPath, URL } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { unzipSync } from 'fflate'
 
-import type { ChatEvent, ChatPermissionRequest, ChatRunResult } from '../../src/agent/types.js'
+import type { ChatConversations, ChatEvent, ChatPermissionRequest, ChatRunResult } from '../../src/agent/types.js'
 import { CliConfigStore } from '../../src/config/store.js'
 import { parseArgs } from '../../src/cli/arguments.js'
 import { pythonInvocationOptions } from '../../src/cli/invocation.js'
@@ -67,6 +69,23 @@ describe.skipIf(!existsSync(python))('Python source loading', () => {
     vi.unstubAllEnvs()
     await rm(root, { recursive: true, force: true })
   }, 30_000)
+
+  it.skipIf(process.platform === 'win32')('says why Python stopped before it read its options', async () => {
+    const project = await temporaryDirectory()
+    await mkdir(join(project, '.venv', 'bin'), { recursive: true })
+    await writeFile(
+      join(project, '.venv', 'bin', 'python'),
+      '#!/bin/sh\necho "No module named strands_harness" >&2\nexit 1\n',
+      { mode: 0o755 }
+    )
+    const opening = PythonBackend.open(
+      { root: project, entrypoint: join(project, 'agent.py'), language: 'python' },
+      CliConfigStore.memory(),
+      { cwd: project }
+    )
+
+    await expect(opening).rejects.toThrow('Python agent exited (1). No module named strands_harness')
+  })
 
   async function open(authored: string | Uint8Array, options: PythonOptions = {}): Promise<PythonBackend> {
     const entrypoint = join(root, 'agent.py')
@@ -190,6 +209,51 @@ ${(name === 'memory store'
     30_000
   )
 
+  it('reloads and clears an agent whose process has stopped', { timeout: 60_000 }, async () => {
+    const entrypoint = join(root, 'agent.py')
+    await writeFile(entrypoint, factorySource.replace('"session": False', '"session": {"dir": "sessions"}'))
+    const requestSetup = vi.fn()
+    const config = CliConfigStore.memory()
+    await config.setPermissionMode('bypassPermissions')
+    const openChat = async (conversations?: ChatConversations): Promise<ConversationManager> => {
+      const signal = AbortSignal.timeout(30_000)
+      const chat = await createPythonChat(entrypoint, config, { cwd: root }, signal, requestSetup, conversations)
+      chats.push(chat)
+      return chat
+    }
+    const stopAgent = async (chat: ConversationManager): Promise<void> => {
+      const { backend } = (chat as unknown as { _active: { controller: { backend: unknown } } })._active.controller
+      const child = (backend as { _child: ChildProcess })._child
+      const closed = once(child, 'close')
+      child.kill('SIGKILL')
+      await closed
+      await chat.submit('{"tool":"status"}')
+      expect(chat.getSnapshot().completedTurns.at(-1)?.error).toContain('Python agent exited')
+    }
+    const messages = async (chat: ConversationManager): Promise<unknown> =>
+      (await chat.captureConversations()).entries[0]!.conversation.snapshot.data.messages
+    const chat = await openChat()
+    await chat.submit('{"tool":"status"}')
+    const before = await messages(chat)
+
+    await stopAgent(chat)
+    const reloaded = await openChat(await chat.captureConversations())
+    expect(await messages(reloaded)).toEqual(before)
+
+    await stopAgent(reloaded)
+    await reloaded.submit('/clear')
+    expect(reloaded.getSnapshot().completedTurns).toEqual([])
+    expect(requestSetup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentProject: entrypoint }))
+    const cleared = await reloaded.captureConversations()
+    const fresh = await openChat(cleared)
+    expect(await messages(fresh)).toEqual([])
+    expect((await fresh.captureConversations()).entries[0]!.conversation.session).toEqual(
+      cleared.entries[0]!.conversation.session
+    )
+    await fresh.submit('{"tool":"status"}')
+    expect(JSON.stringify(fresh.getSnapshot().completedTurns)).toContain('authored tool')
+  })
+
   it('gives the MCP servers their own time to start', { timeout: 30_000 }, async () => {
     const timers = vi.spyOn(globalThis, 'setTimeout')
     const server = { url: 'http://127.0.0.1:9/mcp', continue_on_error: true }
@@ -199,6 +263,31 @@ ${(name === 'memory store'
     const delays = timers.mock.calls.map(([, delay]) => delay)
     timers.mockRestore()
     expect(delays).toContain(150_000)
+  })
+
+  it('keeps the session of a custom manager when a stopped agent is cleared', { timeout: 30_000 }, async () => {
+    const source = `from strands.session import SnapshotSessionManager
+from strands.storage import LocalFileStorage
+${factorySource.replace('"session": False,', '"session": False, "session_manager": SnapshotSessionManager("own", storage=LocalFileStorage("own-sessions")),')}`
+    const backend = await open(source)
+    await turn(backend)
+    const saved = backend.messages.length
+    const child = (backend as unknown as { _child: ChildProcess })._child
+    const closed = once(child, 'close')
+    child.kill('SIGKILL')
+    await closed
+
+    await backend.clear()
+    const next = await open(source)
+    await next.restoreConversation({
+      snapshot: await backend.captureConversation(),
+      completedTurns: [],
+      model: '',
+      workspace: root,
+    })
+
+    expect(saved).toBeGreaterThan(0)
+    expect(next.messages).toHaveLength(saved)
   })
 
   it('shouldLeaveTheDevWorkspaceOutOfExportsWhenItIsInsideTheProject', { timeout: 30_000 }, async () => {

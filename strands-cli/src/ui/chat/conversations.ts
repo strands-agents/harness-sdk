@@ -384,6 +384,11 @@ export class ConversationManager implements ChatControllerApi {
     return this._active.controller.takeUnsent()
   }
 
+  takeHiddenUnsent(): readonly QueuedMessage[] {
+    const hidden = [...this._conversations.values()].filter((conversation) => conversation !== this._active)
+    return hidden.flatMap(({ controller }) => controller.takeUnsent())
+  }
+
   removeQueuedPrompt(id: string): boolean {
     return this._active.controller.removeQueuedPrompt(id)
   }

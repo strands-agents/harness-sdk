@@ -39,7 +39,7 @@ import {
   type EffortInput,
 } from '../model/selection.js'
 import { terminateProcessTree } from '../terminal/process-tree.js'
-import { errorMessage, sanitizeTerminalText } from '../terminal/text.js'
+import { errorMessage, lastOutput, sanitizeTerminalText } from '../terminal/text.js'
 import type { ImportedAgentProject } from './import.js'
 
 /** @internal */
@@ -198,6 +198,7 @@ export type TypescriptWorkerMessage =
   | { type: 'consumed'; id: number }
   | { type: 'usage'; id: number; value: ChatRunResult['usage'] }
   | { type: 'peers'; value: readonly PeerEndpointInfo[] }
+  | { type: 'conversation'; value: Snapshot }
   | { type: 'configuration'; value: TypescriptSetupChange }
   | { type: 'configurationDiscarded' }
 
@@ -233,6 +234,8 @@ class TypescriptConnection {
   private _sequence = 0
   private _diagnostics = ''
   private _failure: Error | undefined
+  /** The conversation as it was when the agent last answered. */
+  private _conversation!: Snapshot
   private _disposal: Promise<void> | undefined
 
   constructor(
@@ -252,12 +255,12 @@ class TypescriptConnection {
     }
     _child.on('message', (message: TypescriptWorkerMessage) => this._receive(message))
     _child.on('error', (error) => this.fail(error))
-    _child.on('exit', (code, signal) => {
-      this.fail(
-        new Error(`TypeScript agent exited (${signal ?? code}). ${sanitizeTerminalText(this._diagnostics).trim()}`)
-      )
-    })
-    _child.on('disconnect', () => this.fail(new Error('TypeScript agent disconnected.')))
+    const ended = (how: string): void => {
+      this.fail(new Error(`TypeScript agent ${how}. ${lastOutput(this._diagnostics)}`))
+    }
+    _child.on('close', (code, signal) => ended(`exited (${signal ?? code})`))
+    // The exit code and the last output come after this, unless a process that the agent started keeps its output open.
+    _child.on('disconnect', () => setTimeout(() => ended('disconnected'), 1_000).unref())
   }
 
   static async open(
@@ -300,6 +303,14 @@ class TypescriptConnection {
     }
   }
 
+  get stopped(): boolean {
+    return this._failure !== undefined
+  }
+
+  captureConversation(): Promise<Snapshot> {
+    return this.stopped ? Promise.resolve(this._conversation) : this.call('captureConversation', undefined)
+  }
+
   call<Operation extends keyof TypescriptCalls>(
     operation: Operation,
     input: TypescriptCalls[Operation]['input']
@@ -326,9 +337,8 @@ class TypescriptConnection {
 
   private _send(message: TypescriptParentMessage): void {
     try {
-      this._child.send(message, (error) => {
-        if (error) this.fail(error)
-      })
+      // An error here means that the process is gone, which 'disconnect' and 'close' tell too.
+      this._child.send(message, () => {})
     } catch (error) {
       this.fail(new Error(errorMessage(error)))
     }
@@ -380,6 +390,7 @@ class TypescriptConnection {
       return
     }
     if (message.type === 'metadata') this.metadata = message.value
+    if (message.type === 'conversation') this._conversation = message.value
     if (message.type === 'tasks') this.tasks = message.value
     if (message.type === 'permission') this.permission = message.value
     if (message.type === 'peers') this._updatePeers(message.value)
@@ -616,6 +627,9 @@ export class TypescriptBackend implements ChatBackend {
   get privatePaths(): readonly string[] | null {
     return this.state.privatePaths
   }
+  get stopped(): boolean {
+    return this._connection.stopped
+  }
   reconstructable(): boolean {
     return true
   }
@@ -677,7 +691,7 @@ export class TypescriptBackend implements ChatBackend {
     return this._connection.call('compact', undefined)
   }
   captureConversation(): Promise<Snapshot> {
-    return this._connection.call('captureConversation', undefined)
+    return this._connection.captureConversation()
   }
   flush(): Promise<void> {
     return this._connection.call('flush', undefined)
@@ -698,7 +712,13 @@ export class TypescriptBackend implements ChatBackend {
 
   private async _replace(rotation: TypescriptRotation, signal: AbortSignal): Promise<void> {
     const previous = this._connection
-    const { selection, seed } = await previous.call('prepareRotation', rotation)
+    if (previous.stopped && rotation.kind === 'clear' && previous.metadata.managedSession) {
+      throw new Error('The custom session manager owns this session. Save the source of the agent to reload it.')
+    }
+    const { selection, seed }: TypescriptCalls['prepareRotation']['result'] =
+      previous.stopped && rotation.kind === 'clear'
+        ? { selection: { ...previous.metadata.selection, thinking: rotation.thinking } }
+        : await previous.call('prepareRotation', rotation)
     signal.throwIfAborted()
     const options: Omit<TypescriptInit, 'config'> = {
       ...this._options,
@@ -797,7 +817,7 @@ export class TypescriptBackend implements ChatBackend {
     if (!invocation || invocation.cancelTimeout) return
     const connection = this._connection
     invocation.cancelTimeout = setTimeout(() => {
-      connection.fail(new Error('The TypeScript agent did not stop after cancellation. Reload it to continue.'))
+      connection.fail(new Error('The TypeScript agent did not stop after cancellation.'))
       void connection.dispose()
     }, 3_000)
   }

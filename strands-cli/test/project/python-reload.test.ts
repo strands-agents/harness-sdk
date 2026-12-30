@@ -128,6 +128,29 @@ agent = create_harness(
     expect(backend.takeReloadRequest()).toBeUndefined()
   }, 15_000)
 
+  it.skipIf(process.platform === 'win32')(
+    'answers a cancel that arrives together with its prompt',
+    async () => {
+      const backend = await open()
+      const pid = (backend as unknown as { _child: { pid: number } })._child.pid
+      const turn = async (cancel: boolean): Promise<string> => {
+        const stream = backend.stream(JSON.stringify({ tool: 'source_version', input: {} }))
+        let next = stream.next()
+        if (cancel) backend.cancel()
+        while (!(await next).done) next = stream.next()
+        return ((await next).value as { stopReason: string }).stopReason
+      }
+
+      process.kill(pid, 'SIGSTOP')
+      const cancelled = turn(true)
+      process.kill(pid, 'SIGCONT')
+
+      expect(await cancelled).toBe('cancelled')
+      expect(await turn(false)).toBe('end_turn')
+    },
+    15_000
+  )
+
   it('gives appearance changes to the chat, and a rejection back to the agent', async () => {
     const backend = await open(true)
     const onAppearance = vi.fn(async () => 'Applied and saved.')

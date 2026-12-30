@@ -45,7 +45,7 @@ import {
   type EffortInput,
 } from '../model/selection.js'
 import { terminateProcessTree } from '../terminal/process-tree.js'
-import { errorMessage, sanitizeTerminalText } from '../terminal/text.js'
+import { errorMessage, lastOutput, sanitizeTerminalText } from '../terminal/text.js'
 import { isRecord } from '../values.js'
 import { prepareArchiveDependencies } from './archive.js'
 import type { ImportedAgentProject } from './import.js'
@@ -71,6 +71,8 @@ interface PythonState {
   sessionDirectory: string
   session?: ChatConversation['session']
   messages: MessageData[]
+  /** The snapshot of the conversation as JSON, unless the agent holds something that cannot be sent. */
+  conversation?: string
   tools: { name: string; description: string }[]
   skills: SkillInfo[]
   privatePaths: string[] | null
@@ -184,12 +186,11 @@ export class PythonBackend implements ChatBackend {
     })
     _child.on('error', (error) => this._fail(error))
     _child.on('close', (code, signal) => {
-      this._fail(
-        new Error(`Python agent exited (${signal ?? code}). ${sanitizeTerminalText(this._diagnostics).trim()}`)
-      )
+      this._fail(new Error(`Python agent exited (${signal ?? code}). ${lastOutput(this._diagnostics)}`))
       input.close()
     })
-    this._commands.on('error', (error) => this._fail(error))
+    // An agent that exits breaks this pipe first. Its close event follows and tells why.
+    this._commands.on('error', (error) => setTimeout(() => this._fail(error), 1_000).unref())
   }
 
   static async open(
@@ -394,8 +395,26 @@ export class PythonBackend implements ChatBackend {
     return effortDisplayLabel(this._state.thinking)
   }
 
+  get stopped(): boolean {
+    return this._failure !== undefined
+  }
+
   async clear(): Promise<void> {
+    if (this._failure) return this._clearStopped(this._failure)
     await this._request({ type: 'reset', clear: true, sessionId: randomUUID() })
+  }
+
+  /** An agent that has stopped cannot start over, so this has it replaced by one that starts empty. */
+  private _clearStopped(failure: Error): void {
+    const { session } = this._state
+    const id = randomUUID()
+    this._state = {
+      ...this._state,
+      messages: [],
+      conversation: JSON.stringify({ ...this._savedConversation(failure), data: {} }),
+      ...(session ? { sessionId: id, session: { ...session, sessionId: id } } : {}),
+    }
+    this._reloadRequested = true
   }
 
   async compact(): Promise<ChatContextUsage | undefined> {
@@ -439,8 +458,15 @@ export class PythonBackend implements ChatBackend {
   }
 
   async captureConversation(): Promise<ChatConversation['snapshot']> {
+    if (this._failure) return this._savedConversation(this._failure)
     const result = await this._request({ type: 'conversation' })
     return JSON.parse(result.finalText!, decodeBytes) as ChatConversation['snapshot']
+  }
+
+  /** The conversation as it was when the agent last answered. */
+  private _savedConversation(failure: Error): ChatConversation['snapshot'] {
+    if (!this._state.conversation) throw failure
+    return JSON.parse(this._state.conversation, decodeBytes) as ChatConversation['snapshot']
   }
 
   sourceSelection(): ChatConversation['sourceSelection'] {
@@ -452,6 +478,8 @@ export class PythonBackend implements ChatBackend {
   }
 
   async restoreConversation(conversation: ChatConversation): Promise<void> {
+    // Empty after /clear. Loading it would also empty the session of an agent that has its own session manager.
+    if (Object.keys(conversation.snapshot.data).length === 0) return
     await this._request({
       type: 'conversation',
       snapshot: conversation.snapshot,
@@ -497,7 +525,7 @@ export class PythonBackend implements ChatBackend {
       this._send({ type: 'cancel' })
       if (this._running && !this._cancelTimeout) {
         this._cancelTimeout = setTimeout(() => {
-          this._fail(new Error('The Python agent did not stop after cancellation. Reload it to continue.'))
+          this._fail(new Error('The Python agent did not stop after cancellation.'))
           void this.dispose()
         }, 3_000)
       }

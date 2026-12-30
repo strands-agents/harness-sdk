@@ -1,4 +1,10 @@
-import { Message } from '@strands-agents/sdk'
+import {
+  Message,
+  type JSONValue,
+  type MessageData,
+  type TextBlockData,
+  type ToolResultBlockData,
+} from '@strands-agents/sdk'
 import { resolve } from 'node:path'
 
 import type { SetupChange } from '../agent/configuration.js'
@@ -16,6 +22,7 @@ import type { DevStateManager } from '../dev/runtime.js'
 import { effortForModel, effortOptions, validateEffortSelection } from '../model/selection.js'
 import { DEFAULT_SESSION_DIR, sessionSettings } from '../session/sessions.js'
 import { errorMessage } from '../terminal/text.js'
+import { isRecord } from '../values.js'
 import { prepareArchiveDependencies } from './archive.js'
 import { agentPrivatePaths } from './export.js'
 import type {
@@ -141,6 +148,34 @@ function publishConfiguration(): void {
   publish({ type: 'configuration', value: { token, change: { agentProject: change.agentProject } } })
 }
 
+/** The content with a note such as [image] in place of each block that holds the bytes of media. */
+function withoutMedia<T extends object>(content: readonly T[]): (T | TextBlockData)[] {
+  return content.map((block) => {
+    if ('toolResult' in block) {
+      const result = block.toolResult as ToolResultBlockData
+      return { ...block, toolResult: { ...result, content: withoutMedia(result.content) } }
+    }
+    const [kind, value] = Object.entries(block)[0] ?? []
+    return isRecord(value) && isRecord(value.source) && 'bytes' in value.source ? { text: `[${kind}]` } : block
+  })
+}
+
+/**
+ * The chat keeps a copy, so that it can reload the agent after this process has stopped. Reading media would freeze the
+ * chat after each turn.
+ */
+function publishConversation(): void {
+  const snapshot = current().backend.conversationSnapshot()
+  const messages = (snapshot.data.messages as unknown as MessageData[]).map((message) => ({
+    ...message,
+    content: withoutMedia(message.content),
+  }))
+  publish({
+    type: 'conversation',
+    value: { ...snapshot, data: { ...snapshot.data, messages: messages as unknown as JSONValue } },
+  })
+}
+
 async function installConfig(value: TypescriptConfig): Promise<void> {
   const changedMode = config?.snapshot.permissions.mode !== value.snapshot.permissions.mode
   config = value
@@ -264,6 +299,7 @@ async function initialize(
       subscriptions.push(active.mcp.subscribeTools(() => publish({ type: 'metadata', value: metadata() })))
     }
     publishConfiguration()
+    publishConversation()
     return { metadata: metadata(), messages: active.runtime.agent.messages.map((message) => message.toJSON()) }
   } catch (error) {
     await owner?.dispose()
@@ -388,6 +424,7 @@ async function dispatch(call: TypescriptCall): Promise<unknown> {
         if (next.done) {
           streams.delete(call.input)
           publishConfiguration()
+          publishConversation()
           publish({ type: 'metadata', value: metadata() })
           return { done: true, value: runResult(next.value, call.id) }
         }
@@ -438,8 +475,11 @@ async function dispatch(call: TypescriptCall): Promise<unknown> {
       return backend.captureConversation()
     case 'flush':
       return runtime.agent.memoryManager?.flush()
-    case 'compact':
-      return backend.compact()
+    case 'compact': {
+      const context = await backend.compact()
+      publishConversation()
+      return context
+    }
     case 'nameSession': {
       const controller = new AbortController()
       naming.set(call.input, controller)

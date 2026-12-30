@@ -241,9 +241,12 @@ export class StrandsChatBackend implements ChatBackend {
   }
 
   async captureConversation(): Promise<Snapshot> {
-    const agent = this._runtime.agent
-    await agent.memoryManager?.flush()
-    return agent.takeSnapshot({ include: ['messages', 'state'] })
+    await this._runtime.agent.memoryManager?.flush()
+    return this.conversationSnapshot()
+  }
+
+  conversationSnapshot(): Snapshot {
+    return this._runtime.agent.takeSnapshot({ include: ['messages', 'state'] })
   }
 
   sourceSelection(): ChatConversation['sourceSelection'] {
