@@ -140,6 +140,8 @@ uses `MCPClient` runs unchanged on either version. A fresh install resolves to m
 1.x. See [docs/MCP_VERSIONS.md](./docs/MCP_VERSIONS.md) for support status, the behavior differences on 2.x, and
 migration notes.
 
+A keyless remote-server example lives in [examples/battle_training_mcp.py](examples/battle_training_mcp.py): it connects MCPClient to a hosted Streamable HTTP server and prints real data with no model or API key.
+
 ### Multiple Model Providers
 
 Support for various model providers:
