@@ -94,7 +94,8 @@ export interface StorageSearchOptions {
    * A backend scopes the query it issues where its index can express a prefix, and filters what
    * comes back where it cannot (S3 Vectors and QMD scope by vector or document metadata, which a
    * key prefix is not). A filtering backend has to ask for a wider result set to fill a narrow
-   * prefix, so it may still return fewer results than match.
+   * prefix, so it may still return fewer results than match, and the index it filters is still the
+   * one over the whole storage — a prefix selects within an index, it does not divide one.
    *
    * Normalized as a `/`-separated path, the same as {@link Storage.list} normalizes its prefix, so
    * that a backend's scan and its filter cannot disagree on which keys the prefix covers.
