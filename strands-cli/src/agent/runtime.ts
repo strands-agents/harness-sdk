@@ -30,7 +30,12 @@ import {
 } from '../session/sessions.js'
 import { graphemes } from '../terminal/text.js'
 import { StrandsChatBackend } from './backend.js'
-import { BackgroundAgentActivityStore, interactiveBackgroundTasks, observeSubagentActivity } from './background.js'
+import {
+  BACKGROUND_TASK_INSTRUCTIONS,
+  BackgroundAgentActivityStore,
+  interactiveBackgroundTasks,
+  observeSubagentActivity,
+} from './background.js'
 import { CONFIGURATION_INSTRUCTIONS, createConfigurationTool } from './configuration.js'
 import {
   addExtensionSkills,
@@ -41,13 +46,7 @@ import {
   type AgentExtensionHost,
 } from './extension.js'
 import { loadMcp, type LoadedMcp, type LoadMcpOptions } from './mcp.js'
-import {
-  AgentMessaging,
-  BackgroundAgentInbox,
-  LiveSteering,
-  peerMessagePrompt,
-  type PeerMessageRouter,
-} from './messaging.js'
+import { AgentMessaging, BackgroundAgentInbox, LiveSteering, type PeerMessageRouter } from './messaging.js'
 import { CedarPermissions, DEFAULT_CEDAR_POLICIES, ToolPermissionBroker } from './permissions.js'
 import { WorkspaceSandbox } from './sandbox.js'
 import { AgentSkillsRuntime, resolveSkillSources } from './skills.js'
@@ -232,6 +231,9 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
         if (skills && !skillsExtended) await addExtensionSkills(skills, agent, options.extension.extension)
         appendInstructions(agent, options.extension.extension.instructions)
       }
+      if (['manage_background_task', 'strands_manage_background_task'].some((name) => agent.toolRegistry.get(name))) {
+        appendInstructions(agent, BACKGROUND_TASK_INSTRUCTIONS)
+      }
       if (disposed) throw new Error('Runtime was disposed while building an agent.')
       agents.add(agent)
       if (skills) skillsByAgent.set(agent, skills)
@@ -315,7 +317,7 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
         description: graphemes(summary).slice(0, 80).join(''),
         backgroundTask: { id: endpoint.taskId, ownerId: peerEndpointId },
         status: () => 'working',
-        enqueue: (message): boolean => backgroundInbox.send(endpoint.taskId, peerMessagePrompt(message)),
+        enqueue: (message): boolean => backgroundInbox.send(endpoint.taskId, message),
         ...(childBackend && endpoint.agent
           ? {
               chat: {
@@ -375,7 +377,7 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
     })
     const liveSteering: LiveSteering = new LiveSteering((candidate) => {
       return backgroundInbox.observeAgent(
-        (prompt): boolean => liveSteering.enqueue(candidate, prompt),
+        (input): boolean => liveSteering.enqueue(candidate, input),
         candidate instanceof Agent ? candidate : undefined
       )
     })

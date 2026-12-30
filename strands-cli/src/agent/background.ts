@@ -2,6 +2,8 @@ import {
   type Agent,
   type AgentStreamEvent,
   type AgentResult,
+  type JSONValue,
+  type Snapshot,
   type Tool,
   type ToolContext,
   type ToolResultContent,
@@ -414,6 +416,8 @@ function cloneActivity(activity: MutableActivity): BackgroundAgentActivity {
   }
 }
 
+const BACKGROUND_TASKS_KEY = 'strands.backgroundTasks'
+
 interface StoredBackgroundTask {
   taskId: string
   toolUseId: string
@@ -423,6 +427,12 @@ interface StoredBackgroundTask {
   error?: { message?: string }
   lastUpdatedAt?: string
 }
+
+/** Without this, models check on running tasks again and again instead of ending the turn. */
+export const BACKGROUND_TASK_INSTRUCTIONS =
+  '# Background tasks\n' +
+  'Results of background tasks are delivered to you automatically, even after your turn has ended. While you wait for ' +
+  'them, end your turn instead of checking on the tasks.'
 
 export function interactiveBackgroundTasks(
   options: HarnessAgentOptions
@@ -438,8 +448,38 @@ export function hasReadyBackgroundResults(agent: Agent): boolean {
   return readBackgroundTasks(agent).some((task) => task.deliveryState === 'ready')
 }
 
+/**
+ * The tasks that finish during a turn, for when it fails and the snapshot from before it is restored. The SDK drops a
+ * task once its result is in the history, where the context manager can shorten the result, so they are kept from before.
+ */
+export class FinishedTasks {
+  private readonly _tasks = new Map<string, JSONValue>()
+
+  /** The SDK delivers the finished tasks right after these two events. */
+  record(event: AgentStreamEvent, agent: Agent): void {
+    if (event.type !== 'beforeModelCallEvent' && event.type !== 'afterInvocationEvent') return
+    const tasks = agent.appState.get(BACKGROUND_TASKS_KEY)
+    if (!Array.isArray(tasks)) return
+    for (const task of tasks) {
+      const { taskId, status } = readStoredBackgroundTask(task) ?? {}
+      if (taskId && isTerminal(status)) this._tasks.set(taskId, task)
+    }
+  }
+
+  restoreIn(snapshot: Snapshot): Snapshot {
+    const state = asRecord(snapshot.data?.state)
+    const tasks = state?.[BACKGROUND_TASKS_KEY]
+    if (!Array.isArray(tasks)) return snapshot
+    const restored = tasks.map((task) => this._tasks.get(String(asRecord(task)?.taskId)) ?? task)
+    return {
+      ...snapshot,
+      data: { ...snapshot.data, state: { ...state, [BACKGROUND_TASKS_KEY]: restored } as JSONValue },
+    }
+  }
+}
+
 export function readBackgroundTasks(agent: Agent): ChatTask[] {
-  const state = agent.appState.get('strands.backgroundTasks')
+  const state = agent.appState.get(BACKGROUND_TASKS_KEY)
   if (!Array.isArray(state)) {
     return []
   }
@@ -450,7 +490,6 @@ export function readBackgroundTasks(agent: Agent): ChatTask[] {
       if (!record) {
         return []
       }
-      const terminal = record.status === 'completed' || record.status === 'failed' || record.status === 'cancelled'
       return [
         {
           id: record.taskId,
@@ -459,7 +498,7 @@ export function readBackgroundTasks(agent: Agent): ChatTask[] {
           source: 'background' as const,
           detail: `${record.toolName} | ${record.taskId}`,
           toolUseId: record.toolUseId,
-          deliveryState: terminal ? ('ready' as const) : ('pending' as const),
+          deliveryState: isTerminal(record.status) ? ('ready' as const) : ('pending' as const),
           ...(record.result ? { result: formatStoredResult(record.result) } : {}),
           ...(record.error?.message ? { error: sanitizeTerminalText(record.error.message) } : {}),
           updatedAt: record.lastUpdatedAt,
@@ -469,6 +508,9 @@ export function readBackgroundTasks(agent: Agent): ChatTask[] {
     .sort((left, right) => (right.updatedAt ?? '').localeCompare(left.updatedAt ?? ''))
     .map(({ updatedAt: _updatedAt, ...task }) => task)
 }
+
+const isTerminal = (status: StoredBackgroundTask['status'] | undefined): boolean =>
+  status === 'completed' || status === 'failed' || status === 'cancelled'
 
 function readStoredBackgroundTask(value: unknown): StoredBackgroundTask | undefined {
   const record = asRecord(value)

@@ -61,7 +61,7 @@ import {
 import type { ChatSkillsRuntime, SkillActivation, SkillInfo } from '../../agent/skills.js'
 import type { McpServerInfo } from '../../agent/mcp.js'
 import { mcpFailure } from '../mcp-diagnostics.js'
-import { peerMessagePrompt, type PeerMessage } from '../../agent/messaging.js'
+import { InputKeptError, peerBatchSize, type PeerMessage, type SteeringInput } from '../../agent/messaging.js'
 import { formatContextWindow, modelDisplayName } from '../../model/metadata.js'
 import { modelControlErrorMessage, profileEffort } from '../../model/selection.js'
 import { isExpiredModelCredential, isModelCredentialFailure } from '../../model/credential-failure.js'
@@ -128,6 +128,8 @@ export * from './types.js'
 const EXIT_WORDS = new Set(['exit', 'quit', '/exit'])
 const LIVE_LOCAL_COMMAND_NAMES = new Set(['help', 'docs', 'settings', 'context', 'model', 'config', 'permissions'])
 const MAX_PENDING_PEER_MESSAGES = 32
+const MAX_PEER_DELIVERY_ATTEMPTS = 3
+const PEER_RETRY_HINT = 'The agent messages stay queued. They are sent again after your next message.'
 const TOOL_OUTPUT_EMIT_INTERVAL_MS = 32
 const RESPONSE_DELAY_NOTICE_MS = 30_000
 const HARNESS_DOCS_URL = 'https://strandsagents.com/docs/user-guide/harness/'
@@ -171,8 +173,24 @@ interface PendingUserSubmission {
   resolve: (turn: ChatTurn | undefined) => void
 }
 
-type PendingSubmission = PendingUserSubmission | { kind: 'peer'; id: string; message: PeerMessage }
-type PendingSteering = { prompt: string }
+interface PendingPeerSubmission {
+  kind: 'peer'
+  id: string
+  message: PeerMessage
+  /** Failed deliveries. One outage counts once, because a failure right after another is not counted. */
+  failures: number
+}
+
+interface TurnOrigin {
+  source?: ChatTurn['source']
+  peers?: readonly PendingPeerSubmission[]
+  sent?: ChatInputWithAttachments
+  /** The turn of another caller: a failure leaves what it received in the history. */
+  followed?: boolean
+}
+
+type PendingSubmission = PendingUserSubmission | PendingPeerSubmission
+type PendingSteering = { input: SteeringInput }
 type SteeringDrain = { projector: TurnProjector; pending?: Promise<void> }
 
 interface TurnExecution {
@@ -180,6 +198,8 @@ interface TurnExecution {
   projector: TurnProjector
   presentationAbort: AbortController
   sent?: ChatInputWithAttachments
+  /** The peer messages given to the model in this turn. */
+  peers: PendingPeerSubmission[]
 }
 
 export class ChatController implements ChatControllerApi {
@@ -263,6 +283,8 @@ export class ChatController implements ChatControllerApi {
   private _nextNotice = 1
   private _nextPanel = 1
   private _nextSubmission = 1
+  /** The peer messages wait for a newer one or for a turn that works, because their last turn failed. */
+  private _peersHeld = false
   private _runtime: ChatRuntimeInfo
   private _permissionMode: ChatPermissionMode | undefined
   private _permissionPreset: ChatPermissionPreset | undefined
@@ -320,6 +342,10 @@ export class ChatController implements ChatControllerApi {
         ...projectMessages(options.initialMessages ?? [], this.name),
         ...projectFailedTurns(this._failedTurns, this.name)
       )
+    }
+    for (const message of options.initialPeerMessages ?? []) {
+      this._pendingSubmissions.push(this._peerSubmission(message))
+      this._peersHeld = true
     }
     this._nextTurn = this._completedTurns.length + 1
     this._context = { ...(backend.contextUsage?.() ?? {}) }
@@ -413,9 +439,11 @@ export class ChatController implements ChatControllerApi {
     const session = this._backend.sessionIdentity
     const sourceSelection = this._backend.sourceSelection?.()
     const selection = this._backend.modelSelection?.() ?? sourceSelection?.selected
+    const peerMessages = this._pendingPeers().map(({ message }) => message)
     return {
       snapshot: await this._backend.captureConversation(),
       completedTurns: [...this._completedTurns],
+      ...(peerMessages.length > 0 ? { peerMessages } : {}),
       ...(this.name !== this._backend.name ? { agentName: this.name } : {}),
       ...(this._configurationBaseline ? { configurationBaseline: this._configurationBaseline } : {}),
       model: this._runtime.model,
@@ -464,7 +492,7 @@ export class ChatController implements ChatControllerApi {
   get busy(): boolean {
     return (
       this._execution !== undefined ||
-      this._pendingSubmissions.length > 0 ||
+      this._nextSubmissionToRun() !== undefined ||
       this._pendingSubmissionRun !== undefined ||
       this._resourceChanging
     )
@@ -539,7 +567,7 @@ export class ChatController implements ChatControllerApi {
   }
 
   follow(prompt: string, stream: AsyncGenerator<ChatEvent, ChatRunResult, undefined>): Promise<ChatTurn> {
-    return this._runStream(prompt, stream, 'model')
+    return this._runStream(prompt, stream, 'model', { followed: true })
   }
 
   private async _discoverSkillNames(): Promise<void> {
@@ -614,7 +642,7 @@ export class ChatController implements ChatControllerApi {
     ) {
       return this._executeSubmission(prompt)
     }
-    if (this._execution || this._pendingSubmissionRun || this._pendingSubmissions.length > 0) {
+    if (this._execution || this._pendingSubmissionRun || this._nextSubmissionToRun()) {
       return this._enqueueSubmission(submission)
     }
     if (this._resourceChanging) {
@@ -624,20 +652,20 @@ export class ChatController implements ChatControllerApi {
   }
 
   enqueuePeerMessage(message: PeerMessage, steerWhileRunning = false): boolean {
+    const waiting = this._pendingPeers().length
+    const steering = this._pendingSteering.filter(({ input }) => typeof input !== 'string').length
     if (
       this._closed ||
       this._resourceChanging ||
       !this._backend.streamPeer ||
-      this._pendingSubmissions.filter((pending) => pending.kind === 'peer').length >= MAX_PENDING_PEER_MESSAGES
+      waiting + steering >= MAX_PENDING_PEER_MESSAGES
     ) {
       return false
     }
-    if (steerWhileRunning && this._queueLiveSteering(peerMessagePrompt(message))) return true
-    this._pendingSubmissions.push({
-      kind: 'peer',
-      id: `queued-${this._nextSubmission++}`,
-      message,
-    })
+    // A message that joined the turn now would overtake the ones that wait.
+    if (steerWhileRunning && waiting === 0 && this._queueLiveSteering(message)) return true
+    this._pendingSubmissions.push(this._peerSubmission(message))
+    this._peersHeld = false
     this._emit()
     this._startPendingSubmissions()
     return true
@@ -784,14 +812,9 @@ export class ChatController implements ChatControllerApi {
     const text =
       displayPrompt === undefined ? withScreenContext(submission.text, this._screenContext()) : submission.text
     const prompt = submission.attachments.length === 0 ? text : attachmentContent(text, submission.attachments)
-    return this._runStream(
-      displayPrompt ?? submission.text,
-      this._backend.stream(prompt),
-      'model',
-      undefined,
-      undefined,
-      { text: displayPrompt ?? submission.text, attachments: submission.attachments }
-    )
+    return this._runStream(displayPrompt ?? submission.text, this._backend.stream(prompt), 'model', {
+      sent: { text: displayPrompt ?? submission.text, attachments: submission.attachments },
+    })
   }
 
   /** What the open dev panel shows, for the agent to read with the message that was typed beside it. */
@@ -800,12 +823,52 @@ export class ChatController implements ChatControllerApi {
     return panel?.kind === 'dev' ? this._devCommand(panel.command)?.screenContext?.() : undefined
   }
 
-  private async _runPeerMessage(message: PeerMessage): Promise<ChatTurn | undefined> {
-    if (this._closed || this._execution || this._resourceChanging || !this._backend.streamPeer) {
-      return undefined
-    }
-    this._closePanelsForTurn()
-    return this._runStream(message.body, this._backend.streamPeer(message), 'model', 'peer', message.from)
+  /** Delivers the waiting peer messages, up to the batch limit, in one turn. */
+  private async _runPeerMessages(): Promise<void> {
+    const waiting = this._pendingPeers()
+    // One message can be the reason that its batch fails, so a message that failed twice goes alone.
+    const suspect = waiting.findIndex(({ failures }) => failures >= 2)
+    const together = suspect < 0 ? waiting : waiting.slice(0, Math.max(suspect, 1))
+    const peers = together.slice(0, peerBatchSize(together.map(({ message }) => message)))
+    this._removePending(peers)
+    if (peers.length === 0 || !this._backend.streamPeer) return
+    const messages = peers.map(({ message }) => message)
+    await this._runStream(messages[0]!.body, this._backend.streamPeer(...messages), 'model', {
+      source: 'peer',
+      peers,
+    })
+  }
+
+  private _pendingPeers(): PendingPeerSubmission[] {
+    return this._pendingSubmissions.filter((pending) => pending.kind === 'peer')
+  }
+
+  private _peerSubmission(message: PeerMessage): PendingPeerSubmission {
+    return { kind: 'peer', id: `queued-${this._nextSubmission++}`, message, failures: 0 }
+  }
+
+  private _removePending(submissions: readonly PendingSubmission[]): void {
+    const remaining = this._pendingSubmissions.filter((pending) => !submissions.includes(pending))
+    this._pendingSubmissions.splice(0, this._pendingSubmissions.length, ...remaining)
+  }
+
+  private _insertBeforePeers(submissions: readonly PendingSubmission[]): void {
+    const first = this._pendingSubmissions.findIndex((pending) => pending.kind === 'peer')
+    this._pendingSubmissions.splice(first < 0 ? this._pendingSubmissions.length : first, 0, ...submissions)
+  }
+
+  /** The backend rolled the failed turn back, so the model no longer has the peer messages of that turn. */
+  private _returnFailedPeers({ peers }: TurnExecution): void {
+    if (peers.length === 0 || this._closed) return
+    const dropped = peers.filter(({ failures }) => failures >= MAX_PEER_DELIVERY_ATTEMPTS)
+    this._insertBeforePeers(peers.filter((peer) => !dropped.includes(peer)))
+    this._peersHeld = dropped.length === 0
+    if (dropped.length === 0) return
+    const senders = [...new Set(dropped.map(({ message }) => message.from.name))].join(', ')
+    this._addNotice(
+      'error',
+      `Could not deliver ${dropped.length} agent message${dropped.length === 1 ? '' : 's'} from ${senders}.`
+    )
   }
 
   private async _runBackgroundContinuation(): Promise<void> {
@@ -820,22 +883,36 @@ export class ChatController implements ChatControllerApi {
     ) {
       return
     }
-    await this._runStream('', this._backend.streamBackgroundResults(), 'model', 'background')
+    await this._runStream('', this._backend.streamBackgroundResults(), 'model', { source: 'background' })
   }
 
   private async _runStream(
     prompt: string,
     source: AsyncGenerator<ChatEvent, ChatRunResult, undefined>,
     mode: 'model' | 'shell',
-    turnSource?: ChatTurn['source'],
-    peer?: ChatTurn['peer'],
-    sent?: ChatInputWithAttachments
+    { source: turnSource, peers = [], sent, followed = false }: TurnOrigin = {}
   ): Promise<ChatTurn> {
     const turnId = `turn-${this._nextTurn++}`
-    const projector = new TurnProjector(turnId, prompt, this.name, turnSource, peer, sent?.attachments)
+    const [firstPeer, ...laterPeers] = peers
+    const projector = new TurnProjector(
+      turnId,
+      prompt,
+      this.name,
+      turnSource,
+      firstPeer?.message.from,
+      sent?.attachments
+    )
+    for (const { message } of laterPeers) projector.appendUserMessage(message.body, message.from)
     const usageGeneration = this._usageGeneration
     const presentationAbort = new AbortController()
-    const execution: TurnExecution = { phase: 'running', projector, presentationAbort, ...(sent ? { sent } : {}) }
+    const execution: TurnExecution = {
+      phase: 'running',
+      projector,
+      presentationAbort,
+      ...(sent ? { sent } : {}),
+      peers: [...peers],
+    }
+    let failed = false
     let toolOutputEmitTimer: ReturnType<typeof setTimeout> | undefined
     let responseDelayTimer: ReturnType<typeof setTimeout> | undefined
     const runningTools = new Set<string>()
@@ -882,6 +959,8 @@ export class ChatController implements ChatControllerApi {
         next = await stream.next()
       }
       projector.finish(next.value)
+      if (mode === 'model' && next.value.stopReason !== 'cancelled') this._peersHeld = false
+      if (next.value.inputDropped) this._insertBeforePeers(execution.peers)
       if (next.value.context || Object.keys(turnContext).length > 0) {
         this._context = { ...turnContext, ...next.value.context }
       }
@@ -889,8 +968,14 @@ export class ChatController implements ChatControllerApi {
         this._watchTurnUsage(turnId, projector, next.value.watchUsage)
       }
     } catch (error) {
+      failed = true
       this._context = contextBeforeTurn
-      const recovery = mode === 'shell' ? undefined : this._failureRecoveryHint(error)
+      const counts = execution.phase === 'running' && this._completedTurns.at(-1)?.status !== 'error'
+      const kept = followed || error instanceof InputKeptError
+      execution.peers = kept ? [] : execution.peers.map((p) => ({ ...p, failures: p.failures + Number(counts) }))
+      const retries = execution.peers.some(({ failures }) => failures < MAX_PEER_DELIVERY_ATTEMPTS)
+      const recovery =
+        mode === 'shell' ? undefined : this._failureRecoveryHint(error) + (retries ? `\n${PEER_RETRY_HINT}` : '')
       projector.fail(error, recovery)
       if (mode === 'model') this._offerDevFix(projector.snapshot())
     } finally {
@@ -900,6 +985,7 @@ export class ChatController implements ChatControllerApi {
       if (steeringDrain) {
         await steeringDrain
       }
+      if (failed) this._returnFailedPeers(execution)
       const finished = execution.phase === 'running' ? projector.snapshot() : undefined
       if (finished) {
         this._completedTurns.push(finished)
@@ -1134,19 +1220,25 @@ export class ChatController implements ChatControllerApi {
     })
   }
 
-  private _queueLiveSteering(prompt: string): boolean {
-    if (!this._activeProjector || this._steeringDrain || !this._backend.queueSteering) {
+  private _queueLiveSteering(input: SteeringInput): boolean {
+    const execution = this._execution
+    if (!execution || !this._activeProjector || this._steeringDrain || !this._backend.queueSteering) {
       return false
     }
     const projector = this._activeProjector
     let receipt: PendingSteering | undefined
     let consumed = false
-    const queued = this._backend.queueSteering(prompt, () => {
+    const queued = this._backend.queueSteering(input, () => {
       if (consumed || this._closed || (receipt && !this._pendingSteering.includes(receipt))) {
         return
       }
       consumed = true
-      projector.appendUserMessage(prompt)
+      if (typeof input === 'string') {
+        projector.appendUserMessage(input)
+      } else {
+        projector.appendUserMessage(input.body, input.from)
+        execution.peers.push(this._peerSubmission(input))
+      }
       const turn = projector.snapshot()
       const completedIndex = this._completedTurns.findIndex((completed) => completed.id === turn.id)
       if (completedIndex >= 0) {
@@ -1170,7 +1262,7 @@ export class ChatController implements ChatControllerApi {
     if (consumed) {
       return true
     }
-    receipt = { prompt }
+    receipt = { input }
     this._pendingSteering.push(receipt)
     this._emit()
     return true
@@ -1183,18 +1275,21 @@ export class ChatController implements ChatControllerApi {
     const drain: SteeringDrain = { projector }
     this._steeringDrain = drain
     const failed = (error: unknown): void => {
-      this._pendingSteering.length = 0
+      // The model may have these, so they come back only if the turn is rolled back.
+      for (const { input } of this._pendingSteering.splice(0)) {
+        if (typeof input !== 'string') this._execution?.peers.push(this._peerSubmission(input))
+      }
       if (!this._closed) {
         this._addNotice('error', `Steering delivery could not be confirmed: ${errorMessage(error)}`)
         this._emit()
       }
     }
     try {
-      const prompts = this._backend.drainSteering?.() ?? []
-      if (Array.isArray(prompts)) {
-        this._queueUndeliveredSteering(prompts)
+      const inputs = this._backend.drainSteering?.() ?? []
+      if (Array.isArray(inputs)) {
+        this._queueUndeliveredSteering(inputs)
       } else {
-        drain.pending = prompts.then((undelivered) => this._queueUndeliveredSteering(undelivered), failed)
+        drain.pending = inputs.then((undelivered) => this._queueUndeliveredSteering(undelivered), failed)
       }
     } catch (error) {
       failed(error)
@@ -1202,25 +1297,26 @@ export class ChatController implements ChatControllerApi {
     return drain.pending
   }
 
-  private _queueUndeliveredSteering(prompts: readonly string[]): void {
+  private _queueUndeliveredSteering(inputs: readonly SteeringInput[]): void {
     if (this._closed) {
       return
     }
-    for (const prompt of prompts) {
-      const index = this._pendingSteering.findIndex((pending) => pending.prompt === prompt)
+    for (const input of inputs) {
+      const index = this._pendingSteering.findIndex((pending) => pending.input === input)
       if (index >= 0) {
         this._pendingSteering.splice(index, 1)
       }
     }
-    for (const prompt of [...prompts].reverse()) {
-      void this._enqueueSubmission(prompt, true)
+    this._insertBeforePeers(inputs.flatMap((input) => (typeof input === 'string' ? [] : [this._peerSubmission(input)])))
+    for (const input of [...inputs].reverse()) {
+      if (typeof input === 'string') void this._enqueueSubmission(input, true)
     }
   }
 
   private _startPendingSubmissions(): void {
     if (
       this._pendingSubmissionRun ||
-      this._pendingSubmissions.length === 0 ||
+      !this._nextSubmissionToRun() ||
       this._closed ||
       this._execution ||
       this._resourceChanging
@@ -1239,6 +1335,10 @@ export class ChatController implements ChatControllerApi {
     })
   }
 
+  private _nextSubmissionToRun(): PendingSubmission | undefined {
+    return this._pendingSubmissions.find((pending) => pending.kind === 'user' || !this._peersHeld)
+  }
+
   private async _drainPendingSubmissions(): Promise<void> {
     while (!this._closed && !this._execution && !this._resourceChanging) {
       if (
@@ -1248,14 +1348,15 @@ export class ChatController implements ChatControllerApi {
       ) {
         return
       }
-      const pending = this._pendingSubmissions.shift()
+      const pending = this._nextSubmissionToRun()
       if (!pending) {
         return
       }
       this._closePanelsForTurn()
       if (pending.kind === 'peer') {
-        await this._runPeerMessage(pending.message)
+        await this._runPeerMessages()
       } else {
+        this._removePending([pending])
         const turn = await this._executeSubmission(pending.input)
         pending.resolve(turn)
       }
@@ -1555,7 +1656,9 @@ export class ChatController implements ChatControllerApi {
     return {
       completedTurns: [...this._completedTurns],
       ...(activeTurn ? { activeTurn } : {}),
-      pendingSteering: this._pendingSteering.map(({ prompt }) => sanitizeTerminalText(prompt)),
+      pendingSteering: this._pendingSteering.map(({ input }) =>
+        sanitizeTerminalText(typeof input === 'string' ? input : `Message from ${input.from.name}: ${input.body}`)
+      ),
       queuedPrompts: this._pendingSubmissions.map((pending) => ({
         id: pending.id,
         prompt: pending.kind === 'peer' ? pending.message.body : pending.input.text,

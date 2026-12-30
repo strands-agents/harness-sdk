@@ -1,4 +1,4 @@
-import type { InvokeArgs, LocalAgent } from '@strands-agents/sdk'
+import type { BeforeModelCallEvent, InvokeArgs, LocalAgent } from '@strands-agents/sdk'
 import { describe, expect, it, vi } from 'vitest'
 
 import { BackgroundAgentInbox } from '../../src/agent/messaging.js'
@@ -91,7 +91,11 @@ describe('BackgroundAgentInbox', () => {
     }
     await Promise.resolve()
 
-    expect(event.resume).toMatchObject([
+    expect(event.resume).toEqual([])
+    const action = steering.beforeModelCall({ agent: child } as BeforeModelCallEvent)
+    if (action.type !== 'transform') throw new Error('Expected the resumed pass to receive the message.')
+    action.apply({ agent: child } as BeforeModelCallEvent)
+    expect(child.messages).toMatchObject([
       { role: 'user', content: [{ type: 'textBlock', text: 'Check the final result.' }] },
     ])
     expect(inbox.send('task-1', 'One more check.')).toBe(true)

@@ -12,7 +12,7 @@ import type {
 
 import type { BackgroundAgentActivity } from './background.js'
 
-import type { PeerMessage } from './messaging.js'
+import type { PeerMessage, SteeringInput } from './messaging.js'
 
 export interface TokenUsage {
   inputTokens?: number
@@ -228,6 +228,8 @@ export type ChatEvent =
 
 export interface ChatRunResult {
   stopReason: string
+  /** The turn was cancelled before the agent took its input. */
+  inputDropped?: true
   usage?: TokenUsage
   /** Final spend for this run when its background work outlives the stream; fires once. */
   watchUsage?: (listener: (usage: TokenUsage | undefined) => void) => () => void
@@ -269,6 +271,8 @@ export interface ChatEffortOption {
 export interface ChatConversation {
   snapshot: Snapshot
   completedTurns: readonly ChatTurn[]
+  /** Messages from other agents that no turn has delivered. */
+  peerMessages?: readonly PeerMessage[]
   agentName?: string
   configurationBaseline?: ChatConfigurationBaseline
   model: string
@@ -321,7 +325,8 @@ export interface ChatBackend {
   readonly sessionIdentity?: ChatConversation['session']
   reconstructable?(): boolean
   stream(prompt: string | ContentBlockData[]): AsyncGenerator<ChatEvent, ChatRunResult, undefined>
-  streamPeer?(message: PeerMessage): AsyncGenerator<ChatEvent, ChatRunResult, undefined>
+  /** Delivers every message, oldest first, in one turn. */
+  streamPeer?(...messages: readonly PeerMessage[]): AsyncGenerator<ChatEvent, ChatRunResult, undefined>
   cancel(): void
   info?(): {
     description?: string
@@ -342,9 +347,9 @@ export interface ChatBackend {
   ultrafast?(): boolean | undefined
   setUltrafast?(enabled: boolean): Promise<void>
   streamShell?(command: string): AsyncGenerator<ChatEvent, ChatRunResult, undefined>
-  queueSteering?(prompt: string, onConsumed: () => void): boolean
-  /** Completes after consumed callbacks; removes and returns all unconsumed prompts. */
-  drainSteering?(): string[] | Promise<string[]>
+  queueSteering?(input: SteeringInput, onConsumed: () => void): boolean
+  /** Completes after consumed callbacks; removes and returns all unconsumed input. */
+  drainSteering?(): SteeringInput[] | Promise<SteeringInput[]>
   generateSessionName?(cancelSignal: AbortSignal): Promise<string>
   forkState?(): ChatForkState
   forkStash?(): Promise<Record<string, JSONValue> | undefined>
@@ -374,6 +379,8 @@ export type ChatEntry =
       id: string
       type: 'user'
       text: string
+      /** The agent that sent it, for a message from another agent. */
+      peer?: PeerMessage['from']
     }
   | {
       id: string

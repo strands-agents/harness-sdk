@@ -2,7 +2,7 @@ import { Message } from '@strands-agents/sdk'
 import { resolve } from 'node:path'
 
 import type { SetupChange } from '../agent/configuration.js'
-import { AgentMessaging, type PeerEndpointInfo } from '../agent/messaging.js'
+import { AgentMessaging, InputKeptError, type PeerEndpointInfo } from '../agent/messaging.js'
 import {
   cloneConversation,
   createInteractiveRuntime,
@@ -370,7 +370,7 @@ async function dispatch(call: TypescriptCall): Promise<unknown> {
         input.kind === 'model'
           ? backend.stream(input.prompt)
           : input.kind === 'peer'
-            ? backend.streamPeer(input.message)
+            ? backend.streamPeer(...input.messages)
             : input.kind === 'shell'
               ? backend.streamShell(input.command)
               : backend.streamBackgroundResults()
@@ -421,7 +421,7 @@ async function dispatch(call: TypescriptCall): Promise<unknown> {
     case 'drainSteering':
       return backend.drainSteering()
     case 'steer':
-      return backend.queueSteering(call.input.prompt, () => publish({ type: 'consumed', id: call.input.id }))
+      return backend.queueSteering(call.input.content, () => publish({ type: 'consumed', id: call.input.id }))
     case 'listModels':
       return backend.listModels()
     case 'contextWindowInfo':
@@ -525,7 +525,8 @@ async function receive(message: TypescriptParentMessage): Promise<void> {
     if (message.operation === 'close') process.disconnect?.()
   } catch (error) {
     await flushNotifications()
-    await send({ type: 'error', id: message.id, message: errorMessage(error) })
+    const inputKept = error instanceof InputKeptError
+    await send({ type: 'error', id: message.id, message: errorMessage(error), ...(inputKept && { inputKept }) })
   }
 }
 

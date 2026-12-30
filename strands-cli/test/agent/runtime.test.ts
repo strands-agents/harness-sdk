@@ -1336,7 +1336,12 @@ describe('interactive runtime lifecycle', () => {
           {
             role: 'user',
             content: [
-              { type: 'textBlock', text: 'Message from Strands harness (agent-1):\n\nCheck the authorization tests.' },
+              {
+                type: 'textBlock',
+                text: expect.stringMatching(
+                  /<message-(\w{8}) from="Strands harness" id="agent-1">\nCheck the authorization tests\.\n<\/message-\1>$/u
+                ),
+              },
             ],
           },
         ])
@@ -1440,13 +1445,27 @@ describe('interactive runtime lifecycle', () => {
       expect(mainChild.messages).toMatchObject([
         {
           role: 'user',
-          content: [{ type: 'textBlock', text: 'Message from Strands harness (agent-1):\n\nCheck the main task.' }],
+          content: [
+            {
+              type: 'textBlock',
+              text: expect.stringMatching(
+                /<message-(\w{8}) from="Strands harness" id="agent-1">\nCheck the main task\.\n<\/message-\1>$/u
+              ),
+            },
+          ],
         },
       ])
       expect(forkChild.messages).toMatchObject([
         {
           role: 'user',
-          content: [{ type: 'textBlock', text: 'Message from Strands harness (agent-1):\n\nCheck the fork task.' }],
+          content: [
+            {
+              type: 'textBlock',
+              text: expect.stringMatching(
+                /<message-(\w{8}) from="Strands harness" id="agent-1">\nCheck the fork task\.\n<\/message-\1>$/u
+              ),
+            },
+          ],
         },
       ])
 
@@ -1454,6 +1473,23 @@ describe('interactive runtime lifecycle', () => {
       await forkStream.next()
     } finally {
       await controller.dispose()
+    }
+  })
+
+  it('keeps undelivered agent messages when setup rebuilds the chat', async () => {
+    mocks.createHarness.mockResolvedValueOnce(fakeAgent('old')).mockResolvedValueOnce(fakeAgent('new'))
+    const previous = await createInteractiveChat({ agentOptions: { model: 'bedrock/old' } })
+    const captured = await previous.captureConversations()
+    const [entry] = captured.entries
+    const peerMessages = [{ from: { id: 'agent-2', name: 'Reviewer' }, body: 'Parser is ready.' }]
+    const current = await createInteractiveChat(
+      { agentOptions: { model: 'bedrock/new' } },
+      { ...captured, entries: [{ ...entry!, conversation: { ...entry!.conversation, peerMessages } }] }
+    )
+    try {
+      expect(current.getSnapshot().queuedPrompts).toMatchObject([{ source: 'peer', prompt: 'Parser is ready.' }])
+    } finally {
+      await Promise.all([previous.dispose(), current.dispose()])
     }
   })
 

@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { parseArgs } from '../../src/cli/arguments.js'
 import { CliConfigStore } from '../../src/config/store.js'
-import { AgentMessaging } from '../../src/agent/messaging.js'
+import { AgentMessaging, InputKeptError, readPeerMessageMetadata } from '../../src/agent/messaging.js'
 import { importAgentProject } from '../../src/project/import.js'
 import { TypescriptBackend, type TypescriptInit } from '../../src/project/typescript-backend.js'
 import { createTypescriptChat } from '../../src/ui/chat/runtime.js'
@@ -1156,10 +1156,14 @@ await agent.invoke('startup request')
         const consumed = vi.fn()
         expect(backend.queueSteering('redirect', consumed)).toBe(true)
         if (ending === 'consumed') {
+          const peerMessage = { from: { id: 'agent-2', name: 'Reviewer' }, body: 'Tests pass.' }
+          expect(backend.queueSteering(peerMessage, consumed)).toBe(true)
           response.end('ready')
           await running
-          expect(consumed).toHaveBeenCalledOnce()
+          expect(consumed).toHaveBeenCalledTimes(2)
           expect(await backend.drainSteering()).toEqual([])
+          const { messages } = await backend.captureFork()
+          expect(messages.flatMap(({ metadata }) => readPeerMessageMetadata(metadata?.custom))).toEqual([peerMessage])
         } else if (ending === 'drained') {
           expect(await backend.drainSteering()).toEqual(['redirect'])
           backend.cancel()
@@ -1182,4 +1186,39 @@ await agent.invoke('startup request')
     },
     15000
   )
+
+  it('says that an authored agent kept the input of a failed turn', async () => {
+    await writeFile(
+      project().entrypoint,
+      `import { createHarness } from '@strands-agents/harness'
+import { tool } from '@strands-agents/sdk'
+import { ScriptedToolModel } from ${SCRIPTED_MODEL}
+let calls = 0
+class LocalModel extends ScriptedToolModel {
+  async *stream(messages) {
+    if (++calls === 3) throw new Error('provider unavailable')
+    yield* super.stream(messages)
+  }
+}
+const slow = tool({ name: 'slow', description: 'slow', inputSchema: { type: 'object', properties: {} }, callback: () => new Promise(() => {}) })
+export const agent = await createHarness({ ...${JSON.stringify(defaults)}, model: new LocalModel(), tools: [slow], retryStrategy: null, backgroundTasks: { always: ['slow'] } })
+`
+    )
+    const backend = await open()
+    try {
+      await backend.setPermissionMode('bypassPermissions')
+      for await (const _event of backend.stream('[{"tool":"slow"}]')) void _event
+      const from = { id: 'agent-2', name: 'Reviewer' }
+      const waiting = ['Parser is ready.', 'Tests pass.'].map((body) => ({ from, body }))
+      const error: unknown = await backend
+        .streamPeer(...waiting)
+        .next()
+        .catch((reason: unknown) => reason)
+      expect(error).toBeInstanceOf(InputKeptError)
+      const { messages } = await backend.captureFork()
+      expect(messages.flatMap((item) => readPeerMessageMetadata(item.metadata?.custom))).toEqual(waiting)
+    } finally {
+      await backend.dispose()
+    }
+  }, 15000)
 })

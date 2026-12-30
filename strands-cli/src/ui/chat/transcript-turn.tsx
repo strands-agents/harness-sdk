@@ -82,8 +82,17 @@ export function turnActivityText(
   interruptKey = 'esc'
 ): string {
   const { label, animated, interruptible } = TURN_ACTIVITY[activity]
-  const subject = activity === 'respondingToPeer' ? `${label} ${turn.peer?.name ?? 'agent'}` : label
+  const subject = activity === 'respondingToPeer' ? `${label} ${peerNames(turn)}` : label
   return `${animated ? spinner : PAUSED_MARKER} ${subject}${interruptible ? ` (${interruptKey} to interrupt)` : ''}`
+}
+
+function peerNames(turn: ChatTurn): string {
+  const senders = new Set([
+    turn.peer?.id,
+    ...turn.entries.flatMap((entry) => (entry.type === 'user' && entry.peer?.id) || []),
+  ])
+  const name = turn.peer?.name ?? 'agent'
+  return senders.size > 1 ? `${name} and ${senders.size - 1} more` : name
 }
 
 export function toolActivity(status: ToolStatus, paused: boolean): ToolActivity {
@@ -99,6 +108,15 @@ export function toolGroupActivity(statuses: readonly ToolStatus[], paused: boole
 
 export function toolActivityMarker(activity: ToolActivity, spinner: string): string {
   return TOOL_ACTIVITY[activity].marker ?? spinner
+}
+
+function PeerMessageHeader({ name }: { name: string }): ReactElement {
+  const { accent } = useTheme()
+  return (
+    <Text bold>
+      <Text color={accent}>◆</Text> Message from {name}
+    </Text>
+  )
 }
 
 export function TurnView({
@@ -149,11 +167,7 @@ export function TurnView({
           marginBottom={startsWithTool && settings.transcriptSpacing === 'compact' ? 1 : 0}
           backgroundColor={theme.surface}
         >
-          {turn.source === 'peer' ? (
-            <Text bold>
-              <Text color={theme.accent}>◆</Text> Message from {turn.peer?.name ?? 'agent'}
-            </Text>
-          ) : null}
+          {turn.source === 'peer' ? <PeerMessageHeader name={turn.peer?.name ?? 'agent'} /> : null}
           {turn.attachments?.length ? <AttachmentPreview attachments={turn.attachments} maxRows={3} /> : null}
           {turn.prompt ? <Text>{expandTabs(turn.prompt)}</Text> : null}
         </Box>
@@ -366,6 +380,7 @@ function EntryView({
         marginBottom={settings.transcriptSpacing === 'compact' ? 1 : 0}
         backgroundColor={theme.surface}
       >
+        {entry.peer ? <PeerMessageHeader name={entry.peer.name} /> : null}
         <Text>{expandTabs(entry.text)}</Text>
       </Box>
     )

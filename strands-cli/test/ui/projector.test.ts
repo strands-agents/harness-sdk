@@ -374,6 +374,20 @@ describe('TurnProjector', () => {
     ])
   })
 
+  it('restores every message of a batch with its own sender', () => {
+    const [first, second] = [
+      { from: { id: 'agent-2', name: 'Reviewer' }, body: 'Parser is ready.' },
+      { from: { id: 'agent-3', name: 'Tester' }, body: 'Tests pass.' },
+    ] as const
+    const metadata = { custom: peerMessageMetadata(first, second) }
+    const restored = projectMessages([
+      new Message({ role: 'user', content: [new TextBlock('raw batch text')], metadata }),
+    ])
+    expect(restored).toMatchObject([
+      { prompt: first.body, peer: first.from, entries: [{ type: 'user', text: second.body, peer: second.from }] },
+    ])
+  })
+
   it('keeps Desktop agent identity out of the user transcript and disambiguates old sessions', () => {
     const original = new Message({
       role: 'user',

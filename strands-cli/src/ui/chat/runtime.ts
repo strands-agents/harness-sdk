@@ -226,6 +226,7 @@ export async function createTypescriptChat(
         settings: { ...config.snapshot().settings, ...settings },
         initialMessages: messages,
         ...(conversation ? { initialTurns: conversation.completedTurns } : {}),
+        ...(conversation?.peerMessages ? { initialPeerMessages: conversation.peerMessages } : {}),
         ...failedTurns,
         ...(conversation?.configurationBaseline
           ? { initialConfigurationBaseline: conversation.configurationBaseline }
@@ -292,7 +293,7 @@ export async function createTypescriptChat(
         id: peerEndpointId,
         name: peerEndpointId,
         status: () => (controller.busy ? 'working' : 'idle'),
-        enqueue: (message) => controller.enqueuePeerMessage(message),
+        enqueue: (message) => controller.enqueuePeerMessage(message, true),
       })
       return controller
     } catch (error) {
@@ -639,6 +640,7 @@ export async function createInteractiveChat(
         streamPresentation: DEFAULT_STREAM_PRESENTATION,
         initialMessages: runtime.agent.messages,
         ...(conversation ? { initialTurns: conversation.completedTurns } : {}),
+        ...(conversation?.peerMessages ? { initialPeerMessages: conversation.peerMessages } : {}),
         ...(conversation?.configurationBaseline
           ? { initialConfigurationBaseline: conversation.configurationBaseline }
           : {}),
@@ -732,7 +734,7 @@ export async function createInteractiveChat(
         id: peerEndpointId,
         name: peerEndpointId,
         status: () => (controller.backend.streamPeer === undefined ? undefined : controller.busy ? 'working' : 'idle'),
-        enqueue: (message): boolean => controller.enqueuePeerMessage(message),
+        enqueue: (message): boolean => controller.enqueuePeerMessage(message, true),
       })
       controllerContexts.set(controller, { workspace, sessionDirectory })
       runtimes.add(runtime)

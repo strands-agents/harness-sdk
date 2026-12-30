@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { wrapWords } from '../../src/terminal/text.js'
+import { sanitizeTerminalText, wrapWords } from '../../src/terminal/text.js'
 
 describe('wrapWords', () => {
   it.each([
@@ -12,5 +12,17 @@ describe('wrapWords', () => {
     ['KeepOneCharacterPerRowWhenTheWidthIsZero', 'ab', 0, ['a', 'b']],
   ])('should%s', (_case, text, width, rows) => {
     expect(wrapWords(text, width)).toEqual(rows)
+  })
+})
+
+describe('sanitizeTerminalText', () => {
+  it('removes each control character on its own except tab and newline', () => {
+    const removed = Array.from({ length: 0xa1 }, (_, code) => String.fromCharCode(code)).filter(
+      (character) => sanitizeTerminalText(`a${character}`) === 'a'
+    )
+    const controls = [...Array(0x20).keys(), ...Array.from({ length: 0x21 }, (_, index) => 0x7f + index)]
+    expect(removed).toEqual(
+      controls.filter((code) => code !== 9 && code !== 10).map((code) => String.fromCharCode(code))
+    )
   })
 })

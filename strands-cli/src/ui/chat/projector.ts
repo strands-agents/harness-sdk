@@ -1,6 +1,6 @@
 import type { ContentBlock, Message } from '@strands-agents/sdk'
 
-import { readPeerMessageMetadata } from '../../agent/messaging.js'
+import { readPeerMessageMetadata, type PeerMessage } from '../../agent/messaging.js'
 import { visibleDesktopPrompt } from '../../session/desktop-profile.js'
 import { limitShellOutputChunk, SHELL_OUTPUT_LIMIT_NOTICE } from '../../terminal/shell-output.js'
 import { errorMessage, sanitizeTerminalText, sanitizeTerminalValue } from '../../terminal/text.js'
@@ -101,11 +101,8 @@ export class TurnProjector {
     }
   }
 
-  appendUserMessage(text: string): void {
-    const clean = sanitizeTerminalText(text)
-    if (clean) {
-      this._turn.entries.push({ id: this._entryId(), type: 'user', text: clean })
-    }
+  appendUserMessage(text: string, peer?: PeerMessage['from']): void {
+    appendUser(this._turn, this._entryId(), text, peer)
   }
 
   markCancelled(): void {
@@ -172,7 +169,9 @@ export class TurnProjector {
   }
 
   hasVisibleEntries(showReasoning: boolean): boolean {
-    return this._turn.entries.some((entry) => showReasoning || entry.type !== 'reasoning')
+    return this._turn.entries.some(
+      (entry) => (showReasoning || entry.type !== 'reasoning') && !(entry.type === 'user' && entry.peer)
+    )
   }
 
   hasTool(matches: (name: string) => boolean): boolean {
@@ -382,7 +381,7 @@ export function projectMessages(messages: readonly Message[], agentName = 'Stran
   }
   for (const message of messages) {
     if (message.role === 'user') {
-      const peerMessage = readPeerMessageMetadata(message.metadata?.custom)
+      const [peerMessage, ...laterPeerMessages] = readPeerMessageMetadata(message.metadata?.custom)
       const restoredText = message.content
         .filter((block) => block.type === 'textBlock')
         .map((block) => sanitizeTerminalText(block.text))
@@ -406,6 +405,7 @@ export function projectMessages(messages: readonly Message[], agentName = 'Stran
             id: sanitizeTerminalText(peerMessage.from.id),
             name: sanitizeTerminalText(peerMessage.from.name),
           }
+          for (const { from, body } of laterPeerMessages) appendUser(turn, `${turn.id}:${turn.nextEntry++}`, body, from)
         }
       }
       const turn = current
@@ -527,6 +527,17 @@ function appendText(
   } else {
     turn.entries.push({ id: `${turn.id}:${turn.nextEntry++}`, type, text: clean })
   }
+}
+
+function appendUser(turn: { entries: ChatEntry[] }, id: string, text: string, peer?: PeerMessage['from']): void {
+  const clean = sanitizeTerminalText(text)
+  if (!clean) return
+  turn.entries.push({
+    id,
+    type: 'user',
+    text: clean,
+    ...(peer ? { peer: { id: sanitizeTerminalText(peer.id), name: sanitizeTerminalText(peer.name) } } : {}),
+  })
 }
 
 function cloneChatEntry(entry: MutableChatEntry): ChatEntry {

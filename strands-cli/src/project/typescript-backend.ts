@@ -8,7 +8,13 @@ import type { BackgroundAgentActivity } from '../agent/background.js'
 import type { SetupChange } from '../agent/configuration.js'
 import type { AgentExtension, AgentExtensionHost } from '../agent/extension.js'
 import type { LoadedMcp, McpServerInfo, McpStartupProgress } from '../agent/mcp.js'
-import type { AgentMessaging, PeerEndpointInfo, PeerMessage } from '../agent/messaging.js'
+import {
+  InputKeptError,
+  type AgentMessaging,
+  type PeerEndpointInfo,
+  type PeerMessage,
+  type SteeringInput,
+} from '../agent/messaging.js'
 import type { ChatSkillsRuntime, SkillActivation, SkillInfo } from '../agent/skills.js'
 import type {
   ChatBackend,
@@ -102,7 +108,7 @@ export type TypescriptSetupChange = {
 /** @internal */
 export type TypescriptStream =
   | { kind: 'model'; prompt: string | ContentBlockData[] }
-  | { kind: 'peer'; message: PeerMessage }
+  | { kind: 'peer'; messages: readonly PeerMessage[] }
   | { kind: 'shell'; command: string }
   | { kind: 'background' }
 
@@ -125,8 +131,8 @@ export interface TypescriptCalls {
   next: { input: number; result: IteratorResult<ChatEvent, TypescriptRunResult> }
   return: { input: number; result: void }
   cancel: { input: void; result: void }
-  drainSteering: { input: void; result: string[] }
-  steer: { input: { id: number; prompt: string }; result: boolean }
+  drainSteering: { input: void; result: SteeringInput[] }
+  steer: { input: { id: number; content: SteeringInput }; result: boolean }
   listModels: { input: void; result: Awaited<ReturnType<NonNullable<ChatBackend['listModels']>>> }
   contextWindowInfo: { input: void; result: Awaited<ReturnType<NonNullable<ChatBackend['contextWindowInfo']>>> }
   switchModel: { input: string; result: string | void }
@@ -183,7 +189,7 @@ export type TypescriptHostCall =
 /** @internal */
 export type TypescriptWorkerMessage =
   | { type: 'response'; id: number; result: unknown }
-  | { type: 'error'; id: number; message: string }
+  | { type: 'error'; id: number; message: string; inputKept?: true }
   | { type: 'hostCall'; id: number; call: TypescriptHostCall }
   | { type: 'metadata'; value: TypescriptMetadata }
   | { type: 'tasks'; value: readonly ChatTask[] }
@@ -335,7 +341,8 @@ class TypescriptConnection {
       if (!pending) return
       this._pending.delete(message.id)
       if (message.type === 'error') {
-        pending.reject(new Error(sanitizeTerminalText(message.message)))
+        const text = sanitizeTerminalText(message.message)
+        pending.reject(message.inputKept ? new InputKeptError([], text) : new Error(text))
       } else {
         if (pending.operation === 'next') {
           const result = message.result as TypescriptCalls['next']['result']
@@ -506,7 +513,7 @@ export class TypescriptBackend implements ChatBackend {
   private readonly _configurationListeners = new Set<() => void>()
   private readonly _disposeListeners = new Set<() => void>()
   private readonly _activityListeners = new Map<string, Set<(activity: BackgroundAgentActivity | undefined) => void>>()
-  private readonly _steering = new Map<number, { prompt: string; consumed: () => void }>()
+  private readonly _steering = new Map<number, { input: SteeringInput; consumed: () => void }>()
   private readonly _options: Omit<TypescriptInit, 'config'>
   private _sequence = 0
   private _invocation: StreamInvocation | undefined
@@ -733,8 +740,8 @@ export class TypescriptBackend implements ChatBackend {
   stream(prompt: string | ContentBlockData[]): AsyncGenerator<ChatEvent, ChatRunResult, undefined> {
     return this._stream({ kind: 'model', prompt })
   }
-  streamPeer(message: PeerMessage): AsyncGenerator<ChatEvent, ChatRunResult, undefined> {
-    return this._stream({ kind: 'peer', message })
+  streamPeer(...messages: readonly PeerMessage[]): AsyncGenerator<ChatEvent, ChatRunResult, undefined> {
+    return this._stream({ kind: 'peer', messages })
   }
   streamShell(command: string): AsyncGenerator<ChatEvent, ChatRunResult, undefined> {
     return this._stream({ kind: 'shell', command })
@@ -795,22 +802,23 @@ export class TypescriptBackend implements ChatBackend {
     }, 3_000)
   }
 
-  queueSteering(prompt: string, onConsumed: () => void): boolean {
+  queueSteering(input: SteeringInput, onConsumed: () => void): boolean {
     const connection = this._invocation?.connection
-    if (!connection || this._draining || this._disposal || !prompt.trim()) return false
+    if (!connection || this._draining || this._disposal) return false
+    if (typeof input === 'string' && !input.trim()) return false
     const id = ++this._sequence
-    this._steering.set(id, { prompt, consumed: onConsumed })
-    void connection.call('steer', { id, prompt }).catch((error: unknown) => {
+    this._steering.set(id, { input, consumed: onConsumed })
+    void connection.call('steer', { id, content: input }).catch((error: unknown) => {
       connection.fail(new Error(errorMessage(error)))
     })
     return true
   }
 
-  async drainSteering(): Promise<string[]> {
+  async drainSteering(): Promise<SteeringInput[]> {
     this._draining = true
     try {
       await this._connection.call('drainSteering', undefined)
-      const pending = [...this._steering.values()].map((item) => item.prompt)
+      const pending = [...this._steering.values()].map((item) => item.input)
       this._steering.clear()
       return pending
     } catch (error) {

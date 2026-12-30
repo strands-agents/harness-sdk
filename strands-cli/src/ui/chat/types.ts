@@ -402,6 +402,7 @@ export interface ChatControllerOptions {
   mcp?: Omit<LoadedMcp, 'clients'>
   initialMessages?: readonly Message[]
   initialTurns?: readonly ChatTurn[]
+  initialPeerMessages?: readonly PeerMessage[]
   devStateNotice?: string
   failedTurns?: FailedTurnRecord
   initialConfigurationBaseline?: ChatConfigurationBaseline

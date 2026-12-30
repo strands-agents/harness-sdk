@@ -97,7 +97,11 @@ export function normalizeLineBreaks(text: string): string {
   return text.replace(/\r\n?/gu, '\n')
 }
 
+// eslint-disable-next-line no-control-regex
+const REMOVED_CHARACTER = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/u
+
 export function sanitizeTerminalText(text: string): string {
+  if (!REMOVED_CHARACTER.test(text)) return text
   let state: 'text' | 'escape' | 'csi' | 'string' | 'stringEscape' = 'text'
   let result = ''
 
