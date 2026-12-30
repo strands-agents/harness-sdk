@@ -280,6 +280,32 @@ class TestSessionLifecycle:
                 await tool(command="list_tools", connection_id="c1", tool_context=_tool_context(agent))
 
     @pytest.mark.asyncio
+    async def test_tools_that_map_to_the_same_agent_facing_name(
+        self, _mcp_instance: MCPClient, _mock_session: Any
+    ) -> None:
+        """The router uses server-side names, so "a.b" and "a_b" on one server don't collide."""
+        _mock_session.list_tools.return_value = ListToolsResult(
+            tools=[
+                MCPTool(name=name, inputSchema={"type": "object", "properties": {}}) for name in ("a.b", "a_b", "other")
+            ]
+        )
+        _mock_session.call_tool.return_value = MCPCallToolResult(content=[MCPTextContent(type="text", text="ok")])
+        tool = make_mcp_router(servers={"mcp": {"url": "https://mcp.example.com/mcp"}})
+        agent = _StubAgent()
+
+        with patch.object(MCPClient, "load_servers", return_value=[_mcp_instance]):
+            await tool(command="connect", server_name="mcp", connection_id="c1", tool_context=_tool_context(agent))
+            tru_tools = await tool(command="list_tools", connection_id="c1", tool_context=_tool_context(agent))
+            assert [spec["name"] for spec in tru_tools] == ["a.b", "a_b", "other"]
+
+            for name in ("a.b", "other"):
+                tru_call = await tool(
+                    command="call_tool", connection_id="c1", tool_name=name, tool_context=_tool_context(agent)
+                )
+                assert tru_call["content"][0]["text"] == "ok"
+                assert _mock_session.call_tool.call_args[0][0] == name
+
+    @pytest.mark.asyncio
     async def test_call_tool_without_name_is_rejected(self, _mcp_instance: MCPClient, _mock_session: Any) -> None:
         tool = make_mcp_router(servers={"mcp": {"url": "https://mcp.example.com/mcp"}})
         agent = _StubAgent()
