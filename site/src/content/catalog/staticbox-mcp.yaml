@@ -1,0 +1,9 @@
+name: StaticBox MCP
+description: Hosted Chrome over MCP that keeps its logins between runs, so Strands agents can open pages, click, type, read and hand a sign-in to a person.
+integrationType: tool
+languages:
+  python: {}
+github: https://github.com/staticbox-co/staticbox
+docsUrl: https://github.com/staticbox-co/staticbox/tree/main/integrations/strands
+maintainedBy: partner
+addedDate: 2026-12-26
