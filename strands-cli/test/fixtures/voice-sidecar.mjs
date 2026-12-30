@@ -109,7 +109,6 @@ lines.on('line', (line) => {
   const command = JSON.parse(line)
   if (command.type === 'set_muted') {
     muted = command.muted === true
-    emit({ type: 'mute_changed', muted })
   } else if (command.type === 'narrate') {
     if (eventsPath) appendFileSync(eventsPath, `${JSON.stringify({ type: 'narration', text: command.text })}\n`)
     emit({ type: 'speech_output_start' })
@@ -120,8 +119,6 @@ lines.on('line', (line) => {
         }),
       150
     )
-  } else if (command.type === 'stop_speaking') {
-    emit({ type: 'speech_output_stopped' })
   } else if (command.type === 'supervisor_result' && supervisorResultMarker) {
     writeFileSync(supervisorResultMarker, JSON.stringify(command))
   } else if (command.type === 'stop') {

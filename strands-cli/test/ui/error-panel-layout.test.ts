@@ -12,7 +12,7 @@ describe('error panel layout', () => {
     { width: 80, separateRows: false },
     { width: 120, separateRows: true },
   ])('bounds and scrolls multiline Unicode errors at $width columns', async ({ width, separateRows }) => {
-    const start = 'Voice sidecar exited with status 1.'
+    const start = 'Voice stopped unexpectedly.'
     const end = 'ImportError: incompatible runtime.'
     const details = `\n${'\n'.repeat(120)}${Array.from(
       { length: 16 },

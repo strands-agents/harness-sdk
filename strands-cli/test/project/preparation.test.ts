@@ -186,6 +186,18 @@ describe('project preparation execution', () => {
     expect(output).not.toContain('abc123')
     expect(output).not.toContain('secret-value')
   })
+
+  it.each([
+    'https://topsecret@packages.test/simple',
+    "'Authorization': 'Bearer topsecret'",
+    'Authorization: Basic topsecret',
+  ])('shouldRedactTheCredentialIn %s', (text) => {
+    expect(redactPreparationOutput(text, {})).not.toContain('topsecret')
+  })
+
+  it.each([`ASIA${'A'.repeat(16)}`, `AIza${'a'.repeat(35)}`])('shouldRedactKeysThatStandAlone %s', (key) => {
+    expect(redactPreparationOutput(`Rejected ${key}.`, {})).toBe('Rejected [redacted].')
+  })
 })
 
 describe('reusable project preparation', () => {

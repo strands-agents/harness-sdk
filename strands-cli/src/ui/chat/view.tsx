@@ -25,6 +25,7 @@ import { VOICE_METER_WIDTH, voiceMeterFill } from '../../agent/voice.js'
 import {
   composerPanelHeight,
   composerStatusLayout,
+  voiceErrorLines,
   configurationDockWidth,
   CONFIG_DOCK_CHROME_HEIGHT,
   CONFIG_DOCK_GAP,
@@ -40,7 +41,14 @@ import { attachmentsWidth, PromptEditor, promptContentSize, CommandPalette } fro
 import { ResourcePanel } from '../panels/panel.js'
 import { DEV_PANEL_FRAME_COLUMNS, DevPanelFrame, type DevPanelClicks } from '../panels/dev.js'
 import { AgentsPanel, agentGridLayout, clampAgentGridViewport } from '../panels/agents.js'
-import { FROG_ANIMATION_HEIGHT, FrogEasterEgg, type FrogVariant, VOICE_FROG_HEIGHT, VoiceFrog } from '../frog.js'
+import {
+  FROG_ANIMATION_HEIGHT,
+  FrogEasterEgg,
+  type FrogVariant,
+  VOICE_FROG_HEIGHT,
+  VOICE_FROG_WIDTH,
+  VoiceFrog,
+} from '../frog.js'
 import {
   RisingStartupCard,
   StartupContentRows,
@@ -329,8 +337,6 @@ function ChatViewContent({
   const showCommandPicker = resolvedCommandAssistance !== undefined && !snapshot.panel
   const showQueueStatus = snapshot.queuedPrompts.length > 0 || snapshot.status === 'interrupting'
   const showVoiceStatus = snapshot.voice !== undefined && snapshot.voice.status !== 'off'
-  const showVoiceFrog =
-    snapshot.voice !== undefined && snapshot.voice.status !== 'off' && snapshot.voice.status !== 'error' && !frog
   const activeBackgroundTasks = listedBackgroundTasks(snapshot)
   const backgroundTaskIndex = Math.max(
     0,
@@ -341,7 +347,7 @@ function ChatViewContent({
   const composerSpinner = useSpinner(Boolean(snapshot.composerStatus), snapshot.settings.animations)
   const mcpStartupSpinner = useSpinner(snapshot.mcpStartup !== undefined, snapshot.settings.animations)
   const partyFrame = usePartyFrame((party || maxEffort) && snapshot.settings.animations)
-  const statusLayout = composerStatusLayout(snapshot, terminalHeight)
+  const statusLayout = composerStatusLayout(snapshot, terminalHeight, terminalWidth)
   const statusOffset = Math.max(0, Math.min(statusScroll, statusLayout.maxScroll))
   const canConfigure = snapshot.runtime.tools.some(({ name }) => isConfigurationTool(name))
   const showConfigurationHint =
@@ -448,6 +454,13 @@ function ChatViewContent({
     startupContent ? Math.min(startupRows, terminalHeight - STARTUP_CARD_MIN_ROWS) : startupRows
   )
   const startupCard = startupCardLayout(terminalHeight, startupHeader)
+  const voiceFrogTop = terminalHeight - expandedCommandDeckHeight - VOICE_FROG_HEIGHT
+  const voiceFrogCoversLogo =
+    !hasActivity &&
+    voiceFrogTop <= startupHeader.paddingTop + startupHeader.lockupHeight &&
+    terminalWidth + startupHeader.lockupWidth > 2 * (terminalWidth - VOICE_FROG_WIDTH)
+  const showVoiceFrog =
+    showVoiceStatus && snapshot.voice?.status !== 'error' && !frog && voiceFrogTop >= 0 && !voiceFrogCoversLogo
   const introPlaying = useIntroPlaying(introStartedAt, snapshot.settings.animations)
   // The rows under the logo are for the intro's hopping frog; a conversation takes them back.
   const conversationLogoRows =
@@ -717,7 +730,11 @@ function ChatViewContent({
                     {...(onQueuedPromptElement ? { onActionElement: onQueuedPromptElement } : {})}
                   />
                 ) : null}
-                {showVoiceStatus ? <VoiceStatus snapshot={snapshot.voice!} {...(voice ? { voice } : {})} /> : null}
+                {snapshot.voice?.status === 'error' ? (
+                  <VoiceError lines={voiceErrorLines(snapshot, terminalWidth)} />
+                ) : showVoiceStatus ? (
+                  <VoiceStatus snapshot={snapshot.voice!} {...(voice ? { voice } : {})} />
+                ) : null}
                 {snapshot.mcpStartup ? (
                   <McpStartupStatus startup={snapshot.mcpStartup} spinner={mcpStartupSpinner} />
                 ) : null}
@@ -863,12 +880,12 @@ function ChatViewContent({
           {panelView}
         </FadeIn>
       ) : null}
-      {showVoiceFrog && terminalHeight - expandedCommandDeckHeight >= VOICE_FROG_HEIGHT ? (
+      {showVoiceFrog ? (
         <VoiceFrog
           snapshot={snapshot.voice!}
           {...(voice ? { voice } : {})}
           width={Math.max(1, terminalWidth - 2)}
-          top={Math.max(0, terminalHeight - expandedCommandDeckHeight - VOICE_FROG_HEIGHT)}
+          top={voiceFrogTop}
           animate={snapshot.settings.animations}
           theme={snapshot.settings.frogTheme}
         />
@@ -1042,6 +1059,22 @@ function BackgroundTaskStatus({
   )
 }
 
+function VoiceError({ lines }: { lines: readonly string[] }): ReactElement {
+  return (
+    <Box flexDirection="column" flexShrink={0} paddingX={1}>
+      {lines.map((line, index) => {
+        const label = index === 0 ? 'Voice error' : ''
+        return (
+          <Text key={index} wrap="truncate-end">
+            <Text color="red">{index === 0 ? `× ${label}` : '  '}</Text>
+            <Text dimColor>{line.slice(label.length)}</Text>
+          </Text>
+        )
+      })}
+    </Box>
+  )
+}
+
 function VoiceStatus({
   snapshot: fallbackSnapshot,
   voice,
@@ -1058,7 +1091,6 @@ function VoiceStatus({
     hearing: { marker: '◉', label: 'Voice', color: accent },
     speaking: { marker: '▶', label: 'Voice speaking', color: accent },
     muted: { marker: '○', label: 'Voice muted', color: 'gray' },
-    interrupted: { marker: '◇', label: 'Voice interrupted', color: warning },
     error: { marker: '×', label: 'Voice error', color: 'red' },
     off: { marker: '○', label: 'Voice off', color: 'gray' },
   }[snapshot.status]
@@ -1070,6 +1102,7 @@ function VoiceStatus({
       : snapshot.status === 'connecting' || snapshot.status === 'error' || snapshot.status === 'off'
         ? undefined
         : 'Tap Space to mute'
+  const note = snapshot.notice ?? shortcut
   return (
     <Box height={1} flexShrink={0} paddingX={1}>
       <Text wrap="truncate-end">
@@ -1082,7 +1115,7 @@ function VoiceStatus({
             <Text dimColor>{'·'.repeat(VOICE_METER_WIDTH - filled)}</Text>
           </>
         ) : null}
-        {shortcut ? <Text dimColor> · {shortcut}</Text> : null}
+        {note ? <Text dimColor> · {note}</Text> : null}
       </Text>
     </Box>
   )

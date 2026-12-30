@@ -1,6 +1,13 @@
 import type { Key } from '#ink'
 import type { ChatPanel, ChatPanelRow, ChatSnapshot } from '../chat/controller.js'
-import { permissionEscapeRow, SPEED_STANDARD, SPEED_ULTRAFAST } from '../chat/panel-state.js'
+import {
+  EFFORT_VALUE,
+  PERMISSION_PRESET_VALUE,
+  permissionEscapeRow,
+  SPEED_STANDARD,
+  SPEED_ULTRAFAST,
+  VOICE_CHECK,
+} from '../chat/panel-state.js'
 import { isCopyShortcut } from '../clipboard.js'
 import {
   adjacentSliderOption,
@@ -330,7 +337,7 @@ function effortKeys({ panel, panelSelection }: ViewOf<'effort'>): PanelKeys {
           return
         }
         const option = adjacentSliderOption(slider, direction)
-        if (option) actions.activate(`effort:${option.id}`)
+        if (option) actions.activate(`${EFFORT_VALUE}${option.id}`)
       },
     },
     ...done,
@@ -399,6 +406,23 @@ function voiceKeys(view: ViewOf<'voice'>): PanelKeys {
   }
 }
 
+function voiceSetupKeys({ rows, row }: ViewOf<'voice-setup'>): PanelKeys {
+  // Someone who types is writing a message, whose Enter must not press the button.
+  const field = (character: string, key: Partial<Key>, actions: PanelActions): boolean => {
+    const typed = character.trim() !== '' && queryEdit(character, key) !== undefined
+    if (typed && rows[0]?.value !== VOICE_CHECK) actions.select(1)
+    return typed
+  }
+  if (rows.length === 0) return oneArea({ field })
+  const select = { label: 'select', run: (_key: Partial<Key>, actions: PanelActions): void => actions.select(0) }
+  return oneArea({
+    ...(row ? open(row.label.toLowerCase(), row) : { move: select }),
+    // A stray Space must not run a command that changes the machine.
+    ...(row?.value === VOICE_CHECK ? {} : { space: nothing }),
+    field,
+  })
+}
+
 function permissionsKeys(view: ViewOf<'permissions'>): PanelKeys {
   const { panel, row } = view
   const list = searchableList(view, {
@@ -412,7 +436,7 @@ function permissionsKeys(view: ViewOf<'permissions'>): PanelKeys {
       label: 'mode',
       run: (direction, actions): void => {
         const option = adjacentSliderOption(panel.slider, direction)
-        if (option) actions.activate(`permissions:preset:${option.id}`)
+        if (option) actions.activate(`${PERMISSION_PRESET_VALUE}${option.id}`)
       },
     },
     ...done,
@@ -558,6 +582,7 @@ const PANEL_KEYS: { [Kind in Exclude<ChatPanel['kind'], 'dev'>]: (view: ViewOf<K
   effort: effortKeys,
   settings: settingsKeys,
   voice: voiceKeys,
+  'voice-setup': voiceSetupKeys,
   permissions: permissionsKeys,
   permission: permissionKeys,
   mcp: mcpKeys,
@@ -593,12 +618,7 @@ export function shownPanelSelection(
   selection: number,
   rows: readonly ChatPanelRow[]
 ): number {
-  if (rows.length === 0) return selection
-  // Voice puts its status between the rows, where nothing can be highlighted.
-  if (kind === 'voice' && !rows[selection]?.value) {
-    const selectable = voiceColumns(rows).flat()
-    return selectable.find((index) => index >= selection) ?? selectable.at(-1) ?? 0
-  }
+  if (rows.length === 0 || kind === 'voice-setup') return selection
   return Math.min(selection, rows.length - 1)
 }
 

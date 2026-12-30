@@ -24,7 +24,7 @@ import { HelpPanel } from './help.js'
 import { SessionsPanel } from './sessions.js'
 import { PermissionPanel, PermissionsPanel } from './permissions.js'
 import { TasksPanel } from './tasks.js'
-import { VoicePanel } from './voice.js'
+import { VoicePanel, VoiceSetupPanel } from './voice.js'
 
 export function ComposerListPanel({
   panel,
@@ -422,6 +422,19 @@ export function ResourcePanel({
         />
         <PanelHelpFooter width={width} />
       </Box>
+    )
+  }
+  if (panel.kind === 'voice-setup') {
+    return (
+      <VoiceSetupPanel
+        panel={panel}
+        width={width}
+        height={height}
+        selected={selected === 0}
+        highlighted={pressedRow === 0 || hoveredRow === 0}
+        {...(onPanelElement ? { onPanelElement } : {})}
+        {...(onRowElement ? { onRowElement } : {})}
+      />
     )
   }
   if (panel.kind === 'voice') {

@@ -67,8 +67,8 @@ describe('strands CLI e2e', () => {
         args: [
           resolve('scripts/test-voice.mjs'),
           resolve('test/fixtures/voice-sidecar-live.py'),
-          '--provider',
-          'bedrock',
+          ...['--provider', 'bedrock', '--model', 'amazon.nova-2-5-sonic', '--voice', 'tiffany'],
+          ...['--endpointing-sensitivity', 'LOW'],
         ],
         cwd,
         env: { STRANDS_TEST_VOICE_DIRECTORY: cwd },

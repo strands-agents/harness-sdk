@@ -404,6 +404,7 @@ describe('runInkChat', () => {
           },
         }
       )
+      vi.spyOn(replacement, 'adoptVoice')
       return replacement
     }
     const input = Object.assign(new PassThrough(), {
@@ -446,6 +447,7 @@ describe('runInkChat', () => {
       await vi.waitFor(() => expect(captured).toBeDefined())
       await vi.waitFor(() => expect(rendered).toContain('Reloading agent...'))
       expect(voicePaused).toBe(true)
+      expect(previous.pauseVoiceInput).toHaveBeenCalledExactlyOnceWith(kind === 'setup')
       expect(config.snapshot().profile.name).toBe(kind === 'profile' ? 'Strands harness' : 'Replacement')
       expect(config.snapshot().agentProject).toBe(kind === 'profile' ? undefined : agentProject)
       expect(await readFile(configPath, 'utf8')).toBe(saved)
@@ -473,6 +475,8 @@ describe('runInkChat', () => {
       release()
       if (!fails) {
         await vi.waitFor(() => expect(previous.dispose).toHaveBeenCalledOnce())
+        expect(replacement!.adoptVoice).toHaveBeenCalledExactlyOnceWith(previous)
+        expect(vi.mocked(replacement!.adoptVoice)).toHaveBeenCalledBefore(vi.mocked(previous.dispose))
         expect(voicePaused).toBe(true)
         await instance.waitUntilRenderFlush()
         expect(rendered).not.toContain('Primary history')

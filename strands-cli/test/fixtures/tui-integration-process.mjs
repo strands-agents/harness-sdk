@@ -349,6 +349,7 @@ const voice = {
   },
   onSupervisorRequest: () => () => {},
   getSnapshot: () => voiceSnapshot,
+  checkReadiness: async () => ({}),
   start: async () => {
     voiceSnapshot = { ...voiceSnapshot, status: 'muted', muted: true }
     for (const listener of voiceListeners) listener()

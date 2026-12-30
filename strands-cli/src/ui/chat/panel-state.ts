@@ -138,6 +138,9 @@ export function modelFilters(catalogs: readonly string[], protocol: ChatBackend[
   return [{ id: 'all', label: 'All' }, ...[...available].map((id) => ({ id, label: labels[id] ?? id }))]
 }
 
+/** Installs what voice lacks. */
+export const VOICE_INSTALL = 'voice:install'
+export const VOICE_CHECK = 'voice:check'
 export const SPEED_STANDARD = 'speed:standard'
 export const SPEED_ULTRAFAST = 'speed:ultrafast'
 /** Before the id of a stop on the effort or the permission slider. */

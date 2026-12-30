@@ -40,9 +40,12 @@ export const redactPreparationOutput = (text: string, environment: NodeJS.Proces
       safe = safe.split(value).join('[redacted]')
   }
   return safe
-    .replace(/(https?:\/\/)[^\s/@]+:[^\s/@]+@/giu, '$1[redacted]@')
-    .replace(/((?:api[_-]?key|token|password|secret|authorization)\s*[=:]\s*)(?:Bearer\s+)?[^\s,;]+/giu, '$1[redacted]')
-    .replace(/\b(?:sk-[\w-]{16,}|gh[pousr]_[\w]{20,}|AKIA[\w]{16})\b/gu, '[redacted]')
+    .replace(/(https?:\/\/)[^\s/]+@/giu, '$1[redacted]@')
+    .replace(
+      /((?:api[_-]?key|access[_-]?key[\w-]*|token|password|secret[\w-]*|authorization)["']?\s*[=:]\s*["']?)(?:(?:Bearer|Basic)\s+)?[^\s,;]+/giu,
+      '$1[redacted]'
+    )
+    .replace(/\b(?:sk-[\w-]{16,}|gh[pousr]_[\w]{20,}|(?:AKIA|ASIA)[\w]{16}|AIza[\w-]{30,})\b/gu, '[redacted]')
 }
 
 export interface PreparationOptions {

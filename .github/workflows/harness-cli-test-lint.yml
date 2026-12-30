@@ -83,7 +83,7 @@ jobs:
 
       - name: Install PortAudio
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y portaudio19-dev
+        run: sudo apt-get update && sudo apt-get install -y libportaudio2
 
       - name: Prepare Python agent runtime
         run: |

@@ -14,6 +14,7 @@ import * as configWatch from '../../src/config/watch.js'
 import { DEFAULT_CHAT_SETTINGS, type ChatSettings } from '../../src/config/settings.js'
 import * as projectWatch from '../../src/project/watch.js'
 import type { VoiceInput, VoiceSessionSnapshot, VoiceSupervisorRequest } from '../../src/agent/voice.js'
+import type { VoiceReadiness } from '../../src/agent/voice-readiness.js'
 
 function backend(
   id: string,
@@ -416,7 +417,10 @@ describe('ConversationManager', () => {
     voice.start.mockImplementationOnce(async () => {
       voice.emitStatus('connecting')
       await connecting
-      if (fails) throw new Error('Connection timed out')
+      if (fails) {
+        voice.emitStatus('error', { message: 'Connection timed out' })
+        throw new Error('Connection timed out')
+      }
       voice.emitStatus('listening')
     })
     const manager = new ConversationManager(primary, { fork: async () => primary, voice })
@@ -425,8 +429,8 @@ describe('ConversationManager', () => {
       await manager.submit('/voice')
       const panelId = manager.getSnapshot().panel?.id
       const enabling = manager.activatePanelRow({ label: 'Voice', description: '', value: 'voice:enabled=on' })
+      await vi.waitFor(() => expect(manager.getSnapshot().voice?.status).toBe('connecting'))
       expect(manager.getSnapshot().panel).toMatchObject({ kind: 'voice', id: panelId })
-      expect(manager.getSnapshot().voice?.status).toBe('connecting')
       finish()
       await enabling
       if (fails) {
@@ -458,7 +462,10 @@ describe('ConversationManager', () => {
   ] as const)('shows failed %s changes without rejecting the voice panel action', async (action, value, setter) => {
     const primary = new ChatController(backend('primary', emptyRun))
     const voice = fakeVoiceInput('listening')
-    voice[setter].mockRejectedValueOnce(new Error('Voice connection failed.'))
+    voice[setter].mockImplementationOnce(async () => {
+      voice.emitStatus('error', { message: 'Voice connection failed.' })
+      throw new Error('Voice connection failed.')
+    })
     const manager = new ConversationManager(primary, { fork: async () => primary, voice })
     try {
       await manager.submit('/voice')
@@ -467,12 +474,80 @@ describe('ConversationManager', () => {
       ).resolves.toBe(false)
       expect(manager.getSnapshot().panel).toMatchObject({
         kind: 'error',
-        title: 'voice update failed',
+        title: 'voice failed',
         rows: [{ description: 'Voice connection failed.' }],
       })
     } finally {
       await manager.dispose()
     }
+  })
+
+  function voiceChat(target = backend('primary', emptyRun), status?: VoiceSessionSnapshot['status']) {
+    const primary = new ChatController(target)
+    const voice = fakeVoiceInput(status)
+    const manager = new ConversationManager(primary, { fork: async () => primary, voice })
+    onTestFinished(() => manager.dispose())
+    /** Holds the next check of the microphone until the test answers it. */
+    const holdCheck = (): ((readiness: VoiceReadiness) => void) => {
+      let finish!: (readiness: VoiceReadiness) => void
+      voice.checkReadiness.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)))
+      return (readiness) => finish(readiness)
+    }
+    return { manager, voice, holdCheck, panel: () => manager.getSnapshot().panel }
+  }
+
+  it('leaves an open panel in place when voice stops', async () => {
+    const { manager, voice, panel } = voiceChat(undefined, 'listening')
+    await manager.submit('/settings')
+    voice.emitStatus('error', { message: 'The microphone stopped.' })
+    expect(panel()?.kind).toBe('settings')
+  })
+
+  it('runs the install command only when asked, once, and then starts voice', async () => {
+    const { manager, voice } = voiceChat()
+    const command = ['sudo', 'apt-get', 'install', 'libportaudio2']
+    const run = vi.fn(async () => void voice.checkReadiness.mockResolvedValue({}))
+    manager.attachCommandRunner(run)
+    voice.checkReadiness.mockResolvedValue({ missing: 'PortAudio', command })
+    await manager.submit('/voice on')
+    expect(run).not.toHaveBeenCalled()
+
+    const install = { label: 'Install', description: '', value: 'voice:install' }
+    await Promise.all([manager.activatePanelRow(install), manager.activatePanelRow(install)])
+    expect(run).toHaveBeenCalledExactlyOnceWith(command)
+    expect(voice.start).toHaveBeenCalledOnce()
+  })
+
+  const recheck = { label: '', description: '', value: 'voice:check' }
+  it.each<[string, (manager: ConversationManager) => Promise<unknown>, (manager: ConversationManager) => unknown]>([
+    ['/voice off', (manager) => manager.submit('/voice on'), (manager) => manager.submit('/voice off')],
+    ['closing its screen', (manager) => manager.activatePanelRow(recheck), (manager) => manager.dismissPanel()],
+  ])('keeps the microphone off after %s during the check', async (_name, check, stop) => {
+    const { manager, voice, holdCheck } = voiceChat()
+    voice.checkReadiness.mockResolvedValueOnce({ missing: 'microphone' })
+    await manager.submit('/voice on')
+    const finish = holdCheck()
+    const checked = check(manager)
+    await vi.waitFor(() => expect(voice.checkReadiness).toHaveBeenCalledTimes(2))
+    await stop(manager)
+    finish({})
+    await checked
+    expect(voice.start).not.toHaveBeenCalled()
+  })
+
+  it('shows a permission question over the open voice panel', async () => {
+    let ask!: () => void
+    const target = backend('primary', async function* () {
+      await new Promise<void>((resolve) => (ask = resolve))
+      yield { type: 'permission', request: { id: 'request', toolName: 'read', input: {}, options: [] } }
+      return { stopReason: 'endTurn' }
+    })
+    const { manager, panel } = voiceChat(target)
+    void manager.submit('go')
+    await manager.submit('/voice')
+    expect(panel()?.kind).toBe('voice')
+    ask()
+    await vi.waitFor(() => expect(panel()?.kind).toBe('permission'))
   })
 
   it('preserves errors raised while closing another panel with /voice on', async () => {
@@ -641,6 +716,11 @@ describe('ConversationManager', () => {
       value: 'voice:model=gpt-realtime-2.1',
     })
     expect(voice.setModel).toHaveBeenCalledWith('gpt-realtime-2.1')
+
+    await manager.activatePanelRow({ label: 'provider', description: 'Gemini', value: 'voice:provider=google' })
+    expect(voice.setProvider).toHaveBeenCalledWith('google')
+    await manager.activatePanelRow({ label: 'Firm', description: 'Kore / Orus', value: 'voice:voice=Kore' })
+    expect(voice.setVoice).toHaveBeenCalledWith('Kore')
 
     await manager.activatePanelRow({
       label: 'English (US)',
@@ -1326,6 +1406,7 @@ function fakeVoiceInput(status: VoiceSessionSnapshot['status'] = 'off') {
       return () => supervisorListeners.delete(listener)
     },
     getSnapshot: () => ({ ...snapshot }),
+    checkReadiness: vi.fn(async (): Promise<VoiceReadiness> => ({})),
     start: vi.fn(async () => {
       snapshot = { ...snapshot, status: 'listening', muted: false }
       emit()
@@ -1356,8 +1437,11 @@ function fakeVoiceInput(status: VoiceSessionSnapshot['status'] = 'off') {
       snapshot = {
         ...snapshot,
         provider,
-        voice: provider === 'bedrock' ? 'tiffany' : 'coral',
-        model: provider === 'bedrock' ? 'amazon.nova-2-5-sonic' : 'gpt-realtime-2.1',
+        ...{
+          bedrock: { voice: 'tiffany' as const, model: 'amazon.nova-2-5-sonic' },
+          openai: { voice: 'coral' as const, model: 'gpt-realtime-2.1' },
+          google: { voice: 'Zephyr' as const, model: 'gemini-live-1' },
+        }[provider],
       }
       emit()
       return true
@@ -1377,8 +1461,8 @@ function fakeVoiceInput(status: VoiceSessionSnapshot['status'] = 'off') {
       snapshot = { ...snapshot, inputLevel, inputLevelDb }
       emit()
     },
-    emitStatus: (status: VoiceSessionSnapshot['status']) => {
-      snapshot = { ...snapshot, status }
+    emitStatus: (status: VoiceSessionSnapshot['status'], details: Partial<VoiceSessionSnapshot> = {}) => {
+      snapshot = { ...snapshot, status, ...details }
       emit()
     },
     emitSupervisorRequest: (request: VoiceSupervisorRequest) => {

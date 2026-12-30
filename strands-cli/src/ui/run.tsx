@@ -9,6 +9,7 @@ import type { CliConfigStore } from '../config/store.js'
 import { configurationFromStore, type RequestSetup, type WorkspaceAction } from '../agent/configuration.js'
 import { hardExitProcessTree } from '../terminal/process-tree.js'
 import { openAgentProject } from '../terminal/open-editor.js'
+import { runTerminalCommand } from '../terminal/run-command.js'
 import {
   createInkOutputs,
   enterAlternateScreen,
@@ -242,7 +243,7 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
     if (exitCode === 0 && changed && controller && controllerFactory && instance && !replacementTask) {
       const previousController = controller
       previousController.clearReloadStatus?.()
-      const resumeVoiceInput = previousController.pauseVoiceInput?.()
+      const resumeVoiceInput = previousController.pauseVoiceInput?.(launch?.configuration !== undefined)
       controller = undefined
       reloading = reloadingController(previousController, closeForExit)
       instance.rerender(chatRoot())
@@ -250,6 +251,7 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
         const conversations = await previousController.captureConversations?.()
         const { panel } = previousController.getSnapshot()
         const replacement = await initializeController(launch, conversations)
+        replacement.adoptVoice?.(previousController)
         if (launch?.reloadedFiles && conversations) replacement.markReloaded?.(launch.reloadedFiles)
         if (panel?.kind === 'dev') replacement.openDevCommand?.(panel.command, { restore: true })
         if (panel?.kind === 'models' && panel.focusModels) void replacement.openModelPanel(panel.focusModels)
@@ -387,22 +389,24 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
         closeForExit(0)
       },
       onCancelStartup: () => closeForExit(130),
-      openProject: async (project): Promise<void> => {
-        leaveTerminalMode()
-        restoreTerminalModes(output)
-        const wasRaw = input.isRaw
-        try {
-          if (input.isTTY) input.setRawMode(false)
-          await openAgentProject(project)
-        } finally {
-          if (input.isTTY && wasRaw) input.setRawMode(true)
-          if (!cleanedUp) {
-            if (alternateScreen) leaveTerminalMode = enterAlternateScreen(output)
-            setTerminalMouseMotion(true, output)
-          }
-        }
-      },
+      openProject: (project) => lendTerminal(() => openAgentProject(project)),
+      runCommand: (command) => lendTerminal(() => runTerminalCommand(command)),
     })
+  }
+  const lendTerminal = async (run: () => Promise<void>): Promise<void> => {
+    leaveTerminalMode()
+    restoreTerminalModes(output)
+    const wasRaw = input.isRaw
+    try {
+      if (input.isTTY) input.setRawMode(false)
+      await run()
+    } finally {
+      if (input.isTTY && wasRaw) input.setRawMode(true)
+      if (!cleanedUp) {
+        if (alternateScreen) leaveTerminalMode = enterAlternateScreen(output)
+        setTerminalMouseMotion(true, output)
+      }
+    }
   }
   const renderChat = (): void => {
     if (instance) {

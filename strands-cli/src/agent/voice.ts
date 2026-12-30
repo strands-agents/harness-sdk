@@ -3,68 +3,84 @@ import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import { terminateProcessTree } from '../terminal/process-tree.js'
-import { sanitizeTerminalText } from '../terminal/text.js'
+import { checkVoiceReadiness, type VoiceReadiness } from './voice-readiness.js'
+import {
+  findUv,
+  PORTAUDIO_MISSING,
+  setupFailure,
+  technicalDetail,
+  UV_MISSING,
+  voiceEnvironment,
+} from './voice-setup.js'
 
+// A first start downloads Python and packages. The limit restarts whenever uv reports progress.
+const DEFAULT_SETUP_TIMEOUT_MS = 600_000
+const SETUP_NOTICE_DELAY_MS = 3_000
 const DEFAULT_START_TIMEOUT_MS = 30_000
 const DEFAULT_INPUT_TIMEOUT_MS = 30_000
 const DEFAULT_STOP_TIMEOUT_MS = 2_000
 const STDERR_LIMIT = 8_000
-const SIDECAR_ERROR_LINE_LIMIT = 6
-const SIDECAR_ERROR_LINE_LENGTH = 120
+const START_FAILED = 'Voice could not be started. Try /voice on again.'
+const MICROPHONE_SILENT =
+  process.platform === 'darwin'
+    ? 'No sound from the microphone: check Sound and Microphone in System Settings'
+    : 'No sound from the microphone: check your sound settings'
 export const VOICE_METER_WIDTH = 14
 
 export function voiceMeterFill(inputLevel: number): number {
   return Math.max(0, Math.min(VOICE_METER_WIDTH, Math.round(inputLevel * VOICE_METER_WIDTH)))
 }
 
-type VoiceSessionStatus =
-  'off' | 'connecting' | 'listening' | 'hearing' | 'speaking' | 'muted' | 'interrupted' | 'error'
+type VoiceSessionStatus = 'off' | 'connecting' | 'listening' | 'hearing' | 'speaking' | 'muted' | 'error'
 
 export type VoiceEndpointingSensitivity = 'HIGH' | 'MEDIUM' | 'LOW'
 
-export const VOICE_PROVIDERS = ['bedrock', 'openai'] as const
+export const VOICE_PROVIDERS = ['bedrock', 'openai', 'google'] as const
 
 export type VoiceProvider = (typeof VOICE_PROVIDERS)[number]
 
-export const BEDROCK_VOICE_MODEL_IDS = ['amazon.nova-2-5-sonic'] as const
-export const OPENAI_VOICE_MODEL_IDS = ['gpt-realtime-2.1'] as const
-export const VOICE_MODEL_IDS = [...BEDROCK_VOICE_MODEL_IDS, ...OPENAI_VOICE_MODEL_IDS] as const
-
-export type VoiceModelId = (typeof VOICE_MODEL_IDS)[number]
-
+/** The models of each provider, its default first. */
 export const VOICE_MODEL_OPTIONS = {
   bedrock: [{ label: 'Nova 2.5 Sonic', value: 'amazon.nova-2-5-sonic' }],
   openai: [{ label: 'GPT Realtime 2.1', value: 'gpt-realtime-2.1' }],
-} as const satisfies Record<VoiceProvider, readonly { label: string; value: VoiceModelId }[]>
+  google: [{ label: 'Gemini Live 1', value: 'gemini-live-1' }],
+} as const satisfies Record<VoiceProvider, readonly { label: string; value: string }[]>
 
-export const BEDROCK_VOICE_IDS = [
-  'tiffany',
-  'matthew',
-  'amy',
-  'ambre',
-  'florian',
-  'beatrice',
-  'lorenzo',
-  'greta',
-  'lennart',
-  'lupe',
-  'carlos',
-] as const
+/** The voices of each provider, under the label that `/voice` shows them with. */
+const VOICES = {
+  bedrock: {
+    'English (US)': ['tiffany', 'matthew'],
+    'English (GB)': ['amy'],
+    French: ['ambre', 'florian'],
+    Italian: ['beatrice', 'lorenzo'],
+    German: ['greta', 'lennart'],
+    Spanish: ['lupe', 'carlos'],
+  },
+  openai: {
+    OpenAI: ['alloy', 'coral'],
+    More: ['sage', 'verse'],
+  },
+  google: {
+    Bright: ['Zephyr', 'Autonoe'],
+    Upbeat: ['Puck', 'Laomedeia'],
+    Firm: ['Kore', 'Orus'],
+    Smooth: ['Algieba', 'Despina'],
+    Informative: ['Charon', 'Rasalgethi'],
+  },
+} as const satisfies Record<VoiceProvider, Record<string, readonly string[]>>
 
-export const OPENAI_VOICE_IDS = ['alloy', 'coral', 'sage', 'verse'] as const
-export const VOICE_IDS = [...BEDROCK_VOICE_IDS, ...OPENAI_VOICE_IDS] as const
+type VoicesOf<Groups> = Groups extends Record<string, readonly (infer Voice)[]> ? Voice : never
+export type VoiceId = VoicesOf<(typeof VOICES)[VoiceProvider]>
 
-export type VoiceId = (typeof VOICE_IDS)[number]
+export function voiceGroups(provider: VoiceProvider): [label: string, voices: readonly VoiceId[]][] {
+  return Object.entries(VOICES[provider])
+}
 
 const DEFAULT_VOICE_BY_PROVIDER = {
   bedrock: 'tiffany',
   openai: 'coral',
+  google: 'Zephyr',
 } as const satisfies Record<VoiceProvider, VoiceId>
-
-const DEFAULT_MODEL_BY_PROVIDER = {
-  bedrock: BEDROCK_VOICE_MODEL_IDS[0],
-  openai: OPENAI_VOICE_MODEL_IDS[0],
-} as const satisfies Record<VoiceProvider, VoiceModelId>
 
 export type VoiceSupervisorAction = 'get_current_work' | 'send_instruction' | 'cancel_current_work'
 
@@ -85,13 +101,21 @@ export interface VoiceSessionSnapshot {
   provider: VoiceProvider
   voice: VoiceId
   model: string
+  /** Why voice stopped and what to do next. */
   message?: string
+  /** The technical error behind `message`, for a bug report. */
+  detail?: string
+  /** What to know while voice runs, such as a first-time setup. */
+  notice?: string
 }
 
 export interface VoiceInput {
   readonly subscribe: (listener: () => void) => () => void
   readonly onSupervisorRequest: (listener: (request: VoiceSupervisorRequest) => void) => () => void
   getSnapshot(): VoiceSessionSnapshot
+  /** Whether voice can start on this machine. */
+  checkReadiness(): Promise<VoiceReadiness>
+  /** Rejects when voice fails. The status is then 'error' and says why. */
   start(): Promise<void>
   stop(): Promise<void>
   narrate(text: string): boolean
@@ -100,8 +124,10 @@ export interface VoiceInput {
   setMuted(muted: boolean): boolean
   setEndpointingSensitivity(sensitivity: VoiceEndpointingSensitivity): Promise<boolean>
   setProvider(provider: VoiceProvider): Promise<boolean>
-  setModel(model: VoiceModelId): Promise<boolean>
-  setVoice(voice: VoiceId): Promise<boolean>
+  /** Resolves to false when the provider does not have this model. */
+  setModel(model: string): Promise<boolean>
+  /** Resolves to false when the provider does not have this voice. */
+  setVoice(voice: string): Promise<boolean>
   dispose(): Promise<void>
 }
 
@@ -110,6 +136,8 @@ interface PythonVoiceSessionOptions {
   command?: string
   args?: readonly string[]
   env?: NodeJS.ProcessEnv
+  setupTimeoutMs?: number
+  setupNoticeDelayMs?: number
   startTimeoutMs?: number
   inputTimeoutMs?: number
   stopTimeoutMs?: number
@@ -118,12 +146,13 @@ interface PythonVoiceSessionOptions {
 interface SidecarEvent {
   type?: unknown
   role?: unknown
-  text?: unknown
   current_transcript?: unknown
   is_final?: unknown
   model?: unknown
   message?: unknown
+  detail?: unknown
   code?: unknown
+  silent?: unknown
   level?: unknown
   db?: unknown
   reason?: unknown
@@ -132,13 +161,30 @@ interface SidecarEvent {
   instruction?: unknown
 }
 
+type VoicePhase = 'preparing' | 'connecting' | 'opening-microphone' | 'connected'
+
+/** What to say when nothing happens in a phase for too long. */
+const NO_PROGRESS: Record<VoicePhase, string> = {
+  preparing:
+    'Setting up voice stopped making progress. Check your internet connection, then try /voice on again. Finished ' +
+    'downloads are kept.',
+  connecting: 'Voice timed out while connecting. Check your internet connection, then try /voice on again.',
+  'opening-microphone':
+    'Voice timed out while connecting. If your system is asking for microphone access, allow it, then try /voice on ' +
+    'again.',
+  connected:
+    'The microphone stopped sending audio. It may have been disconnected. Check your input device, then try /voice ' +
+    'on again.',
+}
+
 interface VoiceProcess {
   child: ChildProcessWithoutNullStreams
   generation: number
-  phase: 'connecting' | 'connected'
+  phase: VoicePhase
   ready: Promise<void>
   finishStart(error?: Error): void
   timeout?: ReturnType<typeof setTimeout>
+  setupNotice?: ReturnType<typeof setTimeout>
 }
 
 export class PythonVoiceSession implements VoiceInput {
@@ -152,7 +198,7 @@ export class PythonVoiceSession implements VoiceInput {
     endpointingSensitivity: 'LOW',
     provider: 'bedrock',
     voice: 'tiffany',
-    model: DEFAULT_MODEL_BY_PROVIDER.bedrock,
+    model: VOICE_MODEL_OPTIONS.bedrock[0].value,
   }
   private _process: VoiceProcess | undefined
   private _stdoutBuffer = ''
@@ -160,6 +206,7 @@ export class PythonVoiceSession implements VoiceInput {
   private _desired = { enabled: false, generation: 0 }
   private _lifecycleTask: Promise<void> | undefined
   private _pendingNarrations: string[] = []
+  private _notice: string | undefined
   private _disposed = false
 
   constructor(private readonly _options: PythonVoiceSessionOptions = {}) {}
@@ -180,6 +227,10 @@ export class PythonVoiceSession implements VoiceInput {
 
   getSnapshot(): VoiceSessionSnapshot {
     return { ...this._snapshot }
+  }
+
+  checkReadiness(): Promise<VoiceReadiness> {
+    return checkVoiceReadiness({ ...process.env, ...this._options.env })
   }
 
   start(): Promise<void> {
@@ -242,11 +293,11 @@ export class PythonVoiceSession implements VoiceInput {
       return true
     }
     this._setSnapshot({
-      status: this._snapshot.status,
+      status: this._statusAfterChange(),
       muted: this._snapshot.muted,
       provider,
       voice: DEFAULT_VOICE_BY_PROVIDER[provider],
-      model: DEFAULT_MODEL_BY_PROVIDER[provider],
+      model: VOICE_MODEL_OPTIONS[provider][0].value,
     })
     if (this._desired.enabled) {
       await this._requestSession(true)
@@ -254,19 +305,16 @@ export class PythonVoiceSession implements VoiceInput {
     return true
   }
 
-  setModel(model: VoiceModelId): Promise<boolean> {
-    if (!VOICE_MODEL_OPTIONS[this._snapshot.provider].some((option) => option.value === model)) {
-      return Promise.resolve(false)
-    }
-    return this._setModelOption('model', model)
+  async setModel(model: string): Promise<boolean> {
+    const option = VOICE_MODEL_OPTIONS[this._snapshot.provider].find(({ value }) => value === model)
+    return option !== undefined && this._setModelOption('model', option.value)
   }
 
-  setVoice(voice: VoiceId): Promise<boolean> {
-    const choices: readonly VoiceId[] = this._snapshot.provider === 'bedrock' ? BEDROCK_VOICE_IDS : OPENAI_VOICE_IDS
-    if (!choices.includes(voice)) {
-      return Promise.resolve(false)
-    }
-    return this._setModelOption('voice', voice)
+  async setVoice(name: string): Promise<boolean> {
+    const voice = voiceGroups(this._snapshot.provider)
+      .flatMap(([, voices]) => voices)
+      .find((voice) => voice === name)
+    return voice !== undefined && this._setModelOption('voice', voice)
   }
 
   private async _setModelOption<K extends 'model' | 'voice' | 'endpointingSensitivity'>(
@@ -276,11 +324,16 @@ export class PythonVoiceSession implements VoiceInput {
     if (this._snapshot[key] === value) {
       return true
     }
-    this._setSnapshot({ ...this._snapshot, [key]: value })
+    this._setSnapshot({ ...this._snapshot, status: this._statusAfterChange(), [key]: value })
     if (this._desired.enabled) {
       await this._requestSession(true)
     }
     return true
+  }
+
+  /** A new choice clears an error, which was about the previous one. */
+  private _statusAfterChange(): VoiceSessionStatus {
+    return this._snapshot.status === 'error' ? 'off' : this._snapshot.status
   }
 
   async dispose(): Promise<void> {
@@ -294,7 +347,8 @@ export class PythonVoiceSession implements VoiceInput {
     this._desired = { enabled, generation: this._desired.generation + 1 }
     if (!enabled) this._pendingNarrations.length = 0
     this._process?.finishStart()
-    clearTimeout(this._process?.timeout)
+    this._clearTimers(this._process)
+    this._notice = undefined
     this._setSnapshot({
       status: enabled ? 'connecting' : 'off',
       muted: enabled && this._snapshot.muted,
@@ -315,6 +369,8 @@ export class PythonVoiceSession implements VoiceInput {
           continue
         }
         if (!this._desired.enabled || current) {
+          // Voice can fail right after it connects, before the caller of start hears of the connection.
+          if (this._snapshot.status === 'error') throw new Error(voiceErrorText(this._snapshot))
           return
         }
         const attempt = this._startProcess(this._desired.generation)
@@ -335,8 +391,8 @@ export class PythonVoiceSession implements VoiceInput {
   private _startProcess(generation: number): VoiceProcess {
     this._stdoutBuffer = ''
     this._stderr = ''
-
-    const command = this._options.command ?? 'uv'
+    const environment = { ...process.env, ...this._options.env }
+    const command = this._options.command ?? findUv(environment) ?? 'uv'
     const args = this._options.args ?? [
       'run',
       '--python',
@@ -354,7 +410,7 @@ export class PythonVoiceSession implements VoiceInput {
     ]
     const child = spawn(command, [...args], {
       cwd: this._options.cwd ?? process.cwd(),
-      env: { ...process.env, ...this._options.env },
+      env: voiceEnvironment(environment),
       stdio: ['pipe', 'pipe', 'pipe'],
       detached: process.platform !== 'win32',
     })
@@ -368,9 +424,12 @@ export class PythonVoiceSession implements VoiceInput {
         }
       }
     })
-    const attempt: VoiceProcess = { child, generation, phase: 'connecting', ready, finishStart }
+    const attempt: VoiceProcess = { child, generation, phase: 'preparing', ready, finishStart }
     this._process = attempt
     this._watchProgress(attempt)
+    attempt.setupNotice = setTimeout(() => {
+      if (this._isCurrent(attempt)) this._setNotice('Setting up voice for first use (can take a few minutes)')
+    }, this._options.setupNoticeDelayMs ?? SETUP_NOTICE_DELAY_MS)
     child.stdin.on('error', () => {})
     child.stdout.setEncoding('utf8')
     child.stderr.setEncoding('utf8')
@@ -378,27 +437,29 @@ export class PythonVoiceSession implements VoiceInput {
       if (this._isCurrent(attempt)) this._readStdout(chunk)
     })
     child.stderr.on('data', (chunk: string) => {
-      if (this._process === attempt) this._stderr = `${this._stderr}${chunk}`.slice(-STDERR_LIMIT)
+      if (this._process !== attempt) return
+      this._stderr = `${this._stderr}${chunk}`.slice(-STDERR_LIMIT)
+      if (attempt.phase === 'preparing' && this._isCurrent(attempt)) this._watchProgress(attempt)
     })
-    child.once('error', (error) => {
+    child.once('error', (error: NodeJS.ErrnoException) => {
       if (this._isCurrent(attempt)) {
-        this._fail(error.message)
+        this._fail(error.code === 'ENOENT' ? UV_MISSING : START_FAILED, error.message)
       }
     })
-    child.once('exit', (code, signal) => {
-      if (this._isCurrent(attempt)) {
-        this._fail(this._processExitMessage(code, signal))
-      }
+    // Not 'exit', after which the reason can still be on its way.
+    child.once('close', (code, signal) => {
+      if (this._isCurrent(attempt)) this._failAfterExit(attempt, code, signal)
     })
     return attempt
   }
 
   private async _terminateChild(attempt: VoiceProcess): Promise<void> {
-    clearTimeout(attempt.timeout)
+    this._clearTimers(attempt)
     const { child } = attempt
     if (child.stdin.writable) child.stdin.write(`${JSON.stringify({ type: 'stop' })}\n`)
     const timeout = this._options.stopTimeoutMs ?? DEFAULT_STOP_TIMEOUT_MS
-    if (!(await waitForExit(child, timeout))) {
+    // Until voice itself runs, only uv is listening, and it does not read the request to stop.
+    if (!(await waitForExit(child, attempt.phase === 'preparing' ? 0 : timeout))) {
       await terminateProcessTree(child, timeout)
     }
     if (this._process === attempt) {
@@ -412,24 +473,34 @@ export class PythonVoiceSession implements VoiceInput {
     this._stdoutBuffer = lines.pop() ?? ''
     for (const line of lines) {
       if (!this._isCurrent(this._process)) return
-      const trimmed = line.trim()
-      if (!trimmed) {
-        continue
-      }
-      try {
-        this._handleEvent(JSON.parse(trimmed) as SidecarEvent)
-      } catch {
-        this._fail(`Voice sidecar emitted invalid JSON: ${trimmed.slice(0, 160)}`)
+      const event = parseEvent(line)
+      if (event) {
+        this._handleEvent(event)
+      } else if (line.trim()) {
+        // Shell wrappers and libraries can print here too. Keep it only to explain a later failure.
+        this._stderr = `${this._stderr}${line}\n`.slice(-STDERR_LIMIT)
       }
     }
   }
 
   private _handleEvent(event: SidecarEvent): void {
     const { type } = event
+    if (type === 'starting') {
+      this._enterPhase(this._process!, 'connecting')
+      this._setNotice(undefined)
+      return
+    }
+    if (type === 'opening_microphone') {
+      this._enterPhase(this._process!, 'opening-microphone')
+      return
+    }
+    if (type === 'microphone_silent') {
+      this._setNotice(event.silent === true ? MICROPHONE_SILENT : undefined)
+      return
+    }
     if (type === 'connection_start') {
-      this._process!.phase = 'connected'
+      this._enterPhase(this._process!, 'connected')
       this._process!.finishStart()
-      this._watchProgress(this._process!)
       this._setSnapshot({
         status: this._snapshot.muted ? 'muted' : 'listening',
         muted: this._snapshot.muted,
@@ -459,8 +530,7 @@ export class PythonVoiceSession implements VoiceInput {
       return
     }
     if (type === 'connection_restart') {
-      this._process!.phase = 'connecting'
-      this._watchProgress(this._process!)
+      this._enterPhase(this._process!, 'connecting')
       this._setConnectedSnapshot('connecting')
       return
     }
@@ -488,13 +558,9 @@ export class PythonVoiceSession implements VoiceInput {
       return
     }
     if (type === 'transcript' && event.role === 'user') {
-      const transcript =
-        typeof event.current_transcript === 'string'
-          ? event.current_transcript.trim()
-          : typeof event.text === 'string'
-            ? event.text.trim()
-            : ''
-      if (!transcript) {
+      const transcript = typeof event.current_transcript === 'string' ? event.current_transcript.trim() : ''
+      // Gemini and OpenAI can deliver the user's transcript after the reply has started playing.
+      if (!transcript || this._snapshot.status === 'speaking') {
         return
       }
       if (event.is_final !== true) {
@@ -504,15 +570,19 @@ export class PythonVoiceSession implements VoiceInput {
       this._setConnectedSnapshot('listening')
       return
     }
-    if (type === 'fatal_error' || type === 'error') {
-      const code = typeof event.code === 'string' ? `${event.code}: ` : ''
-      const message = typeof event.message === 'string' ? event.message : 'Voice sidecar reported an error.'
-      this._fail(`${code}${message}`)
+    if (type === 'fatal_error') {
+      const message = typeof event.message === 'string' ? event.message : 'Voice stopped. Try /voice on again.'
+      this._fail(
+        event.code === 'PortAudioMissing' ? PORTAUDIO_MISSING : message,
+        typeof event.detail === 'string' ? event.detail : ''
+      )
       return
     }
     if (type === 'connection_stop') {
-      const reason = typeof event.reason === 'string' ? `: ${event.reason}` : ''
-      this._fail(`Voice connection closed${reason}`)
+      this._fail(
+        'The voice service ended the conversation. Try /voice on again.',
+        typeof event.reason === 'string' ? `Reason: ${event.reason}` : ''
+      )
     }
   }
 
@@ -523,20 +593,36 @@ export class PythonVoiceSession implements VoiceInput {
     this._process.child.stdin.write(`${JSON.stringify(command)}\n`)
   }
 
-  private _fail(message: string): void {
+  private _fail(message: string, technical = this._stderr): void {
     this._desired = { ...this._desired, enabled: false }
     this._pendingNarrations.length = 0
-    const detail = summarizeSidecarError(this._stderr)
+    this._notice = undefined
+    const detail = technicalDetail(technical)
     this._setSnapshot({
       status: 'error',
       muted: false,
       inputLevel: 0,
       inputLevelDb: -60,
-      message: detail ? `${message}\n${detail}` : message,
+      message,
+      ...(detail ? { detail } : {}),
     })
-    this._process?.finishStart(new Error(this._snapshot.message ?? message))
+    this._process?.finishStart(new Error(voiceErrorText(this._snapshot)))
     this._lifecycleTask ??= this._reconcile()
     void this._lifecycleTask.catch(() => {})
+  }
+
+  private _failAfterExit(attempt: VoiceProcess, code: number | null, signal: NodeJS.Signals | null): void {
+    if (attempt.phase === 'preparing') {
+      this._fail(setupFailure(this._stderr))
+      return
+    }
+    this._fail(
+      attempt.phase === 'opening-microphone'
+        ? 'Voice stopped while opening the microphone. Check that this terminal app is allowed to use it and that ' +
+            'an input device is selected, then try /voice on again.'
+        : 'Voice stopped unexpectedly. Try /voice on again.',
+      `${this._stderr}\nThe voice process failed with ${signal ?? `exit code ${code ?? 'unknown'}`}.`
+    )
   }
 
   private _isCurrent(attempt: VoiceProcess | undefined): attempt is VoiceProcess {
@@ -548,23 +634,34 @@ export class PythonVoiceSession implements VoiceInput {
     )
   }
 
+  private _enterPhase(attempt: VoiceProcess, phase: VoicePhase): void {
+    attempt.phase = phase
+    clearTimeout(attempt.setupNotice)
+    this._watchProgress(attempt)
+  }
+
   private _watchProgress(attempt: VoiceProcess): void {
     clearTimeout(attempt.timeout)
-    const connected = attempt.phase === 'connected'
-    attempt.timeout = setTimeout(
-      () => {
-        if (this._isCurrent(attempt)) {
-          this._fail(
-            connected
-              ? 'Voice audio stopped making progress. Restart with /voice on.'
-              : 'Voice input timed out while connecting.'
-          )
-        }
-      },
-      connected
-        ? (this._options.inputTimeoutMs ?? DEFAULT_INPUT_TIMEOUT_MS)
-        : (this._options.startTimeoutMs ?? DEFAULT_START_TIMEOUT_MS)
-    )
+    const limit = {
+      preparing: this._options.setupTimeoutMs ?? DEFAULT_SETUP_TIMEOUT_MS,
+      connecting: this._options.startTimeoutMs ?? DEFAULT_START_TIMEOUT_MS,
+      'opening-microphone': this._options.startTimeoutMs ?? DEFAULT_START_TIMEOUT_MS,
+      connected: this._options.inputTimeoutMs ?? DEFAULT_INPUT_TIMEOUT_MS,
+    }[attempt.phase]
+    attempt.timeout = setTimeout(() => {
+      if (this._isCurrent(attempt)) this._fail(NO_PROGRESS[attempt.phase])
+    }, limit)
+  }
+
+  private _clearTimers(attempt: VoiceProcess | undefined): void {
+    clearTimeout(attempt?.timeout)
+    clearTimeout(attempt?.setupNotice)
+  }
+
+  private _setNotice(notice: string | undefined): void {
+    if (this._notice === notice) return
+    this._notice = notice
+    this._setSnapshot(this._snapshot)
   }
 
   private _setConnectedSnapshot(status: VoiceSessionStatus, muted = this._snapshot.muted): void {
@@ -581,11 +678,6 @@ export class PythonVoiceSession implements VoiceInput {
     })
   }
 
-  private _processExitMessage(code: number | null, signal: NodeJS.Signals | null): string {
-    const outcome = signal ? `signal ${signal}` : `status ${code ?? 'unknown'}`
-    return `Voice sidecar exited with ${outcome}.`
-  }
-
   private _setSnapshot(snapshot: Pick<VoiceSessionSnapshot, 'status' | 'muted'> & Partial<VoiceSessionSnapshot>): void {
     this._snapshot = {
       status: snapshot.status,
@@ -596,7 +688,9 @@ export class PythonVoiceSession implements VoiceInput {
       provider: snapshot.provider ?? this._snapshot.provider,
       voice: snapshot.voice ?? this._snapshot.voice,
       model: snapshot.model ?? this._snapshot.model,
-      ...(snapshot.message ? { message: snapshot.message } : {}),
+      ...(snapshot.status === 'error' && snapshot.message ? { message: snapshot.message } : {}),
+      ...(snapshot.status === 'error' && snapshot.detail ? { detail: snapshot.detail } : {}),
+      ...(this._notice ? { notice: this._notice } : {}),
     }
     for (const listener of this._listeners) {
       listener()
@@ -616,16 +710,18 @@ export function resolveVoiceSidecarPath(moduleDirectory = import.meta.dirname): 
   return candidates.find((candidate) => existsSync(candidate)) ?? candidates[0]!
 }
 
-function summarizeSidecarError(stderr: string): string {
-  return sanitizeTerminalText(stderr)
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .slice(-SIDECAR_ERROR_LINE_LIMIT)
-    .map((line) =>
-      line.length > SIDECAR_ERROR_LINE_LENGTH ? `${line.slice(0, SIDECAR_ERROR_LINE_LENGTH - 3)}...` : line
-    )
-    .join('\n')
+/** The error with its technical detail, as shown in full. */
+export function voiceErrorText({ message, detail }: Pick<VoiceSessionSnapshot, 'message' | 'detail'>): string {
+  return [message, detail && `Details: ${detail}`].filter(Boolean).join('\n\n')
+}
+
+function parseEvent(line: string): SidecarEvent | undefined {
+  try {
+    const event: unknown = JSON.parse(line)
+    return event && typeof event === 'object' ? event : undefined
+  } catch {
+    return undefined
+  }
 }
 
 function waitForExit(child: ChildProcessWithoutNullStreams, timeoutMs: number): Promise<boolean> {

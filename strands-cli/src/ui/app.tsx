@@ -83,6 +83,7 @@ interface ChatRootProps {
   checkForUpdate?(): Promise<string | undefined>
   promptForUpdate?: boolean
   openProject?: (project: ChatConfigurationProject) => Promise<void>
+  runCommand?: (command: readonly string[]) => Promise<void>
 }
 
 export function ChatRoot({
@@ -101,6 +102,7 @@ export function ChatRoot({
   checkForUpdate = availableCliUpdate,
   promptForUpdate = true,
   openProject,
+  runCommand,
 }: ChatRootProps): ReactElement | null {
   const developmentCheckout = readCliVersion().includes('development')
   const [phase, setPhase] = useState<'setup' | 'chat' | 'cancelled'>(setup ? 'setup' : 'chat')
@@ -266,6 +268,7 @@ export function ChatRoot({
     <ChatApp
       controller={controller}
       {...(openProject ? { openProject } : {})}
+      {...(runCommand ? { runCommand } : {})}
       entranceFade={chatEntranceFade.current}
       {...(availableUpdate ? { availableUpdate } : {})}
       updateStatus={updateStatus}

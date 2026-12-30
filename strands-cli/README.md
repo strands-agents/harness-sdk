@@ -904,10 +904,10 @@ An available Agent Skill can also be invoked directly with `/skill-name [prompt]
 activates it through the SDK's `skills` tool, then runs the trailing prompt with that skill's instructions active.
 
 `/voice` opens the experimental bidirectional voice control panel without starting audio. Use `/voice on` to start
-listening without opening the panel, or select **On** in the panel. Choose Amazon Nova Sonic or OpenAI Realtime as the
-conversational supervisor. It handles live audio, endpointing, and spoken responses, answers ordinary conversation
-directly, and routes status, delegation, and cancellation through the active harness conversation. The selected coding
-model still owns files, tools, approvals, and execution.
+listening without opening the panel, or select **On** in the panel. Choose Amazon Nova Sonic, OpenAI Realtime, or Gemini
+Live as the conversational supervisor. It handles live audio, endpointing, and spoken responses, answers ordinary
+conversation directly, and routes status, delegation, and cancellation through the active harness conversation. The
+selected coding model still owns files, tools, approvals, and execution.
 
 The panel controls the provider, supported voices, and fast/balanced/patient end-of-turn detection. While voice mode is
 on, the voice model speaks directly and turns completed harness responses into short grounded updates. A themed frog
@@ -916,9 +916,10 @@ while delegated work runs; only an explicit cancel request stops that work.
 
 With an empty composer, one Space tap toggles microphone mute, including while the voice panel is open. Provider, voice,
 and endpointing changes restart an active sidecar; selections made while voice is off apply on the next start.
-`/voice off` releases the audio devices. Missing credentials appear as an error in the voice panel. Nova requires AWS
-credentials and model access; OpenAI requires `OPENAI_API_KEY`. Both require `uv`, Python 3.13, and PortAudio. The
-published npm package includes the Python sidecar; `uv` installs its Python dependencies on first use.
+`/voice off` releases the audio devices. Nova requires AWS credentials and model access; OpenAI requires
+`OPENAI_API_KEY`; Gemini requires `GEMINI_API_KEY`. All require `uv`, and a microphone and speaker on the computer that
+runs `strands`, so voice does not work over SSH. Linux also needs PortAudio. The published npm package includes the
+Python sidecar; `uv` installs Python 3.13 and the sidecar's dependencies on first use.
 
 ## ACP server
 

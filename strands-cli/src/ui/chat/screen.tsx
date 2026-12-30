@@ -29,6 +29,7 @@ import {
   SETTINGS_UPDATE_ACTION,
   settingsUpdateRow,
   type SettingsUpdateStatus,
+  VOICE_CHECK,
 } from './panel-state.js'
 import { readCliVersion } from '../../package-version.js'
 import { errorMessage, graphemes, normalizeLineBreaks, sanitizeTerminalText } from '../../terminal/text.js'
@@ -55,6 +56,7 @@ import { setTerminalMouseMotion } from '../../terminal/terminal.js'
 import { isCopyShortcut, useClipboard } from '../clipboard.js'
 import { openExternalUrl } from '../../terminal/open-url.js'
 import { openAgentProject } from '../../terminal/open-editor.js'
+import { runTerminalCommand } from '../../terminal/run-command.js'
 import { canUseNativePicker, chooseFiles } from '../../terminal/directory-picker.js'
 import {
   ChatView,
@@ -127,6 +129,7 @@ export function ChatApp({
   entranceFade,
   openUrl = openExternalUrl,
   openProject = openAgentProject,
+  runCommand = runTerminalCommand,
   availableUpdate,
   updateStatus,
   promptForUpdate = false,
@@ -139,6 +142,7 @@ export function ChatApp({
   entranceFade?: boolean
   openUrl?: (url: string) => void
   openProject?: (project: ChatConfigurationProject) => Promise<void>
+  runCommand?: (command: readonly string[]) => Promise<void>
   availableUpdate?: string
   updateStatus?: SettingsUpdateStatus
   promptForUpdate?: boolean
@@ -537,7 +541,7 @@ export function ChatApp({
   const composerHeight = isComposerPanel(snapshot.panel?.kind)
     ? composerPanelHeight(snapshot, height, party, width)
     : undefined
-  const statusLayout = composerStatusLayout(snapshot, height)
+  const statusLayout = composerStatusLayout(snapshot, height, width)
   useEffect(() => {
     setStatusScroll((value) => Math.min(value, statusLayout.maxScroll))
   }, [statusLayout.maxScroll])
@@ -770,6 +774,10 @@ export function ChatApp({
     () => controller.attachFileOpener?.((path) => suspendTerminal(() => openProject({ root: path, entrypoint: path }))),
     [controller, openProject, suspendTerminal]
   )
+  useEffect(
+    () => controller.attachCommandRunner?.((command) => suspendTerminal(() => runCommand(command))),
+    [controller, runCommand, suspendTerminal]
+  )
   const openConfigurationProject = useCallback((): void => {
     const project = controller.getSnapshot().configuration?.project
     if (!project) return
@@ -824,6 +832,7 @@ export function ChatApp({
     if (left?.kind === 'permission') {
       permissionReturnRef.current = { id: left.id, selection: panelSelectionRef.current }
     }
+    const typedOverSetup = left?.kind === 'voice-setup' && panelSelectionRef.current > 0
     resetPanelPosition()
     if (snapshot.panel?.kind === 'agents' && snapshot.panel.renameInput) {
       const { id, defaultName } = snapshot.panel.renameInput
@@ -842,6 +851,11 @@ export function ChatApp({
       const selected = kept?.id === snapshot.panel.id ? kept.selection : (snapshot.panel.selected ?? 0)
       panelSelectionRef.current = selected
       setPanelSelection(selected)
+    }
+    if (snapshot.panel?.kind === 'voice-setup' && snapshot.panel.rows[0]?.value !== VOICE_CHECK) {
+      // It can open while the user types a message, whose Enter must not press its button.
+      panelSelectionRef.current = editor.input || typedOverSetup ? 1 : 0
+      setPanelSelection(panelSelectionRef.current)
     }
     setPanelQuery('')
     setModelProfileSelection(0)
@@ -971,7 +985,7 @@ export function ChatApp({
         setPressedPanelRow(undefined)
         setPressedPanelControl(undefined)
         setPressedSuggestion(undefined)
-        const statusRows = composerStatusLayout(snapshot, terminalHeight).maxScroll
+        const statusRows = composerStatusLayout(snapshot, terminalHeight, width).maxScroll
         const textScroll = panelScroll({ ...viewPropsRef.current, panelSelection: panelSelectionRef.current })
         const overPanel = panelElement.current !== undefined && elementContainsMouse(panelElement.current, mouse)
         if (statusRows > 0 && statusElement.current && elementContainsMouse(statusElement.current, mouse)) {
@@ -1039,7 +1053,7 @@ export function ChatApp({
           const configuration = snapshot.configuration
           const dockWidth = configurationDockWidth(terminalWidth, false)
           const dockHeight = passiveConfigurationDockHeight(
-            configurationDockHeight(snapshot, terminalHeight, party),
+            configurationDockHeight(snapshot, terminalHeight, terminalWidth, party),
             configuration,
             snapshot.configurationDiffs,
             dockLanguage,
@@ -1330,7 +1344,7 @@ export function ChatApp({
         panelSelectionRef.current = panelRowIndex
         setPanelSelection(panelRowIndex)
         const row = panelRows?.[panelRowIndex]
-        if (row?.value && (snapshot.panel?.kind !== 'settings' || !row.control)) {
+        if (row?.value && (!['settings', 'voice'].includes(snapshot.panel?.kind ?? '') || !row.control)) {
           void activateRow(row)
         }
       } else if (snapshot.panel && !panelHit && !metadataTarget && !footerAction) {

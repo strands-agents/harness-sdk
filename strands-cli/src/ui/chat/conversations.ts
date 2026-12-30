@@ -112,14 +112,19 @@ export class ConversationManager implements ChatControllerApi {
     this._reloadProject = options.reloadProject
     this._reloadProjectFiles = options.reloadProjectFiles
     this._voice = new ConversationVoice(options.voice, () => this._active, {
-      panel: (rows): void => {
-        this._panel = rows ? this._makePanel({ kind: 'voice', title: 'Voice', rows }) : undefined
-        if (!rows) {
+      panel: (panel): void => {
+        this._panel = panel && this._makePanel(panel)
+        if (!panel) {
           while (this._active.controller.dismissPanel()) {
             if (this._active.controller.getSnapshot().panel?.kind === 'error') break
           }
         }
         this._emit()
+      },
+      openKind: (): string | undefined => {
+        const kind = this._snapshot.panel?.kind
+        // A permission prompt covers the open panel without closing it.
+        return kind === 'permission' ? this._panel?.kind : kind
       },
       error: (title, label, message): void => this._openError(title, label, message),
     })
@@ -213,8 +218,12 @@ export class ConversationManager implements ChatControllerApi {
     return { activeId: entries.some(({ id }) => id === this._activeId) ? this._activeId : entries[0]!.id, entries }
   }
 
-  pauseVoiceInput(): () => void {
-    return this._voice.pauseInput()
+  pauseVoiceInput(setupChanged?: boolean): () => void {
+    return this._voice.pauseInput(setupChanged)
+  }
+
+  adoptVoice(previous: ChatControllerApi): void {
+    if (previous instanceof ConversationManager) this._voice.adopt(previous._voice)
   }
 
   clearReloadStatus(): void {
@@ -244,6 +253,10 @@ export class ConversationManager implements ChatControllerApi {
       }
     }
     return undefined
+  }
+
+  attachCommandRunner(run: (command: readonly string[]) => Promise<void>): () => void {
+    return this._voice.attachCommandRunner(run)
   }
 
   toggleVoiceMute(): boolean {
@@ -413,7 +426,7 @@ export class ConversationManager implements ChatControllerApi {
     if (this._taskOwnerId) {
       return this._conversations.get(this._taskOwnerId)?.controller.activatePanelRow(row) ?? false
     }
-    if (this._panel?.kind === 'voice') {
+    if (this._panel?.kind === 'voice' || this._panel?.kind === 'voice-setup') {
       return row.value ? this._voice.handlePanelAction(row.value) : false
     }
     if (this._panel?.kind === 'agents') {

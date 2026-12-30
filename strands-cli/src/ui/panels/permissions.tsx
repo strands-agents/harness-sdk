@@ -313,7 +313,7 @@ export function PermissionsPanel({
   const sidebarWidth = sectionedPanelSidebarWidth(width)
   const availableSliderWidth = Math.max(5, sidebarWidth - 4)
   // Keep all three stop labels readable when space allows.
-  const sliderWidth = Math.min(availableSliderWidth, Math.max(21, Math.round((availableSliderWidth * 2) / 3)))
+  const sliderWidth = Math.min(availableSliderWidth, Math.max(25, Math.round((availableSliderWidth * 2) / 3)))
   const rowWidth = Math.max(1, width - sidebarWidth - 4)
   // Reserve the three-column switch and its two-column gap.
   const labelWidth = Math.min(

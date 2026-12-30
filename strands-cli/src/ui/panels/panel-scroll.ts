@@ -57,7 +57,7 @@ export function panelScroll({
         panel.configuration,
         panelFilter,
         configurationDockWidth(terminalWidth, true),
-        configurationDockHeight(snapshot, terminalHeight, party),
+        configurationDockHeight(snapshot, terminalHeight, terminalWidth, party),
         (language) => activeConfigurationDiff(snapshot, language)
       )
       return { maxScroll, page: codeSize.height, followTail: false }

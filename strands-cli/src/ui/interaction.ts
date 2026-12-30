@@ -1,4 +1,4 @@
-import { sanitizeTerminalText, wrapLines } from '../terminal/text.js'
+import { sanitizeTerminalText, wrapWords } from '../terminal/text.js'
 import { type DOMElement, type Key } from '#ink'
 import stringWidth from 'string-width'
 import {
@@ -9,6 +9,7 @@ import {
   type ChatPanelSlider,
   type ChatSnapshot,
 } from './chat/controller.js'
+import { VOICE_CHECK } from './chat/panel-state.js'
 import { listedBackgroundTasks } from './chat/state.js'
 import { resolveModelTarget } from '../model/selection.js'
 import { COMPOSER_PANEL_HEIGHT, MIN_PROMPT_HEIGHT } from '../terminal/composer.js'
@@ -32,15 +33,66 @@ export function errorPanelLayout(
   width: number,
   maxHeight = 10
 ): { lines: string[]; height: number; contentHeight: number; maxScroll: number } {
-  const lines = wrapLines(errorPanelMessage(panel), Math.max(1, width - 4))
+  const lines = wrapWords(errorPanelMessage(panel), Math.max(1, width - 4))
   const height = Math.min(Math.max(1, maxHeight), lines.length + 3)
   const contentHeight = Math.max(1, height - 3)
   return { lines, height, contentHeight, maxScroll: Math.max(0, lines.length - contentHeight) }
 }
 
+/** Blank lines of the screen of `/voice` while it cannot start; a short terminal keeps the first ones. */
+const VOICE_SETUP_GAPS = ['hint', 'title', 'command', 'button', 'top', 'bottom'] as const
+
+interface VoiceSetupLayout {
+  framed: boolean
+  /** The room inside the frame. */
+  columns: number
+  text: string[]
+  command: string[]
+  note: string[]
+  height: number
+}
+
+/** The lines of `/voice` while it cannot start, and which blank lines and frame fit around them in `available` rows. */
+export function voiceSetupLayout(
+  { body = '', detail, command, note, rows }: Extract<ChatPanel, { kind: 'voice-setup' }>,
+  width: number,
+  available: number
+): VoiceSetupLayout & { button: boolean; gaps: readonly (typeof VOICE_SETUP_GAPS)[number][] } {
+  const button = rows.length > 0 && rows[0]!.value !== VOICE_CHECK
+  const lay = (framed: boolean): VoiceSetupLayout => {
+    const columns = Math.max(1, width - (framed ? 4 : 2))
+    const text = [body, detail].flatMap((line) => wrapEvenly(line, columns))
+    // The command starts with "$ ".
+    const commandLines = command ? wrapWords(command, Math.max(1, columns - (framed ? 2 : 0))) : []
+    const noteLines = wrapEvenly(note?.text, columns)
+    const titleAndHint = 2
+    const buttonRows = button ? VOICE_BUTTON_ROWS : 0
+    const frameRows = framed ? 2 : 0
+    const height = text.length + commandLines.length + noteLines.length + titleAndHint + buttonRows + frameRows
+    return { framed, columns, text, command: commandLines, note: noteLines, height }
+  }
+  const framed = lay(true)
+  const layout = framed.height <= available && framed.command.length <= 1 ? framed : lay(false)
+  const gaps = VOICE_SETUP_GAPS.filter((gap) => (gap === 'command' ? command : gap === 'button' ? button : true)).slice(
+    0,
+    Math.max(0, available - layout.height)
+  )
+  return { ...layout, button, gaps, height: Math.min(available, layout.height + gaps.length) }
+}
+
+/** Wrap centered text without leaving a single word on the last line. */
+function wrapEvenly(text = '', width: number): string[] {
+  const rows = wrapWords(text, Math.max(1, width)).length
+  let columns = Math.max(1, width)
+  while (columns > 1 && wrapWords(text, columns - 1).length === rows) columns--
+  return text ? wrapWords(text, columns) : []
+}
+
 export type MetadataTarget = 'model' | 'effort' | 'permissions' | 'context' | 'cwd'
 export const COMPOSER_RESOURCE_PANEL_HEIGHT = COMPOSER_PANEL_HEIGHT + 2
 export const COMPOSER_EXPANDED_PANEL_HEIGHT = 16
+const VOICE_BUTTON_ROWS = 3
+const VOICE_ERROR_ROWS = 3
 export const PANEL_SECTION_BORDER_COLUMNS = 2
 export const PANEL_SECTION_BORDER_ROWS = 2
 export const PANEL_SECTION_PADDING_X = 1
@@ -92,6 +144,7 @@ export function isComposerPanel(kind: ChatPanel['kind'] | undefined): boolean {
     kind === 'effort' ||
     kind === 'settings' ||
     kind === 'voice' ||
+    kind === 'voice-setup' ||
     kind === 'context' ||
     kind === 'sessions' ||
     kind === 'export' ||
@@ -137,10 +190,13 @@ export function composerPanelHeight(
 ): number {
   const availableHeight = Math.max(
     party ? 3 : 1,
-    terminalHeight - composerStatusLayout(snapshot, terminalHeight).height - 2
+    terminalHeight - composerStatusLayout(snapshot, terminalHeight, terminalWidth).height - 2
   )
   if (snapshot.panel?.kind === 'error') {
     return errorPanelLayout(snapshot.panel, Math.max(1, terminalWidth - 2), Math.min(10, availableHeight)).height
+  }
+  if (snapshot.panel?.kind === 'voice-setup') {
+    return voiceSetupLayout(snapshot.panel, terminalWidth - 2, availableHeight).height
   }
   const panelHeight =
     snapshot.panel?.kind === 'models' && snapshot.panel.awsProfile
@@ -155,22 +211,43 @@ export function composerPanelHeight(
   return Math.min(availableHeight, panelHeight + (party ? 2 : 0))
 }
 
-function composerStatusRows(snapshot: ChatSnapshot): number {
+/**
+ * The status line of a voice error, which wraps because nothing else keeps the message on screen. There is none while
+ * the error panel says the same.
+ */
+export function voiceErrorLines(snapshot: ChatSnapshot, terminalWidth: number): string[] {
+  const oneLine = (text: string): string => text.replace(/\s+/gu, ' ').trim()
+  const message = oneLine(snapshot.voice?.message ?? '')
+  const { panel } = snapshot
+  if (message && panel?.kind === 'error' && oneLine(errorPanelMessage(panel)).includes(message)) return []
+  const text = ['Voice error', message].filter(Boolean).join(' · ')
+  const lines = wrapWords(text, Math.max(1, terminalWidth - 6))
+  return [...lines.slice(0, VOICE_ERROR_ROWS - 1), ...[lines.slice(VOICE_ERROR_ROWS - 1).join(' ')].filter(Boolean)]
+}
+
+function voiceStatusRows(snapshot: ChatSnapshot, terminalWidth: number): number {
+  const status = snapshot.voice?.status ?? 'off'
+  if (status === 'error') return voiceErrorLines(snapshot, terminalWidth).length
+  return Number(status !== 'off')
+}
+
+function composerStatusRows(snapshot: ChatSnapshot, terminalWidth: number): number {
   return (
     snapshot.pendingSteering.length +
     (snapshot.queuedPrompts.length > 0 || snapshot.status === 'interrupting'
       ? Math.max(1, snapshot.queuedPrompts.length)
       : 0) +
     Number(snapshot.mcpStartup !== undefined) +
-    Number(snapshot.voice !== undefined && snapshot.voice.status !== 'off')
+    voiceStatusRows(snapshot, terminalWidth)
   )
 }
 
 export function composerStatusLayout(
   snapshot: ChatSnapshot,
-  terminalHeight: number
+  terminalHeight: number,
+  terminalWidth: number
 ): { height: number; viewportHeight: number; maxScroll: number } {
-  const rows = composerStatusRows(snapshot)
+  const rows = composerStatusRows(snapshot, terminalWidth)
   const height = Math.min(rows, Math.max(2, Math.floor(terminalHeight / 3)))
   const viewportHeight = height - Number(rows > height)
   const backgroundHeight = Number(listedBackgroundTasks(snapshot).length > 0)
@@ -206,10 +283,18 @@ export function configurationDockWidth(terminalWidth: number, explicit = false, 
   return explicit && terminalWidth < CONFIG_DOCK_MIN_TERMINAL_WIDTH ? contentWidth : Math.min(contentWidth, splitWidth)
 }
 
-export function configurationDockHeight(snapshot: ChatSnapshot, terminalHeight: number, party = false): number {
+export function configurationDockHeight(
+  snapshot: ChatSnapshot,
+  terminalHeight: number,
+  terminalWidth: number,
+  party = false
+): number {
   return Math.max(
     1,
-    terminalHeight - composerStatusLayout(snapshot, terminalHeight).height - CONFIG_DOCK_EDITOR_ROWS - (party ? 2 : 0)
+    terminalHeight -
+      composerStatusLayout(snapshot, terminalHeight, terminalWidth).height -
+      CONFIG_DOCK_EDITOR_ROWS -
+      (party ? 2 : 0)
   )
 }
 
@@ -442,10 +527,8 @@ export function voiceColumns(rows: readonly ChatPanelRow[]): number[][] {
   const controls: number[] = []
   const speakers: number[] = []
   rows.forEach((row, index) => {
-    if (row.value) {
-      const column = row.section === 'Voice' || row.section === 'Model' ? speakers : controls
-      column.push(index)
-    }
+    const column = row.section === 'Voice' || row.section === 'Model' ? speakers : controls
+    column.push(index)
   })
   return [controls, speakers].filter((column) => column.length > 0)
 }

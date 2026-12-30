@@ -238,6 +238,17 @@ export type NewChatPanel =
       kind: 'context' | 'skills' | 'tools' | 'voice' | 'help'
     })
   | (ChatPanelBase & {
+      /**
+       * What voice needs before it can start, in place of its settings. The body says it in one sentence. The row is
+       * drawn as a button, except the one that checks again.
+       */
+      kind: 'voice-setup'
+      detail?: string
+      /** What the button runs. */
+      command?: string
+      note?: { text: string; tone: 'muted' | 'danger' }
+    })
+  | (ChatPanelBase & {
       kind: 'error'
       fixDirectory?: string
       modelSetup?: boolean
@@ -451,13 +462,17 @@ export interface ChatControllerApi {
   readonly hardExitCode: number | undefined
   readonly resumeSession?: ResumeSession | undefined
   captureConversations?(): Promise<ChatConversations>
-  pauseVoiceInput?(): () => void
+  pauseVoiceInput?(setupChanged?: boolean): () => void
+  /** Takes over the voice session of the chat that this one replaces, which keeps the spoken conversation. */
+  adoptVoice?(previous: ChatControllerApi): void
   showError?(title: string, message: string, options?: ChatErrorOptions): void
   notify?(status: ChatNotice['status'], text: string): void
   markReloaded?(paths: readonly string[]): void
   clearReloadStatus?(): void
   /** The screen registers how it opens a file in an editor; the returned function removes it. */
   attachFileOpener?(open: (path: string) => Promise<void>): () => void
+  /** The screen registers how a command gets the terminal; the returned function removes it. */
+  attachCommandRunner?(run: (command: readonly string[]) => Promise<void>): () => void
   setSettings?(settings: Partial<ChatSettings>): Promise<boolean>
   toggleVoiceMute?(): boolean
   actionableCommandToken(input: string): string | undefined
