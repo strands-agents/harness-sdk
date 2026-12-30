@@ -1,0 +1,8 @@
+name: strands-grades
+description: Grades.com review tools for Strands agents - search Google and other customer reviews, summarize ratings, draft replies and send review requests.
+integrationType: tool
+languages:
+  python: {}
+github: https://github.com/smart-sites/strands-grades
+docsUrl: https://github.com/smart-sites/strands-grades#readme
+addedDate: 2026-12-24
