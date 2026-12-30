@@ -1,0 +1,8 @@
+name: arabyhost-domains-mcp
+description: Public MCP server that lets a Strands agent check live whether a domain name is free and give its yearly price and order link, without an account or key.
+integrationType: tool
+languages:
+  python: {}
+github: https://github.com/arabyhost/arabyhost-domains-mcp
+docsUrl: https://arabyhost.com/en/guides/domain-tools-for-ai-agents/#with-strands-agents
+addedDate: 2026-12-26
