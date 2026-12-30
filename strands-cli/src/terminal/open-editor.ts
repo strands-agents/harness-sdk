@@ -13,7 +13,7 @@ export function agentProjectEditorCommand(
 ): SystemOpenCommand & { interactive?: boolean } {
   const configured = environment.STRANDS_EDITOR ?? environment.VISUAL ?? environment.EDITOR
   if (configured?.trim()) {
-    const [command, ...args] = splitArguments(configured)
+    const [command, ...args] = splitArguments(configured, platform)
     if (command) {
       return { command, args: [...args, project.root], interactive: true }
     }

@@ -217,6 +217,9 @@ export function ChatApp({
   const [hoveredDevJobs, setHoveredDevJobs] = useState(false)
   const focusedBackgroundTask = focusedStatus?.kind === 'background' ? focusedStatus.id : undefined
   const focusedDevJob = focusedStatus?.kind === 'dev' ? focusedStatus.job : undefined
+  const [focusedAttachment, setFocusedAttachment] = useState<string>()
+  const [hoveredAttachment, setHoveredAttachment] = useState<string>()
+  const attachmentPressRef = useRef<string | undefined>(undefined)
   const [editingQueuedPromptId, setEditingQueuedPromptId] = useState<string>()
   const [screenSelection, setScreenSelection] = useState<readonly ScreenSelectionSegment[]>([])
   const { copyText, clipboardNotice } = useClipboard()
@@ -273,6 +276,7 @@ export function ChatApp({
   const panelSearchElement = useRef<DOMElement | undefined>(undefined)
   const panelSliderElement = useRef<DOMElement | undefined>(undefined)
   const [suggestionElements, registerSuggestionElement] = useElementMap<number>()
+  const [attachmentElements, registerAttachmentElement] = useElementMap<string>()
   const [queuedPromptElements, registerQueuedPromptElement] = useElementMap<QueuedPromptTarget>()
   const statusElement = useRef<DOMElement | undefined>(undefined)
   const backgroundTaskElement = useRef<DOMElement | undefined>(undefined)
@@ -482,6 +486,7 @@ export function ChatApp({
     setHoveredMetadata(undefined)
     setHoveredBackgroundTask(false)
     setHoveredDevJobs(false)
+    setHoveredAttachment(undefined)
   }, [])
   const resetPressed = useCallback((): void => {
     setPressedMetadata(undefined)
@@ -592,6 +597,10 @@ export function ChatApp({
     party,
     expandedToolGroups,
     attachments,
+    attachmentRemoval: {
+      ...(focusedAttachment ? { focused: focusedAttachment } : {}),
+      ...(hoveredAttachment ? { hovered: hoveredAttachment } : {}),
+    },
     ...(focusedBackgroundTask ? { focusedBackgroundTask } : {}),
     hoveredBackgroundTask,
     ...(focusedDevJob ? { focusedDevJob } : {}),
@@ -630,18 +639,23 @@ export function ChatApp({
     maxTranscriptScrollRef.current = maximum
     setTranscriptScroll((value) => Math.min(value, maximum))
   }, [])
+  const removeAttachment = useCallback(
+    (path: string): void => {
+      setFocusedAttachment(undefined)
+      setHoveredAttachment(undefined)
+      setAttachments(attachmentsRef.current.filter((attachment) => attachment.path !== path))
+    },
+    [setAttachments]
+  )
   const attachPaths = useCallback(
     (paths: readonly string[], work = attachmentWorkRef.current): Promise<void> => {
       if (work !== attachmentWorkRef.current) return Promise.resolve()
       work.pending = work.pending.then(async () => {
         if (work !== attachmentWorkRef.current) return
         try {
-          const loaded = await loadAttachments(
-            [...attachmentsRef.current.map((attachment) => attachment.path), ...paths],
-            controller.getSnapshot().runtime.cwd
-          )
-          // Esc may have restored a message's files during the load.
-          if (work === attachmentWorkRef.current) setAttachments(mergeAttachments(attachmentsRef.current, loaded))
+          const loaded = await loadAttachments(paths, controller.getSnapshot().runtime.cwd)
+          if (work !== attachmentWorkRef.current) return
+          setAttachments(mergeAttachments(attachmentsRef.current, loaded))
         } catch (cause) {
           if (work === attachmentWorkRef.current) controller.showError?.('attachment failed', errorMessage(cause))
         }
@@ -1123,6 +1137,7 @@ export function ChatApp({
         !snapshot.panel && statusElement.current && elementContainsMouse(statusElement.current, mouse)
           ? elementAtMouse(queuedPromptElements, mouse)
           : undefined
+      const attachmentTarget = !snapshot.panel ? elementAtMouse(attachmentElements, mouse) : undefined
       const backgroundTaskHit =
         !snapshot.panel && backgroundTaskElement.current
           ? elementContainsMouse(backgroundTaskElement.current, mouse)
@@ -1160,6 +1175,7 @@ export function ChatApp({
         setHoveredMetadata(metadataTarget)
         setHoveredBackgroundTask(backgroundTaskHit)
         setHoveredDevJobs(devJobsHit)
+        setHoveredAttachment(attachmentTarget)
       }
       if (mouse.action === 'press' && button === 0) {
         resetHover()
@@ -1167,12 +1183,15 @@ export function ChatApp({
         leftMouseDownRef.current = true
         frogPressRef.current = frogHit ? { column: mouse.column, row: mouse.row } : undefined
         toolGroupPressRef.current = toolGroupTarget
+        attachmentPressRef.current = attachmentTarget
+        setFocusedAttachment(undefined)
         setScreenSelection([])
         selectionDragRef.current =
           sliderHit ||
           panelControlTarget ||
           toolGroupTarget ||
           queuedPromptTarget ||
+          attachmentTarget ||
           backgroundTaskHit ||
           devJobsHit ||
           jumpToBottomHit
@@ -1382,6 +1401,8 @@ export function ChatApp({
             }
           }
         }
+      } else if (attachmentTarget) {
+        if (attachmentPressRef.current === attachmentTarget) removeAttachment(attachmentTarget)
       } else if (queuedPromptTarget) {
         activateQueuedPrompt(queuedPromptTarget)
       } else if (backgroundTaskHit) {
@@ -1404,6 +1425,7 @@ export function ChatApp({
     [
       activateRow,
       activateQueuedPrompt,
+      attachmentElements,
       availableUpdate,
       copyText,
       controller,
@@ -1418,6 +1440,7 @@ export function ChatApp({
       queuedPromptElements,
       resetHover,
       resetPanelPosition,
+      removeAttachment,
       resetPressed,
       setEditor,
       suggestionElements,
@@ -2087,26 +2110,41 @@ export function ChatApp({
         key.tab &&
         (focusedQueuedPrompt ||
           focusedStatus ||
+          focusedAttachment ||
           (suggestions.length === 0 &&
             !currentEditor.input.startsWith('/') &&
-            (queuedPromptElements.size > 0 || statuses.length > 0)))
+            (attachmentElements.size > 0 || queuedPromptElements.size > 0 || statuses.length > 0)))
       ) {
-        const targets: (QueuedPromptTarget | 'status' | undefined)[] = [
+        const files = attachmentsRef.current.map(({ path }) => path).filter((path) => attachmentElements.has(path))
+        const targets: (QueuedPromptTarget | 'status' | { file: string } | undefined)[] = [
           undefined,
+          ...files.map((file) => ({ file })),
           ...snapshot.queuedPrompts.flatMap((prompt) =>
             QUEUED_PROMPT_ACTIONS.map(({ action }): QueuedPromptTarget => `${prompt.id}:${action}`)
           ),
           ...(statuses.length > 0 ? (['status'] as const) : []),
         ]
-        let index = Math.max(0, targets.indexOf(focusedStatus ? 'status' : focusedQueuedPrompt))
+        let index = focusedAttachment
+          ? files.indexOf(focusedAttachment) + 1
+          : Math.max(0, targets.indexOf(focusedStatus ? 'status' : focusedQueuedPrompt))
         let selected: (typeof targets)[number]
         do {
           index = (index + (key.shift ? -1 : 1) + targets.length) % targets.length
           selected = targets[index]
-        } while (selected && selected !== 'status' && !queuedPromptElements.has(selected))
-        setFocusedQueuedPrompt(selected === 'status' ? undefined : selected)
+        } while (typeof selected === 'string' && selected !== 'status' && !queuedPromptElements.has(selected))
+        setFocusedAttachment(typeof selected === 'object' ? selected.file : undefined)
+        setFocusedQueuedPrompt(typeof selected === 'object' || selected === 'status' ? undefined : selected)
         setFocusedStatus(selected === 'status' ? statuses[0] : undefined)
         return
+      }
+      if (focusedAttachment) {
+        setFocusedAttachment(undefined)
+        const remove = key.return || key.backspace || key.delete || character === '\u007f'
+        if (remove && attachmentElements.has(focusedAttachment)) {
+          removeAttachment(focusedAttachment)
+          return
+        }
+        if (key.escape) return
       }
       if (focusedStatus) {
         if (key.escape || key.upArrow) {
@@ -2228,12 +2266,14 @@ export function ChatApp({
     [
       activateRow,
       activateQueuedPrompt,
+      attachmentElements,
       controller,
       copyText,
       dispatchPrompt,
       editingQueuedPromptId,
       editQueuedPrompt,
       finishQueuedPromptEdit,
+      focusedAttachment,
       focusedQueuedPrompt,
       focusedStatus,
       frog,
@@ -2244,6 +2284,7 @@ export function ChatApp({
       panelKeyboard,
       rememberDetailParent,
       resetHover,
+      removeAttachment,
       resetPanelPosition,
       restoreMessage,
       queuedPromptElements,
@@ -2290,7 +2331,11 @@ export function ChatApp({
           const currentSnapshot = controller.getSnapshot()
           if (next.kind === 'paste' && !currentSnapshot.panel && !inputHandlerRef.current.editingQueuedPromptId) {
             const work = attachmentWorkRef.current
-            const paths = await filePathsFromPaste(next.text, currentSnapshot.runtime.cwd).catch(() => undefined)
+            // Among other text, a bare name is a word of the message.
+            const boxEmpty = editorRef.current.input.trim() === ''
+            const paths = await filePathsFromPaste(next.text, currentSnapshot.runtime.cwd, boxEmpty).catch(
+              () => undefined
+            )
             if (inputHandlerRef.current.currentInputQueue() !== pending) return
             if (paths) {
               await attachPaths(paths, work)
@@ -2375,6 +2420,7 @@ export function ChatApp({
       selection={screenSelection}
       {...(clipboardNotice ? { clipboardNotice } : {})}
       onQueuedPromptElement={registerQueuedPromptElement}
+      attachmentRemoval={{ ...viewProps.attachmentRemoval, onElement: registerAttachmentElement }}
       onBackgroundTaskElement={registerBackgroundTaskElement}
       onDevJobsElement={registerDevJobsElement}
       devPanelClicks={devPanelClicks}

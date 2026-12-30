@@ -17,8 +17,8 @@ import { shortNewlineKey } from '../../terminal/keyboard.js'
 import { useNewlineKey } from '../input.js'
 import { mixHexColors } from '../animation.js'
 import { Cursor, InputCursor } from '../text-input.js'
-import { AttachmentPreview, attachmentPreviewRows } from '../media.js'
-import { type ChatAttachmentSummary } from '../../agent/types.js'
+import { DraftAttachments, draftAttachmentRows, type AttachmentRemoval } from '../media.js'
+import { type ChatAttachment } from '../../agent/types.js'
 
 export function CommandPalette({
   commands,
@@ -132,6 +132,7 @@ export function PromptEditor({
   energyFrame = 0,
   transparent = false,
   attachments = [],
+  attachmentRemoval,
   children,
 }: {
   input: string
@@ -149,14 +150,16 @@ export function PromptEditor({
   energy?: boolean
   energyFrame?: number
   transparent?: boolean
-  attachments?: readonly ChatAttachmentSummary[]
+  attachments?: readonly ChatAttachment[]
+  attachmentRemoval?: AttachmentRemoval
   children?: ReactNode
 }): ReactElement {
   const theme = useTheme()
   const newlineKey = useNewlineKey()
   const cursorRow = useRef<DOMElement>(null)
   const status = busyStatus ?? panelStatus
-  const attachmentRows = children || status ? 0 : attachmentPreviewRows(attachments)
+  const attachmentRows =
+    children || status ? 0 : draftAttachmentRows(attachments.length, attachmentsWidth(width), maxHeight)
   const height =
     fixedHeight ??
     Math.min(
@@ -198,7 +201,14 @@ export function PromptEditor({
       hiddenAbove={hiddenAbove}
       hiddenBelow={hiddenBelow}
     >
-      {attachmentRows > 0 ? <AttachmentPreview attachments={attachments} /> : null}
+      {attachmentRows > 0 ? (
+        <DraftAttachments
+          attachments={attachments}
+          width={attachmentsWidth(width)}
+          editorMaxHeight={maxHeight}
+          {...(attachmentRemoval ? { removal: attachmentRemoval } : {})}
+        />
+      ) : null}
       {input ? (
         rows.map((row, index) => {
           const firstLine = index === 0 && hiddenAbove === 0
@@ -234,6 +244,11 @@ export function PromptEditor({
       />
     </PromptSurface>
   )
+}
+
+/** The width inside the editor's frame. */
+export function attachmentsWidth(editorWidth: number): number {
+  return editorWidth - PROMPT_PADDING_WIDTH - 2
 }
 
 function promptPlaceholder(width: number, newline: string): string {

@@ -11,6 +11,11 @@ const CONTROLS = [
     'Inserts a newline without sending. Shift+Enter needs a terminal that reports it, Option+Enter (Alt+Enter) one that sends Option as Meta, and Ctrl+J works in every terminal.',
   ],
   [
+    'Remove a file',
+    'Tab, then Enter',
+    'Click the ✕ beside a file, or press Tab to reach it and then Enter or Backspace. Esc returns to your draft. /file clear removes every file.',
+  ],
+  [
     'Queued message actions',
     'Tab / Shift+Tab',
     'Focus a queue button with Tab or Shift+Tab; Enter edits, steers, deletes, or reorders. Esc returns to your draft. Steer redirects running work, interrupting it first when live steering is unavailable.',

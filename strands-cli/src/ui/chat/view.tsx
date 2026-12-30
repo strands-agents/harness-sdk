@@ -2,7 +2,7 @@ import { useCallback, useMemo, useSyncExternalStore, type ReactElement, type Rea
 import type { DOMElement } from '#ink'
 import { isRecord } from '../../values.js'
 
-import type { ChatAttachmentSummary, ChatConfigurationLanguage, ChatTask } from '../../agent/types.js'
+import type { ChatAttachment, ChatConfigurationLanguage, ChatTask } from '../../agent/types.js'
 import type {
   ChatMcpStartup,
   ChatPanel,
@@ -36,7 +36,7 @@ import {
   type ModelPanelFocus,
   type SettingsPanelFocus,
 } from '../interaction.js'
-import { PromptEditor, promptContentSize, CommandPalette } from './prompt.js'
+import { attachmentsWidth, PromptEditor, promptContentSize, CommandPalette } from './prompt.js'
 import { ResourcePanel } from '../panels/panel.js'
 import { DEV_PANEL_FRAME_COLUMNS, DevPanelFrame, type DevPanelClicks } from '../panels/dev.js'
 import { AgentsPanel, agentGridLayout, clampAgentGridViewport } from '../panels/agents.js'
@@ -53,7 +53,7 @@ import { PARTY_FRAME_INTERVAL_MS, usePartyFrame, useSpinner, FadeIn } from '../a
 import { Box, Text, ThemeProvider, useTheme } from '../theme.js'
 import { ComposerFooter, PanelHelpContext, type FooterAction } from '../footer.js'
 import { isMaxEffort } from '../panels/models.js'
-import { attachmentPreviewRows } from '../media.js'
+import { draftAttachmentRows, type AttachmentRemoval } from '../media.js'
 import { clipboardNoticeText, type ClipboardNotice } from '../clipboard.js'
 import {
   CONFIGURATION_OPEN_CONTROL,
@@ -172,6 +172,7 @@ function ChatViewContent({
   voice,
   clipboardNotice,
   attachments = [],
+  attachmentRemoval,
   party = false,
   entranceFade = true,
   quietFooter = false,
@@ -254,7 +255,8 @@ function ChatViewContent({
   selection?: readonly ScreenSelectionSegment[]
   voice?: ChatVoiceStore
   clipboardNotice?: ClipboardNotice
-  attachments?: readonly ChatAttachmentSummary[]
+  attachments?: readonly ChatAttachment[]
+  attachmentRemoval?: AttachmentRemoval
   party?: boolean
 }): ReactElement {
   const { canvas, foreground, accent, panel, selection: selectionBackground } = useTheme()
@@ -321,7 +323,9 @@ function ChatViewContent({
   const editorMaxRows = composerMaxRows(terminalHeight, composerStatusRows + suggestionRows)
   const editorMaxHeight = Math.max(party ? 3 : 1, terminalHeight - composerStatusRows - suggestionRows - 2)
   const attachmentRows =
-    !composerPanel && !snapshot.composerStatus && !snapshot.panel ? attachmentPreviewRows(attachments) : 0
+    !composerPanel && !snapshot.composerStatus && !snapshot.panel
+      ? draftAttachmentRows(attachments.length, attachmentsWidth(editorWidth), editorMaxHeight)
+      : 0
   const editorHeight = composerPanel
     ? (composerHeight ?? composerPanelHeight(snapshot, terminalHeight, party, terminalWidth))
     : Math.min(
@@ -708,6 +712,7 @@ function ChatViewContent({
               energyFrame={partyFrame}
               transparent={composerPanel !== undefined && !composerPanelOutlined}
               attachments={attachments}
+              {...(attachmentRemoval ? { attachmentRemoval } : {})}
             >
               {composerPanel ? panelView : null}
             </PromptEditor>

@@ -15,6 +15,8 @@ import { splitArguments } from '../../src/terminal/arguments.js'
 import { idleBackend } from '../fixtures/chat-backend.js'
 import { temporaryDirectory } from '../fixtures/tempdir.js'
 
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00])
+
 describe('chat attachments', () => {
   it('parses quoted, escaped, and Windows paths without invoking a shell', () => {
     expect(splitArguments(`one.png "two words.pdf" three\\ words.md 'four words.txt'`)).toEqual([
@@ -34,7 +36,7 @@ describe('chat attachments', () => {
     String.raw`'\\server\share\frog.png'`,
     String.raw`\\\\server\share\frog.png`,
   ])('preserves the network root in %s', (input) => {
-    expect(splitArguments(input)).toEqual([String.raw`\\server\share\frog.png`])
+    expect(splitArguments(input, 'win32')).toEqual([String.raw`\\server\share\frog.png`])
   })
 
   it('preserves quoted UNC spaces and existing quote, whitespace, and backslash escapes', () => {
@@ -46,6 +48,13 @@ describe('chat attachments', () => {
     ])
     expect(splitArguments(String.raw`"\\"`)).toEqual(['\\'])
     expect(splitArguments(String.raw`\\ `)).toEqual(['\\'])
+  })
+
+  it('unescapes any character after a backslash on macOS and Linux', () => {
+    expect(splitArguments(String.raw`/tmp/frog\ \(1\)\ \&\ O\'Brien\ \[draft\].png /tmp/a\\b`, 'linux')).toEqual([
+      "/tmp/frog (1) & O'Brien [draft].png",
+      String.raw`/tmp/a\b`,
+    ])
   })
 
   it('merges attachments by path within the limits of one message', () => {
@@ -96,7 +105,7 @@ describe('chat attachments', () => {
     const imagePath = join(root, 'frog.png')
     const documentPath = join(root, 'report.pdf')
     const sourcePath = join(root, 'agent.ts')
-    await writeFile(imagePath, new Uint8Array([1, 2, 3]))
+    await writeFile(imagePath, PNG)
     await writeFile(documentPath, new Uint8Array([4, 5]))
     await writeFile(sourcePath, 'export const frog = true\n')
 
@@ -109,7 +118,7 @@ describe('chat attachments', () => {
     ])
     expect(attachmentContent('Review these', attachments)).toEqual([
       { text: 'Review these' },
-      { image: { format: 'png', source: { bytes: new Uint8Array([1, 2, 3]) } } },
+      { image: { format: 'png', source: { bytes: PNG } } },
       { document: { name: 'report pdf', format: 'pdf', source: { bytes: new Uint8Array([4, 5]) } } },
       {
         document: {
@@ -120,6 +129,17 @@ describe('chat attachments', () => {
         },
       },
     ])
+  })
+
+  it('sends an image in the format of its bytes, and refuses one that is no image', async () => {
+    const root = await temporaryDirectory()
+    await writeFile(join(root, 'frog.heic'), PNG)
+    const [attachment] = await loadAttachments(['frog.heic'], root)
+    expect(attachment).toMatchObject({ kind: 'image', content: { image: { format: 'png', source: { bytes: PNG } } } })
+    await writeFile(join(root, 'frog.png'), 'text')
+    await expect(loadAttachments(['frog.png'], root)).rejects.toThrow(
+      'frog.png is not a PNG, JPEG, GIF, or WebP image.'
+    )
   })
 
   it('rejects unsupported binary files explicitly', async () => {
@@ -150,7 +170,7 @@ describe('chat attachments', () => {
     async () => {
       const root = await temporaryDirectory()
       const path = join(root, 'frog\u001b]2;changed title\u0007\nphoto.png')
-      await writeFile(path, new Uint8Array([1, 2, 3]))
+      await writeFile(path, PNG)
 
       const [attachment] = await loadAttachments([path], root)
 
