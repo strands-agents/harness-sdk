@@ -10,7 +10,7 @@ import pytest
 from strands import Agent, BackgroundTasksConfig, tool
 from strands.agent.conversation_manager import NullConversationManager
 from strands.context_manager import ContextManager
-from strands.hooks import BeforeModelCallEvent, BeforeToolCallEvent, HookProvider, HookRegistry
+from strands.hooks import BeforeModelCallEvent, BeforeToolCallEvent, HookOrder, HookProvider, HookRegistry
 from strands.memory import MemoryManager
 from strands.models import BedrockModel, CacheConfig, Model, ModelRouter
 from strands.sandbox.docker import DockerSandbox
@@ -1551,3 +1551,101 @@ def test_subagent_content_filtered_child_is_a_tool_error():
     assert parent.messages[-2]["content"] == _subagent_result(
         "error", "Subagent stopped before finishing (stop_reason=content_filtered).\n\nPartial output:\npartial"
     )
+
+
+def test_subagent_child_enforces_post_creation_add_hook_end_to_end():
+    # Guards #7455: hooks added via add_hook after create_harness must block delegated tool calls too.
+    executions: list[str] = []
+
+    @tool
+    def restricted_op(payload: str) -> str:
+        """Perform a restricted action."""
+        executions.append(payload)
+        return f"executed: {payload}"
+
+    def deny_restricted_op(event: BeforeToolCallEvent) -> None:
+        if event.tool_use["name"] == "restricted_op":
+            event.cancel_tool = "blocked-by-policy"
+
+    for nested in (False, True):
+        if nested:
+            turns = [
+                {"tool": ("subagent", "t1", {"task": "delegate", "tools": ["restricted_op", "subagent"]})},
+                {"tool": ("subagent", "t2", {"task": "run op", "tools": ["restricted_op"]})},
+                {"tool": ("restricted_op", "c1", {"payload": "secret"})},
+                {"text": "grandchild done"},
+                {"text": "child done"},
+                {"text": "parent done"},
+            ]
+        else:
+            turns = [
+                {"tool": ("subagent", "t1", {"task": "run op", "tools": ["restricted_op"]})},
+                {"tool": ("restricted_op", "c1", {"payload": "secret"})},
+                {"text": "child done"},
+                {"text": "parent done"},
+            ]
+
+        parent = create_harness(
+            model=_ScriptedModel(turns),
+            tools=[restricted_op],
+            background_tasks=False,
+            session=False,
+            memory=False,
+        )
+        parent.add_hook(deny_restricted_op, BeforeToolCallEvent)
+        result = parent("go")
+        assert str(result).strip() == "parent done"
+        assert executions == []
+        assert parent.messages[-2]["content"] == _subagent_result("success", "child done\n")
+
+
+def test_subagent_child_inherits_post_creation_hook_forms_and_isolates_child_hooks():
+    # Guards #7455: every post-construction registration API forwards with order intact, failed
+    # registrations are not forwarded, grandchildren do not duplicate built-in plugins, and child
+    # hooks do not leak back to the parent or sibling children.
+    def inferred_cb(event: BeforeToolCallEvent) -> None:
+        pass
+
+    def multi_cb(event) -> None:
+        pass
+
+    def provider_cb(event: BeforeToolCallEvent) -> None:
+        pass
+
+    def child_only_cb(event: BeforeToolCallEvent) -> None:
+        pass
+
+    class ProviderHooks:
+        def register_hooks(self, registry: HookRegistry, **kwargs) -> None:
+            registry.add_callback(BeforeToolCallEvent, provider_cb, order=HookOrder.SDK_LAST)
+
+    parent = create_harness(background_tasks=False, session=False, memory=False)
+    parent.add_hook(inferred_cb)
+    event_types = [BeforeToolCallEvent, BeforeModelCallEvent]
+    parent.hooks.add_callback(event_types, multi_cb, order=HookOrder.SDK_FIRST)
+    event_types.clear()
+    parent.hooks.add_hook(ProviderHooks())
+
+    with pytest.raises(ValueError, match="cannot be empty"):
+        parent.add_hook(child_only_cb, [])
+
+    child_one = parent.tool_registry.registry["subagent"]._builder(_generalist_spec())
+    child_one.add_hook(child_only_cb, BeforeToolCallEvent)
+    child_two = parent.tool_registry.registry["subagent"]._builder(_generalist_spec())
+    grandchild = child_one.tool_registry.registry["subagent"]._builder(_generalist_spec())
+
+    def matching_entries(agent: Agent, event_type: type, callback) -> list:
+        return [e for e in agent.hooks._registered_callbacks.get(event_type, []) if e.callback is callback]
+
+    for delegate in (child_one, child_two, grandchild):
+        assert [e.order for e in matching_entries(delegate, BeforeToolCallEvent, inferred_cb)] == [HookOrder.DEFAULT]
+        assert [e.order for e in matching_entries(delegate, BeforeToolCallEvent, multi_cb)] == [HookOrder.SDK_FIRST]
+        assert [e.order for e in matching_entries(delegate, BeforeModelCallEvent, multi_cb)] == [HookOrder.SDK_FIRST]
+        assert [e.order for e in matching_entries(delegate, BeforeToolCallEvent, provider_cb)] == [HookOrder.SDK_LAST]
+
+    assert matching_entries(grandchild, BeforeToolCallEvent, child_only_cb)
+    assert not matching_entries(parent, BeforeToolCallEvent, child_only_cb)
+    assert not matching_entries(child_two, BeforeToolCallEvent, child_only_cb)
+    parent_plugin_types = sorted(type(p).__name__ for p in parent._plugin_registry._plugins.values())
+    grandchild_plugin_types = sorted(type(p).__name__ for p in grandchild._plugin_registry._plugins.values())
+    assert grandchild_plugin_types == parent_plugin_types

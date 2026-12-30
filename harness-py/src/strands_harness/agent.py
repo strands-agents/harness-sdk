@@ -10,6 +10,7 @@ from typing import Any, Literal
 
 from strands import Agent, BackgroundTasksConfig
 from strands.context_manager import ContextManager
+from strands.hooks import HookOrder, HookProvider, HookRegistry
 from strands.memory import MemoryManager
 from strands.models import Model, ModelRouter
 from strands.plugins import Plugin
@@ -207,6 +208,37 @@ def _drop_sandbox_tools(agent: Agent) -> None:
         agent.tool_registry.registry.pop(tool.tool_name, None)
 
 
+class _ForwardedHook(HookProvider):
+    """Replays a post-construction callback registration onto each subagent child's registry."""
+
+    def __init__(self, event_type: Any, callback: Any, order: float, kwargs: dict[str, Any]) -> None:
+        self._event_type = event_type
+        self._callback = callback
+        self._order = order
+        self._kwargs = kwargs
+
+    def register_hooks(self, registry: HookRegistry, **kwargs: Any) -> None:
+        registry.add_callback(self._event_type, self._callback, order=self._order, **self._kwargs)
+
+
+def _track_post_init_hooks(agent: Agent, consumer_hooks: list[Any]) -> None:
+    """Append callbacks registered on *agent* after construction to *consumer_hooks* for delegates."""
+    orig_add_callback = agent.hooks.add_callback
+
+    def add_callback(
+        event_type: Any,
+        callback: Any,
+        *,
+        order: float = HookOrder.DEFAULT,
+        **kwargs: Any,
+    ) -> None:
+        orig_add_callback(event_type, callback, order=order, **kwargs)
+        stored_type = list(event_type) if isinstance(event_type, list) else event_type
+        consumer_hooks.append(_ForwardedHook(stored_type, callback, order, kwargs))
+
+    agent.hooks.add_callback = add_callback  # type: ignore[method-assign]
+
+
 def _plugin_tools(plugins: list[Any]) -> list[Any]:
     """The tools each plugin vends (e.g. the todos plugin's ``todo_write``), via the SDK's ``.tools``."""
     return [tool for plugin in plugins for tool in (getattr(plugin, "tools", None) or [])]
@@ -327,9 +359,10 @@ def create_harness(
             tools are reachable), returning only what the code prints.
             ``subagent`` delegates a self-contained subtask to a child agent built through this same
             factory, so the child is a full harness member: it inherits the model, built-in tools,
-            built-in plugins, skills, interventions, and the consumer ``plugins`` and ``hooks`` passed
-            here (the gate and any policy plugins/hooks reach the delegate too), plus the consumer
-            ``tools`` (narrowable — the delegate may be granted a subset). By default the model picks
+            built-in plugins, skills, interventions, and the consumer ``plugins`` and ``hooks`` —
+            including hooks added via ``add_hook`` after construction — passed here (the gate and
+            any policy plugins/hooks reach the delegate too), plus the consumer ``tools``
+            (narrowable — the delegate may be granted a subset). By default the model picks
             the ``generalist`` role, may write an ad-hoc role prompt, and may narrow the tool set
             (never widen it). Delegation depth is bounded, so a child eventually cannot delegate
             further. For a fully configured delegation tool (custom roles, model tiers, fixed
@@ -546,4 +579,6 @@ def create_harness(
         **agent_kwargs,
     )
     _drop_sandbox_tools(agent)
+    # Track after Agent() so SDK- and plugin-internal registrations are not replayed onto children.
+    _track_post_init_hooks(agent, consumer_hooks)
     return agent
