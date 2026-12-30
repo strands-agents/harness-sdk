@@ -1,0 +1,9 @@
+name: cetra
+description: Open-source LLM observability for Strands agents: agent, model, and tool spans with messages, tokens, and cost, via Strands' built-in OpenTelemetry tracing.
+integrationType: observability
+maintainedBy: partner
+languages:
+  python: {}
+github: https://github.com/cetra-ai/cetra
+docsUrl: https://cetra.sh/docs/integrations/strands/
+addedDate: 2026-12-11
