@@ -346,6 +346,9 @@ class MemoryManager(Plugin):
         except Exception as error:
             tracer.end_memory_search_span(span, error=error)
             raise
+        except asyncio.CancelledError as cancellation:
+            tracer.end_span_with_cancellation(span, cancellation)
+            raise
 
         results: list[MemoryEntry] = []
         store_failure_count = 0
@@ -407,6 +410,9 @@ class MemoryManager(Plugin):
                 )
         except Exception as error:
             tracer.end_memory_add_span(span, error=error)
+            raise
+        except asyncio.CancelledError as cancellation:
+            tracer.end_span_with_cancellation(span, cancellation)
             raise
 
         failed_names: list[str] = []
