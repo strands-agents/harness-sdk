@@ -358,12 +358,25 @@ def test_prepare_sends_only_text_to_a_text_only_model():
     assert sent == [user({"text": "[image omitted: this model can't read image/png]"})]
 
 
-def test_prepare_replaces_audio_by_its_audio_type():
-    audio = {"audio": {"format": "mp3", "source": {"bytes": b"1"}}}
+@pytest.mark.parametrize(("audio_format", "mime_type"), [("mp3", "audio/mpeg"), ("m4a", "audio/mp4")])
+def test_prepare_replaces_audio_by_its_audio_type(audio_format, mime_type):
+    audio = {"audio": {"format": audio_format, "source": {"bytes": b"1"}}}
 
     sent, _ = ModelProxy(_accepting("image/*"))._prepare([user(audio)])
 
-    assert sent == [user({"text": "[audio omitted: this model can't read audio/mp3]"})]
+    assert sent == [user({"text": f"[audio omitted: this model can't read {mime_type}]"})]
+
+
+@pytest.mark.parametrize("accepted_mime_types", [("audio/mpeg", "audio/mp4"), ("audio/*",)], ids=["exact", "wildcard"])
+def test_prepare_passes_audio_through_when_the_model_accepts_its_mime_types(accepted_mime_types):
+    message = user(
+        {"audio": {"format": "mp3", "source": {"bytes": b"1"}}},
+        {"audio": {"format": "m4a", "source": {"bytes": b"2"}}},
+    )
+
+    sent, _ = ModelProxy(_accepting(*accepted_mime_types))._prepare([message])
+
+    assert sent[0] is message
 
 
 @pytest.mark.asyncio

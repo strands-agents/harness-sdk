@@ -22,7 +22,7 @@ import type { CountTokensOptions, Model, StreamAggregatedResult, StreamOptions }
 import type { ModelStreamEvent, Usage } from './streaming.js'
 import { wellFormedRequest } from './well-formed-request.js'
 import { acceptsMimeType, type ModelInfo } from './model-info.js'
-import { toMimeType } from '../mime.js'
+import { toAudioMimeType, toMimeType } from '../mime.js'
 import { logger } from '../logging/logger.js'
 
 /**
@@ -381,7 +381,7 @@ function omittedMedia<T extends ContentBlock | ToolResultContent>(block: T, info
   const kind = MEDIA_KINDS[block.type as keyof typeof MEDIA_KINDS]
   if (kind === undefined) return block
   const { format } = block as unknown as { format: string }
-  const mimeType = kind === 'audio' ? `audio/${format}` : toMimeType(format)
+  const mimeType = block.type === 'audioBlock' ? toAudioMimeType(block.format) : toMimeType(format)
   if (mimeType === undefined || acceptsMimeType(info, mimeType)) return block
   logger.debug(`mime_type=<${mimeType}> | model does not accept media type, sending a placeholder text`)
   const name = block.type === 'documentBlock' ? ` "${block.name}"` : ''
