@@ -77,8 +77,19 @@ export function McpTrustPrompt({
   )
 }
 
-/** Gives the keys to the message while the user still types it, also when `children` ask something in its place. */
-function MessageFirst({ composer, children }: { composer: ComposerMemory; children: ReactNode }): ReactElement {
+/**
+ * Gives the keys to the message while the user still types it, also when `children` ask something in its place. With
+ * `asks` false they ask nothing, and all typed text is for the message.
+ */
+function MessageFirst({
+  composer,
+  asks = true,
+  children,
+}: {
+  composer: ComposerMemory
+  asks?: boolean
+  children: ReactNode
+}): ReactElement {
   const { guard } = composer
   useState(() => composer.questionOpened())
   const isMessage = useCallback(
@@ -87,7 +98,7 @@ function MessageFirst({ composer, children }: { composer: ComposerMemory; childr
     [guard]
   )
   useInput((character, key) => {
-    if (!isTypedText(character, key) || !guard.typing) return
+    if (!isTypedText(character, key) || (asks && !guard.typing)) return
     guard.typed()
     composer.type(character, key)
   })
@@ -105,7 +116,7 @@ export interface SetupBridge {
   confirmMcp(workspace: string, paths: readonly string[]): Promise<boolean>
 }
 
-const StartupQuestion = (props: Parameters<typeof ChatView>[0]): ReactElement => {
+const StartupScreen = (props: Parameters<typeof ChatView>[0]): ReactElement => {
   const { stdout } = useStdout()
   useEffect(() => pauseMouseReporting(stdout), [stdout])
   return <ChatView {...props} />
@@ -292,12 +303,17 @@ export function ChatRoot({
   const entranceFade = !deckShown.current
   deckShown.current = true
   const introStart = introStartedAt.current !== undefined ? { introStartedAt: introStartedAt.current } : {}
-  if (startupContent !== undefined) {
+  if (starting || startupContent !== undefined) {
     return (
-      <MessageFirst composer={composer}>
-        <StartupQuestion
+      <MessageFirst
+        key={startupContent === undefined ? 'waiting' : 'asking'}
+        composer={composer}
+        asks={startupContent !== undefined}
+      >
+        <StartupScreen
           snapshot={controller.getSnapshot()}
-          startupContent={startupContent}
+          {...(startupContent === undefined ? {} : { startupContent })}
+          entranceFade={entranceFade}
           input=""
           cursor={0}
           terminalWidth={columns}

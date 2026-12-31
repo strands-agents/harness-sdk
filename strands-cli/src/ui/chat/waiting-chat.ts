@@ -4,7 +4,7 @@ import type { ChatInput, ChatInputWithAttachments } from '../../agent/types.js'
 import type { CliConfigStore } from '../../config/store.js'
 import { resolveModelTarget } from '../../model/selection.js'
 import { readCliVersion } from '../../package-version.js'
-import { commandAssistance, type CommandAssistance, type CommandToken } from './commands.js'
+import type { CommandAssistance, CommandToken } from './commands.js'
 import { EXIT_WORDS, normalizeChatInput, type ChatControllerApi, type ChatSnapshot } from './controller.js'
 import { makePanel } from './panel-state.js'
 import { DEFAULT_CHAT_SETTINGS, type ChatPanel, type ChatSettings, type QueuedMessage } from './types.js'
@@ -29,6 +29,7 @@ export function startingSnapshot(
     context: {},
     status: 'idle',
     composerStatus: preparation ?? 'Starting agent…',
+    starting: true,
     runtime: {
       agent: 'Strands harness',
       version: readCliVersion(),
@@ -113,8 +114,7 @@ export class WaitingChat implements ChatControllerApi {
   }
 
   commandAssistance(input: string, cursor?: number): CommandAssistance | undefined {
-    // Only the agent knows its skills, so before the first one no command is unknown.
-    return this._previous ? this._previous.commandAssistance?.(input, cursor) : commandAssistance(input, input)
+    return this._previous?.commandAssistance?.(input, cursor)
   }
 
   async submit(input: ChatInput): Promise<undefined> {

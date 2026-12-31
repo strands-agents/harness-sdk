@@ -398,6 +398,8 @@ export interface ChatSnapshot {
   mcpStartup?: ChatMcpStartup
   /** A change that what the user sends waits for. */
   composerStatus?: string
+  /** Whether `composerStatus` is about the first agent, so that the message box shows it and takes no text yet. */
+  starting?: boolean
   /** Messages that were not sent because the change they waited for failed. */
   unsent?: readonly QueuedMessage[]
   panel?: ChatPanel

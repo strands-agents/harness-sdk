@@ -32,7 +32,10 @@ const TURN_ACTIVITY: Record<TurnActivity, { label: string; animated: boolean; in
   changing: { label: '', animated: true, interruptible: false },
 }
 
-type ActivitySnapshot = Pick<ChatSnapshot, 'status' | 'activeTurn' | 'panel' | 'composerStatus' | 'workingWord'>
+type ActivitySnapshot = Pick<
+  ChatSnapshot,
+  'status' | 'activeTurn' | 'panel' | 'composerStatus' | 'starting' | 'workingWord'
+>
 
 export const isPendingQuestion = (entry: ChatEntry): boolean =>
   entry.type === 'tool' && entry.status === 'running' && isOnScreenQuestionTool(entry.name)
@@ -49,7 +52,9 @@ export function chatActivity({
   activeTurn,
   panel,
   composerStatus,
+  starting,
 }: ActivitySnapshot): TurnActivity | undefined {
+  if (starting) return undefined
   // A panel in the message box says itself what it waits for.
   if (composerStatus && (!panel || panel.kind === 'dev')) return 'changing'
   if (status === 'interrupting') return 'interrupting'

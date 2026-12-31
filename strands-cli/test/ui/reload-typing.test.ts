@@ -285,21 +285,15 @@ it('trusts no MCP configuration with a letter typed for a message', async () => 
 })
 
 describe('typing while the first agent starts', () => {
-  it('sends the messages once, after the first request, and keeps what was typed after them', async () => {
+  it('takes messages only once the agent is ready, and then shows what was typed', async () => {
     const chat = await openChat({ starting: true, options: { firstRequest: 'from the shell' } })
-    await chat.press('hello', ENTER, 'world', ENTER, 'a draft')
+    await chat.press('hello', ENTER)
+    expect(chat.screen()).not.toContain('hello')
     await chat.ready()
-    await vi.waitFor(() => expect(chat.agents[0]!.prompts).toEqual(['from the shell', 'hello', 'world']))
-    await chat.holds('a draft')
-  })
-
-  it('gives the messages back when the start fails, and sends none', async () => {
-    const chat = await openChat({ starting: true, options: { recoverStartup: async () => 'retry' } })
-    await chat.press('hello', ENTER, 'more')
-    await chat.fail()
-    await chat.ready()
-    await chat.holds('hello', 'more')
-    expect(chat.agents[0]!.prompts).toEqual([])
+    await chat.holds('hello')
+    expect(chat.agents[0]!.prompts).toEqual(['from the shell'])
+    await chat.press(ENTER)
+    await vi.waitFor(() => expect(chat.agents[0]!.prompts).toEqual(['from the shell', 'hello']))
   })
 
   it('answers no question of the start with keys that were meant for the message', async () => {
@@ -323,6 +317,7 @@ describe('typing while the first agent starts', () => {
     await chat.press('lo', ENTER)
     expect(answers).toEqual([])
     answered(true)
+    await chat.ready()
     await chat.holds('hello')
   })
 })

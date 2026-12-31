@@ -122,6 +122,7 @@ export function PromptEditor({
   input,
   cursor,
   panelStatus,
+  busyStatus,
   placeholder,
   commandTokens = [],
   width = 80,
@@ -140,6 +141,8 @@ export function PromptEditor({
   input: string
   cursor: number
   panelStatus?: string
+  /** What the box waits for, instead of taking text. */
+  busyStatus?: string
   placeholder?: string
   /** What the text runs, in color. */
   commandTokens?: readonly CommandToken[]
@@ -158,22 +161,14 @@ export function PromptEditor({
 }): ReactElement {
   const theme = useTheme()
   const newlineKey = useNewlineKey()
+  const status = busyStatus ?? panelStatus
   const cursorRow = useRef<DOMElement>(null)
   const attachmentRows =
-    children || panelStatus ? 0 : draftAttachmentRows(attachments.length, attachmentsWidth(width), maxHeight)
+    children || status ? 0 : draftAttachmentRows(attachments.length, attachmentsWidth(width), maxHeight)
   const height =
     fixedHeight ??
-    promptEditorHeight(
-      input,
-      cursor,
-      width,
-      maxRows,
-      Boolean(panelStatus && !children),
-      party,
-      maxHeight,
-      attachmentRows
-    )
-  if (children || panelStatus) {
+    promptEditorHeight(input, cursor, width, maxRows, Boolean(status && !children), party, maxHeight, attachmentRows)
+  if (children || status) {
     return (
       <PromptSurface
         width={width}
@@ -184,7 +179,7 @@ export function PromptEditor({
         energyFrame={energyFrame}
         transparent={transparent}
       >
-        {children ?? <Text dimColor>{panelStatus}</Text>}
+        {children ?? <Text {...(busyStatus ? { color: theme.accent } : { dimColor: true })}>{status}</Text>}
       </PromptSurface>
     )
   }

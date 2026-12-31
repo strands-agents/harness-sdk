@@ -355,6 +355,7 @@ function ChatViewContent({
   )
   const backgroundTask = activeBackgroundTasks[backgroundTaskIndex]
   const statusHint = input.startsWith('/') ? 'click view' : input ? 'Tab view' : '↓ view'
+  const startSpinner = useSpinner(snapshot.starting === true, snapshot.settings.animations)
   const mcpStartupSpinner = useSpinner(snapshot.mcpStartup !== undefined, snapshot.settings.animations)
   const partyFrame = usePartyFrame((party || maxEffort) && snapshot.settings.animations)
   const currentStatusLayout = composerStatusLayout(snapshot, terminalHeight, terminalWidth)
@@ -806,6 +807,7 @@ function ChatViewContent({
                 : snapshot.queueHeld
                   ? { placeholder: 'Enter to send the waiting message • / for commands' }
                   : {})}
+              {...(snapshot.starting ? { busyStatus: `${startSpinner} ${snapshot.composerStatus}` } : {})}
               commandTokens={commandTokens}
               {...(snapshot.panel && !composerPanel && !openDevPanel?.sticky
                 ? { panelStatus: panelEditorStatus(snapshot.panel, keyHints, editorWidth - 4) }

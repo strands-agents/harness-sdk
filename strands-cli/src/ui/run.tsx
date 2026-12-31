@@ -76,7 +76,7 @@ function ChatSession({
     (input, key) => {
       if (key.ctrl && input === 'c') onCancelStartup()
     },
-    { isActive: props.trustRequest !== undefined || props.startupContent !== undefined }
+    { isActive: props.starting || props.trustRequest !== undefined || props.startupContent !== undefined }
   )
   return createElement(ChatRoot, props)
 }
@@ -542,7 +542,6 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
             initialized = await initializeController(launchOptions)
           } catch (error) {
             if (!options.recoverStartup || startupAbort.signal.aborted) throw error
-            composer.giveBack(waiting.takeUnsent())
             const action = await options.recoverStartup(error, screen)
             if (action === 'exit') return undefined
             if (action === 'back' && !(await prepareStartup())) return undefined
