@@ -40,15 +40,16 @@ export const STATIC_SLUG_REDIRECTS: Record<string, string> = {
   'docs/user-guide/stash': 'docs/user-guide/stash/overview',
 
   // The Decider product page replaced the docs landing page.
+  'docs/user-guide/strands-decider': 'decider',
   'docs/labs/strands-decider': 'decider',
   'docs/labs/strands-decider/overview': 'decider',
 
   // The original Decider design notes live in the product repository.
   'docs/labs/strands-decider/architecture':
-    'https://github.com/strands-labs/strands-decider/blob/main/designs/architecture.md',
-  'docs/labs/strands-decider/images': 'https://github.com/strands-labs/strands-decider/blob/main/designs/images.md',
+    'https://github.com/strands-agents/strands-decider/blob/main/designs/architecture.md',
+  'docs/labs/strands-decider/images': 'https://github.com/strands-agents/strands-decider/blob/main/designs/images.md',
   'docs/labs/strands-decider/model-names':
-    'https://github.com/strands-labs/strands-decider/blob/main/designs/naming.md',
+    'https://github.com/strands-agents/strands-decider/blob/main/designs/naming.md',
 
   // gemini was renamed to google (concepts/ was later consolidated under harness/)
   'docs/user-guide/concepts/model-providers/gemini': 'docs/user-guide/sdk/model-providers/google',
@@ -213,14 +214,6 @@ export const STATIC_SLUG_REDIRECTS: Record<string, string> = {
     'https://github.com/strands-agents/harness-sdk/blob/main/site/docs/examples/typescript/deploy_to_bedrock_agentcore/README.md',
 }
 
-/** Redirect sources with a previously published index.md export. */
-export const LEGACY_MARKDOWN_ROUTES = [
-  '/docs/labs/strands-decider/architecture',
-  '/docs/labs/strands-decider/images',
-  '/docs/labs/strands-decider/model-names',
-  '/docs/labs/strands-decider/overview',
-]
-
 type SlugRule = { match: RegExp; to: string } | { match: RegExp; to: (m: RegExpMatchArray) => string }
 
 // Exact-match rules: STATIC_SLUG_REDIRECTS plus the exact dynamic renames
@@ -252,6 +245,9 @@ const PREFIX_SLUG_RULES: SlugRule[] = [
     match: /^docs\/user-guide\/(?:concepts|harness|sdk)\/bidirectional-streaming(\/.+)?$/,
     to: (m) => `docs/user-guide/sdk/bidi${m[1] ?? ''}`,
   },
+
+  // Decider docs moved from docs/labs/strands-decider/ to docs/user-guide/strands-decider/.
+  { match: startsWith('docs/labs/strands-decider'), to: (m) => `docs/user-guide/strands-decider/${m[1]}` },
 
   // docs/community/ → docs/integrations/ section rename.
   { match: startsWith('docs/community'), to: (m) => `docs/integrations/${m[1]}` },

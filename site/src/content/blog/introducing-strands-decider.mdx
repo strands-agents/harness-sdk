@@ -25,7 +25,7 @@ The flip side is that this approach (generating all outputs in a single parallel
 
 In addition, decision models give each decision a high-quality reliability score (i.e. “how sure can I be that this yes/no is correct?”), which is not available through frontier LLM inference APIs. They also make it highly efficient to ask multiple questions about the same prompt. This combination of properties makes them perfect for driving the types of agentic workflows we see many developers building with the Strands Harness SDK, and the recently launched Strands harness. We expect that this class of model is going to lead to a lot of interesting innovation in agentic AI over the next few weeks, months, and years. 
 
-Strands Decider 2B is our first contribution to that innovation. It’s a 2 billion parameter model, suitable for running on a local CPU or GPU, which can return answers to meaningful questions in tens of milliseconds. Its accuracy and calibration is competitive with the other models we know of in this class. We’ve released `strands-decider-2b` as open source on [GitHub](https://github.com/strands-labs/strands-decider), with the weights on [Hugging Face](https://huggingface.co/StrandsAgents), including all the training data and scripts we used to build the model, making it a great place to start on your own innovation journey. 
+Strands Decider 2B is our first contribution to that innovation. It’s a 2 billion parameter model, suitable for running on a local CPU or GPU, which can return answers to meaningful questions in tens of milliseconds. Its accuracy and calibration is competitive with the other models we know of in this class. We’ve released `strands-decider-2b` as open source on [GitHub](https://github.com/strands-agents/strands-decider), with the weights on [Hugging Face](https://huggingface.co/StrandsAgents), including all the training data and scripts we used to build the model, making it a great place to start on your own innovation journey. 
 
 ## Model Architecture 
 
@@ -113,4 +113,4 @@ The Strands team is working on libraries for decision model integration, so watc
 
 ## Conclusion 
 
-You can download, use, or build off `strands-decider-2b` today. All the data is available, along with everything you need to get started. You can grab the code from [GitHub](https://github.com/strands-labs/strands-decider), and the latest snapshots from [Hugging Face](https://huggingface.co/StrandsAgents). Now go experiment!
+You can download, use, or build off `strands-decider-2b` today. All the data is available, along with everything you need to get started. You can grab the code from [GitHub](https://github.com/strands-agents/strands-decider), and the latest snapshots from [Hugging Face](https://huggingface.co/StrandsAgents). Now go experiment!

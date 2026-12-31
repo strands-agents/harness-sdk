@@ -23,7 +23,7 @@ When you ask a generative model for the payment terms in a contract, it writes t
 
 Without modifications Strands Decider v2 matches specialized text extraction models. On 1,100 questions from six public datasets, the 26B-A4B model (26B parameters, 4B active) reaches a mean token F1 of 81.9. Drex Max Locate, a commercial model trained for extraction, publishes 81.5 on the same datasets. On photos, the same model finds 80.2% of the RefCOCO targets at IoU 0.5. Because the same model also answers the other choice and yes-or-no questions in your agent, one open model on your own hardware can handle extraction, grounding, and the agent's other decisions.
 
-The recipes are in the [Strands Decider repository](https://github.com/strands-labs/strands-decider) today, with one example for each: text spans, page boxes, and photo boxes. Each example is a short Python script that sends ordinary [`choice` and `noul` questions](/docs/labs/strands-decider/introduction/#question-types) to the Decider server. The scripts are also a reference for how to adapt the recipes to your own use case. To try it without installing anything, open the [Strands Decider v2 playground](https://huggingface.co/spaces/StrandsAgents/strands-decider-v2-playground) on Hugging Face. Paste in a contract or upload a photo, and the playground highlights the words or draws the box that the 26B-A4B model chose, with the probability of each option.
+The recipes are in the [Strands Decider repository](https://github.com/strands-agents/strands-decider) today, with one example for each: text spans, page boxes, and photo boxes. Each example is a short Python script that sends ordinary [`choice` and `noul` questions](/docs/user-guide/strands-decider/introduction/#question-types) to the Decider server. The scripts are also a reference for how to adapt the recipes to your own use case. To try it without installing anything, open the [Strands Decider v2 playground](https://huggingface.co/spaces/StrandsAgents/strands-decider-v2-playground) on Hugging Face. Paste in a contract or upload a photo, and the playground highlights the words or draws the box that the 26B-A4B model chose, with the probability of each option.
 
 ## How does it work?
 
@@ -41,7 +41,7 @@ _Figure 1: The text and page recipes on the sample invoices of the examples. The
 
 Take the line `Invoice number: INV-2026-0042`. For the field "the invoice number", the third request offers six candidates from that line, among them `Invoice number`, `INV-2026-0042`, and the whole line. If the model picks `INV-2026-0042`, the script returns `state[50:63]`, with zero-based, end-exclusive offsets into the document.
 
-Each step is one request, and each request asks about every field of the document at once. The questions for all the fields share the request's [state](/docs/labs/strands-decider/inference/#shared-prefix-cache), and the v2 server encodes that state once per request, so an extra field only adds the tokens of its own questions and options. The script also splits lines at sentence ends, and the third request reads only the chosen line and its neighbors instead of the whole document. Both choices make the example more accurate and faster.
+Each step is one request, and each request asks about every field of the document at once. The questions for all the fields share the request's [state](/docs/user-guide/strands-decider/inference/#shared-prefix-cache), and the v2 server encodes that state once per request, so an extra field only adds the tokens of its own questions and options. The script also splits lines at sentence ends, and the third request reads only the chosen line and its neighbors instead of the whole document. Both choices make the example more accurate and faster.
 
 A choice question takes at most 255 options, so a long document runs in rounds. The script picks a winner in each group of up to 255 lines, then picks among the winners. Lines with more than 255 candidate spans work the same way, except that the top two spans of each group go to the final round.
 
@@ -155,7 +155,7 @@ None of this needs training. You serve the released Strands Decider model, run t
 Each example is a Python script that talks to the standard Decider server, so you only start the server once. The 26B-A4B model needs one GPU with 80 GB of memory. We ran the page and photo examples on one A100 (80 GB) per model.
 
 ```bash
-git clone https://github.com/strands-labs/strands-decider && cd strands-decider
+git clone https://github.com/strands-agents/strands-decider && cd strands-decider
 pip install strands-decider==0.4.0
 strands-decider serve StrandsAgents/strands-decider-26B-A4B-gemma4-v2-2611 \
   --revision 099eb33e6c4ac0dafc967f73c0042a0cf3e78758 --port 8099

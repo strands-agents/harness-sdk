@@ -71,9 +71,9 @@ We evaluated all four models on [JevBench](https://benchmarkheaven.com/jev-model
 v1's 231 public tasks, using a 4,096-token window. JevBench now uses newer
 releases, so compare these numbers only with runs on the same task set. Higher
 accuracy and lower Brier scores are better. The
-[evaluation results](https://github.com/strands-labs/strands-decider/blob/0ac22a97e584f3ccf87cc9b8cc5fdbad57cdf534/evaluation/results.md#gemma-4-v1)
+[evaluation results](https://github.com/strands-agents/strands-decider/blob/0ac22a97e584f3ccf87cc9b8cc5fdbad57cdf534/evaluation/results.md#gemma-4-v1)
 and
-[Gemma 4 serving notes](https://github.com/strands-labs/strands-decider/blob/0ac22a97e584f3ccf87cc9b8cc5fdbad57cdf534/docs/inference.md#gemma-4-models)
+[Gemma 4 serving notes](https://github.com/strands-agents/strands-decider/blob/0ac22a97e584f3ccf87cc9b8cc5fdbad57cdf534/docs/inference.md#gemma-4-models)
 include the measurements and settings. Results vary with hardware, runtime,
 input length, and the number of questions per request.
 
@@ -123,7 +123,7 @@ strands-decider ask StrandsAgents/strands-decider-E4B-gemma4-v1-2610 \
 ```
 
 Swap the model ID to run the same decision with E2B, 12B, or 26B-A4B. The
-[inference guide](https://github.com/strands-labs/strands-decider/blob/main/docs/inference.md)
+[inference guide](https://github.com/strands-agents/strands-decider/blob/main/docs/inference.md)
 covers Python loading and the local HTTP server.
 
 ## Validate the decision on your workload
@@ -146,7 +146,7 @@ and outputs and review incorrect results.
 Download the adapters and readout heads for all four models from the
 [StrandsAgents organization on Hugging Face](https://huggingface.co/StrandsAgents).
 Find the training and inference code in the
-[Strands Decider repository](https://github.com/strands-labs/strands-decider).
+[Strands Decider repository](https://github.com/strands-agents/strands-decider).
 The Strands Decider adapters, readout heads, and code use Apache 2.0; the data
 inventory records the source-specific terms.
 

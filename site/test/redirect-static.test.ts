@@ -209,12 +209,14 @@ describe('buildStaticRedirects', () => {
       '/docs/user-guide/box/security/agent-and-tool-containment': '/docs/user-guide/box/security/',
       '/docs/labs/strands-decider': '/decider/',
       '/docs/labs/strands-decider/architecture':
-        'https://github.com/strands-labs/strands-decider/blob/main/designs/architecture.md',
+        'https://github.com/strands-agents/strands-decider/blob/main/designs/architecture.md',
       '/docs/labs/strands-decider/images':
-        'https://github.com/strands-labs/strands-decider/blob/main/designs/images.md',
+        'https://github.com/strands-agents/strands-decider/blob/main/designs/images.md',
       '/docs/labs/strands-decider/model-names':
-        'https://github.com/strands-labs/strands-decider/blob/main/designs/naming.md',
+        'https://github.com/strands-agents/strands-decider/blob/main/designs/naming.md',
       '/docs/labs/strands-decider/overview': '/decider/',
+      '/docs/labs/strands-decider/quickstart': '/docs/user-guide/strands-decider/quickstart/',
+      '/docs/user-guide/strands-decider': '/decider/',
     })
     expect(Object.keys(redirects).length).toBeGreaterThan(0)
   })

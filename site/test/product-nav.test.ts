@@ -13,8 +13,8 @@ describe('findProductNavGroup', () => {
     const decider: SidebarGroup = {
       label: 'Strands Decider',
       items: [
-        { label: 'Quickstart', slug: 'docs/labs/strands-decider/quickstart' },
-        { label: 'Inference', slug: 'docs/labs/strands-decider/inference' },
+        { label: 'Quickstart', slug: 'docs/user-guide/strands-decider/quickstart' },
+        { label: 'Inference', slug: 'docs/user-guide/strands-decider/inference' },
       ],
     }
     const sidebar: StarlightSidebarItem[] = [
@@ -30,8 +30,8 @@ describe('findProductNavGroup', () => {
       },
     ]
 
-    expect(findProductNavGroup(sidebar, 'docs/labs/strands-decider/quickstart', ['Decider', 'Strands Decider'])).toBe(
-      decider
-    )
+    expect(
+      findProductNavGroup(sidebar, 'docs/user-guide/strands-decider/quickstart', ['Decider', 'Strands Decider'])
+    ).toBe(decider)
   })
 })

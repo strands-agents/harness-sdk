@@ -181,8 +181,8 @@ The collection base is `src/content` (not `src/content/docs`), so all doc slugs 
 ### 7. External Documentation Federation
 
 **What it does:** Imports versioned Markdown from product repositories into the Starlight
-content collection. The current integrations publish Box and Stash under `/docs/user-guide/`
-and Strands Decider under `/docs/labs/strands-decider/`.
+content collection. The current integrations publish Box, Stash, and Strands Decider under
+`/docs/user-guide/`.
 
 **Why:** Product documentation changes with its implementation. Keeping the source Markdown
 in the product repository lets one commit update behavior and documentation together. The
@@ -283,7 +283,7 @@ Tracked content symlinks expose each product's generated content to Astro. Each
 `externalDocs: <product-id>` entry in `navigation.yml` expands that product's `navigation.json`;
 page lists do not need a second manually maintained copy. Static aliases serve the Box
 quickstart at `/docs/user-guide/box/`, Stash's overview at `/docs/user-guide/stash/`, and
-Decider's overview at `/docs/labs/strands-decider/`.
+the Decider landing page at `/docs/user-guide/strands-decider/`.
 
 The generator:
 
