@@ -1,0 +1,8 @@
+name: TheWavly
+description: MCP tools to check proposed agent purchases against user-approved item, amount, and purchase terms before payment.
+integrationType: tool
+languages:
+  python: {}
+github: https://github.com/rudraswami/thewavly-open
+docsUrl: https://github.com/rudraswami/thewavly-open/blob/main/docs/strands.md
+addedDate: 2026-12-30
