@@ -187,15 +187,18 @@ _KNOWN_TOOL_RESULT_CONTENT_KEYS: frozenset[str] = frozenset(ToolResultContent.__
 def _is_unknown_block(block: Mapping[str, Any], *, in_tool_result: bool = False) -> bool:
     """Whether a block carries no key this version's content block types declare, so a newer version wrote it.
 
+    A tool can return raw content, such as a string, and sessions hold it as it was. An item that is not a mapping is
+    not a newer version's block, so it is left to the provider.
+
     Args:
         block: The content block, or an item of a tool result's content.
         in_tool_result: Whether the block is an item of a tool result's content.
 
     Returns:
-        True when no key of the block is known.
+        True when the block is a mapping and no key of it is known.
     """
     known = _KNOWN_TOOL_RESULT_CONTENT_KEYS if in_tool_result else _KNOWN_CONTENT_BLOCK_KEYS
-    return not block.keys() & known
+    return isinstance(block, Mapping) and not block.keys() & known
 
 
 class _TextBlockData(TypedDict):
