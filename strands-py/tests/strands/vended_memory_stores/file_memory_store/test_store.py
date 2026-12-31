@@ -116,6 +116,46 @@ class TestAdd:
         assert content == "Python is great\nFast prototyping"
 
     @pytest.mark.asyncio
+    async def test_keeps_both_one_line_entries_whose_slugs_collide_on_truncation(self, store, storage):
+        # #7531: identical in the first 50 slug characters, different after.
+        a = "The user's favorite programming language for backend services is Python"
+        b = "The user's favorite programming language for backend services is Rust"
+        key_a = await store.add(a)
+        key_b = await store.add(b)
+        assert key_a == key_b
+        scoped = storage.namespace("memory/test-store")
+        content = (await scoped.read(key_a)).decode()
+        assert content == f"{a}\n{b}"
+
+    @pytest.mark.asyncio
+    async def test_keeps_both_one_line_entries_whose_slugs_collide_on_punctuation(self, store, storage):
+        # #7531: _slugify drops punctuation, so these differ only in it and collide
+        # without any truncation involved.
+        a = "Deploy on Fridays? Never."
+        b = "Deploy on Fridays! Never!"
+        key_a = await store.add(a)
+        key_b = await store.add(b)
+        assert key_a == key_b
+        scoped = storage.namespace("memory/test-store")
+        content = (await scoped.read(key_a)).decode()
+        assert content == f"{a}\n{b}"
+
+    @pytest.mark.asyncio
+    async def test_appends_a_colliding_one_liner_under_an_existing_heading(self, store, storage):
+        # The existing file is a heading-led multi-line entry, not a bare one-liner.
+        # The new one-liner's slug collides with the heading's (punctuation is
+        # stripped either way), but its text differs from the heading, so it must
+        # not be read as a mere repeat of it.
+        await store.add("Python is great\nFast prototyping")
+        await store.add("Python is great!!!")
+        scoped = storage.namespace("memory/test-store")
+        keys = await scoped.list("")
+        assert len(keys) == 1
+        assert keys[0] == "python-is-great.md"
+        content = (await scoped.read(keys[0])).decode()
+        assert content == "Python is great\nFast prototyping\nPython is great!!!"
+
+    @pytest.mark.asyncio
     async def test_fallback_slug_when_content_produces_empty(self, store, storage):
         await store.add("!!!???")
         scoped = storage.namespace("memory/test-store")
