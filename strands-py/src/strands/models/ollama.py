@@ -20,6 +20,7 @@ from ..types.streaming import StopReason, StreamEvent
 from ..types.tools import ToolChoice, ToolSpec
 from ._model_info import SERVER_SIDE_SUMMARY_OFF, ModelInfo
 from ._native_output import with_schema_instructions
+from ._structured_output import _validate_json_allowing_repeats
 from ._validation import (
     _has_location_source,
     _log_skipped_blocks,
@@ -466,6 +467,9 @@ class OllamaModel(Model):
 
         try:
             content = response.message.content.strip()
-            yield {"output": output_model.model_validate_json(content)}
+            output, document_count = _validate_json_allowing_repeats(output_model, content)
         except Exception as e:
             raise ValueError(f"Failed to parse or load content into model: {e}") from e
+        if document_count > 1:
+            logger.warning("document_count=<%d> | Ollama returned the structured output repeated", document_count)
+        yield {"output": output}

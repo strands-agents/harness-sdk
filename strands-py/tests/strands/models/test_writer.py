@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import unittest.mock
 from typing import Any
@@ -716,6 +717,104 @@ async def test_structured_output_rate_limit_as_throttle(writer_client, model, te
         await alist(model.structured_output(test_output_model_cls, messages))
 
     assert exc_info.value.__cause__ == error
+
+
+class _Person(pydantic.BaseModel):
+    name: str
+    age: int
+
+
+def _writer_response(content):
+    choice = unittest.mock.Mock()
+    choice.message.content = content
+    return unittest.mock.Mock(choices=[choice])
+
+
+class _PersonWithNestedPayload(pydantic.BaseModel):
+    name: str = ""
+    age: int = 0
+    payload: dict | None = None
+
+    @pydantic.model_validator(mode="before")
+    @classmethod
+    def _parse_payload(cls, data):
+        if isinstance(data, dict) and isinstance(data.get("payload"), str):
+            data = {**data, "payload": cls.model_validate_json(data["payload"]).model_dump()}
+        return data
+
+
+@pytest.mark.asyncio
+async def test_structured_output_single_document_logs_nothing(writer_client, model, alist, caplog):
+    writer_client.chat.chat = unittest.mock.AsyncMock(return_value=_writer_response('{"name":"John","age":30}'))
+    messages = [{"role": "user", "content": [{"text": "Generate a person"}]}]
+
+    with caplog.at_level("WARNING", logger="strands.models.writer"):
+        events = await alist(model.structured_output(_Person, messages))
+
+    assert events[-1] == {"output": _Person(name="John", age=30)}
+    assert caplog.records == []
+
+
+@pytest.mark.asyncio
+async def test_structured_output_nested_validator_error_raises(writer_client, model, caplog):
+    # the validator's ValidationError carries the nested string as its input, which is itself a repeated document
+    content = json.dumps({"payload": '{"name":"Jane","age":31}{"name":"Jane","age":31}', "name": 5})
+    writer_client.chat.chat = unittest.mock.AsyncMock(return_value=_writer_response(content))
+    messages = [{"role": "user", "content": [{"text": "Generate a person"}]}]
+
+    with caplog.at_level("WARNING", logger="strands.models.writer"):
+        with pytest.raises(ValueError, match="Failed to parse or load content into model"):
+            await anext(model.structured_output(_PersonWithNestedPayload, messages))
+
+    assert caplog.records == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("content", "document_count"),
+    [
+        ('{"name":"John","age":30}\n{"name":"John","age":30}', 2),
+        (' {"name": "John", "age": 30} {"age":30,"name":"John"}\n{"name":"John","age":30}\n', 3),
+    ],
+)
+async def test_structured_output_repeated_document(writer_client, model, alist, caplog, content, document_count):
+    writer_client.chat.chat = unittest.mock.AsyncMock(return_value=_writer_response(content))
+    messages = [{"role": "user", "content": [{"text": "Generate a person"}]}]
+
+    with caplog.at_level("WARNING", logger="strands.models.writer"):
+        events = await alist(model.structured_output(_Person, messages))
+
+    assert events[-1] == {"output": _Person(name="John", age=30)}
+    assert [record.getMessage() for record in caplog.records] == [
+        f"document_count=<{document_count}> | Writer returned the structured output repeated"
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("content", "error"),
+    [
+        ('{"name":"John","age":30}\n{"name":"Jane","age":31}', "Invalid JSON: trailing characters"),
+        ('{"name":"John","age":30} trailing', "Invalid JSON: trailing characters"),
+        ('{"name":"John","age":"thirty"}\n{"name":"John","age":"thirty"}', "Input should be a valid integer"),
+        pytest.param(
+            '{"name":"John","age":30}\n' + "[" * 100_000 + "]" * 100_000,
+            "Invalid JSON: trailing characters",
+            id="deeply-nested-repeat",
+        ),
+        pytest.param('{"a":' * 100_000 + "1" + "}" * 100_000, "recursion limit exceeded", id="deeply-nested"),
+    ],
+)
+async def test_structured_output_invalid_content_raises(writer_client, model, caplog, content, error):
+    writer_client.chat.chat = unittest.mock.AsyncMock(return_value=_writer_response(content))
+    messages = [{"role": "user", "content": [{"text": "Generate a person"}]}]
+
+    with caplog.at_level("WARNING", logger="strands.models.writer"):
+        with pytest.raises(ValueError, match=f"(?s)Failed to parse or load content into model: .*{error}") as raised:
+            await anext(model.structured_output(_Person, messages))
+
+    assert isinstance(raised.value.__cause__, pydantic.ValidationError)
+    assert caplog.records == []
 
 
 @pytest.mark.asyncio

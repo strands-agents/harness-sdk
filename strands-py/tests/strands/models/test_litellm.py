@@ -573,6 +573,26 @@ async def test_structured_output_unsupported_model(litellm_acompletion, model, t
     assert tru_result == exp_result
 
 
+@pytest.mark.asyncio
+async def test_structured_output_using_tool_deeply_nested_arguments_raises(
+    litellm_acompletion, model, test_output_model_cls
+):
+    mock_tool_call = unittest.mock.Mock()
+    mock_tool_call.function.arguments = '[[{"name": "John", "age": 30}]]'
+    mock_choice = unittest.mock.Mock(finish_reason="tool_calls")
+    mock_choice.message.tool_calls = [mock_tool_call]
+    litellm_acompletion.return_value = unittest.mock.Mock(choices=[mock_choice])
+    messages = [{"role": "user", "content": [{"text": "Generate a person"}]}]
+
+    with unittest.mock.patch.object(strands.models.litellm, "supports_response_schema", return_value=False):
+        # the depth at which json.loads overflows depends on the platform's stack size
+        with unittest.mock.patch.object(json, "loads", side_effect=RecursionError):
+            with pytest.raises(ValueError, match="Failed to parse or load content into model") as raised:
+                await anext(model.structured_output(test_output_model_cls, messages))
+
+    assert isinstance(raised.value.__cause__, RecursionError)
+
+
 def _response_schema_response(content):
     choice = unittest.mock.Mock()
     choice.message.content = content
@@ -647,12 +667,16 @@ async def test_structured_output_repeated_document_too_deep_to_compare_raises(
         def __eq__(self, other):
             raise RecursionError
 
+        __ne__ = __eq__
+
     messages = [{"role": "user", "content": [{"text": "Generate a person"}]}]
     litellm_acompletion.return_value = _response_schema_response('{"name":"John","age":30}\n{"name":"John","age":30}')
 
     with unittest.mock.patch.object(strands.models.litellm, "supports_response_schema", return_value=True):
         # json.loads calls raw_decode once, then the helper decodes each of the two copies
-        with unittest.mock.patch.object(json.JSONDecoder, "raw_decode", side_effect=[(TooDeep(), 24)] * 3):
+        with unittest.mock.patch.object(
+            json.JSONDecoder, "raw_decode", side_effect=[(TooDeep(), 24), (TooDeep(), 24), (TooDeep(), 49)]
+        ):
             with pytest.raises(ValueError, match="Failed to parse or load content into model: Extra data") as raised:
                 await anext(model.structured_output(test_output_model_cls, messages))
 
