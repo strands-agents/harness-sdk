@@ -329,6 +329,7 @@ Common configuration parameters include:
 - `cacheConfig` - Enable prompt caching with `{ strategy: 'auto' }`, or `{ messagesTTL: false }` to cache the tool definitions and system prompt only
 - `region` - AWS region to use
 - `apiKey` - Bedrock API key for bearer token authentication (alternative to SigV4 signing)
+- `client` - Pre-built `BedrockRuntimeClient` or custom `BedrockClient` instance; cannot be combined with `region`, `clientConfig`, `requestTimeout`, or `apiKey`
 - `clientConfig` - AWS SDK client configuration
 - `additionalArgs` - Additional model-specific parameters
 </Tab>

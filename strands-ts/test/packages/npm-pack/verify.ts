@@ -12,9 +12,11 @@
 import {
   Agent,
   AgentResult,
+  BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES,
   BedrockModel,
   ContextWindowOverflowError,
   FunctionTool,
+  isBedrockContextWindowOverflow,
   Model,
   StateStore,
   Tool,
@@ -41,7 +43,11 @@ import {
   InMemoryStorage as BarrelInMemoryStorage,
 } from '@strands-agents/sdk/vended-plugins'
 
-import { BedrockModel as BedrockFromSubpath } from '@strands-agents/sdk/models/bedrock'
+import {
+  BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES as BedrockOverflowMessagesFromSubpath,
+  BedrockModel as BedrockFromSubpath,
+  isBedrockContextWindowOverflow as isBedrockOverflowFromSubpath,
+} from '@strands-agents/sdk/models/bedrock'
 import { Graph, Swarm, MultiAgentState } from '@strands-agents/sdk/multiagent'
 import { ContextManager, Offload } from '@strands-agents/sdk/context-manager'
 import { AgentSkills } from '@strands-agents/sdk/vended-plugins/skills'
@@ -91,6 +97,12 @@ console.log('[pack-test] All vended tools are Tool instances')
 
 if (BedrockFromSubpath !== BedrockModel) {
   throw new Error('BedrockModel from subpath does not match main export')
+}
+if (
+  BedrockOverflowMessagesFromSubpath !== BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES ||
+  isBedrockOverflowFromSubpath !== isBedrockContextWindowOverflow
+) {
+  throw new Error('Bedrock overflow exports from subpath do not match main export')
 }
 if (!(model instanceof Model)) {
   throw new Error('BedrockModel is not a Model instance')

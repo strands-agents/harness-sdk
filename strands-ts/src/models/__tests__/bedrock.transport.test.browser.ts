@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { BedrockRuntimeClientConfig } from '@aws-sdk/client-bedrock-runtime'
+import type { BedrockRuntimeClient, BedrockRuntimeClientConfig } from '@aws-sdk/client-bedrock-runtime'
 import { BedrockModel } from '../bedrock.js'
 import { Message, TextBlock } from '../../types/messages.js'
 
@@ -63,6 +63,6 @@ describe('BedrockModel browser transport cancellation', () => {
       },
     })
 
-    expect(model['_client'].config.requestHandler).toBe(requestHandler)
+    expect((model['_client'] as BedrockRuntimeClient).config.requestHandler).toBe(requestHandler)
   })
 })

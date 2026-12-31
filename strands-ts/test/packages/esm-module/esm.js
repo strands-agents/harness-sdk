@@ -3,7 +3,15 @@
  * This script runs in a pure Node.js ES module environment.
  */
 
-import { Agent, BedrockModel, ModelRouter, tool, Tool } from '@strands-agents/sdk'
+import {
+  Agent,
+  BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES,
+  BedrockModel,
+  isBedrockContextWindowOverflow,
+  ModelRouter,
+  tool,
+  Tool,
+} from '@strands-agents/sdk'
 
 import { ModelRouter as ModelRouterFromSubpath } from '@strands-agents/sdk/models/routing'
 import { notebook } from '@strands-agents/sdk/vended-tools/notebook'
@@ -23,7 +31,11 @@ import { AgentSkills, ContextOffloader, GoalLoop, InMemoryStorage } from '@stran
 import { GoalLoop as GoalLoopFromSubpath } from '@strands-agents/sdk/vended-plugins/goal'
 
 // Verify model subpath exports
-import { BedrockModel as BedrockFromSubpath } from '@strands-agents/sdk/models/bedrock'
+import {
+  BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES as BedrockOverflowMessagesFromSubpath,
+  BedrockModel as BedrockFromSubpath,
+  isBedrockContextWindowOverflow as isBedrockOverflowFromSubpath,
+} from '@strands-agents/sdk/models/bedrock'
 import { OpenAIModel } from '@strands-agents/sdk/models/openai'
 import { AnthropicModel } from '@strands-agents/sdk/models/anthropic'
 import { GoogleModel } from '@strands-agents/sdk/models/google'
@@ -127,6 +139,12 @@ for (const tool of Object.values(tools)) {
 // Verify model subpath exports resolve correctly
 if (BedrockFromSubpath !== BedrockModel) {
   throw new Error('BedrockModel from subpath should match main export')
+}
+if (
+  BedrockOverflowMessagesFromSubpath !== BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES ||
+  isBedrockOverflowFromSubpath !== isBedrockContextWindowOverflow
+) {
+  throw new Error('Bedrock overflow exports from subpath should match main export')
 }
 if (ModelRouterFromSubpath !== ModelRouter) {
   throw new Error('ModelRouter from subpath should match main export')

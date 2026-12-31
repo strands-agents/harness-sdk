@@ -270,8 +270,13 @@ export type {
 } from './models/routing/index.js'
 
 // Bedrock model provider
-export { BedrockModel as BedrockModel } from './models/bedrock.js'
+export {
+  BedrockModel,
+  BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES,
+  isBedrockContextWindowOverflow,
+} from './models/bedrock.js'
 export type {
+  BedrockClient,
   BedrockModelConfig,
   BedrockModelOptions,
   BedrockGuardrailConfig,
