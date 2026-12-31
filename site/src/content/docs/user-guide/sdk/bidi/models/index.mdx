@@ -26,6 +26,7 @@ each provider class works only with `BidiAgent`.
 | Provider | Model class | Input | Connection limit |
 | --- | --- | --- | --- |
 | [Amazon Nova Sonic](bedrock.mdx) | `BedrockNovaSonicModel` | [Audio, text](https://docs.aws.amazon.com/nova/latest/nova2-userguide/using-conversational-speech.html) | [8 minutes](https://docs.aws.amazon.com/nova/latest/nova2-userguide/using-conversational-speech.html) |
+| [ElevenLabs Realtime](elevenlabs.mdx) | `OpenAIRealtimeModel` | Audio, text | [10 minutes by default][elevenlabs-restarts] |
 | [Google Gemini Live](google.mdx) | `GoogleGeminiLiveModel` | [Audio, text, images](https://ai.google.dev/gemini-api/docs/live) | [About 10 minutes](https://ai.google.dev/gemini-api/docs/live-session) |
 | [OpenAI Realtime](openai/realtime.mdx) | `OpenAIRealtimeModel` | [Audio, text, images](https://developers.openai.com/api/docs/guides/realtime-conversations) | [60 minutes](https://developers.openai.com/api/docs/guides/realtime-conversations) |
 | [OpenAI Live][live] | `OpenAILiveModel` | Audio, text, images | [See notes][live-restarts] |
@@ -82,8 +83,8 @@ the agent restarts the connection on its configured schedule, at a break between
 turns when it can, and the conversation continues on the new connection.
 Providers carry context across the restart. For example:
 
-- **History replay**: Nova Sonic and OpenAI Realtime open a fresh connection and
-  receive the conversation history.
+- **History replay**: Nova Sonic, ElevenLabs Realtime, and OpenAI Realtime open a
+  fresh connection and receive the conversation history.
 - **Session resumption**: Gemini Live reconnects to the same server-side session
   through [session resumption](google.mdx#connection-restarts), falling back to
   history replay if resumption is unavailable.
@@ -102,5 +103,6 @@ yields Strands events as the model responds, in the order described in
 contract, and the built-in providers in `strands/bidi/models/` for working examples.
 
 [audio-capable]: @api/python/strands.bidi.models#strands.bidi.models.AudioCapable
+[elevenlabs-restarts]: elevenlabs.mdx#connection-restarts
 [live]: openai/live.mdx
 [live-restarts]: openai/live.mdx#connection-restarts

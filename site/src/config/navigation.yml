@@ -565,6 +565,7 @@ sidebar:
                   - label: "Overview"
                     slug: docs/user-guide/sdk/bidi/models
                   - docs/user-guide/sdk/bidi/models/bedrock
+                  - docs/user-guide/sdk/bidi/models/elevenlabs
                   - docs/user-guide/sdk/bidi/models/google
                   - docs/user-guide/sdk/bidi/models/openai/realtime
                   - docs/user-guide/sdk/bidi/models/openai/live

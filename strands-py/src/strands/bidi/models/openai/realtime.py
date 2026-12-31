@@ -132,7 +132,7 @@ class OpenAIRealtimeModel(BidiModel, AudioCapable, Restartable):
         websocket_base_url: str | None = None,
         auth_headers: dict[str, str] | None = None,
         timeout_s: int = OPENAI_MAX_TIMEOUT_S,
-        voice: str = "alloy",
+        voice: str | None = None,
         **model_config: Unpack[ModelConfig],
     ) -> None:
         """Initialize the provider and client without opening a connection.
@@ -148,7 +148,7 @@ class OpenAIRealtimeModel(BidiModel, AudioCapable, Restartable):
             timeout_s: Maximum connection duration in seconds. Unless ``connection.restart_after_s`` is
                 set, the agent restarts the connection 5 minutes before this limit, so a value of 300 or
                 less disables the proactive restart.
-            voice: Output voice identifier. Defaults to ``alloy``.
+            voice: Output voice identifier. Omission uses the API default.
             **model_config: Model configuration.
 
         Raises:
@@ -417,22 +417,19 @@ class OpenAIRealtimeModel(BidiModel, AudioCapable, Restartable):
         transcription = {"model": self._transcription_model_id} if self._transcription_model_id is not None else None
         defaults = {
             "type": "realtime",
+            "model": self.model_id,
             "instructions": system_prompt or _DEFAULT_INSTRUCTIONS,
             "output_modalities": ["audio"],
             **({"tools": [self._to_openai_tool(tool) for tool in tools]} if tools else {}),
             "audio": {
-                "input": {
-                    "format": audio_format,
-                    "transcription": transcription,
-                    # Server defaults fill in the rest, so params can switch the type without leftover fields.
-                    "turn_detection": {"type": "server_vad"},
-                },
-                "output": {"format": audio_format, "voice": self._voice},
+                "input": {"format": audio_format, "transcription": transcription},
+                "output": {"format": audio_format, **({"voice": self._voice} if self._voice is not None else {})},
             },
         }
         session_config = _merge_config(defaults, self._config.get("params") or {})
 
-        turn_detection = session_config["audio"]["input"]["turn_detection"]
+        input_config = session_config["audio"]["input"]
+        turn_detection = input_config.get("turn_detection", {})
         if (
             turn_detection is None
             or not turn_detection.get("create_response", True)
@@ -441,6 +438,10 @@ class OpenAIRealtimeModel(BidiModel, AudioCapable, Restartable):
             raise ValueError(
                 "OpenAIRealtimeModel requires turn detection with create_response=True and interrupt_response=True."
             )
+
+        # Omitted turn detection keeps the server's default, but OpenAI requires a type once settings are sent.
+        if "turn_detection" in input_config:
+            input_config["turn_detection"] = {"type": "server_vad", **turn_detection}
 
         return session_config
 

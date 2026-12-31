@@ -44,7 +44,8 @@ export OPENAI_API_KEY="your-api-key"
 
 `OpenAIRealtimeModel` reads `OPENAI_API_KEY` automatically. You can also pass the key
 directly through `api_key`. For organization and project options, see the
-[constructor reference][model-api].
+[constructor reference][model-api]. To connect to an OpenAI-compatible service such
+as [ElevenLabs](../elevenlabs.mdx), set `websocket_base_url` and `auth_headers`.
 
 ## Configuration
 
@@ -76,7 +77,8 @@ See the [`OpenAIRealtimeModel` API reference][model-api] for all constructor opt
 ### Session settings
 
 Pass OpenAI's [session settings][session-settings] through `params` to customize
-the conversation. The adapter uses [server voice activity detection][vad] by default.
+the conversation. Turn detection uses [server voice activity detection][vad] unless
+`params` set another `type`.
 This example allows 800 milliseconds of silence before detecting the end of speech:
 
 ```python

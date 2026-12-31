@@ -43,15 +43,12 @@ from strands.types.tools import ToolResultBlock
 
 DEFAULT_SESSION = {
     "type": "realtime",
+    "model": "gpt-realtime",
     "instructions": realtime._DEFAULT_INSTRUCTIONS,
     "output_modalities": ["audio"],
     "audio": {
-        "input": {
-            "format": {"type": "audio/pcm", "rate": 24000},
-            "transcription": {"model": "gpt-transcribe"},
-            "turn_detection": {"type": "server_vad"},
-        },
-        "output": {"format": {"type": "audio/pcm", "rate": 24000}, "voice": "alloy"},
+        "input": {"format": {"type": "audio/pcm", "rate": 24000}, "transcription": {"model": "gpt-transcribe"}},
+        "output": {"format": {"type": "audio/pcm", "rate": 24000}},
     },
 }
 
@@ -519,6 +516,7 @@ async def test_start_applies_params_last(
 
     exp_session = {
         "type": "realtime",
+        "model": "gpt-realtime",
         "instructions": "",
         "output_modalities": ["audio"],
         "tools": [],
@@ -723,6 +721,7 @@ async def test_restart_replays_session_with_updated_config(model, client, connec
         call.session.update(
             session={
                 **DEFAULT_SESSION,
+                "model": "updated-model",
                 "instructions": "Direct instructions",
                 "tools": [
                     {
