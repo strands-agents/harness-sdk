@@ -172,7 +172,8 @@ def harness_agent_kwargs_from_config(value: object, base_dir: str | Path = ".") 
         kwargs["tools"] = tools
     if config["mcpServers"]:
         kwargs["mcp_servers"] = _python_mcp_servers(
-            _expand_env(_resolve_mcp_working_directories(_mcp_server_map(config["mcpServers"], root), root))
+            # Expand first so a placeholder holding an absolute or ``~`` path is not anchored to ``root``.
+            _resolve_mcp_working_directories(_expand_env(_mcp_server_map(config["mcpServers"], root)), root)
         )
     if plugins:
         kwargs["plugins"] = plugins
