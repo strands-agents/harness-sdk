@@ -16,6 +16,7 @@ import { DEFAULT_CHAT_SETTINGS, type ChatSettings } from '../../src/config/setti
 import * as projectWatch from '../../src/project/watch.js'
 import type { VoiceInput, VoiceSessionSnapshot, VoiceSupervisorRequest } from '../../src/agent/voice.js'
 import type { VoiceReadiness } from '../../src/agent/voice-readiness.js'
+import { canDownloadUv } from '../../src/agent/voice-uv.js'
 
 function backend(
   id: string,
@@ -510,10 +511,10 @@ describe('ConversationManager', () => {
 
   it('runs the install command only when asked, once, and then starts voice', async () => {
     const { manager, voice } = voiceChat()
-    const command = ['sudo', 'apt-get', 'install', 'libportaudio2']
+    const command = ['sudo', 'apt-get', 'install', 'libpulse0']
     const run = vi.fn(async () => void voice.checkReadiness.mockResolvedValue({}))
     manager.attachCommandRunner(run)
-    voice.checkReadiness.mockResolvedValue({ missing: 'PortAudio', command })
+    voice.checkReadiness.mockResolvedValue({ missing: 'library', command })
     await manager.submit('/voice on')
     expect(run).not.toHaveBeenCalled()
 
@@ -522,6 +523,27 @@ describe('ConversationManager', () => {
     expect(run).toHaveBeenCalledExactlyOnceWith(command)
     expect(voice.start).toHaveBeenCalledOnce()
   })
+
+  it.runIf(canDownloadUv)(
+    'downloads uv after one Enter, then starts voice unless the user closed the panel',
+    async () => {
+      for (const closed of [false, true]) {
+        const { manager, voice } = voiceChat()
+        let finish!: () => void
+        voice.downloadUv.mockReturnValue(new Promise((resolve) => (finish = resolve)))
+        voice.checkReadiness.mockResolvedValueOnce({ missing: 'uv' })
+        await manager.submit('/voice on')
+        expect(voice.downloadUv).not.toHaveBeenCalled()
+
+        const download = manager.activatePanelRow({ label: 'Download', description: '', value: 'voice:install' })
+        await vi.waitFor(() => expect(voice.downloadUv).toHaveBeenCalledOnce())
+        if (closed) manager.dismissPanel()
+        finish()
+        await download
+        expect(voice.start).toHaveBeenCalledTimes(closed ? 0 : 1)
+      }
+    }
+  )
 
   const recheck = { label: '', description: '', value: 'voice:check' }
   it.each<[string, (manager: ConversationManager) => Promise<unknown>, (manager: ConversationManager) => unknown]>([
@@ -1451,6 +1473,7 @@ function fakeVoiceInput(status: VoiceSessionSnapshot['status'] = 'off') {
     },
     getSnapshot: () => ({ ...snapshot }),
     checkReadiness: vi.fn(async (): Promise<VoiceReadiness> => ({})),
+    downloadUv: vi.fn(async (_onProgress: (percent: number) => void) => {}),
     start: vi.fn(async () => {
       snapshot = { ...snapshot, status: 'listening', muted: false }
       emit()

@@ -935,9 +935,14 @@ while delegated work runs; only an explicit cancel request stops that work.
 With an empty composer, one Space tap toggles microphone mute, including while the voice panel is open. Provider, voice,
 and endpointing changes restart an active sidecar; selections made while voice is off apply on the next start.
 `/voice off` releases the audio devices. Nova requires AWS credentials and model access; OpenAI requires
-`OPENAI_API_KEY`; Gemini requires `GEMINI_API_KEY`. All require `uv`, and a microphone and speaker on the computer that
-runs `strands`, so voice does not work over SSH. Linux also needs PortAudio. The published npm package includes the
-Python sidecar; `uv` installs Python 3.13 and the sidecar's dependencies on first use.
+`OPENAI_API_KEY`; Gemini requires `GEMINI_API_KEY`. All require a microphone and speaker on the computer that runs
+`strands`, so voice does not work over SSH.
+
+The first use downloads about 100 MB: Python 3.13 and the speech packages, installed by [uv](https://docs.astral.sh/uv).
+If you do not have uv, `/voice` offers to download it from PyPI for voice alone, into `~/.strands/cli/cache`. The
+downloads follow `HTTPS_PROXY`; the one of uv does so from Node.js 22.21 on. On macOS, Windows, and Linux desktops,
+nothing else is needed. A Linux system without a sound library, such as Windows Subsystem for Linux, also needs
+`libpulse`; `/voice` shows the command for it.
 
 ## ACP server
 

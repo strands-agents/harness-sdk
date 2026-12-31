@@ -45,8 +45,8 @@ describe('a choice with consequences', () => {
   const install: NewChatPanel = {
     kind: 'voice-setup',
     title: 'Set up voice',
-    body: 'Voice needs PortAudio.',
-    command: 'sudo dnf install portaudio',
+    body: 'Voice needs a sound library.',
+    command: 'sudo dnf install pulseaudio-libs',
     rows: [{ label: 'Install', description: '', value: 'voice:install' }],
   }
 

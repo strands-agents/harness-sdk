@@ -6,9 +6,8 @@ import importlib.util
 import io
 import json
 import os
-import subprocess
+import queue
 import sys
-import tempfile
 import unittest
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -145,7 +144,7 @@ async def gemini_session(*arguments: str, environment: dict[str, str] | None = N
     with (
         patch.dict(os.environ, {"GEMINI_API_KEY": "gemini-key", **(environment or {})}),
         patch.object(sys, "argv", ["sidecar.py", "--provider", "google", *ARGUMENTS, *arguments]),
-        patch.object(sidecar, "audio_devices", return_value=[{"max_input_channels": 1, "max_output_channels": 1}]),
+        patch.object(sidecar, "find_devices", return_value=(True, True)),
         patch("google.genai.live.ws_connect", connect),
         patch.object(sidecar, "Microphone", return_value=source),
         patch.object(sidecar, "Speaker", return_value=sink),
@@ -520,15 +519,15 @@ class VoiceRuntimeTests(unittest.IsolatedAsyncioTestCase):
 class VoiceStartupTests(unittest.TestCase):
     def test_preflight_reports_missing_credentials_and_devices(self) -> None:
         for credentials, devices, message in (
-            (None, [], "AWS credentials were not found"),
-            (object(), [{"max_input_channels": 0, "max_output_channels": 1}], "No microphone input device"),
-            (object(), [{"max_input_channels": 1, "max_output_channels": 0}], "No speaker output device"),
+            (None, (True, True), "AWS credentials were not found"),
+            (object(), (False, True), "No microphone input device"),
+            (object(), (True, False), "No speaker output device"),
         ):
             with (
                 self.subTest(message=message),
                 patch.object(sys, "argv", ["sidecar.py", "--provider", "bedrock", *ARGUMENTS]),
                 patch.object(sidecar.boto3, "Session") as session,
-                patch.object(sidecar, "audio_devices", return_value=devices),
+                patch.object(sidecar, "find_devices", return_value=devices),
                 patch.object(sidecar, "emit") as emit,
             ):
                 session.return_value.get_credentials.return_value = credentials
@@ -543,7 +542,7 @@ class VoiceStartupTests(unittest.TestCase):
         with (
             patch.dict(os.environ, {"AWS_REGION": "us-west-2"}),
             patch.object(sidecar.boto3, "Session", return_value=MagicMock(region_name="eu-west-3")),
-            patch.object(sidecar, "audio_devices", return_value=[{"max_input_channels": 1, "max_output_channels": 1}]),
+            patch.object(sidecar, "find_devices", return_value=(True, True)),
         ):
             sidecar.preflight(args)
         self.assertEqual(args.region, "us-west-2")
@@ -552,7 +551,7 @@ class VoiceStartupTests(unittest.TestCase):
         with (
             patch.object(sys, "argv", ["sidecar.py", "--provider", "openai", *ARGUMENTS]),
             patch.dict(os.environ, {"OPENAI_API_KEY": "secret\u2026tail"}),
-            patch.object(sidecar, "audio_devices", return_value=[{"max_input_channels": 1, "max_output_channels": 1}]),
+            patch.object(sidecar, "find_devices", return_value=(True, True)),
             patch.object(sidecar, "run_voice") as run,
             patch.object(sidecar, "emit") as emit,
         ):
@@ -570,8 +569,7 @@ class VoiceStartupTests(unittest.TestCase):
             ("input", sidecar.MICROPHONE_UNAVAILABLE),
             ("output", sidecar.SPEAKER_UNAVAILABLE),
         ):
-            detail = f"PortAudioError: {direction} device is unavailable"
-            Stream = failing_stream(direction)
+            DeviceStream.opened = {}
             with (
                 self.subTest(direction=direction),
                 patch.object(
@@ -583,10 +581,8 @@ class VoiceStartupTests(unittest.TestCase):
                 patch.object(sidecar.RoutedNovaSonicModel, "start", new=AsyncMock()),
                 patch.object(sidecar.RoutedNovaSonicModel, "receive", new=receive),
                 patch.object(sidecar.RoutedNovaSonicModel, "stop", new=AsyncMock()),
-                patch.object(sidecar.sounddevice, "RawInputStream", Stream if direction == "input" else DeviceStream),
-                patch.object(sidecar.sounddevice, "RawOutputStream", Stream if direction == "output" else DeviceStream),
-                patch.object(sidecar.sounddevice, "_initialize") as initialize,
-                patch.object(sidecar.sounddevice, "_terminate") as terminate,
+                patch.object(sidecar, "DeviceStream", DeviceStream),
+                patch.object(DeviceStream, "unavailable", direction),
                 patch.object(
                     sidecar,
                     "SidecarControl",
@@ -595,32 +591,28 @@ class VoiceStartupTests(unittest.TestCase):
                 patch.object(sidecar, "emit") as emit,
             ):
                 self.assertEqual(sidecar.main(), 1)
-                emit.assert_any_call("fatal_error", code="PortAudioError", message=message, detail=detail)
-                self.assertEqual(initialize.call_count, terminate.call_count)
+                failure = next(call.kwargs for call in emit.call_args_list if call.args == ("fatal_error",))
+                self.assertEqual(failure["message"], message)
+                self.assertIn(f"{direction} is unavailable", failure["detail"])
+                self.assertEqual(DeviceStream.opened, {})
 
 
 class DeviceStream:
-    """A sounddevice stream whose device is this test."""
+    """A stream whose device is this test."""
 
-    opened: ClassVar[list["DeviceStream"]] = []
+    opened: ClassVar[dict[str, Any]] = {}
+    unavailable: ClassVar[str | None] = None
 
-    def __init__(self, **options: Any) -> None:
-        self.options = options
-        self.state = "opened"
-        self.opened.append(self)
+    def __init__(self, direction: str) -> None:
+        self.direction = direction
 
-    def start(self) -> None:
-        self.state = "started"
+    def open(self, _config: Any, callback: Any) -> None:
+        if self.direction == self.unavailable:
+            raise sidecar.AudioDeviceError(f"{self.direction} is unavailable")
+        self.opened[self.direction] = callback
 
     def close(self) -> None:
-        self.state = "closed"
-
-
-def failing_stream(direction: str) -> Any:
-    def fail(**_: Any) -> None:
-        raise sidecar.sounddevice.PortAudioError(f"{direction} device is unavailable")
-
-    return fail
+        self.opened.pop(self.direction, None)
 
 
 def audio_agent() -> Any:
@@ -641,21 +633,15 @@ def reply(audio: bytes) -> Any:
 
 class VoiceDeviceTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
-        DeviceStream.opened = []
+        DeviceStream.opened = {}
         self.processor = MagicMock()
-        for name in ("RawInputStream", "RawOutputStream"):
-            self.replace(name, DeviceStream)
-        for name in ("_initialize", "_terminate"):
-            self.replace(name)
-
-    def replace(self, name: str, *value: Any) -> None:
-        patcher = patch.object(sidecar.sounddevice, name, *value)
+        patcher = patch.object(sidecar, "DeviceStream", DeviceStream)
         self.addCleanup(patcher.stop)
         patcher.start()
 
     def play(self, size: int = 480) -> bytes:
         output = bytearray(b"\xff" * size)
-        DeviceStream.opened[-1].options["callback"](memoryview(output), size // 2, None, None)
+        DeviceStream.opened["output"](memoryview(output))
         return bytes(output)
 
     async def test_plays_replies_in_order_and_stops_at_an_interruption(self) -> None:
@@ -675,7 +661,7 @@ class VoiceDeviceTests(unittest.IsolatedAsyncioTestCase):
         microphone = sidecar.Microphone(self.processor)
         await microphone.start(audio_agent())
         self.processor.start.assert_called_once_with(input_rate=16000, output_rate=24000, num_channels=1)
-        DeviceStream.opened[-1].options["callback"](memoryview(b"\5\0" * 160), 160, None, None)
+        DeviceStream.opened["input"](memoryview(b"\5\0" * 160))
         self.assertEqual((await microphone()).source["bytes"], b"\0\5" * 160)
 
     async def test_reports_a_microphone_that_macos_refuses(self) -> None:
@@ -689,10 +675,31 @@ class VoiceDeviceTests(unittest.IsolatedAsyncioTestCase):
             patch.object(sidecar, "emit"),
         ):
             for _ in range(2):
-                DeviceStream.opened[-1].options["callback"](bytes(320))
+                DeviceStream.opened["input"](bytes(320))
             await microphone()
             with self.assertRaisesRegex(sidecar.VoiceProblem, "not allowed to use the microphone"):
                 await microphone()
+
+
+@unittest.skipUnless(sys.platform == "linux", "other systems use sounddevice")
+class LinuxAudioTests(unittest.TestCase):
+    def test_exchanges_chunks_of_ten_milliseconds_with_the_devices(self) -> None:
+        silent_devices = [sidecar.miniaudio.Backend.NULL]
+        config = audio_agent().model.get_audio_config()
+        recorded: queue.Queue[bytes] = queue.Queue()
+        requested: queue.Queue[int] = queue.Queue()
+        microphone, speaker = sidecar.DeviceStream("input"), sidecar.DeviceStream("output")
+        with patch.object(sidecar, "LINUX_SOUND_SYSTEMS", silent_devices):
+            self.assertEqual(sidecar.find_devices(), (True, True))
+            try:
+                microphone.open(config["input"], lambda chunk: recorded.put(bytes(chunk)))
+                speaker.open(config["output"], lambda chunk: requested.put(len(chunk)))
+                for _ in range(3):
+                    self.assertEqual(recorded.get(timeout=5), bytes(320))
+                    self.assertEqual(requested.get(timeout=5), 480)
+            finally:
+                microphone.close()
+                speaker.close()
 
 
 class VoiceFailureTests(unittest.IsolatedAsyncioTestCase):
@@ -806,24 +813,6 @@ class VoiceFailureTests(unittest.IsolatedAsyncioTestCase):
                             await asyncio.sleep(0.005)
                     self.assertLess(connection_count, 4)
                     run.connections[-1].incoming.put_nowait(ConnectionError("dropped again"))
-
-
-class VoiceProcessTests(unittest.TestCase):
-    def test_reports_a_missing_portaudio_library(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            Path(directory, "sounddevice.py").write_text(
-                "import sys\nsys.platform = 'linux'\nraise OSError('PortAudio library not found')"
-            )
-            result = subprocess.run(
-                [sys.executable, str(SIDECAR_PATH), "--provider", "openai", *ARGUMENTS],
-                env={**os.environ, "PYTHONPATH": directory},
-                capture_output=True,
-                text=True,
-                timeout=60,
-            )
-        starting, failure = [json.loads(line) for line in result.stdout.splitlines()]
-        self.assertEqual((result.returncode, starting), (1, {"type": "starting"}))
-        self.assertEqual(failure["code"], "PortAudioMissing")
 
 
 if __name__ == "__main__":

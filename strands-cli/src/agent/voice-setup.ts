@@ -3,6 +3,7 @@ import { homedir } from 'node:os'
 import { delimiter, join } from 'node:path'
 
 import { redactPreparationOutput } from '../project/preparation.js'
+import { downloadedUvFolder } from './voice-uv.js'
 
 const DETAIL_LINE_LIMIT = 4
 const DETAIL_LINE_LENGTH = 160
@@ -19,10 +20,6 @@ const PROJECT_PYTHON_KEYS = [
 
 export const UV_MISSING =
   'Voice needs uv, which installs and runs its Python packages, and uv was not found. Open /voice to set it up.'
-
-export const PORTAUDIO_MISSING =
-  'Voice could not load PortAudio, the system library that reaches the microphone and speaker. Install it, or reinstall ' +
-  'it, then try /voice on again.'
 
 const SETUP_FAILURES: readonly (readonly [pattern: RegExp, message: string])[] = [
   [
@@ -41,8 +38,8 @@ const SETUP_FAILURES: readonly (readonly [pattern: RegExp, message: string])[] =
   ],
   [
     /permission denied|os error 13\b/iu,
-    'uv could not write to its folders, so voice could not be set up. Check the permissions of the folder that ' +
-      'uv cache dir prints, then try /voice on again.',
+    'uv could not write to its folders, so voice could not be set up. Check the permissions of the folder in the ' +
+      'details below, then try /voice on again.',
   ],
   [
     /status code: 40[13]|\b40[13] (?:Unauthorized|Forbidden)|(?<!proxy )authentication/iu,
@@ -72,6 +69,18 @@ export function setupFailure(output: string): string {
   )
 }
 
+/** How much of the downloads that uv has announced is done. It announces them in two steps: Python, then packages. */
+export function setupProgress(output: string): string | undefined {
+  const sizes = new Map<string, number>()
+  for (const [, name, size, unit] of output.matchAll(/^Downloading (\S+).* \(([\d.]+)([KM])iB\)$/gmu)) {
+    sizes.set(name!, Number(size) / (unit === 'K' ? 1024 : 1))
+  }
+  if (sizes.size === 0) return undefined
+  const finished = [...output.matchAll(/^ Downloaded (\S+)/gmu)].map(([, name]) => sizes.get(name!) ?? 0)
+  const sum = (values: Iterable<number>): number => Math.round([...values].reduce((total, value) => total + value, 0))
+  return `${sum(finished)} of ${sum(sizes.values())} MB downloaded`
+}
+
 /** Keep the few lines of technical output that help a bug report, without credentials. */
 export function technicalDetail(output: string): string {
   const lines = redactPreparationOutput(output)
@@ -88,13 +97,17 @@ export function technicalDetail(output: string): string {
     .join('\n')
 }
 
-/** Find uv on PATH or where its installers put it, which a terminal opened before the install does not have on PATH. */
+/**
+ * Find uv on PATH, where its installers put it, which a terminal opened before the install does not have on PATH, or
+ * where voice downloads it.
+ */
 export function findUv(environment: NodeJS.ProcessEnv = process.env, home = homedir()): string | undefined {
   return findOnPath('uv', environment, [
     join(home, '.local', 'bin'),
     join(home, '.cargo', 'bin'),
     '/opt/homebrew/bin',
     '/usr/local/bin',
+    downloadedUvFolder(),
   ])
 }
 

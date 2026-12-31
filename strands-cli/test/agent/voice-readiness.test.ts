@@ -11,20 +11,16 @@ vi.mock('../../src/agent/voice-setup.js', async (original) => ({
 }))
 
 const LIBRARIES = '\tlibc.so.6 (libc6,x86-64) => /lib/libc.so.6\n'
-const PORTAUDIO = '\tlibportaudio.so.2 (libc6,x86-64) => /lib/libportaudio.so.2\n'
+const PULSE = '\tlibpulse.so.0 (libc6,x86-64) => /lib/libpulse.so.0\n'
+const ALSA = '\tlibasound.so.2 (libc6,x86-64) => /lib/libasound.so.2\n'
 const MONITOR = '1\tauto_null.monitor\tPipeWire\ts16le 2ch 48000Hz\tIDLE\n'
 const HEADSET = '2\tbluez_input.headset\tPipeWire\n'
 
 // Voice does not start on a machine that is said to lack something.
 it.each<[string, VoiceMachine['platform'], string, Record<string, string>]>([
-  ['Linux with a microphone and PortAudio', 'linux', 'pcmC0D0c', { ldconfig: LIBRARIES + PORTAUDIO }],
-  [
-    'Linux with only a Bluetooth headset',
-    'linux',
-    'timer',
-    { ldconfig: LIBRARIES + PORTAUDIO, pactl: MONITOR + HEADSET },
-  ],
-  ['a Mac without PortAudio', 'darwin', 'none', { ldconfig: LIBRARIES }],
+  ['Linux with a microphone and only ALSA', 'linux', 'pcmC0D0c', { ldconfig: LIBRARIES + ALSA }],
+  ['Linux with only a Bluetooth headset', 'linux', 'timer', { ldconfig: LIBRARIES + PULSE, pactl: MONITOR + HEADSET }],
+  ['a Mac', 'darwin', 'none', { ldconfig: LIBRARIES }],
 ])('misses nothing on %s', async (_name, platform, device, output) => {
   const root = await temporaryDirectory('strands-voice-readiness-')
   await mkdir(join(root, 'dev', 'snd'), { recursive: true })

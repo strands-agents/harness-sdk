@@ -2,7 +2,8 @@
 # requires-python = ">=3.12,<3.15"
 # dependencies = [
 #   "strands-agents[bidi,bidi-aec,bidi-google,bidi-openai]==1.60.0",
-#   "sounddevice==0.5.6",
+#   "miniaudio==1.73; sys_platform == 'linux'",
+#   "sounddevice==0.5.6; sys_platform != 'linux'",
 # ]
 # ///
 
@@ -24,7 +25,7 @@ import sys
 import threading
 import time
 from array import array
-from collections.abc import AsyncGenerator, Callable, Iterator
+from collections.abc import AsyncGenerator, Callable, Generator, Iterator
 from types import TracebackType
 from typing import Any, Literal, NamedTuple
 
@@ -37,7 +38,11 @@ def emit(event_type: str, **payload: Any) -> None:
     print(message, file=_event_stream, flush=True)
 
 
-PACKAGES_DAMAGED = "The Python packages voice needs could not be loaded. Run uv cache clean, then try /voice on again."
+# uv can be one that is not on PATH, and tells its scripts where it is.
+PACKAGES_DAMAGED = (
+    f"The Python packages voice needs could not be loaded. Run {os.getenv('UV', 'uv')} cache clean, then try /voice on "
+    "again."
+)
 
 
 def report_import_failure(kind: type[BaseException], error: BaseException, trace: TracebackType | None) -> None:
@@ -59,17 +64,23 @@ AUDIO_SYSTEM_FAILED = (
 
 import boto3
 
-try:
-    import sounddevice
-except Exception as error:
-    if type(error).__name__ == "PortAudioError":
+# sounddevice contains PortAudio for macOS and Windows, but not for Linux. miniaudio finds the sound system of Linux by
+# itself. On macOS it would convert sample rates less well.
+if sys.platform == "linux":
+    import miniaudio  # pyright: ignore[reportMissingImports]
+
+    AudioDeviceError = miniaudio.MiniaudioError
+    # Without this list miniaudio pretends that a machine without sound has silent devices.
+    LINUX_SOUND_SYSTEMS = [miniaudio.Backend.PULSEAUDIO, miniaudio.Backend.ALSA]
+else:
+    try:
+        import sounddevice
+    except Exception as error:
+        if type(error).__name__ != "PortAudioError":
+            raise
         emit("fatal_error", code="PortAudioError", message=AUDIO_SYSTEM_FAILED, detail=str(error))
-    # The macOS and Windows packages contain PortAudio, so there it can only be damaged.
-    elif isinstance(error, OSError) and sys.platform not in ("darwin", "win32"):
-        emit("fatal_error", code="PortAudioMissing", message="PortAudio could not be loaded.", detail=str(error))
-    else:
-        raise
-    raise SystemExit(1) from error
+        raise SystemExit(1) from error
+    AudioDeviceError = sounddevice.PortAudioError
 
 from strands import tool
 from strands.bidi import BidiAgent  # pyright: ignore[reportMissingImports]
@@ -101,8 +112,9 @@ from strands.types.content import Messages  # pyright: ignore[reportMissingImpor
 from strands.types.tools import ToolResultBlock, ToolSpec  # pyright: ignore[reportAttributeAccessIssue]
 
 sys.excepthook = sys.__excepthook__
-# sounddevice starts PortAudio on import, which would fix the list of devices for as long as the process runs.
-sounddevice._terminate()
+if sys.platform != "linux":
+    # sounddevice starts PortAudio on import, which would fix the list of devices for as long as the process runs.
+    sounddevice._terminate()
 
 API_KEYS = {
     "openai": ("OPENAI_API_KEY", "OpenAI"),
@@ -567,16 +579,16 @@ def create_google_model(args: argparse.Namespace) -> WatchedConnection:
     )
 
 
-class DeviceStream:
+class PortAudioStream:
     """16-bit audio from or to one device, in chunks of 10 ms, the unit of echo cancellation."""
 
-    def __init__(self, stream_type: type[Any]) -> None:
-        self._stream_type = stream_type
+    def __init__(self, direction: Literal["input", "output"]) -> None:
+        self._stream_type = sounddevice.RawInputStream if direction == "input" else sounddevice.RawOutputStream
         self._stream: Any = None
         self._initialized = False
 
-    def open(self, config: AudioStreamConfig, callback: Callable[..., None]) -> None:
-        """Start calling back with each chunk, on a thread of PortAudio."""
+    def open(self, config: AudioStreamConfig, callback: Callable[[Any], None]) -> None:
+        """Start calling back on another thread: with each chunk of a microphone, or to fill each chunk of a speaker."""
         # The first of the open streams makes PortAudio list the devices again, so a reconnect finds new ones.
         sounddevice._initialize()
         self._initialized = True
@@ -586,7 +598,7 @@ class DeviceStream:
             channels=config["channels"],
             dtype="int16",
             latency="low",
-            callback=callback,
+            callback=lambda data, *_: callback(data),
         )
         self._stream.start()
 
@@ -600,11 +612,55 @@ class DeviceStream:
             sounddevice._terminate()
 
 
+class MiniaudioStream:
+    """The same as PortAudioStream, for Linux."""
+
+    def __init__(self, direction: Literal["input", "output"]) -> None:
+        self._direction = direction
+        self._device: Any = None
+
+    def open(self, config: AudioStreamConfig, callback: Callable[[Any], None]) -> None:
+        """Start calling back as PortAudioStream does."""
+        recording = self._direction == "input"
+        self._device = (miniaudio.CaptureDevice if recording else miniaudio.PlaybackDevice)(
+            nchannels=config["channels"],
+            sample_rate=config["sample_rate"],
+            buffersize_msec=10,
+            backends=LINUX_SOUND_SYSTEMS,
+            app_name="Strands",
+        )
+        chunks = self._record(callback) if recording else self._play(callback, 2 * config["channels"])
+        next(chunks)
+        self._device.start(chunks)
+
+    def close(self) -> None:
+        """Stop at once, without playing what is left."""
+        if self._device is not None:
+            self._device.close()
+            self._device = None
+
+    @staticmethod
+    def _record(callback: Callable[[Any], None]) -> Generator[None, Any, None]:
+        while True:
+            callback((yield))
+
+    @staticmethod
+    def _play(callback: Callable[[Any], None], frame_size: int) -> Generator[bytearray, int, None]:
+        chunk = bytearray()
+        while True:
+            frames = yield chunk
+            chunk = bytearray(frames * frame_size)
+            callback(chunk)
+
+
+DeviceStream = MiniaudioStream if sys.platform == "linux" else PortAudioStream
+
+
 class Microphone:
     """Read the microphone and remove what the speaker plays."""
 
     def __init__(self, processor: AudioProcessor) -> None:
-        self._stream = DeviceStream(sounddevice.RawInputStream)
+        self._stream = DeviceStream("input")
         self._processor = processor
         self._silent_since: float | None = None
         self._warned_of_silence = False
@@ -622,7 +678,7 @@ class Microphone:
             num_channels=config["channels"],
         )
         loop = asyncio.get_running_loop()
-        self._stream.open(config, lambda data, *_: loop.call_soon_threadsafe(self._add_chunk, bytes(data)))
+        self._stream.open(config, lambda data: loop.call_soon_threadsafe(self._add_chunk, bytes(data)))
 
     async def stop(self) -> None:
         """Stop capture."""
@@ -668,7 +724,7 @@ class Speaker:
     """Play the audio of the model and tell the processor of the microphone what was played."""
 
     def __init__(self, processor: AudioProcessor) -> None:
-        self._stream = DeviceStream(sounddevice.RawOutputStream)
+        self._stream = DeviceStream("output")
         self._processor = processor
         self._waiting = bytearray()
         self._lock = threading.Lock()
@@ -690,7 +746,7 @@ class Speaker:
             with self._lock:
                 self._waiting.extend(base64.b64decode(event.audio))
 
-    def _fill(self, output: Any, *_: Any) -> None:
+    def _fill(self, output: Any) -> None:
         with self._lock:
             audio = bytes(self._waiting[: len(output)])
             del self._waiting[: len(output)]
@@ -717,7 +773,7 @@ class MutableAudioInput:
         emit("opening_microphone")
         try:
             await self._input_stream.start(agent)
-        except (OSError, sounddevice.PortAudioError) as error:
+        except (OSError, AudioDeviceError) as error:
             raise VoiceProblem(MICROPHONE_UNAVAILABLE) from error
 
     async def stop(self) -> None:
@@ -860,7 +916,7 @@ class ControlledAudioOutput:
         """Start speaker output."""
         try:
             await self._output_stream.start(agent)
-        except (OSError, sounddevice.PortAudioError) as error:
+        except (OSError, AudioDeviceError) as error:
             raise VoiceProblem(SPEAKER_UNAVAILABLE) from error
 
     async def stop(self) -> None:
@@ -1009,16 +1065,30 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def audio_devices() -> list[dict[str, Any]]:
-    """List local audio devices."""
+def find_devices() -> tuple[bool, bool]:
+    """Return whether this machine has a microphone and a speaker."""
     try:
+        if sys.platform == "linux":
+            devices = miniaudio.Devices(LINUX_SOUND_SYSTEMS)
+            return has_device(devices.get_captures), has_device(devices.get_playbacks)
         sounddevice._initialize()
         try:
-            return list(sounddevice.query_devices())
+            found = list(sounddevice.query_devices())
         finally:
             sounddevice._terminate()
-    except sounddevice.PortAudioError as error:
+    except AudioDeviceError as error:
         raise VoiceProblem(AUDIO_SYSTEM_FAILED) from error
+    return any(device["max_input_channels"] > 0 for device in found), any(
+        device["max_output_channels"] > 0 for device in found
+    )
+
+
+def has_device(query: Callable[[], list[Any]]) -> bool:
+    """Return whether miniaudio finds a device. It fails for one that is busy, which can be another than voice opens."""
+    try:
+        return bool(query())
+    except AudioDeviceError:
+        return True
 
 
 def preflight(args: argparse.Namespace) -> None:
@@ -1048,10 +1118,10 @@ def preflight(args: argparse.Namespace) -> None:
         # The models read it from here, and a line break around it would break the request.
         os.environ[key] = value
 
-    devices = audio_devices()
-    if not any(device["max_input_channels"] > 0 for device in devices):
+    microphone, speaker = find_devices()
+    if not microphone:
         raise VoiceProblem("No microphone input device was found. Connect a microphone, then try /voice on again.")
-    if not any(device["max_output_channels"] > 0 for device in devices):
+    if not speaker:
         raise VoiceProblem("No speaker output device was found. Connect a speaker, then try /voice on again.")
     if microphone_denied():
         raise VoiceProblem(MICROPHONE_DENIED)

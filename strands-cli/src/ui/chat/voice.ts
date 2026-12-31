@@ -3,6 +3,7 @@ import type { ChatPanelRow, ChatVoiceStore, NewChatPanel } from './types.js'
 import type { ChatTurn } from '../../agent/types.js'
 import { errorMessage } from '../../terminal/text.js'
 import type { VoiceReadiness } from '../../agent/voice-readiness.js'
+import { canDownloadUv } from '../../agent/voice-uv.js'
 import {
   VOICE_MODEL_OPTIONS,
   VOICE_PROVIDERS,
@@ -210,19 +211,42 @@ export class ConversationVoice {
     }
     if (readiness.missing) this._need = { readiness, start }
     if (open !== replaced && !this._mayOpenPanel()) return
-    this._panels.panel(
-      readiness.missing ? setupPanel(readiness, start, tried?.missing === readiness.missing) : this._settings()
-    )
+    const problem = tried?.missing === readiness.missing ? (tried?.command ? INSTALL_FAILED : STILL_MISSING) : undefined
+    this._panels.panel(readiness.missing ? setupPanel(readiness, start, problem) : this._settings())
   }
 
   private async _install(voice: VoiceInput): Promise<boolean> {
     const need = this._need
-    if (!need?.readiness.command || !this._runCommand) return false
-    // Another Enter must not run the command again before the check after it ends.
+    if (!need) return false
+    const { readiness } = need
+    // Another Enter must not install it again before the check after it ends.
     this._need = undefined
-    await this._runCommand(need.readiness.command)
-    await this._open(voice, need.start, need.readiness)
+    if (readiness.command) {
+      if (!this._runCommand) return false
+      await this._runCommand(readiness.command)
+    } else if (!(await this._download(voice, need))) {
+      return true
+    }
+    // Voice can have been asked for again during a download, with or without starting it.
+    await this._open(voice, (this._need ?? need).start, readiness)
     return true
+  }
+
+  /** Whether uv is there and still wanted. Closing the panel takes the request back, but lets the download finish. */
+  private async _download(voice: VoiceInput, need: { readiness: VoiceReadiness; start: boolean }): Promise<boolean> {
+    const wanted = (): boolean => this._panels.openKind() === 'voice-setup'
+    try {
+      await voice.downloadUv((percent) => {
+        if (wanted()) this._panels.panel(downloadPanel(percent, need.start))
+      })
+      return wanted()
+    } catch (error) {
+      if (wanted()) {
+        this._need = need
+        this._panels.panel(setupPanel(need.readiness, need.start, errorMessage(error)))
+      }
+      return false
+    }
   }
 
   private _mayOpenPanel(): boolean {
@@ -429,17 +453,10 @@ function sameVoiceState(
   )
 }
 
-const STILL_MISSING = { text: 'Still not found.', tone: 'danger' } as const
-const INSTALL_FAILED = { text: "The install didn't finish. You can try again.", tone: 'danger' } as const
+const STILL_MISSING = 'Still not found.'
+const INSTALL_FAILED = "The install didn't finish. You can try again."
 
-/** What each missing part is for, and where to get it when no command is known. */
-const NEEDS = {
-  uv: ['Voice needs uv to download its speech packages.', 'Get it at https://docs.astral.sh/uv'],
-  PortAudio: [
-    'Voice needs PortAudio to use your microphone and speaker.',
-    "Install libportaudio.so.2 from your system's packages or portaudio.com",
-  ],
-} as const
+const UV_SITE = 'https://docs.astral.sh/uv'
 
 /** A terminal carries only text, so the sound of the user's own computer does not reach a remote one. */
 const NOT_LOCAL: NewChatPanel = {
@@ -449,31 +466,53 @@ const NOT_LOCAL: NewChatPanel = {
   rows: [],
 }
 
-function setupPanel({ missing, command, remote }: VoiceReadiness, start: boolean, tried: boolean): NewChatPanel {
+function setupPanel({ missing, command, remote }: VoiceReadiness, start: boolean, problem?: string): NewChatPanel {
   if (missing === 'sound' || (missing === 'microphone' && remote)) return NOT_LOCAL
   const kind = 'voice-setup'
-  const checkAgain = [{ label: 'Check again', description: '', value: VOICE_CHECK }]
-  if (missing === 'microphone') {
-    const title = 'No microphone found'
-    const body = 'Connect one to use voice.'
-    return { kind, title, body, rows: checkAgain, ...(tried ? { note: STILL_MISSING } : {}) }
-  }
-  const [body, detail] = NEEDS[missing!]
   const title = 'Set up voice'
-  if (!command) return { kind, title, body, detail, rows: checkAgain, ...(tried ? { note: STILL_MISSING } : {}) }
-  const note = tried
-    ? INSTALL_FAILED
-    : start
-      ? { text: 'Voice turns on when this finishes.', tone: 'muted' as const }
-      : undefined
+  const checkAgain = [{ label: 'Check again', description: '', value: VOICE_CHECK }]
+  const failed = problem ? { note: { text: problem, tone: 'danger' as const } } : {}
+  if (missing === 'microphone') {
+    return { kind, title: 'No microphone found', body: 'Connect one to use voice.', rows: checkAgain, ...failed }
+  }
+  if (missing === 'uv') {
+    if (!canDownloadUv) {
+      const body = 'Voice needs uv to download its speech packages.'
+      return { kind, title, body, detail: `Get it at ${UV_SITE}`, rows: checkAgain, ...failed }
+    }
+    return {
+      kind,
+      title,
+      body: 'Voice needs a one-time download of about 100 MB.',
+      detail: problem ? `Or install uv yourself: ${UV_SITE}` : 'It brings uv, Python, and speech packages.',
+      rows: [{ label: 'Download', description: '', value: VOICE_INSTALL }],
+      ...turnsOn(start),
+      ...failed,
+    }
+  }
+  const body = 'Voice needs a sound library to use your microphone and speaker.'
+  if (!command) {
+    const detail = "Install libpulse.so.0 from your system's packages"
+    return { kind, title, body, detail, rows: checkAgain, ...failed }
+  }
   return {
     kind,
     title,
     body,
     command: command.join(' '),
     rows: [{ label: 'Install', description: '', value: VOICE_INSTALL }],
-    ...(note ? { note } : {}),
+    ...turnsOn(start),
+    ...failed,
   }
+}
+
+function downloadPanel(percent: number, start: boolean): NewChatPanel {
+  const body = `Downloading uv: ${percent}%`
+  return { kind: 'voice-setup', title: 'Set up voice', body, rows: [], ...turnsOn(start) }
+}
+
+function turnsOn(start: boolean): { note?: { text: string; tone: 'muted' } } {
+  return start ? { note: { text: 'Voice turns on when this finishes.', tone: 'muted' } } : {}
 }
 
 function modelRows(provider: VoiceProvider, activeModel: string): ChatPanelRow[] {

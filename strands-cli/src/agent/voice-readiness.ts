@@ -2,13 +2,14 @@ import { execFile } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 
-import { findOnPath, findUv, voiceEnvironment } from './voice-setup.js'
+import { findUv, voiceEnvironment } from './voice-setup.js'
 
 const CHECK_TIMEOUT_MS = 3_000
+const SOUND_LIBRARIES = ['libpulse.so.0', 'libasound.so.2']
 
 /** Whether voice can start on this machine. It can when nothing is missing. */
 export interface VoiceReadiness {
-  missing?: 'sound' | 'microphone' | 'uv' | 'PortAudio'
+  missing?: 'sound' | 'microphone' | 'uv' | 'library'
   /** Installs what is missing. Run it only when the user asks for it. */
   command?: readonly string[]
   /** The user is connected to this machine from another one. */
@@ -39,18 +40,16 @@ export async function checkVoiceReadiness(
     run: (command, args) => runQuietly(command, args, environment),
     ...overrides,
   }
-  const [sound, portAudio] = await Promise.all([missingSound(machine), hasPortAudio(machine)])
+  const [sound, library] = await Promise.all([missingSound(machine), hasSoundLibrary(machine)])
   // Without sound hardware nothing that can be installed helps, so this comes first.
   if (sound) {
     const remote = ['SSH_CONNECTION', 'SSH_CLIENT', 'SSH_TTY'].some((name) => environment[name])
     return { missing: sound, ...(remote ? { remote } : {}) }
   }
-  if (!findUv(environment)) return missing('uv', installUv(machine))
-  return portAudio ? {} : missing('PortAudio', installPortAudio(machine))
-}
-
-function missing(name: 'uv' | 'PortAudio', command: readonly string[] | undefined): VoiceReadiness {
-  return { missing: name, ...(command ? { command } : {}) }
+  if (!findUv(environment)) return { missing: 'uv' }
+  if (library) return {}
+  const command = installSoundLibrary(machine)
+  return { missing: 'library', ...(command ? { command } : {}) }
 }
 
 /** What a machine lacks for a conversation. One that cannot be checked is given the benefit of the doubt. */
@@ -78,46 +77,35 @@ async function missingSound({
   return nodes.some((name) => /^pcm.*p$/u.test(name)) ? 'microphone' : 'sound'
 }
 
-/** Look where the voice packages do. On macOS and Windows they bring their own PortAudio. */
-async function hasPortAudio({ environment, platform, run }: VoiceMachine): Promise<boolean> {
+/** Look for a library that reaches the sound system. Every Linux desktop has one, but not a server or a container. */
+async function hasSoundLibrary({ environment, platform, run }: VoiceMachine): Promise<boolean> {
   if (platform !== 'linux') return true
   const folders = (environment.LD_LIBRARY_PATH ?? '').split(delimiter).filter(Boolean)
-  if (folders.some((folder) => existsSync(join(folder, 'libportaudio.so')))) return true
+  if (folders.some((folder) => SOUND_LIBRARIES.some((library) => existsSync(join(folder, library))))) return true
   const output = await run('/sbin/ldconfig', ['-p'])
-  return !output.includes('libc.so.') || /^\s*libportaudio\.so/mu.test(output)
+  return !output.includes('libc.so.') || SOUND_LIBRARIES.some((library) => output.includes(`\t${library} `))
 }
 
-function installUv({ environment, platform, administrator, root }: VoiceMachine): readonly string[] | undefined {
-  if (platform === 'win32') return undefined
-  const system = platform === 'linux' ? linuxFamily(root) : undefined
-  const sudo = administrator ? [] : ['sudo']
-  if (system === 'arch') return [...sudo, 'pacman', '-S', 'uv']
-  if (system === 'fedora') return [...sudo, 'dnf', 'install', 'uv']
-  if (findOnPath('brew', environment)) return ['brew', 'install', 'uv']
-  return findOnPath('pipx', environment) ? ['pipx', 'install', 'uv'] : undefined
-}
-
-function installPortAudio({ administrator, root }: VoiceMachine): readonly string[] | undefined {
+function installSoundLibrary({ administrator, root }: VoiceMachine): readonly string[] | undefined {
   const system = linuxFamily(root)
   const command =
     system &&
     {
-      debian: ['apt-get', 'install', 'libportaudio2'],
-      fedora: ['dnf', 'install', 'portaudio'],
-      arch: ['pacman', '-S', 'portaudio'],
-      opensuse: ['zypper', 'install', 'libportaudio2'],
+      debian: ['apt-get', 'install', 'libpulse0'],
+      fedora: ['dnf', 'install', 'pulseaudio-libs'],
+      arch: ['pacman', '-S', 'libpulse'],
+      opensuse: ['zypper', 'install', 'libpulse0'],
     }[system]
   return command && [...(administrator ? [] : ['sudo']), ...command]
 }
 
-/** The distribution whose packages are known to fit. Relatives of Fedora, such as Amazon Linux, lack some of them. */
+/** The distribution, or the one it is based on. */
 function linuxFamily(root: string): 'debian' | 'fedora' | 'arch' | 'opensuse' | undefined {
   const release = attempt(() => readFileSync(join(root, 'etc', 'os-release'), 'utf8')) ?? ''
   const field = (name: string): string[] =>
     (new RegExp(`^${name}="?([^"\\n]*)`, 'mu').exec(release)?.[1] ?? '').split(' ')
   const names = [...field('ID'), ...field('ID_LIKE')]
-  if (field('ID')[0] === 'fedora') return 'fedora'
-  return (['debian', 'arch', 'opensuse'] as const).find((name) => names.includes(name))
+  return (['debian', 'fedora', 'arch', 'opensuse'] as const).find((name) => names.includes(name))
 }
 
 function runQuietly(command: string, args: readonly string[], environment: NodeJS.ProcessEnv): ReturnType<Run> {

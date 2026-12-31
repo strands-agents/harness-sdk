@@ -81,10 +81,6 @@ jobs:
       - name: Setup uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
 
-      - name: Install PortAudio
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libportaudio2
-
       - name: Prepare Python agent runtime
         run: |
           python -m venv ../harness-py/.venv

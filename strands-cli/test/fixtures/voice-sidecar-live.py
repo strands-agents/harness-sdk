@@ -93,7 +93,7 @@ def observed_emit(event_type, **payload):
 sidecar.emit = observed_emit
 sidecar.Microphone = lambda *_: GeneratedAudioInput()
 sidecar.Speaker = lambda *_: capture
-sidecar.audio_devices = lambda: [{"max_input_channels": 1, "max_output_channels": 1}]
+sidecar.find_devices = lambda: (True, True)
 
 if __name__ == "__main__":
     record({"type": "fixture_started", "pid": os.getpid()})

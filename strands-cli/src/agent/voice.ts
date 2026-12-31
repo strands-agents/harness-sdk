@@ -5,14 +5,8 @@ import { resolve } from 'node:path'
 import { errorMessage } from '../terminal/text.js'
 import { terminateProcessTree } from '../terminal/process-tree.js'
 import { checkVoiceReadiness, type VoiceReadiness } from './voice-readiness.js'
-import {
-  findUv,
-  PORTAUDIO_MISSING,
-  setupFailure,
-  technicalDetail,
-  UV_MISSING,
-  voiceEnvironment,
-} from './voice-setup.js'
+import { findUv, setupFailure, setupProgress, technicalDetail, UV_MISSING, voiceEnvironment } from './voice-setup.js'
+import { downloadUv } from './voice-uv.js'
 
 // A first start downloads Python and packages. The limit restarts whenever uv reports progress.
 const DEFAULT_SETUP_TIMEOUT_MS = 600_000
@@ -21,6 +15,7 @@ const DEFAULT_START_TIMEOUT_MS = 30_000
 const DEFAULT_INPUT_TIMEOUT_MS = 30_000
 const DEFAULT_STOP_TIMEOUT_MS = 2_000
 const STDERR_LIMIT = 8_000
+const FIRST_SETUP = 'Setting up voice for first use'
 const START_FAILED = 'Voice could not be started. Try /voice on again.'
 const MICROPHONE_SILENT =
   process.platform === 'darwin'
@@ -115,6 +110,8 @@ export interface VoiceInput {
   getSnapshot(): VoiceSessionSnapshot
   /** Whether voice can start on this machine. */
   checkReadiness(): Promise<VoiceReadiness>
+  /** Download uv for voice alone. Rejects with a message for the user. */
+  downloadUv(onProgress: (percent: number) => void): Promise<void>
   /** Rejects when voice fails. The status is then 'error' and says why. */
   start(): Promise<void>
   stop(): Promise<void>
@@ -205,7 +202,8 @@ export class PythonVoiceSession implements VoiceInput {
   private _lifecycleTask: Promise<void> | undefined
   private _pendingNarrations: string[] = []
   private _notice: string | undefined
-  private _disposed = false
+  private _uvDownload: Promise<void> | undefined
+  private readonly _disposal = new AbortController()
 
   constructor(private readonly _options: PythonVoiceSessionOptions = {}) {}
 
@@ -231,8 +229,18 @@ export class PythonVoiceSession implements VoiceInput {
     return checkVoiceReadiness({ ...process.env, ...this._options.env })
   }
 
+  downloadUv(onProgress: (percent: number) => void): Promise<void> {
+    const environment = { ...process.env, ...this._options.env }
+    // The user can have installed it since the last check.
+    if (findUv(environment)) return Promise.resolve()
+    this._uvDownload ??= downloadUv(environment, this._disposal.signal, onProgress).finally(() => {
+      this._uvDownload = undefined
+    })
+    return this._uvDownload
+  }
+
   start(): Promise<void> {
-    if (this._disposed) {
+    if (this._disposal.signal.aborted) {
       return Promise.reject(new Error('Voice session has been disposed.'))
     }
     if (this._desired.enabled) {
@@ -335,7 +343,7 @@ export class PythonVoiceSession implements VoiceInput {
   }
 
   async dispose(): Promise<void> {
-    this._disposed = true
+    this._disposal.abort()
     await this.stop()
     this._listeners.clear()
     this._supervisorListeners.clear()
@@ -432,7 +440,7 @@ export class PythonVoiceSession implements VoiceInput {
     this._process = attempt
     this._watchProgress(attempt)
     attempt.setupNotice = setTimeout(() => {
-      if (this._isCurrent(attempt)) this._setNotice('Setting up voice for first use (can take a few minutes)')
+      if (this._isCurrent(attempt) && !this._notice) this._setNotice(`${FIRST_SETUP} (can take a few minutes)`)
     }, this._options.setupNoticeDelayMs ?? SETUP_NOTICE_DELAY_MS)
     child.stdin.on('error', () => {})
     child.stdout.setEncoding('utf8')
@@ -443,7 +451,10 @@ export class PythonVoiceSession implements VoiceInput {
     child.stderr.on('data', (chunk: string) => {
       if (this._process !== attempt) return
       this._stderr = `${this._stderr}${chunk}`.slice(-STDERR_LIMIT)
-      if (attempt.phase === 'preparing' && this._isCurrent(attempt)) this._watchProgress(attempt)
+      if (attempt.phase !== 'preparing' || !this._isCurrent(attempt)) return
+      this._watchProgress(attempt)
+      const progress = setupProgress(this._stderr)
+      if (progress) this._setNotice(`${FIRST_SETUP}: ${progress}`)
     })
     child.once('error', (error: NodeJS.ErrnoException) => {
       if (this._isCurrent(attempt)) {
@@ -573,10 +584,7 @@ export class PythonVoiceSession implements VoiceInput {
     }
     if (type === 'fatal_error') {
       const message = typeof event.message === 'string' ? event.message : 'Voice stopped. Try /voice on again.'
-      this._fail(
-        event.code === 'PortAudioMissing' ? PORTAUDIO_MISSING : message,
-        typeof event.detail === 'string' ? event.detail : ''
-      )
+      this._fail(message, typeof event.detail === 'string' ? event.detail : '')
       return
     }
     if (type === 'connection_stop') {
