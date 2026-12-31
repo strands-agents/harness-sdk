@@ -280,13 +280,15 @@ export const TranscriptViewport = memo(function TranscriptViewport({
       }),
     [expandedToolGroups, noticesByTurn, turns]
   )
-  const activeExpandedKey = activeTurn ? expandedKey(activeTurn, expandedToolGroups) : ''
+  const activeExpandedKey = activeTurn
+    ? `${expandedKey(activeTurn, expandedToolGroups)}\u001d${activeTurn.entries.at(-1)?.type === 'tool'}`
+    : ''
   const inputs = [measurementKey, completedUnits, activeTurn, activeExpandedKey, top, rows, header, settings]
   if (inputs.some((input, index) => input !== measurementRenders.current.inputs[index])) {
     measurementRenders.current = { inputs, count: 0, margin: 0 }
   }
-  // Other rows can change the height of the header too, by less than a screen. Closed output can shrink the active turn
-  // by all it has.
+  // Other rows can change the height of the header too, by less than a screen. Tool calls that close can shrink the
+  // active turn by all it has.
   const margin =
     (cache.rows === rows && cache.layout === measurementKey ? 0 : (rows ?? 0)) +
     (cache.activeExpandedKey === activeExpandedKey ? 0 : cache.activeHeight) +

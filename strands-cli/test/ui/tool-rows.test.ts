@@ -10,6 +10,10 @@ import { DEFAULT_CHAT_SETTINGS } from '../../src/ui/chat/types.js'
 type ToolEntry = Extract<ChatEntry, { type: 'tool' }>
 
 function rows(call: Pick<ToolEntry, 'name' | 'input' | 'status' | 'result'>): string[] {
+  return turnRows([{ id: 'entry', type: 'tool', toolUseId: 'use', ...call }])
+}
+
+function turnRows(entries: ChatEntry[], active = false): string[] {
   const view = h(TurnView, {
     turn: {
       id: 'turn',
@@ -17,11 +21,11 @@ function rows(call: Pick<ToolEntry, 'name' | 'input' | 'status' | 'result'>): st
       prompt: 'go',
       source: 'background',
       agentName: 'Agent',
-      entries: [{ id: 'entry', type: 'tool', toolUseId: 'use', ...call }],
-      status: 'complete',
+      entries,
+      status: active ? 'running' : 'complete',
     },
     settings: { ...DEFAULT_CHAT_SETTINGS, animations: false, toolOutput: 'compact' },
-    active: false,
+    active,
     expandedToolGroups: new Set<string>(),
   })
   return sanitizeTerminalText(renderToString(view, { columns: 80 }))
@@ -74,4 +78,25 @@ it('says why a message to an agent was not sent', () => {
     '   hi',
     '   Failed: No such agent',
   ])
+})
+
+it('shows each tool call while the agent works on them, and one line for all once something follows', () => {
+  const call = (id: string, status: 'running' | 'success'): ToolEntry => ({
+    id,
+    type: 'tool',
+    toolUseId: id,
+    name: 'shell',
+    input: { command: id },
+    status,
+  })
+  const answer: ChatEntry = { id: 'answer', type: 'assistant', text: 'Done.' }
+  expect(turnRows([call('one', 'success'), call('two', 'running')], true)).toEqual([
+    '   ✓ Shell one',
+    '   ● Shell two · running',
+  ])
+  const done = [call('one', 'success'), call('two', 'success')]
+  expect(turnRows(done, true)).toEqual(['   ✓ Shell one', '   ✓ Shell two'])
+  const closed = ' ▸ ✓ Tools · 2 calls · Shell ×2'
+  expect(turnRows([...done, answer], true)).toEqual([closed, 'Agent', 'Done.'])
+  expect(turnRows(done)).toEqual([closed])
 })

@@ -73,18 +73,18 @@ interface TurnBlock {
   content: ReactElement
 }
 
-/** Compact spacing lets tool rows touch each other, and an answer touch the message above it. */
-const COMPACT_TOUCHING: ReadonlySet<string> = new Set(['tool-tool', 'message-answer', 'answer-answer'])
+/** Compact spacing lets an answer touch the message above it. */
+const COMPACT_TOUCHING: ReadonlySet<string> = new Set(['message-answer', 'answer-answer'])
 
 /** The one place that decides the blank rows between two blocks of a turn. A block has no margins of its own. */
 function blankRows(
   above: BlockKind | undefined,
   below: BlockKind,
-  { transcriptSpacing, toolOutput }: ChatSnapshot['settings']
+  { transcriptSpacing }: ChatSnapshot['settings']
 ): number {
   if (!above) return 0
-  // Without their output, tool calls are the rows of one list.
-  if (toolOutput === 'hidden' && above === 'tool' && below === 'tool') return 0
+  // Tool calls are the rows of one list.
+  if (above === 'tool' && below === 'tool') return 0
   return transcriptSpacing === 'compact' && COMPACT_TOUCHING.has(`${above}-${below}`) ? 0 : 1
 }
 
@@ -330,7 +330,7 @@ export function TurnView({
       (!silentOpening || entry.type === 'assistant' || entry.type === 'media') &&
       !(asking && isPendingQuestion(entry))
   )
-  const entries = settings.toolOutput === 'hidden' ? visibleEntries : groupToolEntries(visibleEntries)
+  const entries = settings.toolOutput === 'hidden' ? visibleEntries : groupToolEntries(visibleEntries, active)
   const blocks: TurnBlock[] = []
   if ((turn.prompt || turn.attachments?.length) && turn.source !== 'background') {
     blocks.push({
@@ -405,7 +405,8 @@ type TranscriptEntry =
       entries: readonly ToolEntry[]
     }
 
-function groupToolEntries(entries: readonly ChatEntry[]): TranscriptEntry[] {
+/** Several tool calls in a row close into one line, in an active turn only once something follows them. */
+function groupToolEntries(entries: readonly ChatEntry[], active: boolean): TranscriptEntry[] {
   const grouped: TranscriptEntry[] = []
   let tools: ToolEntry[] = []
   const flushTools = (): void => {
@@ -424,6 +425,7 @@ function groupToolEntries(entries: readonly ChatEntry[]): TranscriptEntry[] {
     flushTools()
     grouped.push(entry)
   }
+  if (active) return [...grouped, ...tools]
   flushTools()
   return grouped
 }
