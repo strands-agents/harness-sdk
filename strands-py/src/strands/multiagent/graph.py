@@ -1513,7 +1513,8 @@ class Graph(MultiAgentBase):
             "execution_count": self.state.execution_count,
             "execution_time": self._execution_time_with_active_interval(self.state.execution_time),
             "_internal_state": {
-                "interrupt_state": self._interrupt_state.to_dict(),
+                # Interrupt context holds node messages, which can carry image or document bytes.
+                "interrupt_state": encode_bytes_values(self._interrupt_state.to_dict()),
             },
         }
 
@@ -1533,7 +1534,7 @@ class Graph(MultiAgentBase):
         """
         if "_internal_state" in payload:
             internal_state = payload["_internal_state"]
-            self._interrupt_state = _InterruptState.from_dict(internal_state["interrupt_state"])
+            self._interrupt_state = _InterruptState.from_dict(decode_bytes_values(internal_state["interrupt_state"]))
 
         if not payload.get("next_nodes_to_execute") and not payload.get("interrupted_nodes"):
             # Reset all nodes

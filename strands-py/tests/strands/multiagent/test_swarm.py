@@ -1340,6 +1340,36 @@ def test_swarm_serialize_deserialize_serialize_preserves_state():
     assert serialize2["execution_time"] == serialize1["execution_time"]
 
 
+def test_swarm_interrupt_with_image_bytes_resumes_through_file_session(tmp_path):
+    @tool(context=True)
+    def approve(tool_context) -> str:
+        """Ask for approval."""
+        return tool_context.interrupt("approval", reason="approve?")
+
+    task = [{"text": "look"}, {"image": {"format": "png", "source": {"bytes": b"\x89PNG"}}}]
+
+    def build(responses):
+        agent = Agent(name="a", tools=[approve], callback_handler=None, model=MockedModelProvider(responses))
+        session_manager = FileSessionManager(session_id="image-interrupt", storage_dir=str(tmp_path))
+        return Swarm([agent], session_manager=session_manager), agent
+
+    swarm, _ = build(
+        [
+            {"role": "assistant", "content": [{"toolUse": {"toolUseId": "t1", "name": "approve", "input": {}}}]},
+            {"role": "assistant", "content": [{"text": "unused"}]},
+        ]
+    )
+    result = swarm(task)
+    assert result.status == Status.INTERRUPTED
+
+    resumed_swarm, resumed_agent = build([{"role": "assistant", "content": [{"text": "approved"}]}])
+    responses = [{"interruptResponse": {"interruptId": result.interrupts[0].id, "response": "yes"}}]
+    resumed_result = resumed_swarm(responses)
+
+    assert resumed_result.status == Status.COMPLETED
+    assert resumed_agent.messages[0]["content"][-1]["image"]["source"]["bytes"] == b"\x89PNG"
+
+
 def test_swarm_checkpoint_persists_in_flight_execution_time():
     """A mid-run per-node checkpoint persists elapsed time so a resumed swarm keeps its timeout budget.
 
