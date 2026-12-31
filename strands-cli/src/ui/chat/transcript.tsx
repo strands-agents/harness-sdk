@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { Box, measureElement, type DOMElement } from '#ink'
 import { type ChatNotice, type ChatSnapshot } from './controller.js'
 import { type ChatTurn } from '../../agent/types.js'
@@ -102,8 +102,17 @@ export function transcriptWindow(
 
 const EMPTY_TOOL_GROUPS: ReadonlySet<string> = new Set()
 
+interface TurnUnit {
+  turn: ChatTurn
+  notices: readonly ChatNotice[]
+  heightKey: string
+}
+
 interface TranscriptMeasurementCache {
-  completed: Map<string, { turn: ChatTurn; heightKey: string; height: number }>
+  /** A height from another layout, such as another width, is an estimate until the turn is measured again. */
+  completed: Map<string, { turn: ChatTurn; heightKey: string; layout: string; height: number }>
+  /** The layout of the measured render. */
+  layout: string | undefined
   rootHeight: number
   activeTurnId: string | undefined
   activeHeight: number
@@ -123,6 +132,12 @@ const MAX_MEASUREMENT_RENDERS = 4
 
 const COVERED_ROWS_GROW = 1000
 
+/** About the rows of turns that are measured out of sight at a time, so that keys do not wait for all of them. */
+const OUT_OF_SIGHT_ROWS = 250
+const OUT_OF_SIGHT_PAUSE_MS = 5
+/** While the edge of the window is dragged, only what is visible is laid out. */
+const RESIZE_SETTLE_MS = 80
+
 function noticesKey(notices: readonly ChatNotice[]): string {
   return notices
     .map((notice) => [notice.id, notice.status, notice.text, notice.taskId ?? ''].join('\u001f'))
@@ -138,10 +153,37 @@ function expandedKey({ entries }: ChatTurn, expanded: ReadonlySet<string>): stri
     .join('\u001f')
 }
 
-function measuredHeight(cache: TranscriptMeasurementCache, turn: ChatTurn, heightKey: string): number | undefined {
+function measuredHeight(cache: TranscriptMeasurementCache, { turn, heightKey }: TurnUnit): number | undefined {
   const measurement = cache.completed.get(turn.id)
   return measurement?.turn === turn && measurement.heightKey === heightKey ? measurement.height : undefined
 }
+
+function isEstimated(cache: TranscriptMeasurementCache, { turn }: TurnUnit, layout: string): boolean {
+  const measurement = cache.completed.get(turn.id)
+  return measurement !== undefined && measurement.layout !== layout
+}
+
+/** The ids of the next turns to measure out of sight: the ones closest to the window. */
+function nearestEstimated(
+  units: readonly TurnUnit[],
+  { start, end }: TranscriptWindow,
+  cache: TranscriptMeasurementCache,
+  layout: string
+): ReadonlySet<string> {
+  const ids = new Set<string>()
+  let rows = 0
+  for (let distance = 0; rows < OUT_OF_SIGHT_ROWS && distance < units.length; distance++) {
+    for (const unit of [units[start - 1 - distance], units[end + distance]]) {
+      if (!unit || !isEstimated(cache, unit, layout)) continue
+      ids.add(unit.turn.id)
+      rows += measuredHeight(cache, unit) ?? 0
+    }
+  }
+  return ids
+}
+
+const sumRows = (heights: readonly (number | undefined)[]): number =>
+  heights.reduce<number>((sum, height) => sum + (height ?? 0), 0)
 
 export const TranscriptViewport = memo(function TranscriptViewport({
   header,
@@ -197,21 +239,20 @@ export const TranscriptViewport = memo(function TranscriptViewport({
   const completedTurnRefs = useRef(new Map<string, DOMElement>())
   const maximumRef = useRef<number | undefined>(undefined)
   const renderedPlanRef = useRef<TranscriptLayoutPlan | undefined>(undefined)
-  const measurementRenders = useRef({ inputs: [] as unknown[], count: 0 })
+  const measurementRenders = useRef({ inputs: [] as unknown[], count: 0, margin: 0 })
   const [, setMeasurementVersion] = useState(0)
   const measurementKey = `${layoutKey}:${settings.transcriptSpacing}:${settings.showReasoning}:${settings.toolOutput}`
-  const cache = useMemo<TranscriptMeasurementCache>(
-    () => ({
-      completed: new Map(),
-      rootHeight: 0,
-      activeTurnId: undefined,
-      activeHeight: 0,
-      activeExpandedKey: '',
-      viewportHeight: 0,
-      rows: undefined,
-    }),
-    [measurementKey]
-  )
+  const [cache] = useState<TranscriptMeasurementCache>(() => ({
+    completed: new Map(),
+    layout: undefined,
+    rootHeight: 0,
+    activeTurnId: undefined,
+    activeHeight: 0,
+    activeExpandedKey: '',
+    viewportHeight: 0,
+    rows: undefined,
+  }))
+  const [outOfSight, setOutOfSight] = useState<{ layout: string; ids: ReadonlySet<string> }>()
   const { noticesByTurn, rootNotices } = useMemo(() => {
     const grouped = new Map<string, ChatNotice[]>()
     const roots: ChatNotice[] = []
@@ -230,7 +271,7 @@ export const TranscriptViewport = memo(function TranscriptViewport({
     }
     return { noticesByTurn: byTurn, rootNotices: roots }
   }, [notices])
-  const completedUnits = useMemo(
+  const completedUnits = useMemo<readonly TurnUnit[]>(
     () =>
       turns.map((turn) => {
         const grouped = noticesByTurn.get(turn.id)
@@ -240,12 +281,18 @@ export const TranscriptViewport = memo(function TranscriptViewport({
     [expandedToolGroups, noticesByTurn, turns]
   )
   const activeExpandedKey = activeTurn ? expandedKey(activeTurn, expandedToolGroups) : ''
+  const inputs = [measurementKey, completedUnits, activeTurn, activeExpandedKey, top, rows, header, settings]
+  if (inputs.some((input, index) => input !== measurementRenders.current.inputs[index])) {
+    measurementRenders.current = { inputs, count: 0, margin: 0 }
+  }
   // Other rows can change the height of the header too, by less than a screen. Closed output can shrink the active turn
   // by all it has.
   const margin =
-    (cache.rows === rows ? 0 : (rows ?? 0)) + (cache.activeExpandedKey === activeExpandedKey ? 0 : cache.activeHeight)
+    (cache.rows === rows && cache.layout === measurementKey ? 0 : (rows ?? 0)) +
+    (cache.activeExpandedKey === activeExpandedKey ? 0 : cache.activeHeight) +
+    measurementRenders.current.margin
   const plan = planTranscriptLayout(
-    completedUnits.map((unit) => measuredHeight(cache, unit.turn, unit.heightKey)),
+    completedUnits.map((unit) => measuredHeight(cache, unit)),
     cache.rootHeight,
     cache.activeTurnId === activeTurn?.id ? cache.activeHeight : 0,
     cache.viewportHeight,
@@ -255,10 +302,13 @@ export const TranscriptViewport = memo(function TranscriptViewport({
   renderedPlanRef.current = plan
   const hasTurns = turns.length > 0 || activeTurn !== undefined
   const visibleUnits = completedUnits.slice(plan.window.start, plan.window.end)
-  const inputs = [cache, completedUnits, activeTurn, activeExpandedKey, top, rows, header, settings]
-  if (inputs.some((input, index) => input !== measurementRenders.current.inputs[index])) {
-    measurementRenders.current = { inputs, count: 0 }
-  }
+  const hiddenUnits =
+    outOfSight?.layout === measurementKey
+      ? completedUnits.filter(
+          (unit) =>
+            outOfSight.ids.has(unit.turn.id) && isEstimated(cache, unit, measurementKey) && !visibleUnits.includes(unit)
+        )
+      : []
 
   const anchorShift = (contentElement: DOMElement): number => {
     if (top === undefined) {
@@ -291,15 +341,16 @@ export const TranscriptViewport = memo(function TranscriptViewport({
         cache.completed.delete(id)
       }
     }
-    for (const unit of visibleUnits) {
+    // A turn that scrolls into view from above must not push down what is below it.
+    const scrolledTo = cache.layout === measurementKey && anchorRef.current?.top !== top ? top : undefined
+    let entered = 0
+    for (const unit of [...visibleUnits, ...hiddenUnits]) {
       const element = completedTurnRefs.current.get(unit.turn.id)
-      if (element) {
-        cache.completed.set(unit.turn.id, {
-          turn: unit.turn,
-          heightKey: unit.heightKey,
-          height: measureElement(element).height,
-        })
-      }
+      if (!element) continue
+      const { height } = measureElement(element)
+      const above = scrolledTo !== undefined && (rowWithin(element, contentRef.current) ?? 0) <= scrolledTo
+      if (above && visibleUnits.includes(unit)) entered += height - (measuredHeight(cache, unit) ?? height)
+      cache.completed.set(unit.turn.id, { turn: unit.turn, heightKey: unit.heightKey, layout: measurementKey, height })
     }
     cache.rootHeight = [headerRef.current, rootNoticesRef.current].reduce(
       (height, element) => height + (element ? measureElement(element).height : 0),
@@ -310,29 +361,72 @@ export const TranscriptViewport = memo(function TranscriptViewport({
     cache.activeExpandedKey = activeExpandedKey
     cache.viewportHeight = measureElement(viewportRef.current).height
     cache.rows = rows
-    const maximum = Math.max(0, measureElement(contentRef.current).height - cache.viewportHeight)
-    const shift = anchorShift(contentRef.current)
+    cache.layout = measurementKey
+    const heights = completedUnits.map((unit) => measuredHeight(cache, unit))
+    // What was measured out of sight changes the rows around the window in the next render, together with `top`.
+    const { start, end, before, after } = plan.window
+    const grownAbove = sumRows(heights.slice(0, start)) - before
+    const grownBelow = sumRows(heights.slice(end)) - after
+    const contentHeight = measureElement(contentRef.current).height + grownAbove + grownBelow
+    const maximum = Math.max(0, contentHeight - cache.viewportHeight)
+    const shift = anchorShift(contentRef.current) + (top === undefined ? 0 : grownAbove + entered)
     if (maximum !== maximumRef.current || shift !== 0) {
       maximumRef.current = maximum
       onMeasure?.(maximum, shift)
     }
-    const next = planTranscriptLayout(
-      completedUnits.map((unit) => measuredHeight(cache, unit.turn, unit.heightKey)),
-      cache.rootHeight,
-      cache.activeHeight,
-      cache.viewportHeight,
-      top
-    )
+    const next = planTranscriptLayout(heights, cache.rootHeight, cache.activeHeight, cache.viewportHeight, top)
+    const renders = measurementRenders.current
+    // Turns that got much shorter leave rows for more of them. Each render measures some, so this ends.
+    const incomplete = completedUnits
+      .slice(next.window.start, next.window.end)
+      .some((unit) => isEstimated(cache, unit, measurementKey))
+    renders.margin = incomplete ? Math.max(cache.viewportHeight, renders.margin * 2) : 0
     if (
-      sameTranscriptLayoutPlan(renderedPlanRef.current!, next) ||
-      measurementRenders.current.count >= MAX_MEASUREMENT_RENDERS
+      !incomplete &&
+      (sameTranscriptLayoutPlan(renderedPlanRef.current!, next) || renders.count >= MAX_MEASUREMENT_RENDERS)
     ) {
       return
     }
-    measurementRenders.current.count++
+    renders.count++
     setMeasurementVersion((version) => version + 1)
   }
   useLayoutEffect(measureLayout)
+
+  const started = outOfSight?.layout === measurementKey
+  // New heights move the rows of a selection, so they wait for its end.
+  const measuresMore =
+    !held && !selection?.length && completedUnits.some((unit) => isEstimated(cache, unit, measurementKey))
+  useEffect(() => {
+    if (!measuresMore) return undefined
+    const timer = setTimeout(
+      () =>
+        setOutOfSight({
+          layout: measurementKey,
+          ids: nearestEstimated(completedUnits, renderedPlanRef.current!.window, cache, measurementKey),
+        }),
+      started ? OUT_OF_SIGHT_PAUSE_MS : RESIZE_SETTLE_MS
+    )
+    return (): void => clearTimeout(timer)
+  }, [measuresMore, measurementKey, outOfSight])
+
+  const completedTurn = ({ turn, notices: turnNotices }: TurnUnit, visible: boolean): ReactElement => (
+    <Box
+      key={turn.id}
+      ref={(element) => {
+        registerElement(completedTurnRefs.current, turn.id, element)
+      }}
+      flexDirection="column"
+      flexShrink={0}
+    >
+      <CompletedTurnView
+        turn={turn}
+        settings={settings}
+        expandedToolGroups={expandedToolGroups}
+        {...(visible && onToolGroupElement ? { onToolGroupElement } : {})}
+      />
+      <Notices notices={turnNotices} />
+    </Box>
+  )
 
   // Flexbox pins the edge that must not move: the top while scrolled up, the bottom while following. A frame rendered
   // before measurement (a streamed chunk, a just-completed turn, a fresh mount) is then already in place.
@@ -365,24 +459,7 @@ export const TranscriptViewport = memo(function TranscriptViewport({
           </Box>
         )}
         {plan.window.before > 0 ? <Box height={plan.window.before} flexShrink={0} /> : null}
-        {visibleUnits.map(({ turn, notices: turnNotices }) => (
-          <Box
-            key={turn.id}
-            ref={(element) => {
-              registerElement(completedTurnRefs.current, turn.id, element)
-            }}
-            flexDirection="column"
-            flexShrink={0}
-          >
-            <CompletedTurnView
-              turn={turn}
-              settings={settings}
-              expandedToolGroups={expandedToolGroups}
-              {...(onToolGroupElement ? { onToolGroupElement } : {})}
-            />
-            <Notices notices={turnNotices} />
-          </Box>
-        ))}
+        {visibleUnits.map((unit) => completedTurn(unit, true))}
         {plan.window.after > 0 ? <Box height={plan.window.after} flexShrink={0} /> : null}
         {activeTurn ? (
           <Box ref={activeTurnRef} flexDirection="column" flexShrink={0}>
@@ -401,6 +478,14 @@ export const TranscriptViewport = memo(function TranscriptViewport({
           <Box flexGrow={COVERED_ROWS_GROW} flexBasis={0} maxHeight={coveredBottomRows} />
         ) : null}
         <SelectionOverlay segments={selection} />
+        {hiddenUnits.length > 0 ? (
+          <Box position="absolute" width="100%" height={0} overflowY="hidden">
+            {/* Without a second box, the turns would be measured as if they had no rows. */}
+            <Box position="absolute" width="100%" flexDirection="column">
+              {hiddenUnits.map((unit) => completedTurn(unit, false))}
+            </Box>
+          </Box>
+        ) : null}
       </Box>
     </Box>
   )
