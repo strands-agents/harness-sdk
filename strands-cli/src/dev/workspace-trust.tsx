@@ -25,7 +25,7 @@ function WorkspaceTrustPrompt({ directory, entrypoint, onAnswer }: WorkspaceTrus
       </Text>
       <Text dimColor>{sanitizeTerminalText(`Workspace: ${directory}`)}</Text>
       <Text dimColor>{sanitizeTerminalText(`Harness: ${entrypoint}`)}</Text>
-      <Text>Its .config is new or changed since strands dev last created or trusted it.</Text>
+      <Text>Its workspace file is new or changed since strands dev last created or trusted it.</Text>
       <Text>Trusting it lets strands dev build and run its harness and apply its settings and permissions.</Text>
       <Text> </Text>
       <Text dimColor>y trust · n / Enter cancel</Text>

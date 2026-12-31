@@ -510,24 +510,24 @@ const workspaceNotTrusted = (directory: string, reason: string): DevFailure =>
       'Dev workspace is not trusted.',
       `Folder: ${sanitizeTerminalText(directory)}`,
       `Reason: ${reason}`,
-      'Next: Run strands dev in a terminal and trust this workspace, or create your own with --agent <path>.',
+      'Next: Run strands dev in a terminal and trust this workspace, or pass --agent <path> --workspace <new folder>.',
     ].join('\n'),
     undefined
   )
 
-/** Asks before opening a `.config` this user did not create, since it picks the harness to run and its permissions. */
+/** Asks before opening a workspace file this user did not create, since it picks the harness to run and its permissions. */
 const confirmWorkspaceTrust = async (
-  { directory, entrypoint }: { directory: string; entrypoint: string },
+  { directory, entrypoint, file }: { directory: string; entrypoint: string; file: string },
   screen: StartupScreen | undefined
 ): Promise<void> => {
   // Only the user writes under ~/.strands, which holds the Base CLI workspace.
   if (containsPath(canonicalPath(strandsUserPath()), directory)) return
-  const contents = await readFile(join(directory, '.config'))
+  const contents = await readFile(file)
   if (await isDevWorkspaceTrusted(directory, contents)) return
   if (!screen)
     throw workspaceNotTrusted(
       directory,
-      'Its .config is new or changed since strands dev last created or trusted it, and asking needs a terminal.'
+      'Its workspace file is new or changed since strands dev last created or trusted it, and asking needs a terminal.'
     )
   const { askWorkspaceTrust } = await import('./workspace-trust.js')
   const trusted = await askWorkspaceTrust(screen, directory, entrypoint)
@@ -586,7 +586,16 @@ export const prepareDevRun = async (
     const persisted = await readDevWorkspace(selected.directory ?? selected.root)
     const bound = persisted?.root === selected.root ? persisted : selected
     const existing = await readWorkspaceBinding(resolve(bound.directory ?? target))
-    if (existing) await confirmWorkspaceTrust(existing, screen)
+    if (existing) await confirmWorkspaceTrust({ ...existing, file: join(existing.directory, '.config') }, screen)
+    else if (persisted && !persisted.directory)
+      await confirmWorkspaceTrust(
+        {
+          directory: persisted.root,
+          entrypoint: persisted.entrypoint,
+          file: join(persisted.root, '.strands', 'config.json'),
+        },
+        screen
+      )
     await claims.claim(resolve(bound.directory ?? target))
     const main = await initializeWorkspaceBinding(bound, target)
     const workspace =

@@ -163,8 +163,8 @@ entrypoint of the project that the workspace binds, that entrypoint runs for one
 Without a terminal, select an existing workspace, an entrypoint, or a creation option explicitly. `strands dev init`
 prepares the workspace and exits without a model request.
 
-Dev opens a `.config` that it did not create on this machine, such as one in a cloned repository, only after you trust
-it. In a terminal, dev names the workspace and its harness and asks first. Without a terminal, dev stops with an error.
+Dev opens a `.config` or legacy `.strands/config.json` that it did not create on this machine, such as one in a cloned
+repository, only after you trust it. In a terminal, dev names the workspace and its harness and asks first. Without a terminal, dev stops with an error.
 Dev remembers each trusted workspace and the `.config` contents it approved in
 `~/.strands/cli/trusted-dev-workspaces.json`, and asks again when `.config` changes outside dev, for example after a
 `git pull`. A workspace under `~/.strands`,
