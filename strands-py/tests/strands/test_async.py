@@ -1,10 +1,12 @@
 """Tests for _async module."""
 
 import asyncio
+import gc
+import weakref
 
 import pytest
 
-from strands._async import run_async, track_run_async_task
+from strands._async import PerLoopLock, run_async, track_run_async_task
 
 
 def test_run_async_with_return_value():
@@ -81,3 +83,26 @@ async def test_run_async_skips_tracked_tasks_on_another_loop():
     assert task.done() is False
     release.set()
     await task
+
+
+def test_per_loop_lock_does_not_keep_a_loop_alive():
+    lock = PerLoopLock()
+
+    async def overlap():
+        async def hold():
+            async with lock:
+                await asyncio.sleep(0)
+
+        tasks = [asyncio.create_task(hold()) for _ in range(3)]
+        await asyncio.sleep(0)
+        tasks[1].cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    loop = asyncio.new_event_loop()
+    loop.run_until_complete(overlap())
+    loop.close()
+    loop_reference = weakref.ref(loop)
+    del loop
+    gc.collect()
+
+    assert loop_reference() is None
