@@ -3,7 +3,7 @@ import stringWidth from 'string-width'
 
 import { commandAssistance, isCommand, type LocalCommandSpec } from '../ui/chat/commands.js'
 import { isNewlineKey } from './keyboard.js'
-import { graphemes, sanitizeTerminalText } from './text.js'
+import { graphemes, sanitizeTerminalText, truncateText } from './text.js'
 
 export const MIN_PROMPT_HEIGHT = 4
 export const MIN_PROMPT_ROWS = 2
@@ -36,6 +36,38 @@ export function promptEditorHeight(
   return Math.min(maxHeight, Math.max(minimumHeight, rows.length + 2))
 }
 
+/**
+ * A file in the text of a message: a private character that tells which file it is, the label that people read, and an
+ * end mark. The editor treats all of it as one character. The same label typed by hand has no such characters.
+ */
+const FILE_MARKER = /([\u{100000}-\u{10fffc}][^\u{100000}-\u{10fffd}]*\u{10fffd})/gu
+const MAX_LABEL_WIDTH = 32
+
+export function fileMarker(id: number, label: string): string {
+  const clean = truncateText(label.replace(/[\u{100000}-\u{10fffd}]/gu, ''), MAX_LABEL_WIDTH - 2, true)
+  return `${String.fromCodePoint(0x100000 + id)}[${clean}]\u{10fffd}`
+}
+
+/** Each file marker in the text once, in order. */
+export function fileMarkers(text: string): string[] {
+  return [...new Set(text.match(FILE_MARKER))]
+}
+
+/** The text as people and models read it. */
+export function readableText(text: string): string {
+  return text.replace(FILE_MARKER, (marker) => marker.slice(2, -2))
+}
+
+/** What the cursor moves over: characters, and whole file markers. */
+export function editorUnits(text: string): string[] {
+  return splitFileMarkers(text).flatMap((part, index) => (index % 2 === 1 ? [part] : graphemes(part)))
+}
+
+/** The text around the file markers, with the markers at the odd places. */
+export function splitFileMarkers(text: string): string[] {
+  return text.split(FILE_MARKER)
+}
+
 export interface EditorState {
   input: string
   cursor: number
@@ -65,7 +97,7 @@ export function reduceInput(state: EditorState, character: string, key: Partial<
   if (key.escape && phase === 'running') {
     return { state, action: 'cancel' }
   }
-  const characters = graphemes(state.input)
+  const characters = editorUnits(state.input)
   if (isNewlineKey(character, key)) {
     return edit(state, characters, state.cursor, state.cursor, ['\n'])
   }
@@ -84,7 +116,7 @@ export function reduceInput(state: EditorState, character: string, key: Partial<
     const draft = state.historyIndex === state.history.length ? state.input : state.draft
     const input = state.history[historyIndex] ?? ''
     return {
-      state: { ...state, input, cursor: graphemes(input).length, historyIndex, draft },
+      state: { ...state, input, cursor: editorUnits(input).length, historyIndex, draft },
       action: 'none',
     }
   }
@@ -99,7 +131,7 @@ export function reduceInput(state: EditorState, character: string, key: Partial<
     const historyIndex = state.historyIndex + 1
     const input = historyIndex === state.history.length ? state.draft : (state.history[historyIndex] ?? '')
     return {
-      state: { ...state, input, cursor: graphemes(input).length, historyIndex },
+      state: { ...state, input, cursor: editorUnits(input).length, historyIndex },
       action: 'none',
     }
   }
@@ -148,6 +180,14 @@ export function reduceInput(state: EditorState, character: string, key: Partial<
   }
   if (character) {
     const clean = sanitizeTerminalText(character)
+    // A file marker comes with a space behind it, and people type one too.
+    if (
+      clean === ' ' &&
+      characters[state.cursor - 1] === ' ' &&
+      fileMarkers(characters[state.cursor - 2] ?? '').length
+    ) {
+      return { state, action: 'none' }
+    }
     if (clean) {
       return edit(state, characters, state.cursor, state.cursor, graphemes(clean))
     }
@@ -177,7 +217,7 @@ export function reduceInputSequence(
 
 export function completeSuggestion(state: EditorState, command: LocalCommandSpec): EditorState {
   const completed = command.replacement ?? `/${command.name} `
-  return updateInput(state, completed, graphemes(completed).length)
+  return updateInput(state, completed, editorUnits(completed).length)
 }
 
 export function submitEditor(state: EditorState, input: string): Extract<InputResult, { action: 'submit' | 'none' }> {
@@ -197,16 +237,31 @@ export function submitEditor(state: EditorState, input: string): Extract<InputRe
 export function restorePrompt(state: EditorState, prompt: string): EditorState {
   const recalled = browsingHistory(state) && state.input === state.history[state.historyIndex]
   const current = recalled
-    ? { ...state, input: state.draft, cursor: graphemes(state.draft).length, historyIndex: state.history.length }
+    ? { ...state, input: state.draft, cursor: editorUnits(state.draft).length, historyIndex: state.history.length }
     : state
   if (!current.input) {
-    return updateInput(current, prompt, graphemes(prompt).length)
+    return updateInput(current, prompt, editorUnits(prompt).length)
   }
   if (isCommand(prompt) && !isCommand(current.input)) {
     return updateInput(current, `${current.input}\n${prompt}`, current.cursor)
   }
   const prefix = prompt ? `${prompt}\n` : ''
-  return updateInput(current, prefix + current.input, graphemes(prefix).length + current.cursor)
+  return updateInput(current, prefix + current.input, editorUnits(prefix).length + current.cursor)
+}
+
+/** Puts a file marker at the cursor, apart from the words around it. */
+export function insertFileMarker(state: EditorState, marker: string): EditorState {
+  const characters = editorUnits(state.input)
+  const isSpace = (character: string | undefined): boolean => character !== undefined && /^\s/u.test(character)
+  const before = state.cursor === 0 || isSpace(characters[state.cursor - 1]) ? '' : ' '
+  const after = isSpace(characters[state.cursor]) ? '' : ' '
+  return edit(state, characters, state.cursor, state.cursor, [before, marker, after]).state
+}
+
+export function removeFileMarker(state: EditorState, marker: string): EditorState {
+  const without = (text: string): string => text.replaceAll(`${marker} `, '').replaceAll(marker, '')
+  const before = without(editorUnits(state.input).slice(0, state.cursor).join(''))
+  return updateInput(state, without(state.input), editorUnits(before).length)
 }
 
 export function promptViewport(
@@ -226,7 +281,7 @@ export function promptLayout(
   maxRows: number = MIN_PROMPT_ROWS
 ): { rows: PromptViewportRow[]; hiddenAbove: number; hiddenBelow: number } {
   const safeWidth = Math.max(1, width)
-  const characters = graphemes(input).map((character) =>
+  const characters = editorUnits(input).map((character) =>
     character === '\t' ? ' '.repeat(Math.min(4, safeWidth)) : sanitizeTerminalText(character) || '�'
   )
   const safeCursor = Math.max(0, Math.min(cursor, characters.length))
@@ -243,7 +298,7 @@ export function promptLayout(
       continue
     }
 
-    const characterWidth = stringWidth(character)
+    const characterWidth = stringWidth(readableText(character))
     if (columns > 0 && columns + characterWidth > safeWidth) {
       lines.push({ start, end: index })
       start = index
@@ -301,7 +356,7 @@ function edit(
   const prefix = [...characters.slice(0, start), ...insertion].join('')
   const next = prefix + characters.slice(end).join('')
   return {
-    state: updateInput(state, next, graphemes(prefix).length),
+    state: updateInput(state, next, editorUnits(prefix).length),
     action: 'none',
   }
 }
@@ -348,10 +403,10 @@ function moveCursor(state: EditorState, cursor: number): InputResult {
 
 function previousWord(characters: readonly string[], cursor: number): number {
   let index = cursor
-  while (index > 0 && /\s/u.test(characters[index - 1]!)) {
+  while (index > 0 && /^\s/u.test(characters[index - 1]!)) {
     index--
   }
-  while (index > 0 && !/\s/u.test(characters[index - 1]!)) {
+  while (index > 0 && !/^\s/u.test(characters[index - 1]!)) {
     index--
   }
   return index
@@ -359,10 +414,10 @@ function previousWord(characters: readonly string[], cursor: number): number {
 
 function nextWord(characters: readonly string[], cursor: number): number {
   let index = cursor
-  while (index < characters.length && !/\s/u.test(characters[index]!)) {
+  while (index < characters.length && !/^\s/u.test(characters[index]!)) {
     index++
   }
-  while (index < characters.length && /\s/u.test(characters[index]!)) {
+  while (index < characters.length && /^\s/u.test(characters[index]!)) {
     index++
   }
   return index

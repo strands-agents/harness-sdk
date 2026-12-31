@@ -1,7 +1,6 @@
 import type { Message } from '@strands-agents/sdk'
 import type { ComponentType } from 'react'
 import type {
-  ChatAttachmentSummary,
   ChatBackend,
   ChatBuiltinToolsRuntime,
   ChatConfigurationBaseline,
@@ -380,8 +379,8 @@ export interface ChatSnapshot {
   pendingSteering: readonly string[]
   queuedPrompts: readonly {
     id: string
+    /** What the user wrote, with its file markers; see `readableText`. */
     prompt: string
-    attachments?: readonly ChatAttachmentSummary[]
     source?: 'peer'
     from?: string
   }[]
@@ -508,7 +507,7 @@ export interface ChatControllerApi {
   takeHiddenUnsent?(): readonly QueuedMessage[]
   /** Keeps a waiting message from being sent until the user has finished its edit, which the next call tells. */
   editQueuedPrompt?(id: string | undefined): void
-  updateQueuedPrompt(id: string, prompt: string): boolean
+  updateQueuedPrompt(id: string, input: ChatInput): boolean
   removeQueuedPrompt(id: string): boolean
   moveQueuedPrompt(id: string, direction: -1 | 1): boolean
   cancel(): boolean

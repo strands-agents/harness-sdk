@@ -12,8 +12,8 @@ const CONTROLS = [
   ],
   [
     'Remove a file',
-    'Tab, then Enter',
-    'Click the ✕ beside a file, or press Tab to reach it and then Enter or Backspace. Esc returns to your draft. /file clear removes every file.',
+    'Backspace',
+    'Delete the name of the file in your message. Or click the ✕ below its preview, or press Tab to reach it and then Enter.',
   ],
   [
     'Queued message actions',
@@ -23,12 +23,12 @@ const CONTROLS = [
   [
     'Edit queued messages',
     'Alt+↑/↓',
-    'Select a queued message with Alt+↑/↓ or click Edit. Enter saves; Esc restores your draft. Click Delete or press Ctrl+D while editing to remove it. Saving empty text also removes messages without attachments.',
+    'Select a queued message with Alt+↑/↓ or click Edit. Enter saves; Esc restores your draft. Click Delete or press Ctrl+D while editing to remove it. Saving empty text also removes it.',
   ],
   [
     'Interrupt or exit',
     'Esc / Ctrl+C',
-    'Esc interrupts running work when no panel is open. If no response has appeared yet, your message and its files return to the prompt, above anything you typed since. Ctrl+C or Ctrl+D cancels busy work, or exits when idle.',
+    'Esc interrupts running work when no panel is open. If no response has appeared yet, your message returns to the prompt with its files, above anything you typed since. Ctrl+C or Ctrl+D cancels busy work, or exits when idle.',
   ],
   [
     'Browse commands',

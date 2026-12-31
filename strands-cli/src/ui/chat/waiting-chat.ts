@@ -151,14 +151,11 @@ export class WaitingChat implements ChatControllerApi {
     return true
   }
 
-  updateQueuedPrompt(id: string, prompt: string): boolean {
-    const text = prompt.trim()
-    const message = this._waiting.find((waiting) => waiting.id === id)
-    if (!message) return false
-    if (!text && message.input.attachments.length === 0) return this.removeQueuedPrompt(id)
-    this._wait(
-      this._waiting.map((waiting) => (waiting === message ? { id, input: { ...message.input, text } } : waiting))
-    )
+  updateQueuedPrompt(id: string, input: ChatInput): boolean {
+    const edited = normalizeChatInput(input)
+    if (!this._waiting.some((waiting) => waiting.id === id)) return false
+    if (!edited.text) return this.removeQueuedPrompt(id)
+    this._wait(this._waiting.map((waiting) => (waiting.id === id ? { id, input: edited } : waiting)))
     return true
   }
 
@@ -215,11 +212,7 @@ export class WaitingChat implements ChatControllerApi {
   }
 
   private _emit(): void {
-    const queuedPrompts = this._waiting.map(({ id, input }) => ({
-      id,
-      prompt: input.text,
-      ...(input.attachments.length > 0 ? { attachments: input.attachments } : {}),
-    }))
+    const queuedPrompts = this._waiting.map(({ id, input }) => ({ id, prompt: input.text }))
     this._snapshot = {
       ...this._chat,
       ...(this.error ? { panel: errorPanel(this.error) } : {}),

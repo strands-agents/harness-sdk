@@ -251,9 +251,15 @@ export interface ChatAttachmentSummary {
   kind: 'image' | 'document'
 }
 
-export interface ChatAttachment extends ChatAttachmentSummary {
+/** A file read for a message. Text files are sent as text, which every provider takes. */
+export interface LoadedFile extends ChatAttachmentSummary {
   path: string
-  content: { image: ImageBlockData } | { document: DocumentBlockData }
+  content: { image: ImageBlockData } | { document: DocumentBlockData } | { text: string }
+}
+
+export interface ChatAttachment extends LoadedFile {
+  /** Stands for the file in the text of its message; see `fileMarker`. */
+  marker: string
 }
 
 export interface ChatInputWithAttachments {

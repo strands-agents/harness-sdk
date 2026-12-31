@@ -309,7 +309,7 @@ export function TurnView({
       key: 'prompt',
       content: (
         <IncomingMessage settings={settings} {...(turn.source === 'peer' ? { from: turn.peer?.name ?? 'agent' } : {})}>
-          {turn.attachments?.length ? <AttachmentPreview attachments={turn.attachments} maxRows={3} /> : null}
+          {turn.attachments?.length ? <AttachmentPreview attachments={turn.attachments} /> : null}
           {turn.prompt ? <Text>{trimBlankLines(expandTabs(turn.prompt))}</Text> : null}
         </IncomingMessage>
       ),

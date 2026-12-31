@@ -85,16 +85,17 @@ describe('Escape after sending a message', () => {
   it('puts the message and its file back above the draft, ready to send again', async () => {
     const { prompts, press, screen } = await openHeld()
     await press('/file notes.txt', '\r')
-    await vi.waitFor(() => expect(screen()).toMatch(/notes\.txt.*13 B/u))
+    await vi.waitFor(() => expect(screen()).toContain('[notes.txt]'))
     await press('first try', '\r', 'and more')
     await vi.waitFor(() => expect(prompts).toHaveLength(1))
     await press('\u001b')
-    await vi.waitFor(() => expect(screen()).toMatch(/13 B.*\n.*first try.*\n.*and more▌/u))
+    await vi.waitFor(() => expect(screen()).toMatch(/\[notes.txt\] first try.*\n.*and more▌/u))
     await press('\r')
     await vi.waitFor(() => expect(prompts).toHaveLength(2))
     expect(prompts[1]).toMatchObject([
-      { text: 'first try\nand more' },
-      { document: { source: { text: 'fixture notes' } } },
+      { text: '[notes.txt]' },
+      { text: '<file name="notes.txt">\nfixture notes\n</file>' },
+      { text: ' first try\nand more' },
     ])
   })
 

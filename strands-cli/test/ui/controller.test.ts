@@ -3,6 +3,7 @@ import { setImmediate } from 'node:timers'
 import { Message, TextBlock, type ContentBlockData } from '@strands-agents/sdk'
 import { describe, expect, it, vi } from 'vitest'
 
+import { fileMarker } from '../../src/terminal/composer.js'
 import { ChatController } from '../../src/ui/chat/controller.js'
 import type { DevChatCommand, DevChatCommandContext, DevChatPanelView } from '../../src/ui/chat/controller.js'
 import { ConversationManager } from '../../src/ui/chat/conversations.js'
@@ -301,7 +302,7 @@ describe('ChatController', () => {
     expect(useExportedProject).not.toHaveBeenCalled()
   })
 
-  it('sends attachment content and keeps its display metadata on the turn', async () => {
+  it('sends a file after its marker, and shows the marker on the turn', async () => {
     const prompts: Array<string | ContentBlockData[]> = []
     const controller = new ChatController(
       idleBackend({
@@ -314,11 +315,13 @@ describe('ChatController', () => {
       })
     )
     const bytes = new Uint8Array([1, 2, 3])
+    const marker = fileMarker(0, 'Image #1')
 
     const turn = await controller.submit({
-      text: 'Describe this',
+      text: `Describe ${marker} briefly`,
       attachments: [
         {
+          marker,
           path: '/tmp/frog.png',
           name: 'frog.png',
           size: bytes.byteLength,
@@ -328,10 +331,11 @@ describe('ChatController', () => {
       ],
     })
 
-    expect(prompts).toEqual([[{ text: 'Describe this' }, { image: { format: 'png', source: { bytes } } }]])
+    expect(prompts).toEqual([
+      [{ text: 'Describe [Image #1]' }, { image: { format: 'png', source: { bytes } } }, { text: ' briefly' }],
+    ])
     expect(turn).toMatchObject({
-      prompt: 'Describe this',
-      attachments: [{ name: 'frog.png', size: 3, kind: 'image' }],
+      prompt: 'Describe [Image #1] briefly',
       entries: [{ type: 'assistant', text: 'I can see it.' }],
     })
   })
@@ -1243,40 +1247,26 @@ describe('ChatController', () => {
     )
     const first = controller.submit('first')
     await vi.waitFor(() => expect(prompts).toEqual(['first']))
-    const queued = controller.submit({
-      text: 'second',
-      attachments: [
-        {
-          path: '/tmp/notes.md',
-          name: 'notes.md',
-          size: 5,
-          kind: 'document',
-          content: { document: { name: 'notes md', format: 'md', source: { text: 'hello' } } },
-        },
-      ],
-    })
+    const marker = fileMarker(0, 'notes.md')
+    const attachments = [
+      { marker, path: '/tmp/notes.md', name: 'notes.md', size: 5, kind: 'document', content: { text: 'hello' } },
+    ] as const
+    const queued = controller.submit({ text: `second ${marker}`, attachments })
 
     const { id } = controller.getSnapshot().queuedPrompts[0]!
-    expect(controller.getSnapshot().queuedPrompts).toEqual([
-      {
-        id,
-        prompt: 'second',
-        attachments: [{ name: 'notes.md', size: 5, kind: 'document' }],
-      },
-    ])
-    expect(controller.updateQueuedPrompt(id, '')).toBe(true)
-    expect(controller.getSnapshot().queuedPrompts).toMatchObject([{ id, prompt: '' }])
+    expect(controller.updateQueuedPrompt(id, { text: marker, attachments })).toBe(true)
+    expect(controller.getSnapshot().queuedPrompts).toEqual([{ id, prompt: marker }])
 
     const followUp = controller.submit('follow-up')
     controller.moveQueuedPrompt(id, 1)
     expect(controller.steerQueued(id)).toBe(true)
     expect(queueSteering).not.toHaveBeenCalled()
-    expect(controller.getSnapshot().queuedPrompts.map(({ prompt }) => prompt)).toEqual(['', 'follow-up'])
+    expect(controller.getSnapshot().queuedPrompts.map(({ prompt }) => prompt)).toEqual([marker, 'follow-up'])
     release()
     await Promise.all([first, queued, followUp])
     expect(prompts).toEqual([
       'first',
-      [{ document: { name: 'notes md', format: 'md', source: { text: 'hello' } } }],
+      [{ text: '[notes.md]' }, { text: '<file name="notes.md">\nhello\n</file>' }],
       'follow-up',
     ])
   })
@@ -1868,9 +1858,10 @@ describe('ChatController', () => {
     await controller.submit(
       attachment
         ? {
-            text: '!describe this image',
+            text: `describe ${fileMarker(0, 'Image #1')}`,
             attachments: [
               {
+                marker: fileMarker(0, 'Image #1'),
                 path: '/tmp/image.png',
                 name: 'image.png',
                 size: 1,
@@ -3693,6 +3684,34 @@ describe('ChatController', () => {
     ])
   })
 
+  it.each(['/', '$'])('sends a file with the skill that %s runs', async (prefix) => {
+    const prompts: unknown[] = []
+    const skill = { name: 'review', description: '', instructions: 'Inspect.', active: true }
+    const controller = new ChatController(
+      idleBackend({
+        async *stream(prompt) {
+          prompts.push(prompt)
+          yield { type: 'textDelta', text: 'done' }
+          return { stopReason: 'endTurn' }
+        },
+      }),
+      {
+        skills: { list: async () => [], activate: async () => ({ skill, content: 'Inspect.' }) },
+        skillNames: ['review'],
+      }
+    )
+    const marker = fileMarker(0, 'Image #1')
+    const content = { image: { format: 'png', source: { bytes: new Uint8Array([1]) } } } as const
+    const file: ChatAttachment = { marker, path: '/tmp/a.png', name: 'a.png', size: 1, kind: 'image', content }
+
+    await controller.submit({ text: `${prefix}review ${marker}`, attachments: [file] })
+
+    expect(prompts).toEqual([
+      [{ text: expect.stringMatching(/Inspect\.[^]*review \[Image #1\]$/u) as unknown }, content],
+    ])
+    expect(controller.getSnapshot().completedTurns[0]?.prompt).toBe(`${prefix}review [Image #1]`)
+  })
+
   it('runs a skill command and keeps its panel details reachable', async () => {
     const prompts: string[] = []
     const review = { name: 'review', description: 'Review code', instructions: 'Inspect carefully.', active: false }
@@ -4397,17 +4416,18 @@ describe('a message sent while a change is applied', () => {
 
   it('waits, and then goes to the agent with its file or runs as a shell command', async () => {
     const { controller, ran, finish } = changingModel()
-    const content = { document: { name: 'notes md', format: 'md', source: { text: 'hello' } } } as const
-    const file: ChatAttachment = { path: '/tmp/notes.md', name: 'notes.md', size: 5, kind: 'document', content }
+    const content = { image: { format: 'png', source: { bytes: new Uint8Array([1]) } } } as const
+    const marker = fileMarker(0, 'Image #1')
+    const file: ChatAttachment = { marker, path: '/tmp/a.png', name: 'a.png', size: 1, kind: 'image', content }
     const changing = controller.submit(`/model ${model}`)
-    const sent = [controller.submit({ text: 'read this', attachments: [file] }), controller.submit('!pwd')]
+    const sent = [controller.submit({ text: `read ${marker}`, attachments: [file] }), controller.submit('!pwd')]
     expect(await controller.setSettings({ updatePrompts: false })).toBe(true)
-    expect(controller.getSnapshot().queuedPrompts).toMatchObject([{ prompt: 'read this' }, { prompt: '!pwd' }])
+    expect(controller.getSnapshot().queuedPrompts).toMatchObject([{ prompt: `read ${marker}` }, { prompt: '!pwd' }])
     expect(ran).toEqual([])
 
     finish()
     await Promise.all([changing, ...sent])
-    expect(ran).toEqual([[{ text: 'read this' }, content], '!pwd'])
+    expect(ran).toEqual([[{ text: 'read [Image #1]' }, content], '!pwd'])
   })
 
   it('runs the messages when the change fails', async () => {

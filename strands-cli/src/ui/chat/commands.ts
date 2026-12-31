@@ -29,7 +29,7 @@ export const LOCAL_COMMANDS: readonly LocalCommandSpec[] = [
   },
   { name: 'tools', usage: '/tools', description: 'Choose the built-in tools the agent has' },
   { name: 'skills', usage: '/skills', description: 'Browse and run available skills' },
-  { name: 'file', usage: '/file [clear|<path>...]', description: 'Attach files to your next message' },
+  { name: 'file', usage: '/file [<path>...]', description: 'Attach files to your next message' },
   { name: 'mcp', usage: '/mcp', description: 'Show configured MCP servers and connection state' },
   { name: 'permissions', usage: '/permissions [default|bypass]', description: 'Configure tool approvals' },
   { name: 'voice', usage: '/voice [on|off|status]', description: 'Open the bidirectional voice supervisor' },
@@ -101,6 +101,13 @@ export function isCommand(input: string): boolean {
   return /^[!/$]/.test(text) && !PATH_OR_AMOUNT.test(text)
 }
 
+/** Whether attached files go with the text: they do with a message and a skill, not with another command. */
+export function takesFiles(input: string): boolean {
+  if (!isCommand(input)) return true
+  const name = parseCommandInvocation(input.trim())?.name.toLowerCase()
+  return name !== undefined && !LOCAL_COMMAND_NAMES.has(name)
+}
+
 export function parseCommandInvocation(
   input: string
 ): { prefix: '/' | '$'; name: string; token: string; argument: string } | undefined {
@@ -137,8 +144,6 @@ function argumentCompletions(command: string, argument: string): readonly LocalC
         ['typescript', 'View the TypeScript createHarness source'],
         ['python', 'View the Python create_harness source'],
       ])
-    case 'file':
-      return valueCompletions(command, argument, [['clear', 'Remove all attached files']])
     default:
       return []
   }

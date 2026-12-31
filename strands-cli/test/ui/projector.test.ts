@@ -1,6 +1,7 @@
 import { DocumentBlock, ImageBlock, Message, TextBlock } from '@strands-agents/sdk'
 import { describe, expect, it, vi } from 'vitest'
 
+import { attachedText } from '../../src/session/desktop-profile.js'
 import { TurnProjector, projectMessages } from '../../src/ui/chat/projector.js'
 import { peerMessageMetadata } from '../../src/agent/messaging.js'
 import { upgradeDesktopAgentProfileMessages } from '../../src/session/desktop-profile.js'
@@ -56,6 +57,23 @@ describe('TurnProjector', () => {
         entries: [{ type: 'assistant', text: 'Reviewed.' }],
       },
     ])
+  })
+
+  it('restores the sentence of a message without the content of its files', () => {
+    const [turn] = projectMessages([
+      new Message({
+        role: 'user',
+        content: [
+          new TextBlock('look at [Image #1]'),
+          new ImageBlock({ format: 'png', source: { bytes: new Uint8Array([1]) } }),
+          new TextBlock(', then fix [a.js]'),
+          new TextBlock(attachedText('a.js', 'secret()')),
+          new TextBlock(' please'),
+        ],
+      }),
+    ])
+    expect(turn).toMatchObject({ prompt: 'look at [Image #1], then fix [a.js] please' })
+    expect(turn).not.toHaveProperty('attachments')
   })
 
   it('preserves reasoning, assistant text, media, and tool activity in order', () => {

@@ -21,23 +21,22 @@ const thumbnails = new WeakMap<Uint8Array, Thumbnail>()
 const requested = new WeakMap<Uint8Array, Promise<Thumbnail | undefined>>()
 let queue: Promise<unknown> = Promise.resolve()
 
-/** The image shrunk to fit, once decoded; stays undefined for a format or file that cannot be decoded. */
-export function useThumbnail(request: ThumbnailRequest | undefined): Thumbnail | undefined {
-  // A file read again keeps its picture until the new one is ready.
-  const [latest, setLatest] = useState<Thumbnail>()
-  const bytes = request?.bytes
+/** The images shrunk to fit, each once it is decoded; undefined for a format or file that cannot be decoded. */
+export function useThumbnails(requests: readonly (ThumbnailRequest | undefined)[]): (Thumbnail | undefined)[] {
+  const [, redraw] = useState({})
   useEffect(() => {
-    if (!request) return
     let active = true
-    void loadThumbnail(request).then((thumbnail) => {
-      if (active) setLatest(thumbnail)
-    })
+    for (const request of requests) {
+      if (!request || thumbnails.has(request.bytes)) continue
+      void loadThumbnail(request).then((thumbnail) => {
+        if (active && thumbnail) redraw({})
+      })
+    }
     return (): void => {
       active = false
     }
-    // The bytes identify the image; the other fields follow from it.
-  }, [bytes])
-  return bytes && (thumbnails.get(bytes) ?? latest)
+  })
+  return requests.map((request) => request && thumbnails.get(request.bytes))
 }
 
 export function loadThumbnail(request: ThumbnailRequest): Promise<Thumbnail | undefined> {

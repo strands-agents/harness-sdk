@@ -6,8 +6,10 @@ import { TextDecoder } from 'node:util'
 
 import type { ContentBlockData, DocumentFormat, ImageFormat } from '@strands-agents/sdk'
 
-import type { ChatAttachment } from '../../agent/types.js'
+import type { ChatInputWithAttachments, LoadedFile } from '../../agent/types.js'
+import { attachedText } from '../../session/desktop-profile.js'
 import { splitArguments } from '../../terminal/arguments.js'
+import { readableText } from '../../terminal/composer.js'
 import { oneLine } from '../../terminal/text.js'
 
 const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
@@ -27,7 +29,6 @@ const IMAGE_SIGNATURES: readonly [ImageFormat, readonly (number | null)[]][] = [
 ]
 
 const BINARY_DOCUMENT_FORMATS = new Set<DocumentFormat>(['pdf', 'doc', 'docx', 'xls', 'xlsx'])
-const TEXT_DOCUMENT_FORMATS = new Set<DocumentFormat>(['csv', 'html', 'txt', 'md', 'json', 'xml'])
 
 /** `relative` is whether names relative to `cwd` count too. A dropped file always comes with its full path. */
 export async function filePathsFromPaste(input: string, cwd: string, relative = true): Promise<string[] | undefined> {
@@ -50,13 +51,13 @@ export async function filePathsFromPaste(input: string, cwd: string, relative = 
   return results.every(Boolean) ? paths : undefined
 }
 
-export async function loadAttachments(paths: readonly string[], cwd: string): Promise<ChatAttachment[]> {
+export async function loadAttachments(paths: readonly string[], cwd: string): Promise<LoadedFile[]> {
   if (paths.length === 0) {
     return []
   }
   checkLimits(paths.length, 0)
 
-  const attachments: ChatAttachment[] = []
+  const attachments: LoadedFile[] = []
   const seen = new Set<string>()
   let totalBytes = 0
   for (const input of paths) {
@@ -79,17 +80,11 @@ export async function loadAttachments(paths: readonly string[], cwd: string): Pr
   return attachments
 }
 
-/** Joins two attachment lists within the limits of one message; for a file in both, the later copy wins. */
-export function mergeAttachments(
-  first: readonly ChatAttachment[],
-  second: readonly ChatAttachment[]
-): ChatAttachment[] {
-  const merged = [...new Map([...first, ...second].map((attachment) => [attachment.path, attachment])).values()]
+export function checkAttachmentLimits(attachments: readonly LoadedFile[]): void {
   checkLimits(
-    merged.length,
-    merged.reduce((total, { size }) => total + size, 0)
+    attachments.length,
+    attachments.reduce((total, { size }) => total + size, 0)
   )
-  return merged
 }
 
 function checkLimits(count: number, bytes: number): void {
@@ -97,8 +92,18 @@ function checkLimits(count: number, bytes: number): void {
   if (bytes > MAX_TOTAL_ATTACHMENT_BYTES) throw new Error('Attachments exceed the 50 MB total limit.')
 }
 
-export function attachmentContent(text: string, attachments: readonly ChatAttachment[]): ContentBlockData[] {
-  return [...(text ? [{ text }] : []), ...attachments.map((attachment) => attachment.content)]
+/** The message for the model: each file follows the marker that names it. */
+export function attachmentContent({ text, attachments }: ChatInputWithAttachments): ContentBlockData[] {
+  const content: ContentBlockData[] = []
+  let rest = text
+  for (const { marker, name, content: file } of attachments) {
+    const end = rest.indexOf(marker) + marker.length
+    content.push({ text: readableText(rest.slice(0, end)) })
+    content.push('text' in file ? { text: attachedText(name, file.text) } : file)
+    rest = rest.slice(end)
+  }
+  if (rest.trim()) content.push({ text: readableText(rest) })
+  return content
 }
 
 function isFullPath(input: string): boolean {
@@ -113,7 +118,7 @@ function resolveFilePath(input: string, cwd: string): string {
   return isAbsolute(decoded) ? resolve(decoded) : resolve(cwd, decoded)
 }
 
-async function loadAttachment(path: string, size: number): Promise<ChatAttachment> {
+async function loadAttachment(path: string, size: number): Promise<LoadedFile> {
   const name = oneLine(basename(path)) || 'attachment'
   const extension = extname(path).slice(1).toLowerCase()
   const bytes = new Uint8Array(await readFile(path))
@@ -143,22 +148,7 @@ async function loadAttachment(path: string, size: number): Promise<ChatAttachmen
     }
   }
 
-  const text = decodeText(bytes, name)
-  const format = TEXT_DOCUMENT_FORMATS.has(extension as DocumentFormat) ? (extension as DocumentFormat) : 'txt'
-  return {
-    path,
-    name,
-    size,
-    kind: 'document',
-    content: {
-      document: {
-        name: documentName(name),
-        format,
-        source: { text },
-        ...(format === 'txt' && extension !== 'txt' ? { context: `Original filename: ${name}` } : {}),
-      },
-    },
-  }
+  return { path, name, size, kind: 'document', content: { text: decodeText(bytes, name) } }
 }
 
 function imageFormat(bytes: Uint8Array, name: string): ImageFormat {

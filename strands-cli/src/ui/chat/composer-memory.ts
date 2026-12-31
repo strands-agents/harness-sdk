@@ -1,14 +1,21 @@
 import type { Key } from '#ink'
 
-import type { ChatAttachment } from '../../agent/types.js'
-import { emptyEditor, reduceInputSequence, type EditorState } from '../../terminal/composer.js'
+import type { ChatAttachment, ChatInput, LoadedFile } from '../../agent/types.js'
+import {
+  emptyEditor,
+  fileMarker,
+  fileMarkers,
+  insertFileMarker,
+  reduceInputSequence,
+  type EditorState,
+} from '../../terminal/composer.js'
 import { normalizeLineBreaks } from '../../terminal/text.js'
+import { checkAttachmentLimits } from './attachments.js'
 import type { ChatControllerApi, QueuedMessage } from './types.js'
 import { TypingGuard } from './typing-guard.js'
 
 export interface ComposerDraft {
   editor: EditorState
-  attachments: readonly ChatAttachment[]
   /** The queued message that is in the box to be edited, and the draft that comes back after it. */
   editing?: { id: string; draft: EditorState } | undefined
 }
@@ -18,16 +25,17 @@ export interface ComposerDraft {
  * project's MCP configuration, and the agent, which a reload replaces.
  */
 export class ComposerMemory implements ComposerDraft {
-  /** The chat and the conversation that `editor` and `attachments` were typed in. */
+  /** The chat and the conversation that `editor` was typed in. */
   chat: ChatControllerApi | undefined
   conversationId: string | undefined
   editor = emptyEditor()
-  attachments: readonly ChatAttachment[] = []
   /** The drafts of the conversations that are not on screen. */
   readonly drafts = new Map<string | undefined, ComposerDraft>()
   editing: ComposerDraft['editing']
   /** Knows whether the user was typing when a question opened. */
   readonly guard = new TypingGuard()
+  /** Every file that a message got, also for its return from the history or the queue. The markers in a text name its files. */
+  private readonly _files = new Map<string, ChatAttachment>()
   private _restore: ((messages: readonly QueuedMessage[]) => void) | undefined
   private _returned: QueuedMessage[] = []
 
@@ -35,8 +43,37 @@ export class ComposerMemory implements ComposerDraft {
     this.editor = reduceInputSequence(this.editor, normalizeLineBreaks(character), key, 'idle').state
   }
 
+  filesIn(text: string): ChatAttachment[] {
+    return fileMarkers(text).flatMap((marker) => this._files.get(marker) ?? [])
+  }
+
+  message(text: string): ChatInput {
+    const attachments = this.filesIn(text)
+    return attachments.length > 0 ? { text, attachments } : text
+  }
+
+  /** Puts files at the cursor. One that the message already has is read again and keeps its marker. */
+  insertFiles(files: readonly LoadedFile[]): void {
+    const present = this.filesIn(this.editor.input)
+    const paths = new Set(files.map(({ path }) => path))
+    checkAttachmentLimits([...present.filter(({ path }) => !paths.has(path)), ...files])
+    for (const file of files) {
+      const marker = present.find(({ path }) => path === file.path)?.marker ?? this._newMarker(file)
+      this._files.set(marker, { ...file, marker })
+      this.editor = insertFileMarker(this.editor, marker)
+    }
+  }
+
+  private _newMarker({ kind, name }: LoadedFile): string {
+    if (kind === 'document') return fileMarker(this._files.size, name)
+    const { history, draft, input } = this.editor
+    const kept = this.filesIn([...history, draft, input, this.editing?.draft.input].join(''))
+    const numbers = kept.map((file) => (file.kind === 'image' ? Number(/#(\d+)/u.exec(file.marker)?.[1]) : 0))
+    return fileMarker(this._files.size, `Image #${Math.max(0, ...numbers) + 1}`)
+  }
+
   questionOpened(): void {
-    this.guard.questionOpened(this.editor.input !== '' || this.attachments.length > 0)
+    this.guard.questionOpened(this.editor.input !== '')
   }
 
   /** Puts unsent messages back in the message box, now or when the chat is next on screen. */

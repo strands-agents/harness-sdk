@@ -19,7 +19,7 @@ import {
   type CommandAssistance,
   type LocalCommandSpec,
 } from './commands.js'
-import { composerMaxRows, promptEditorHeight } from '../../terminal/composer.js'
+import { composerMaxRows, promptEditorHeight, readableText } from '../../terminal/composer.js'
 import type { ScreenSelectionSegment } from '../../terminal/mouse-input.js'
 import { VOICE_METER_WIDTH, voiceMeterFill } from '../../agent/voice.js'
 import {
@@ -386,7 +386,8 @@ function ChatViewContent({
     : Math.min(
         editorMaxHeight,
         promptEditorHeight(
-          input,
+          // A free row above the previews.
+          attachmentRows > 0 ? `${input}\n` : input,
           cursor,
           editorWidth,
           editorMaxRows,
@@ -1204,8 +1205,8 @@ function QueuedPromptSummary({
           prompt.source === 'peer'
             ? `Message from ${prompt.from ?? 'agent'}: ${prompt.prompt}`
             : editingId === prompt.id
-              ? `editing · Ctrl+D delete · ${queuedPromptLabel(prompt)}`
-              : queuedPromptLabel(prompt)
+              ? `editing · Ctrl+D delete · ${readableText(prompt.prompt)}`
+              : readableText(prompt.prompt)
         return (
           <Box key={prompt.id} height={1} flexShrink={0} paddingX={1}>
             <Box flexShrink={1} minWidth={0}>
@@ -1239,15 +1240,6 @@ function QueuedPromptSummary({
       })}
     </Box>
   )
-}
-
-function queuedPromptLabel(prompt: ChatSnapshot['queuedPrompts'][number]): string {
-  const files = prompt.attachments?.length
-  if (!files) {
-    return prompt.prompt
-  }
-  const attachmentLabel = `${files} attached ${files === 1 ? 'file' : 'files'}`
-  return prompt.prompt ? `${prompt.prompt} · ${attachmentLabel}` : attachmentLabel
 }
 
 function QueueButton({

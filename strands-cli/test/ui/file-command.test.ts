@@ -50,7 +50,7 @@ describe('/file', () => {
     input.write(`/file "${path}"`)
     await instance.waitUntilRenderFlush()
     input.write('\r')
-    await vi.waitFor(() => expect(frame()).toMatch(/frog notes\.md.*12 B/u))
+    await vi.waitFor(() => expect(frame()).toContain('[frog notes.md]'))
 
     input.write('Summarize this')
     await vi.waitFor(() => expect(frame()).toContain('Summarize this'))
@@ -58,19 +58,11 @@ describe('/file', () => {
 
     await vi.waitFor(() => expect(stream).toHaveBeenCalledOnce())
     expect(stream.mock.calls[0]?.[0]).toEqual([
-      { text: 'Summarize this' },
-      {
-        document: {
-          name: 'frog notes md',
-          format: 'md',
-          source: { text: '# Frog notes' },
-        },
-      },
+      { text: '[frog notes.md]' },
+      { text: '<file name="frog notes.md">\n# Frog notes\n</file>' },
+      { text: ' Summarize this' },
     ])
-    expect(controller.getSnapshot().completedTurns[0]).toMatchObject({
-      prompt: 'Summarize this',
-      attachments: [{ name: 'frog notes.md', kind: 'document' }],
-    })
+    expect(controller.getSnapshot().completedTurns[0]?.prompt).toBe('[frog notes.md] Summarize this')
   })
 
   it('treats a dragged or pasted file path as an attachment', async () => {
@@ -81,11 +73,11 @@ describe('/file', () => {
     const { input, frame, stream } = await mount(root)
 
     input.write(`\u001b[200~"${path}"\u001b[201~`)
-    await vi.waitFor(() => expect(frame()).toContain('frog.png'))
+    await vi.waitFor(() => expect(frame()).toContain('[Image #1]'))
     input.write('\r')
 
     await vi.waitFor(() => expect(stream).toHaveBeenCalledOnce())
-    expect(stream.mock.calls[0]?.[0]).toEqual([{ image: { format: 'png', source: { bytes } } }])
+    expect(stream.mock.calls[0]?.[0]).toEqual([{ text: '[Image #1]' }, { image: { format: 'png', source: { bytes } } }])
   })
 
   it('attaches a terminal-escaped drop and keeps the text already typed', async () => {
@@ -101,8 +93,59 @@ describe('/file', () => {
     input.write('\r')
 
     await vi.waitFor(() => expect(stream).toHaveBeenCalledOnce())
-    expect(stream.mock.calls[0]?.[0]).toMatchObject([{ text: 'Describe this' }, {}])
-    expect(sentTexts(stream)).toEqual(['content'])
+    expect(sentText(stream)).toMatch(/^Describe this \[.*AM\.txt\]<file name=".*AM\.txt">\ncontent\n<\/file>$/u)
+  })
+
+  it('sends a file at its place in the sentence, and again when the message comes back from the history', async () => {
+    const root = await temporaryDirectory('strands-file-command-')
+    await writeFile(join(root, 'one.txt'), 'content')
+    const { input, frame, instance, stream } = await mount(root)
+    for (const key of ['fix  now [one.txt]', '\u0001', ...'\u0006'.repeat(4)]) {
+      input.write(key)
+      await instance.waitUntilRenderFlush()
+    }
+    input.write(`\u001b[200~${join(root, 'one.txt')}\u001b[201~`)
+    await vi.waitFor(() => expect(frame()).toContain('✕'))
+    input.write('\r')
+    await vi.waitFor(() => expect(stream).toHaveBeenCalledOnce())
+    const sent = [
+      { text: 'fix [one.txt]' },
+      { text: '<file name="one.txt">\ncontent\n</file>' },
+      // Typed by hand, so only text.
+      { text: ' now [one.txt]' },
+    ]
+    expect(stream.mock.calls[0]?.[0]).toEqual(sent)
+
+    await vi.waitFor(() => expect(frame()).toContain('Done.'))
+    input.write('\u001b[A')
+    await vi.waitFor(() => expect(frame()).toContain('✕'))
+    input.write('\r')
+    await vi.waitFor(() => expect(stream).toHaveBeenCalledTimes(2))
+    expect(stream.mock.calls[1]?.[0]).toEqual(sent)
+  })
+
+  it('gives a command the path of a dropped file, and keeps a message that cannot be sent with its file', async () => {
+    const root = await temporaryDirectory('strands-file-command-')
+    const path = join(root, 'one.txt')
+    await writeFile(path, 'one')
+    const { controller, input, frame, instance } = await mount(root)
+    const submit = vi.spyOn(controller, 'submit')
+    input.write('!cat ')
+    await instance.waitUntilRenderFlush()
+    input.write(`\u001b[200~${path}\u001b[201~`)
+    await instance.waitUntilRenderFlush()
+    input.write('\r')
+    await vi.waitFor(() => expect(submit).toHaveBeenLastCalledWith(`!cat ${path}`))
+    controller.dismissPanel()
+
+    await send(input, instance, '/file one.txt')
+    await vi.waitFor(() => expect(frame()).toContain('✕'))
+    input.write('\u0001')
+    await instance.waitUntilRenderFlush()
+    await send(input, instance, '!cat ')
+    expect(submit).toHaveBeenCalledOnce()
+    controller.dismissPanel()
+    await vi.waitFor(() => expect(frame()).toContain('!cat [one.txt]'))
   })
 
   it('shows a PNG as colored blocks', async () => {
@@ -121,53 +164,27 @@ describe('/file', () => {
     }
   })
 
-  it('removes the file focused with Tab, and Backspace in the prompt only edits text', async () => {
+  it('removes the file focused with Tab, or with Backspace after its marker', async () => {
     const root = await temporaryDirectory('strands-file-command-')
     for (const name of ['one', 'two']) await writeFile(join(root, `${name}.txt`), name)
     const { input, frame, instance, stream } = await mount(root)
     await send(input, instance, '/file one.txt two.txt')
     await vi.waitFor(() => expect(frame()).toContain('two.txt'))
 
-    for (const key of ['a', '\u007f', '\u007f']) {
+    for (const key of ['\t', '\u007f']) {
       input.write(key)
       await instance.waitUntilRenderFlush()
     }
-    expect(frame()).toContain('one.txt')
-    for (const key of ['\t', '\t', '\u007f']) {
-      input.write(key)
-      await instance.waitUntilRenderFlush()
-    }
+    await vi.waitFor(() => expect(frame()).not.toContain('one.txt'))
+    expect(frame()).toContain('two.txt')
+    input.write('\u007f')
+    await instance.waitUntilRenderFlush()
+    input.write('\u007f')
     await vi.waitFor(() => expect(frame()).not.toContain('two.txt'))
 
     await send(input, instance, 'go')
     await vi.waitFor(() => expect(stream).toHaveBeenCalledOnce())
-    expect(sentTexts(stream)).toEqual(['one'])
-  })
-
-  it('keeps a file removed while another one loads', async () => {
-    const root = await temporaryDirectory('strands-file-command-')
-    for (const name of ['one', 'late']) await writeFile(join(root, `${name}.txt`), name)
-    const { input, frame, instance, stream } = await mount(root)
-    await send(input, instance, '/file one.txt')
-    await vi.waitFor(() => expect(frame()).toContain('one.txt'))
-    const gate = deferred<void>()
-    const load = attachmentFiles.loadAttachments
-    vi.spyOn(attachmentFiles, 'loadAttachments').mockImplementationOnce(async (paths, cwd) => {
-      const loaded = await load(paths, cwd)
-      await gate.promise
-      return loaded
-    })
-    await send(input, instance, '/file late.txt')
-    input.write('\t')
-    await instance.waitUntilRenderFlush()
-    input.write('\r')
-    await vi.waitFor(() => expect(frame()).not.toContain('one.txt'))
-    gate.resolve()
-    await vi.waitFor(() => expect(frame()).toContain('late.txt'))
-
-    await send(input, instance, 'go')
-    await vi.waitFor(() => expect(stream).toHaveBeenCalledOnce())
-    expect(sentTexts(stream)).toEqual(['late'])
+    expect(stream.mock.calls[0]?.[0]).toBe('go')
   })
 
   it('attaches a pasted file name only when the message box is empty', async () => {
@@ -188,14 +205,11 @@ describe('/file', () => {
     await vi.waitFor(() => expect(frame()).toMatch(/notes\.txt.*✕/u))
   })
 
-  it.each(['clear', 'submit'])('does not restore pending attachments after %s', async (action) => {
+  it('does not restore pending attachments after a message was sent', async () => {
     const root = await temporaryDirectory('strands-file-command-')
-    await writeFile(join(root, 'secret.txt'), 'secret')
     await writeFile(join(root, 'late.txt'), 'late')
     await writeFile(join(root, 'fresh.txt'), 'fresh')
     const { input, frame, instance, stream } = await mount(root)
-    await send(input, instance, '/file secret.txt')
-    await vi.waitFor(() => expect(frame()).toContain('secret.txt'))
     const gate = deferred<void>()
     const finished = deferred<void>()
     const load = attachmentFiles.loadAttachments
@@ -211,7 +225,7 @@ describe('/file', () => {
       return load(paths, cwd)
     })
     await send(input, instance, '/file late.txt')
-    await send(input, instance, action === 'clear' ? '/file clear' : 'first')
+    await send(input, instance, 'first')
     await send(input, instance, '/file fresh.txt')
     await vi.waitFor(() => expect(frame()).toContain('fresh.txt'))
     gate.resolve()
@@ -219,10 +233,11 @@ describe('/file', () => {
     await instance.waitUntilRenderFlush()
     await send(input, instance, 'second')
 
-    await vi.waitFor(() => expect(stream).toHaveBeenCalledTimes(action === 'clear' ? 1 : 2))
+    await vi.waitFor(() => expect(stream).toHaveBeenCalledTimes(2))
     expect(stream.mock.calls.at(-1)?.[0]).toEqual([
-      { text: 'second' },
-      { document: { name: 'fresh txt', format: 'txt', source: { text: 'fresh' } } },
+      { text: '[fresh.txt]' },
+      { text: '<file name="fresh.txt">\nfresh\n</file>' },
+      { text: ' second' },
     ])
   })
 
@@ -247,14 +262,10 @@ describe('/file', () => {
     await send(input, instance, 'both')
 
     await vi.waitFor(() => expect(stream).toHaveBeenCalledOnce())
-    expect(stream.mock.calls[0]?.[0]).toEqual([
-      { text: 'both' },
-      { document: { name: 'first txt', format: 'txt', source: { text: 'first' } } },
-      { document: { name: 'second txt', format: 'txt', source: { text: 'second' } } },
-    ])
+    expect(sentText(stream)).toMatch(/^\[first.txt\].*\nfirst\n.* \[second.txt\].*\nsecond\n.* both$/u)
   })
 
-  it('ignores a native picker result after attachments are cleared', async () => {
+  it('ignores a native picker result after the message was sent', async () => {
     const root = await temporaryDirectory('strands-file-command-')
     const { input, instance, stream } = await mount(root)
     const selection = deferred<string[]>()
@@ -266,17 +277,17 @@ describe('/file', () => {
         name: 'late.txt',
         size: 4,
         kind: 'document',
-        content: { document: { name: 'late txt', format: 'txt', source: { text: 'late' } } },
+        content: { text: 'late' },
       },
     ])
     await send(input, instance, '/file')
-    await send(input, instance, '/file clear')
+    await send(input, instance, 'first')
     selection.resolve([join(root, 'late.txt')])
     await instance.waitUntilRenderFlush()
     await send(input, instance, 'without files')
 
-    await vi.waitFor(() => expect(stream).toHaveBeenCalledOnce())
-    expect(stream.mock.calls[0]?.[0]).toBe('without files')
+    await vi.waitFor(() => expect(stream).toHaveBeenCalledTimes(2))
+    expect(stream.mock.calls[1]?.[0]).toBe('without files')
   })
 
   it('preserves paste, typing, and submit order while classifying a paste', async () => {
@@ -462,9 +473,8 @@ describe('/file', () => {
   })
 })
 
-function sentTexts(stream: ReturnType<typeof vi.fn<ChatBackend['stream']>>): unknown[] {
-  const [, ...files] = stream.mock.calls[0]![0] as { document: { source: { text: string } } }[]
-  return files.map(({ document }) => document.source.text)
+function sentText(stream: ReturnType<typeof vi.fn<ChatBackend['stream']>>): string {
+  return (stream.mock.calls[0]![0] as { text: string }[]).map(({ text }) => text).join('')
 }
 
 async function send(input: ReturnType<typeof ttyInput>, instance: Instance, text: string): Promise<void> {

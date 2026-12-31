@@ -365,16 +365,16 @@ export class ConversationManager implements ChatControllerApi {
   editQueuedPrompt(id: string | undefined): void {
     const { controller } = this._active
     // The queue cannot run a command of its own, so one runs here as soon as its edit is over.
-    for (const { id: waiting, prompt, attachments, source } of controller.getSnapshot().queuedPrompts) {
-      if (waiting === id || source === 'peer' || attachments || !managerCommandToken(prompt)) continue
+    for (const { id: waiting, prompt, source } of controller.getSnapshot().queuedPrompts) {
+      if (waiting === id || source === 'peer' || !managerCommandToken(prompt)) continue
       void this.submit(prompt)
       controller.removeQueuedPrompt(waiting)
     }
     controller.editQueuedPrompt(id)
   }
 
-  updateQueuedPrompt(id: string, prompt: string): boolean {
-    return this._active.controller.updateQueuedPrompt(id, prompt)
+  updateQueuedPrompt(id: string, input: ChatInput): boolean {
+    return this._active.controller.updateQueuedPrompt(id, input)
   }
 
   steerQueued(id?: string): boolean {

@@ -7,6 +7,7 @@ import { describe, expect, it, onTestFinished } from 'vitest'
 import { commandAssistance } from '../../src/ui/chat/commands.js'
 import {
   emptyEditor,
+  fileMarker,
   promptViewport,
   reduceInput,
   reduceInputSequence,
@@ -75,6 +76,23 @@ describe('editable text', () => {
       action: 'submit',
       prompt: 'Agent\u001b[31mRe!d',
     })
+  })
+})
+
+describe('a file marker', () => {
+  const marker = fileMarker(0, 'Image #1')
+  const at = (cursor: number): EditorState => ({ ...emptyEditor(), input: `see ${marker} now`, cursor })
+
+  it.each([
+    ['Backspace after it', 5, '', { backspace: true }],
+    ['word deletion', 5, 'w', { ctrl: true }],
+  ] as const)('goes as a whole with %s', (_name, cursor, character, key) => {
+    expect(reduceInput(at(cursor), character, key, 'idle').state).toMatchObject({ input: 'see  now', cursor: 4 })
+  })
+
+  it('is one step for the cursor', () => {
+    const after = reduceInput(at(4), '', { rightArrow: true }, 'idle').state
+    expect(reduceInput(after, '!', {}, 'idle').state.input).toBe(`see ${marker}! now`)
   })
 })
 

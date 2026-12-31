@@ -567,7 +567,7 @@ type `exit` or `quit`; in Ink, use `/exit`. Ctrl-D exits either interactive mode
 In Ink, Ctrl-C cancels an active turn or exits with status 130 when idle. The composer stays editable during a turn:
 Enter queues a follow-up, and Escape interrupts without discarding the current draft. Use Alt+↑/↓ or click Edit to edit
 a queued message. Enter saves and Esc restores your draft. Click Delete, or press Ctrl+D while editing, to remove it.
-Saving empty text deletes a message unless it has attachments. Tab and Shift+Tab focus the queue's Edit, Steer, Delete,
+Saving empty text deletes a message. Tab and Shift+Tab focus the queue's Edit, Steer, Delete,
 and reorder buttons; Enter activates the focused button and Esc returns to your draft. Steer redirects the running turn,
 or interrupts it and runs that queued message next when live steering is unavailable. Prefix an Ink input with `!` to
 run a shell command directly in the active workspace without invoking the model, for example `!git status`. Each command
@@ -890,7 +890,7 @@ These commands are local to the full-screen Ink UI:
 | `/rename [name]`               | Rename the active agent                                            |
 | `/sessions`                    | Browse and resume saved sessions                                   |
 | `/skills`                      | Browse available and active Agent Skills                           |
-| `/file [clear\|<paths>...]`    | Attach files to the next message                                   |
+| `/file [<paths>...]`           | Attach files to the next message                                   |
 | `/mcp`                         | Inspect MCP servers, read failure details, and retry connections   |
 | `/permissions`                 | Configure persistent tool approvals                                |
 | `/voice [on\|off\|status]`     | Open the bidirectional voice supervisor                            |
@@ -904,9 +904,10 @@ These commands are local to the full-screen Ink UI:
 Slash commands provide inline signatures and argument completion. Press Tab or Enter on a completion to replace the
 current argument token.
 
-Use `/file` to open the native macOS or Windows file picker, or pass one or more quoted paths directly. Dragging or
-pasting file paths into the composer attaches them too. Images, supported documents, and UTF-8 text files are sent with
-the next message; `/file clear` removes the draft attachments.
+Drag files into the message box, or paste their paths, to attach images, supported documents, and UTF-8 text files.
+Each file appears in your sentence as `[Image #1]` or `[notes.md]`, and the model gets it at that place. Delete this
+name, or click the ✕ below the preview, to remove the file. `/file` opens the native macOS or Windows file picker, or
+takes one or more quoted paths. In a line that starts with `!` or a built-in command, a dropped file is only its path.
 
 `/help` groups **Controls**, **Commands**, and **Available tools** in a searchable panel. Select a control or tool for
 its full text, drag to copy, and press Esc to return. Tool names and descriptions come from the active backend;

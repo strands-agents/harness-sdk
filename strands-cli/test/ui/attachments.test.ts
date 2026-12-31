@@ -3,13 +3,9 @@ import { join } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
-import {
-  attachmentContent,
-  filePathsFromPaste,
-  loadAttachments,
-  mergeAttachments,
-} from '../../src/ui/chat/attachments.js'
-import type { ChatAttachment } from '../../src/agent/types.js'
+import { attachmentContent, filePathsFromPaste, loadAttachments } from '../../src/ui/chat/attachments.js'
+import type { LoadedFile } from '../../src/agent/types.js'
+import { ComposerMemory } from '../../src/ui/chat/composer-memory.js'
 import { ChatController } from '../../src/ui/chat/controller.js'
 import { splitArguments } from '../../src/terminal/arguments.js'
 import { idleBackend } from '../fixtures/chat-backend.js'
@@ -57,23 +53,24 @@ describe('chat attachments', () => {
     ])
   })
 
-  it('merges attachments by path within the limits of one message', () => {
-    const file = (path: string, size = 1): ChatAttachment => ({
+  it('keeps a message within its limits, and counts a file that is dropped again once', () => {
+    const file = (path: string, size = 1): LoadedFile => ({
       path,
       name: path,
       size,
       kind: 'document',
-      content: { document: { name: path, format: 'txt', source: { text: String(size) } } },
+      content: { text: String(size) },
     })
-    const eleven = Array.from({ length: 11 }, (_, index) => file(`${index}`))
-
-    expect(mergeAttachments([file('a'), file('b')], [file('a', 2), file('c')])).toEqual([
-      file('a', 2),
-      file('b'),
-      file('c'),
-    ])
-    expect(() => mergeAttachments(eleven.slice(0, 6), eleven.slice(6))).toThrow('at most 10 files')
-    expect(() => mergeAttachments([file('a', 30 * 1024 * 1024)], [file('b', 30 * 1024 * 1024)])).toThrow('50 MB')
+    const composer = new ComposerMemory()
+    composer.insertFiles([file('a'), file('b')])
+    composer.insertFiles([file('a', 2)])
+    const { input } = composer.editor
+    expect(composer.filesIn(input)).toMatchObject([file('a', 2), file('b')])
+    expect(() => composer.insertFiles(Array.from({ length: 9 }, (_, index) => file(`${index}`)))).toThrow(
+      'at most 10 files'
+    )
+    expect(() => composer.insertFiles([file('c', 50 * 1024 * 1024)])).toThrow('50 MB')
+    expect(composer.editor.input).toBe(input)
   })
 
   it('leaves ordinary pasted text alone', async () => {
@@ -93,7 +90,7 @@ describe('chat attachments', () => {
       expect(cwd).toBe(root)
       await expect(filePathsFromPaste('notes.txt', cwd)).resolves.toEqual([path])
       await expect(loadAttachments(['notes.txt'], cwd)).resolves.toMatchObject([
-        { path, content: { document: { source: { text: 'fixture notes' } } } },
+        { path, content: { text: 'fixture notes' } },
       ])
     } finally {
       await controller.dispose()
@@ -116,18 +113,16 @@ describe('chat attachments', () => {
       { name: 'report.pdf', kind: 'document' },
       { name: 'agent.ts', kind: 'document' },
     ])
-    expect(attachmentContent('Review these', attachments)).toEqual([
-      { text: 'Review these' },
+    const composer = new ComposerMemory()
+    composer.insertFiles(attachments)
+    const text = composer.editor.input.trim()
+    expect(attachmentContent({ text, attachments: composer.filesIn(text) })).toEqual([
+      { text: '[Image #1]' },
       { image: { format: 'png', source: { bytes: PNG } } },
+      { text: ' [report.pdf]' },
       { document: { name: 'report pdf', format: 'pdf', source: { bytes: new Uint8Array([4, 5]) } } },
-      {
-        document: {
-          name: 'agent ts',
-          format: 'txt',
-          source: { text: 'export const frog = true\n' },
-          context: 'Original filename: agent.ts',
-        },
-      },
+      { text: ' [agent.ts]' },
+      { text: '<file name="agent.ts">\nexport const frog = true\n\n</file>' },
     ])
   })
 
@@ -161,7 +156,7 @@ describe('chat attachments', () => {
 
     expect(attachment).toMatchObject({
       kind: 'document',
-      content: { document: { format: 'txt', source: { text: 'ordinary UTF-8 notes' } } },
+      content: { text: 'ordinary UTF-8 notes' },
     })
   })
 

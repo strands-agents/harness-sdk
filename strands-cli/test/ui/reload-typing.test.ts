@@ -212,7 +212,7 @@ describe('typing while the agent reloads', () => {
     await vi.waitFor(() => expect(prompts).toEqual(['second']))
     await chat.press(ENTER)
     await vi.waitFor(() => expect(prompts).toHaveLength(2))
-    expect(prompts[1]).toMatchObject([{ text: 'first edited' }, { document: {} }])
+    expect(prompts[1]).toMatchObject([{ text: '[notes.md]' }, {}, { text: ' first edited' }])
     await chat.holds('draft')
   })
 

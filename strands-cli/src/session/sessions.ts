@@ -6,6 +6,7 @@ import { isMissingPathError } from '../paths.js'
 import { errorMessage, graphemes, oneLine, sanitizeTerminalText } from '../terminal/text.js'
 import { isRecord } from '../values.js'
 import type { SessionRootCatalog } from './catalog.js'
+import { isAttachedText } from './desktop-profile.js'
 
 /** The `session` option unpacked: `enabled` mirrors the harness toggle (`undefined` leaves the default on). */
 export interface SessionSettings {
@@ -446,6 +447,7 @@ function messagePreview(messages: readonly unknown[]): string | undefined {
     }
     const text = message.content
       .flatMap((block) => (isRecord(block) && typeof block.text === 'string' ? [block.text] : []))
+      .filter((text) => !isAttachedText(text))
       .join(' ')
     const normalized = oneLine(text)
     if (normalized) {

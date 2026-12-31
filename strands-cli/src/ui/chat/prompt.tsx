@@ -11,6 +11,8 @@ import {
   PROMPT_PADDING_WIDTH,
   promptEditorHeight,
   promptLayout,
+  readableText,
+  splitFileMarkers,
   type PromptViewportRow,
 } from '../../terminal/composer.js'
 import { shortNewlineKey } from '../../terminal/keyboard.js'
@@ -199,14 +201,6 @@ export function PromptEditor({
       hiddenAbove={hiddenAbove}
       hiddenBelow={hiddenBelow}
     >
-      {attachmentRows > 0 ? (
-        <DraftAttachments
-          attachments={attachments}
-          width={attachmentsWidth(width)}
-          editorMaxHeight={maxHeight}
-          {...(attachmentRemoval ? { removal: attachmentRemoval } : {})}
-        />
-      ) : null}
       {input ? (
         rows.map((row, index) => {
           const firstLine = index === 0 && hiddenAbove === 0
@@ -236,9 +230,19 @@ export function PromptEditor({
           </Text>
         </Box>
       )}
+      {attachmentRows > 0 ? (
+        <>
+          <Box flexGrow={1} />
+          <DraftAttachments
+            attachments={attachments}
+            width={attachmentsWidth(width)}
+            {...(attachmentRemoval ? { removal: attachmentRemoval } : {})}
+          />
+        </>
+      ) : null}
       <InputCursor
         row={cursorRow}
-        column={stringWidth(rows.find(({ current }) => current !== undefined)?.before ?? '')}
+        column={stringWidth(readableText(rows.find(({ current }) => current !== undefined)?.before ?? ''))}
       />
     </PromptSurface>
   )
@@ -539,16 +543,34 @@ function EditorRow({
   return (
     <Text wrap="truncate-end">
       {beforeHighlight ? <Text {...style}>{beforeHighlight}</Text> : null}
-      {row.before.slice(token.length)}
+      <MarkedText text={row.before.slice(token.length)} />
       {row.current === undefined ? null : (
         <Cursor
-          character={row.current}
+          character={readableText(row.current)}
           {...(currentOffset < token.length && highlight ? { color: highlight.color } : {})}
         />
       )}
       {afterHighlight ? <Text {...style}>{afterHighlight}</Text> : null}
-      {row.after.slice(afterHighlightLength)}
+      <MarkedText text={row.after.slice(afterHighlightLength)} />
       {hint ? <Text dimColor>{hint}</Text> : null}
     </Text>
+  )
+}
+
+/** Text of the message with its file markers in color. */
+function MarkedText({ text }: { text: string }): ReactElement {
+  const { accent } = useTheme()
+  return (
+    <>
+      {splitFileMarkers(text).map((part, index) =>
+        index % 2 === 1 ? (
+          <Text key={index} color={accent}>
+            {readableText(part)}
+          </Text>
+        ) : (
+          part
+        )
+      )}
+    </>
   )
 }

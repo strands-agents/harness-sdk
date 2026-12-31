@@ -75,6 +75,7 @@ import { modelControlErrorMessage, profileEffort } from '../../model/selection.j
 import { isExpiredModelCredential, isModelCredentialFailure } from '../../model/credential-failure.js'
 import { presentChatStream, type RunInOrder, type StreamPresentationOptions } from './stream-presentation.js'
 import { SCREEN_CONTEXT_CLOSE, SCREEN_CONTEXT_OPEN } from '../../session/desktop-profile.js'
+import { readableText } from '../../terminal/composer.js'
 import { errorMessage, oneLine, sanitizeTerminalText } from '../../terminal/text.js'
 import { canUseNativePicker, chooseDirectory } from '../../terminal/directory-picker.js'
 import { copyTerminalText } from '../../terminal/terminal.js'
@@ -804,12 +805,12 @@ export class ChatController implements ChatControllerApi {
     this._startPendingSubmissions()
   }
 
-  updateQueuedPrompt(id: string, prompt: string): boolean {
-    const normalized = prompt.trim()
+  updateQueuedPrompt(id: string, input: ChatInput): boolean {
+    const edited = normalizeChatInput(input)
     const pending = this._queuedPrompt(id)
     if (!pending) return false
-    if (!normalized && pending.input.attachments.length === 0) return this.removeQueuedPrompt(id)
-    pending.input = { ...pending.input, text: normalized }
+    if (!edited.text) return this.removeQueuedPrompt(id)
+    pending.input = edited
     this._emit()
     return true
   }
@@ -841,16 +842,13 @@ export class ChatController implements ChatControllerApi {
 
   private async _executeSubmission(input: ChatInput): Promise<ChatTurn | undefined> {
     const submission = normalizeChatInput(input)
-    const { text: prompt, attachments } = submission
-    if (attachments.length > 0) {
-      return this._runPrompt(submission)
-    }
+    const { text: prompt } = submission
     if (prompt.startsWith('!')) {
       return this._runShellCommand(prompt)
     }
     const directSkill = prompt.startsWith('$') ? parseCommandInvocation(prompt) : undefined
     if (directSkill) {
-      const turn = await this._activateSkillAndRun(directSkill.name, prompt)
+      const turn = await this._activateSkillAndRun(directSkill.name, submission)
       if (turn === null) {
         this._openError('unknown skill', `$${directSkill.name}`, 'Use /skills to list available skills.')
         return undefined
@@ -858,10 +856,10 @@ export class ChatController implements ChatControllerApi {
       return turn
     }
     if (prompt.startsWith('/') && isCommand(prompt)) {
-      await this._handleCommand(prompt)
+      await this._handleCommand(submission)
       return undefined
     }
-    return this._runPrompt(prompt)
+    return this._runPrompt(submission)
   }
 
   private async _runShellCommand(prompt: string): Promise<ChatTurn | undefined> {
@@ -889,9 +887,11 @@ export class ChatController implements ChatControllerApi {
     // A message typed beside an open panel may be about what the panel shows. A command or a skill brings its own request.
     const text =
       displayPrompt === undefined ? withScreenContext(submission.text, this._screenContext()) : submission.text
-    const prompt = submission.attachments.length === 0 ? text : attachmentContent(text, submission.attachments)
-    return this._runStream(displayPrompt ?? submission.text, this._backend.stream(prompt), 'model', {
-      sent: { text: displayPrompt ?? submission.text, attachments: submission.attachments },
+    const { attachments } = submission
+    const prompt = attachments.length === 0 ? text : attachmentContent({ text, attachments })
+    const written = displayPrompt ?? submission.text
+    return this._runStream(readableText(written), this._backend.stream(prompt), 'model', {
+      sent: { text: written, attachments },
     })
   }
 
@@ -978,14 +978,7 @@ export class ChatController implements ChatControllerApi {
   ): Promise<ChatTurn> {
     const turnId = `turn-${this._nextTurn++}`
     const [firstPeer, ...laterPeers] = peers
-    const projector = new TurnProjector(
-      turnId,
-      prompt,
-      this.name,
-      turnSource,
-      firstPeer?.message.from,
-      sent?.attachments
-    )
+    const projector = new TurnProjector(turnId, prompt, this.name, turnSource, firstPeer?.message.from)
     for (const { message } of laterPeers) projector.appendUserMessage(message.body, message.from)
     const usageGeneration = this._usageGeneration
     const presentationAbort = new AbortController()
@@ -1798,15 +1791,6 @@ export class ChatController implements ChatControllerApi {
       queuedPrompts: this._pendingSubmissions.map((pending) => ({
         id: pending.id,
         prompt: pending.kind === 'peer' ? pending.message.body : pending.input.text,
-        ...(pending.kind === 'user' && pending.input.attachments.length > 0
-          ? {
-              attachments: pending.input.attachments.map(({ name, size, kind }) => ({
-                name: sanitizeTerminalText(name),
-                size,
-                kind,
-              })),
-            }
-          : {}),
         ...(pending.kind === 'peer'
           ? {
               source: 'peer' as const,
@@ -1840,7 +1824,8 @@ export class ChatController implements ChatControllerApi {
     }
   }
 
-  private async _handleCommand(prompt: string): Promise<void> {
+  private async _handleCommand(input: ChatInputWithAttachments): Promise<void> {
+    const prompt = input.text
     const [command = '', ...rest] = prompt.slice(1).trim().split(/\s+/)
     const argument = rest.join(' ')
     switch (command.toLowerCase()) {
@@ -1939,7 +1924,7 @@ export class ChatController implements ChatControllerApi {
         if (devCommand?.skill) {
           const { skill, workflow, unavailable } = devCommand.skill
           const request = skillCommandRequest(devCommand.spec.name, workflow, prompt)
-          if ((await this._activateSkillAndRun(skill, prompt, request)) === null) {
+          if ((await this._activateSkillAndRun(skill, input, request)) === null) {
             this._openError('skill unavailable', `/${devCommand.spec.name}`, unavailable)
           }
           break
@@ -1948,7 +1933,7 @@ export class ChatController implements ChatControllerApi {
           this._openDevPanel(devCommand)
           break
         }
-        const turn = this._isSkillCommand(command) ? await this._activateSkillAndRun(command, prompt) : null
+        const turn = this._isSkillCommand(command) ? await this._activateSkillAndRun(command, input) : null
         if (turn === null) {
           this._openError('unknown command', `/${command}`, 'Type / to browse commands or use /skills to list skills.')
         }
@@ -2483,8 +2468,8 @@ export class ChatController implements ChatControllerApi {
 
   private async _activateSkillAndRun(
     name: string,
-    displayPrompt: string,
-    request = displayPrompt
+    { text, attachments }: ChatInputWithAttachments,
+    request = text
   ): Promise<ChatTurn | null | undefined> {
     if (!this._skills || this._backend.protocol !== 'strands') {
       return null
@@ -2500,7 +2485,7 @@ export class ChatController implements ChatControllerApi {
       this._skillDetails.set(skill.name, skill)
       // Start this submission before releasing queued work.
       this._resourceChanging = false
-      return this._runPrompt(skillInvocationPrompt(activation, request), displayPrompt)
+      return this._runPrompt({ text: skillInvocationPrompt(activation, request), attachments }, text)
     } catch (error) {
       this._openError('skill activation failed', name, errorMessage(error))
       return undefined

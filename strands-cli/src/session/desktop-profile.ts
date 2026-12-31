@@ -10,6 +10,8 @@ const PROFILE_GUARD =
 /** Around what an open panel showed when a message was typed beside it: for the agent, not for the transcript. */
 export const SCREEN_CONTEXT_OPEN = '<strands_dev_screen>'
 export const SCREEN_CONTEXT_CLOSE = '</strands_dev_screen>'
+const ATTACHED_FILE_OPEN = '<file name="'
+const ATTACHED_FILE_CLOSE = '</file>'
 const HIDDEN_DESKTOP_ENVELOPES = [
   [AGENT_PROFILE_OPEN, AGENT_PROFILE_CLOSE],
   ['<strands_session_recovery>', '</strands_session_recovery>'],
@@ -18,6 +20,16 @@ const HIDDEN_DESKTOP_ENVELOPES = [
   ['<strands_skill_activation>', '</strands_skill_activation>'],
   [SCREEN_CONTEXT_OPEN, SCREEN_CONTEXT_CLOSE],
 ] as const
+
+/** An attached text file, as the model gets it. */
+export function attachedText(name: string, text: string): string {
+  return `${ATTACHED_FILE_OPEN}${name}">\n${text}\n${ATTACHED_FILE_CLOSE}`
+}
+
+/** Whether a text of a saved message is an attached file and not what the user wrote. */
+export function isAttachedText(text: string): boolean {
+  return text.startsWith(ATTACHED_FILE_OPEN) && text.endsWith(ATTACHED_FILE_CLOSE)
+}
 
 export function upgradeDesktopAgentProfileMessages(messages: Message[]): Message[] {
   let changed = false

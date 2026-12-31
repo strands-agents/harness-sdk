@@ -2,7 +2,7 @@ import type { ContentBlock, Message } from '@strands-agents/sdk'
 
 import { readPeerMessageMetadata, type PeerMessage } from '../../agent/messaging.js'
 import { modelErrorMessage } from '../../model/credential-failure.js'
-import { visibleDesktopPrompt } from '../../session/desktop-profile.js'
+import { isAttachedText, visibleDesktopPrompt } from '../../session/desktop-profile.js'
 import { limitShellOutputChunk, SHELL_OUTPUT_LIMIT_NOTICE } from '../../terminal/shell-output.js'
 import { sanitizeTerminalText, sanitizeTerminalValue } from '../../terminal/text.js'
 import { projectMediaContent, projectS3Location, projectToolResultContent } from '../../agent/events.js'
@@ -43,21 +43,11 @@ export class TurnProjector {
     prompt: string,
     agentName = 'Strands harness',
     source?: ChatTurn['source'],
-    peer?: ChatTurn['peer'],
-    attachments?: readonly ChatAttachmentSummary[]
+    peer?: ChatTurn['peer']
   ) {
     this._turn = {
       id,
       prompt: sanitizeTerminalText(prompt),
-      ...(attachments?.length
-        ? {
-            attachments: attachments.map(({ name, size, kind }) => ({
-              name: sanitizeTerminalText(name),
-              size,
-              kind,
-            })),
-          }
-        : {}),
       agentName: sanitizeTerminalText(agentName),
       ...(source ? { source } : {}),
       ...(peer ? { peer: { ...peer } } : {}),
@@ -184,9 +174,6 @@ export class TurnProjector {
     return {
       id: this._turn.id,
       prompt: this._turn.prompt,
-      ...(this._turn.attachments
-        ? { attachments: this._turn.attachments.map((attachment) => ({ ...attachment })) }
-        : {}),
       agentName: this._turn.agentName,
       ...(this._turn.source ? { source: this._turn.source } : {}),
       ...(this._turn.peer ? { peer: { ...this._turn.peer } } : {}),
@@ -363,15 +350,11 @@ export function projectMessages(messages: readonly Message[], agentName = 'Stran
   for (const message of messages) {
     if (message.role === 'user') {
       const [peerMessage, ...laterPeerMessages] = readPeerMessageMetadata(message.metadata?.custom)
-      const restoredText = message.content
-        .filter((block) => block.type === 'textBlock')
-        .map((block) => sanitizeTerminalText(block.text))
-        .join('\n')
-        .trim()
+      const restoredText = restoredPrompt(message.content)
       const prompt =
         (peerMessage ? sanitizeTerminalText(peerMessage.body).trim() : undefined) ?? visibleDesktopPrompt(restoredText)
-      const attachments = message.content.flatMap((block) => {
-        const attachment = projectUserAttachment(block)
+      const attachments = message.content.flatMap((block, index) => {
+        const attachment = endsWithMarker(message.content[index - 1]) ? undefined : projectUserAttachment(block)
         return attachment ? [attachment] : []
       })
       if (prompt || attachments.length > 0) {
@@ -455,6 +438,22 @@ export function projectMessages(messages: readonly Message[], agentName = 'Stran
   }
   finish()
   return turns
+}
+
+/** Joins the parts of a message that its files split after their markers. */
+function restoredPrompt(content: readonly ContentBlock[]): string {
+  let prompt = ''
+  let previous: ContentBlock | undefined
+  for (const block of content) {
+    if (block.type !== 'textBlock' || (endsWithMarker(previous) && isAttachedText(block.text))) continue
+    prompt += `${previous && !endsWithMarker(previous) ? '\n' : ''}${sanitizeTerminalText(block.text)}`
+    previous = block
+  }
+  return prompt.trim()
+}
+
+function endsWithMarker(block: ContentBlock | undefined): boolean {
+  return block?.type === 'textBlock' && /\[[^\n]+\]$/u.test(block.text)
 }
 
 function projectUserAttachment(block: ContentBlock): ChatAttachmentSummary | undefined {

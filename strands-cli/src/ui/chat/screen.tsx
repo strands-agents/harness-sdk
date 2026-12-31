@@ -11,16 +11,11 @@ import { useApp, usePaste, useStdout, type DOMElement, type Key } from '#ink'
 import elementText from '#ink/element-text'
 import { useTerminalInput } from '../input.js'
 
-import type {
-  ChatAttachment,
-  ChatInputWithAttachments,
-  ChatConfigurationProject,
-  ChatConfigurationLanguage,
-} from '../../agent/types.js'
+import type { ChatInput, ChatConfigurationProject, ChatConfigurationLanguage } from '../../agent/types.js'
 import type { ChatControllerApi, ChatSnapshot, DevJobTarget } from './controller.js'
-import { commandAssistance, isCommand, parseCommandInvocation } from './commands.js'
+import { commandAssistance, isCommand, parseCommandInvocation, takesFiles } from './commands.js'
 import { listedBackgroundTasks } from './state.js'
-import { filePathsFromPaste, loadAttachments, mergeAttachments } from './attachments.js'
+import { checkAttachmentLimits, filePathsFromPaste, loadAttachments } from './attachments.js'
 import { splitArguments } from '../../terminal/arguments.js'
 import {
   AWS_PROFILE_TOGGLE,
@@ -39,8 +34,10 @@ import { useTerminalSize } from '../terminal-size.js'
 import {
   browsingHistory,
   completeSuggestion,
+  editorUnits,
   emptyEditor,
   reduceInputSequence,
+  removeFileMarker,
   restorePrompt,
   submitEditor,
   type EditorState,
@@ -120,6 +117,17 @@ interface InputQueue {
   panelId: string | undefined
 }
 
+function refusedFiles(input: ChatInput): string | undefined {
+  if (typeof input === 'string') return undefined
+  if (!takesFiles(input.text)) return 'This command takes no attached files. Type the path of the file instead.'
+  try {
+    checkAttachmentLimits(input.attachments)
+    return undefined
+  } catch (cause) {
+    return errorMessage(cause)
+  }
+}
+
 /** Adds input that no longer reaches the chat to the text in the box. */
 function insertUnread(editor: EditorState, { text, ...event }: PendingInput): EditorState {
   const key = event.kind === 'key' ? event.key : ({} as Key)
@@ -173,7 +181,6 @@ export function ChatApp({
   const [fadesIn] = useState(entranceFade)
   const [editor, setEditorState] = useState<EditorState>(composer.editor)
   const [inputRevision, setInputRevision] = useState(0)
-  const [attachments, setAttachmentState] = useState<readonly ChatAttachment[]>(composer.attachments)
   const [suggestionSelection, suggestionSelectionRef, setSuggestionSelection] = useLatestState(0)
   const [dismissedSuggestions, setDismissedSuggestions] = useState<string>()
   const [panelSelection, panelSelectionRef, setPanelSelection] = useLatestState(0)
@@ -308,17 +315,6 @@ export function ChatApp({
     },
     [composer, waitUntilRenderFlush]
   )
-  const setAttachments = useCallback(
-    (next: readonly ChatAttachment[]): void => {
-      composer.attachments = next
-      setAttachmentState(next)
-    },
-    [composer]
-  )
-  const clearAttachments = useCallback((): void => {
-    attachmentWorkRef.current = { pending: Promise.resolve() }
-    setAttachments([])
-  }, [setAttachments])
   /** Stops the work on a paste. What was meant for the message goes to the box as text. */
   const cancelPendingInput = useCallback((): void => {
     const pending = pendingInputRef.current
@@ -445,7 +441,7 @@ export function ChatApp({
       setEditor({
         ...currentEditor,
         input: prompt.prompt,
-        cursor: graphemes(prompt.prompt).length,
+        cursor: editorUnits(prompt.prompt).length,
         historyIndex: currentEditor.history.length,
         draft: prompt.prompt,
       })
@@ -463,7 +459,7 @@ export function ChatApp({
         if (editingQueuedPromptId === target.id) finishQueuedPromptEdit()
       } else if (target.action === 'steer') {
         if (editingQueuedPromptId === target.id) {
-          controller.updateQueuedPrompt(target.id, composer.editor.input)
+          controller.updateQueuedPrompt(target.id, composer.message(composer.editor.input))
           finishQueuedPromptEdit()
         }
         controller.steerQueued(target.id)
@@ -609,7 +605,7 @@ export function ChatApp({
     ...(composerHeight !== undefined ? { composerHeight } : {}),
     party,
     expandedToolGroups,
-    attachments,
+    attachments: composer.filesIn(editor.input),
     attachmentRemoval: {
       ...(focusedAttachment ? { focused: focusedAttachment } : {}),
       ...(hoveredAttachment ? { hovered: hoveredAttachment } : {}),
@@ -631,12 +627,12 @@ export function ChatApp({
   const registerFrogElement = useElementSetter(frogElement)
   const registerJumpToBottomElement = useElementSetter(jumpToBottomElement)
   const removeAttachment = useCallback(
-    (path: string): void => {
+    (marker: string): void => {
       setFocusedAttachment(undefined)
       setHoveredAttachment(undefined)
-      setAttachments(composer.attachments.filter((attachment) => attachment.path !== path))
+      setEditor(removeFileMarker(composer.editor, marker))
     },
-    [setAttachments]
+    [composer, setEditor]
   )
   const attachPaths = useCallback(
     (paths: readonly string[], work = attachmentWorkRef.current): Promise<void> => {
@@ -646,7 +642,8 @@ export function ChatApp({
         try {
           const loaded = await loadAttachments(paths, controllerRef.current.getSnapshot().runtime.cwd)
           if (work !== attachmentWorkRef.current) return
-          setAttachments(mergeAttachments(composer.attachments, loaded))
+          composer.insertFiles(loaded)
+          setEditor(composer.editor)
         } catch (cause) {
           if (work === attachmentWorkRef.current) {
             controllerRef.current.showError?.('attachment failed', errorMessage(cause))
@@ -655,20 +652,11 @@ export function ChatApp({
       })
       return work.pending
     },
-    [setAttachments]
+    [composer, setEditor]
   )
   const restoreMessage = useCallback(
-    ({ text, attachments: sent }: ChatInputWithAttachments): void => {
-      setEditor(restorePrompt(composer.editor, text))
-      if (sent.length === 0) return
-      // Restored at once, so an Enter in the same read sends them too.
-      try {
-        setAttachments(mergeAttachments(sent, composer.attachments))
-      } catch (cause) {
-        controller.showError?.('attachments not restored', errorMessage(cause))
-      }
-    },
-    [controller, setAttachments, setEditor]
+    (text: string): void => setEditor(restorePrompt(composer.editor, text)),
+    [composer, setEditor]
   )
   useLayoutEffect(() => {
     const reloaded = composer.chat !== controller
@@ -677,35 +665,25 @@ export function ChatApp({
     const draft = composer.drafts.get(snapshot.conversationId)
     if (reloaded) {
       // The reload closed the conversation that was on screen, so its draft moves to the one that is now.
-      if (draft) restoreMessage({ text: draft.editor.input, attachments: draft.attachments })
-      if (draft?.editing) restoreMessage({ text: draft.editing.draft.input, attachments: [] })
+      if (draft) restoreMessage(draft.editor.input)
+      if (draft?.editing) restoreMessage(draft.editing.draft.input)
     } else {
       cancelPendingInput()
-      const { editor, attachments, editing } = composer
-      composer.drafts.set(composer.conversationId, { editor, attachments, editing })
+      const { editor, editing } = composer
+      composer.drafts.set(composer.conversationId, { editor, editing })
       composer.editing = draft?.editing
       setEditor(draft?.editor ?? emptyEditor())
-      setAttachments(draft?.attachments ?? [])
     }
     composer.conversationId = snapshot.conversationId
     transcript.follow()
-  }, [
-    cancelPendingInput,
-    composer,
-    controller,
-    snapshot.conversationId,
-    restoreMessage,
-    setEditor,
-    setAttachments,
-    transcript,
-  ])
+  }, [cancelPendingInput, composer, controller, snapshot.conversationId, restoreMessage, setEditor, transcript])
   useLayoutEffect(
     () =>
       composer.onReturn((messages) => {
         const { editing, editor } = composer
         if (messages.some(({ id }) => id === editing?.id)) finishQueuedPromptEdit()
         for (const { id, input } of [...messages].reverse()) {
-          restoreMessage(id === editing?.id ? { ...input, text: editor.input } : input)
+          restoreMessage(id === editing?.id ? editor.input : input.text)
         }
       }),
     [composer, finishQueuedPromptEdit, restoreMessage]
@@ -719,10 +697,6 @@ export function ChatApp({
   )
   const handleFileCommand = useCallback(
     async (argument: string): Promise<void> => {
-      if (argument.trim().toLowerCase() === 'clear') {
-        clearAttachments()
-        return
-      }
       if (argument.trim()) {
         try {
           await attachPaths(splitArguments(argument))
@@ -747,17 +721,24 @@ export function ChatApp({
         }
       }
     },
-    [attachPaths, clearAttachments, controller]
+    [attachPaths, controller]
   )
   const dispatchPrompt = useCallback(
     (prompt: string): void => {
+      const input = composer.message(prompt)
+      const refusal = refusedFiles(input)
+      if (refusal) {
+        restoreMessage(prompt)
+        controller.showError?.('message not sent', refusal)
+        return
+      }
       // A message drops the question that holds the turn open; a command leaves it waiting.
       const panel = controller.getSnapshot().panel
       // A question no turn waits on (a finished run's review) stays, and then there is no turn to steer into.
       const message = prompt.trim() !== '' && !isCommand(prompt)
       const droppedQuestion = message && panel?.kind === 'dev' && panel.dropPending?.() === true
       if (editingQueuedPromptId) {
-        const updated = controller.updateQueuedPrompt(editingQueuedPromptId, prompt)
+        const updated = controller.updateQueuedPrompt(editingQueuedPromptId, input)
         finishQueuedPromptEdit()
         if (updated) return
       }
@@ -783,21 +764,16 @@ export function ChatApp({
         return
       }
       if (!isCommand(prompt)) {
-        const pendingAttachments = composer.attachments
-        clearAttachments()
-        if (pendingAttachments.length > 0) {
-          void controller.submit({ text: prompt, attachments: pendingAttachments })
-          return
-        }
+        attachmentWorkRef.current = { pending: Promise.resolve() }
         // Steering joins the turn still draining the dropped question, so the message is not shown as Queued.
-        if (droppedQuestion) {
+        if (droppedQuestion && typeof input === 'string') {
           void controller.steer(prompt)
           return
         }
       }
-      void controller.submit(prompt)
+      void controller.submit(input)
     },
-    [clearAttachments, controller, editingQueuedPromptId, finishQueuedPromptEdit, handleFileCommand, openUrl]
+    [composer, controller, editingQueuedPromptId, finishQueuedPromptEdit, handleFileCommand, openUrl, restoreMessage]
   )
   const finishFrog = useCallback((id: number): void => {
     setFrog((current) => (current?.id === id ? undefined : current))
@@ -1629,7 +1605,10 @@ export function ChatApp({
             !currentEditor.input.startsWith('/') &&
             (attachmentElements.size > 0 || queuedPromptElements.size > 0 || statuses.length > 0)))
       ) {
-        const files = composer.attachments.map(({ path }) => path).filter((path) => attachmentElements.has(path))
+        const files = composer
+          .filesIn(currentEditor.input)
+          .map(({ marker }) => marker)
+          .filter((marker) => attachmentElements.has(marker))
         const targets: (QueuedPromptTarget | 'status' | { file: string } | undefined)[] = [
           undefined,
           ...files.map((file) => ({ file })),
@@ -1744,10 +1723,6 @@ export function ChatApp({
           finishQueuedPromptEdit()
           return
         }
-        if (composer.attachments.length > 0) {
-          dispatchPrompt('')
-          return
-        }
       }
 
       const result = reduceInputSequence(currentEditor, character, key, phase)
@@ -1756,7 +1731,7 @@ export function ChatApp({
         dispatchPrompt(result.prompt)
       } else if (result.action === 'cancel') {
         const unanswered = controller.cancelAndRecall()
-        if (unanswered) restoreMessage(unanswered)
+        if (unanswered) restoreMessage(unanswered.text)
       }
     },
     [
@@ -1784,8 +1759,8 @@ export function ChatApp({
       transcript,
     ]
   )
-  const inputHandlerRef = useRef({ handleInput, editingQueuedPromptId, currentInputQueue })
-  inputHandlerRef.current = { handleInput, editingQueuedPromptId, currentInputQueue }
+  const inputHandlerRef = useRef({ handleInput, currentInputQueue })
+  inputHandlerRef.current = { handleInput, currentInputQueue }
   useTerminalInput(
     (text, key) => {
       const pending = currentInputQueue()
@@ -1820,7 +1795,7 @@ export function ChatApp({
         while (inputHandlerRef.current.currentInputQueue() === pending && pending.events.length > 0) {
           const next = pending.events[0]!
           const currentSnapshot = controllerRef.current.getSnapshot()
-          if (next.kind === 'paste' && !currentSnapshot.panel && !inputHandlerRef.current.editingQueuedPromptId) {
+          if (next.kind === 'paste' && !currentSnapshot.panel && takesFiles(composer.editor.input)) {
             const work = attachmentWorkRef.current
             // Among other text, a bare name is a word of the message.
             const boxEmpty = composer.editor.input.trim() === ''
