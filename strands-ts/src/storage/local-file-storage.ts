@@ -4,7 +4,7 @@ import type { Storage, StorageSearchResult } from './storage.js'
 
 import { StorageError } from '../errors.js'
 import { logger } from '../logging/logger.js'
-import { defaultSandbox } from '../sandbox/default.js'
+import { HOST_ENVIRONMENT } from '../sandbox/constants.js'
 import { warnOnce } from '../logging/warn-once.js'
 import { NAMESPACED, normalizeKey, normalizePrefix } from './storage.js'
 import { KeywordSearchStrategy } from './search/keyword.js'
@@ -108,17 +108,13 @@ async function hasLinkBelow(root: string, path: string): Promise<boolean> {
 }
 
 /**
- * Returns true if `sandbox` is the registered default host sandbox (none is registered in browsers).
+ * Returns true if `sandbox` is a `NotASandboxLocalEnvironment` (not a subclass), which runs on the host.
  *
  * @param sandbox - Sandbox to check
- * @returns Whether `sandbox` is the default sandbox
+ * @returns Whether `sandbox` is the host environment
  */
-function isDefaultSandbox(sandbox: Sandbox): boolean {
-  try {
-    return sandbox === defaultSandbox.get()
-  } catch {
-    return false
-  }
+function isHostEnvironment(sandbox: Sandbox): boolean {
+  return Object.hasOwn(sandbox.constructor, HOST_ENVIRONMENT)
 }
 
 /**
@@ -196,11 +192,11 @@ export class LocalFileStorage implements Storage {
       sandbox = sandboxOrConfig.sandbox
       strategy = sandboxOrConfig.searchStrategy
     }
+    if (sandbox && isHostEnvironment(sandbox)) sandbox = undefined
     // The overloads reject this at compile time; this check covers JavaScript callers and casts.
     if (sandbox && strategy && !isSandboxSafe(strategy)) {
       throw new Error(`${strategy.constructor.name} requires host filesystem access and cannot be used with a sandbox`)
     }
-    if (sandbox && isDefaultSandbox(sandbox)) sandbox = undefined
     this._baseDir = baseDir.replace(/\/{2,}/g, '/').replace(/(.)\/$/, '$1')
     this._rootDir = this._baseDir
     this._sandbox = sandbox
@@ -211,7 +207,7 @@ export class LocalFileStorage implements Storage {
    * Returns a storage instance whose I/O is routed through `sandbox`.
    *
    * Instances already bound to a sandbox return themselves unchanged, and so do unbound instances
-   * given the default host sandbox, keeping their host checks. A search strategy that
+   * given a `NotASandboxLocalEnvironment`, keeping their host checks. A search strategy that
    * requires host filesystem access is dropped with a warning, falling back to the keyword scan
    * (which reads through the sandbox).
    *
@@ -219,7 +215,7 @@ export class LocalFileStorage implements Storage {
    * @returns A new `LocalFileStorage` with the same base directory, routed through `sandbox`
    */
   forSandbox(sandbox: Sandbox): LocalFileStorage {
-    if (this._sandbox || isDefaultSandbox(sandbox)) return this
+    if (this._sandbox || isHostEnvironment(sandbox)) return this
     const strategy = this._searchStrategy
     if (strategy && !isSandboxSafe(strategy)) {
       logger.warn(

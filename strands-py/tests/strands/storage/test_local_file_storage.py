@@ -352,6 +352,14 @@ class TestLocalFileStorage:
         with pytest.raises(ValueError, match="requires host filesystem access"):
             LocalFileStorage(str(tmp_path), sandbox=sandbox, search_strategy=strategy)
 
+    def test_host_environment_keeps_host_fs_strategy(self, tmp_path):
+        strategy = MagicMock()
+        strategy.requires_host_fs = True
+        host = NotASandboxLocalEnvironment()
+
+        assert LocalFileStorage(str(tmp_path), search_strategy=strategy).for_sandbox(host)._search_strategy is strategy
+        assert LocalFileStorage(str(tmp_path), sandbox=host, search_strategy=strategy)._search_strategy is strategy
+
     def test_for_sandbox_drops_host_fs_strategy_with_warning(self, tmp_path):
         import warnings
 

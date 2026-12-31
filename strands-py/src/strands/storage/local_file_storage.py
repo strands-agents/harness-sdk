@@ -128,12 +128,12 @@ class LocalFileStorage:
                 automatically indexes entries and ``search()`` delegates to the
                 strategy instead of the default keyword scan.
         """
+        if type(sandbox) is NotASandboxLocalEnvironment:
+            sandbox = None
         if sandbox is not None and getattr(search_strategy, "requires_host_fs", False):
             raise ValueError(
                 f"{type(search_strategy).__name__} requires host filesystem access and cannot be used with a sandbox"
             )
-        if type(sandbox) is NotASandboxLocalEnvironment:
-            sandbox = None
         self._base_dir = os.path.normpath(base_dir)
         # Base directory of the storage this instance was namespaced from, or its own.
         self._root_dir = self._base_dir

@@ -4,7 +4,6 @@ import { QmdSearchStrategy } from '../search/qmd.js'
 import type { SearchStrategy } from '../search/types.js'
 import { NotASandboxLocalEnvironment } from '../../sandbox/not-a-sandbox-local-environment.js'
 import { SandboxPathNotFoundError } from '../../sandbox/errors.js'
-import { defaultSandbox } from '../../sandbox/default.js'
 import { logger } from '../../logging/logger.js'
 import { chmod, lstat, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -13,6 +12,9 @@ import { randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 
 // Lets a test fail or intercept one filesystem call; every other call goes to the real filesystem.
+// A subclass is not treated as the host environment, so storage routes its I/O through it.
+class RoutedSandbox extends NotASandboxLocalEnvironment {}
+
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>()
   return {
@@ -180,8 +182,7 @@ describe('LocalFileStorage', () => {
         await mkdir(rootDir, { recursive: true })
         await chmod(rootDir, root === 'private' ? 0o700 : 0o755)
       }
-      const target =
-        root === 'sandbox-bound' ? storage.forSandbox(new NotASandboxLocalEnvironment()) : new LocalFileStorage(rootDir)
+      const target = root === 'sandbox-bound' ? storage.forSandbox(new RoutedSandbox()) : new LocalFileStorage(rootDir)
 
       await target.write('key.txt', data)
 
@@ -294,20 +295,21 @@ describe('LocalFileStorage', () => {
         expect(await readdir(outsideDir)).toEqual(['secret.txt'])
       })
 
-      it('keeps the checks when bound to the default host sandbox', async () => {
+      it('keeps the checks when bound to the host environment', async () => {
         vi.spyOn(logger, 'warn').mockImplementation(() => {})
         await plantLinkedDirectory()
         const namespaced = storage.namespace('ns/linked')
+        const host = new NotASandboxLocalEnvironment()
 
-        expect(storage.forSandbox(defaultSandbox.get())).toBe(storage)
-        expect(namespaced.forSandbox(defaultSandbox.get())).toBe(namespaced)
-        await expect(storage.forSandbox(defaultSandbox.get()).list('ns/linked/')).rejects.toMatchObject({
+        expect(storage.forSandbox(host)).toBe(storage)
+        expect(namespaced.forSandbox(host)).toBe(namespaced)
+        await expect(storage.forSandbox(host).list('ns/linked/')).rejects.toMatchObject({
           name: 'StorageError',
         })
-        await expect(namespaced.forSandbox(defaultSandbox.get()).read('secret.txt')).rejects.toMatchObject({
+        await expect(namespaced.forSandbox(host).read('secret.txt')).rejects.toMatchObject({
           name: 'StorageError',
         })
-        await expect(new LocalFileStorage(rootDir, defaultSandbox.get()).list('ns/linked/')).rejects.toMatchObject({
+        await expect(new LocalFileStorage(rootDir, host).list('ns/linked/')).rejects.toMatchObject({
           name: 'StorageError',
         })
       })
@@ -468,7 +470,7 @@ describe('LocalFileStorage', () => {
     })
 
     it('routes I/O through a sandbox from config', async () => {
-      const sandbox = new NotASandboxLocalEnvironment()
+      const sandbox = new RoutedSandbox()
       const writeFile = vi.spyOn(sandbox, 'writeFile')
       const configured = new LocalFileStorage(baseDir, { sandbox })
 
@@ -477,7 +479,7 @@ describe('LocalFileStorage', () => {
     })
 
     it('treats SandboxPathNotFoundError from the sandbox as a missing key', async () => {
-      const sandbox = new NotASandboxLocalEnvironment()
+      const sandbox = new RoutedSandbox()
       vi.spyOn(sandbox, 'readFile').mockRejectedValue(new SandboxPathNotFoundError(`${baseDir}/missing.txt`))
       const sandboxed = new LocalFileStorage(baseDir, sandbox)
 
@@ -486,7 +488,7 @@ describe('LocalFileStorage', () => {
     })
 
     it('accepts a positional sandbox and search strategy', async () => {
-      const sandbox = new NotASandboxLocalEnvironment()
+      const sandbox = new RoutedSandbox()
       const writeFile = vi.spyOn(sandbox, 'writeFile')
       const strategy = fakeStrategy()
       const positional = new LocalFileStorage(baseDir, sandbox, strategy)
@@ -501,7 +503,7 @@ describe('LocalFileStorage', () => {
       const strategy = fakeStrategy()
       const configured = new LocalFileStorage(baseDir, { searchStrategy: strategy })
 
-      await configured.forSandbox(new NotASandboxLocalEnvironment()).search('one')
+      await configured.forSandbox(new RoutedSandbox()).search('one')
       await configured.namespace('sub').search('two')
       expect(strategy.search.mock.calls.map((call) => call[1])).toEqual(['one', 'two'])
     })
@@ -517,7 +519,7 @@ describe('LocalFileStorage', () => {
     })
 
     it('rejects a host filesystem strategy passed with a sandbox', () => {
-      const sandbox = new NotASandboxLocalEnvironment()
+      const sandbox = new RoutedSandbox()
       // @ts-expect-error the overloads reject this at compile time; the runtime check covers JS callers
       expect(() => new LocalFileStorage(baseDir, sandbox, new QmdSearchStrategy())).toThrow(
         'QmdSearchStrategy requires host filesystem access and cannot be used with a sandbox'
@@ -525,7 +527,7 @@ describe('LocalFileStorage', () => {
     })
 
     it('rejects a host filesystem strategy passed with a sandbox in config', () => {
-      const config = { sandbox: new NotASandboxLocalEnvironment(), searchStrategy: new QmdSearchStrategy() }
+      const config = { sandbox: new RoutedSandbox(), searchStrategy: new QmdSearchStrategy() }
       // @ts-expect-error the overloads reject this at compile time; the runtime check covers JS callers
       expect(() => new LocalFileStorage(baseDir, config)).toThrow(
         'QmdSearchStrategy requires host filesystem access and cannot be used with a sandbox'
@@ -534,7 +536,7 @@ describe('LocalFileStorage', () => {
 
     it('accepts a sandbox-safe strategy passed with a sandbox', async () => {
       const strategy = sandboxSafeStrategy()
-      const sandboxed = new LocalFileStorage(baseDir, new NotASandboxLocalEnvironment(), strategy)
+      const sandboxed = new LocalFileStorage(baseDir, new RoutedSandbox(), strategy)
       await sandboxed.search('query')
       expect(strategy.search).toHaveBeenCalledTimes(1)
     })
@@ -547,16 +549,22 @@ describe('LocalFileStorage', () => {
         }
       }
       const strategy: SearchStrategy<LocalFileStorage> = new HostIndexStrategy()
-      expect(() => new LocalFileStorage(baseDir, new NotASandboxLocalEnvironment(), strategy)).toThrow(
+      expect(() => new LocalFileStorage(baseDir, new RoutedSandbox(), strategy)).toThrow(
         'HostIndexStrategy requires host filesystem access and cannot be used with a sandbox'
       )
     })
 
+    it('keeps a host filesystem strategy with the host environment', () => {
+      const host = new NotASandboxLocalEnvironment()
+      const strategy = new QmdSearchStrategy()
+
+      expect(new LocalFileStorage(baseDir, undefined, strategy).forSandbox(host)['_searchStrategy']).toBe(strategy)
+      expect(() => new LocalFileStorage(baseDir, { sandbox: host, searchStrategy: strategy } as never)).not.toThrow()
+    })
+
     it('drops a host filesystem strategy in forSandbox and falls back to keyword search', async () => {
       const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
-      const bound = new LocalFileStorage(baseDir, undefined, new QmdSearchStrategy()).forSandbox(
-        new NotASandboxLocalEnvironment()
-      )
+      const bound = new LocalFileStorage(baseDir, undefined, new QmdSearchStrategy()).forSandbox(new RoutedSandbox())
 
       expect(warnSpy).toHaveBeenCalledTimes(1)
       expect(warnSpy).toHaveBeenCalledWith(
@@ -570,7 +578,7 @@ describe('LocalFileStorage', () => {
 
     it('keeps a sandbox-safe strategy in forSandbox', async () => {
       const strategy = sandboxSafeStrategy()
-      const bound = new LocalFileStorage(baseDir, undefined, strategy).forSandbox(new NotASandboxLocalEnvironment())
+      const bound = new LocalFileStorage(baseDir, undefined, strategy).forSandbox(new RoutedSandbox())
       await bound.search('query')
       expect(strategy.search).toHaveBeenCalledTimes(1)
     })

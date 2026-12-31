@@ -3,7 +3,7 @@ import { readFile, writeFile, unlink, mkdir, readdir, stat } from 'fs/promises'
 import { dirname, isAbsolute, join } from 'path'
 import { Sandbox } from './base.js'
 import type { ExecuteOptions } from './base.js'
-import { LANGUAGE_PATTERN, shellQuote } from './constants.js'
+import { HOST_ENVIRONMENT, LANGUAGE_PATTERN, shellQuote } from './constants.js'
 import { SandboxIsADirectoryError, SandboxPathNotFoundError, SandboxPermissionError } from './errors.js'
 import { streamProcess } from './stream-process.js'
 import type { ExecutionResult, FileInfo, StreamChunk } from './types.js'
@@ -51,6 +51,8 @@ function isMissingPathError(error: unknown): boolean {
  * Runs on the host with no isolation. Used as the default when no sandbox is configured.
  */
 export class NotASandboxLocalEnvironment extends Sandbox {
+  static readonly [HOST_ENVIRONMENT] = true
+
   private _resolvePath(path: string): string {
     return isAbsolute(path) ? path : join(process.cwd(), path)
   }
