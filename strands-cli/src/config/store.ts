@@ -567,7 +567,8 @@ export class CliConfigStore {
 
   private _updatePermissions(update: (permissions: PermissionConfig) => PermissionConfig): Promise<void> {
     return this._enqueueWrite(async () => {
-      const next = update(this._permissions)
+      const updated = update(this._permissions)
+      const next = this._layer ? withUserDeny(updated, this._layer.base.permissions) : updated
       const priorPermissions = isRecord(this._document.permissions) ? this._document.permissions : {}
       const document = {
         ...this._document,
@@ -589,6 +590,11 @@ function withoutWorkspaceSettings(settings: Record<string, unknown>): Record<str
   return Object.fromEntries(Object.entries(settings).filter(([key]) => !WORKSPACE_SETTING_KEYS.has(key)))
 }
 
+/** A layer replaces the user's mode and allow rules, never their deny rules. */
+function withUserDeny(permissions: PermissionConfig, user: PermissionConfig): PermissionConfig {
+  return { ...permissions, deny: uniqueSorted([...user.deny, ...permissions.deny]) }
+}
+
 function layeredValues(base: LayeredValues, saved: unknown, source: string): LayeredValues {
   if (saved === undefined) return base
   if (!isRecord(saved)) throw new Error(`Invalid CLI settings in ${source}: cli must be an object`)
@@ -603,7 +609,10 @@ function layeredValues(base: LayeredValues, saved: unknown, source: string): Lay
     settings: saved.settings
       ? parseSettings({ ...base.settings, ...migrateSavedSettings(saved.settings) })
       : base.settings,
-    permissions: saved.permissions === undefined ? base.permissions : parsePermissions(saved.permissions, source),
+    permissions:
+      saved.permissions === undefined
+        ? base.permissions
+        : withUserDeny(parsePermissions(saved.permissions, source), base.permissions),
     providers: providers?.enabled === undefined ? base.providers : parseProviders(providers, source),
     providerEnvironment:
       providers?.environment === undefined ? base.providerEnvironment : parseProviderEnvironment(providers, source),
@@ -623,7 +632,9 @@ function layerSections(current: LayeredValues, base: LayeredValues): Record<stri
     ...(Object.keys(settings).length ? { settings } : {}),
     ...(isDeepStrictEqual(current.permissions, base.permissions)
       ? {}
-      : { permissions: { mode, allow: [...allow], deny: [...deny] } }),
+      : {
+          permissions: { mode, allow: [...allow], deny: deny.filter((rule) => !base.permissions.deny.includes(rule)) },
+        }),
     ...(enabled || environment
       ? {
           providers: {

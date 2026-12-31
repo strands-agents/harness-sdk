@@ -4,6 +4,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path'
 import { type ParsedArgs } from '../cli/arguments.js'
 import { DEFAULT_HARNESS_AGENT_CONFIG } from '@strands-agents/harness'
 import { CliConfigStore, type CliConfigSnapshot, type ConfigLayer } from '../config/store.js'
+import { isDevWorkspaceTrusted, trustDevWorkspace } from '../config/trust.js'
 import { isProfileBaseCli, promoteBaseCliLook, refreshBaseCliView } from './base-cli.js'
 import { containsPath, expandHome, strandsUserPath } from '../paths.js'
 import { importAgentProject, type ImportedAgentProject } from '../project/import.js'
@@ -503,6 +504,32 @@ const openExplicitHarness = async (
   return bindExistingAgent(directory, project.entrypoint)
 }
 
+const workspaceNotTrusted = (directory: string, reason: string): DevFailure =>
+  new DevFailure(
+    [
+      'Dev workspace is not trusted.',
+      `Folder: ${sanitizeTerminalText(directory)}`,
+      `Reason: ${reason}`,
+      'Next: Run strands dev in a terminal and trust this workspace, or create your own with --agent <path>.',
+    ].join('\n'),
+    undefined
+  )
+
+/** Asks before opening a `.config` this user did not create, since it picks the harness to run and its permissions. */
+const confirmWorkspaceTrust = async (
+  { directory, entrypoint }: DevWorkspace,
+  screen: StartupScreen | undefined
+): Promise<void> => {
+  if (!directory || (await isDevWorkspaceTrusted(directory))) return
+  if (!screen)
+    throw workspaceNotTrusted(directory, 'This workspace was not created on this machine, and asking needs a terminal.')
+  const { askWorkspaceTrust } = await import('./workspace-trust.js')
+  const trusted = await askWorkspaceTrust(screen, directory, entrypoint)
+  screen.signal.throwIfAborted()
+  if (!trusted) throw workspaceNotTrusted(directory, 'You did not trust it.')
+  await trustDevWorkspace(directory)
+}
+
 const undoOnFailure = async <Result>(claims: FolderClaims, work: () => Promise<Result>): Promise<Result> => {
   try {
     return await work()
@@ -551,6 +578,7 @@ export const prepareDevRun = async (
       ? await workspaceFolder(resolve(process.cwd(), expandHome(args.dev.workspace)))
       : entrypointWorkspaceFolder(selected)
     const persisted = await readDevWorkspace(selected.directory ?? selected.root)
+    if (persisted) await confirmWorkspaceTrust(persisted, screen)
     const bound = persisted?.root === selected.root ? persisted : selected
     await claims.claim(resolve(bound.directory ?? target))
     const main = await initializeWorkspaceBinding(bound, target)

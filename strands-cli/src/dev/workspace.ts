@@ -3,6 +3,7 @@ import { link, lstat, mkdir, mkdtemp, open, realpath, rm, rmdir, unlink } from '
 import type { FileHandle } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep, win32 } from 'node:path'
 
+import { trustDevWorkspace } from '../config/trust.js'
 import { canonicalParentPath, containsPath, expandHome } from '../paths.js'
 import { assertPortablePathComponent } from '../project/packaging.js'
 import { isRecord } from '../values.js'
@@ -356,6 +357,7 @@ export async function bindWorkspace(directory: string, binding: WorkspaceBinding
       await temporaryDirectory.close()
     }
     await appendIgnore(ignorePath, ignoreDetails, ignore)
+    await trustDevWorkspace(root)
     complete = true
     return workspace
   } finally {

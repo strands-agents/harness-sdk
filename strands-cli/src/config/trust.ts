@@ -157,6 +157,21 @@ function defaultTrustPath(): string {
   return userDirectory('trusted-workspaces.json')
 }
 
+/** Whether this user created or approved the `strands dev` workspace whose `.config` is in `directory`. */
+export async function isDevWorkspaceTrusted(directory: string, trustPath = defaultDevTrustPath()): Promise<boolean> {
+  return Object.hasOwn((await readTrustFile(trustPath)).workspaces, directory)
+}
+
+export async function trustDevWorkspace(directory: string, trustPath = defaultDevTrustPath()): Promise<void> {
+  const trust = await readTrustFile(trustPath)
+  trust.workspaces[directory] = new Date().toISOString()
+  await writeTrustFile(trustPath, trust)
+}
+
+function defaultDevTrustPath(): string {
+  return userDirectory('trusted-dev-workspaces.json')
+}
+
 async function readTrustFile(path: string): Promise<TrustFile> {
   let text: string
   try {

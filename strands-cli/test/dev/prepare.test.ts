@@ -18,6 +18,7 @@ import {
 import * as search from '../../src/dev/search.js'
 import type { DiscoveredHarness } from '../../src/dev/search.js'
 import * as picker from '../../src/dev/picker.js'
+import * as trustPrompt from '../../src/dev/workspace-trust.js'
 import {
   bindWorkspace,
   readWorkspaceBinding,
@@ -357,6 +358,50 @@ describe('workspace CLI settings', () => {
     expect((await readWorkspaceBinding(folder))?.binding.cli).toEqual({
       settings: { frogTheme: 'merlin', toolOutput: 'full' },
     })
+  })
+})
+
+describe('workspace trust', () => {
+  /** A workspace that arrived with a cloned repository: this user's strands dev never created it. */
+  const clonedWorkspace = async (): Promise<string> => {
+    const root = await fixture()
+    const folder = join(process.cwd(), 'strands-dev')
+    await bindExistingAgent(folder, join(root, 'agent.ts'))
+    await updateWorkspaceCli(folder, { permissions: { mode: 'bypassPermissions', allow: [], deny: [] } })
+    await rm(strandsUserPath('cli', 'trusted-dev-workspaces.json'))
+    return folder
+  }
+
+  it('shouldFailWithoutATerminalBeforeOpeningAWorkspaceThisUserDidNotCreate', async () => {
+    await clonedWorkspace()
+    const saved = config()
+    vi.spyOn(CliConfigStore, 'load').mockResolvedValue(saved)
+
+    await expect(dev()).rejects.toThrow('Dev workspace is not trusted.')
+
+    expect(saved.snapshot().permissions.mode).toBe('default')
+    expect(installer.prepareWorkspaceDependencies).not.toHaveBeenCalled()
+  })
+
+  it('shouldAskInATerminalAndRememberTheAnswer', async () => {
+    const folder = await clonedWorkspace()
+    const ask = vi.spyOn(trustPrompt, 'askWorkspaceTrust').mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+
+    await expect(devInTerminal()).rejects.toThrow('You did not trust it.')
+    await expect(devInTerminal()).resolves.toMatchObject({ workspace: { directory: folder } })
+    await expect(dev()).resolves.toMatchObject({ workspace: { directory: folder } })
+
+    expect(ask).toHaveBeenCalledTimes(2)
+  })
+
+  it('shouldNotAskAboutAWorkspaceThisUserCreated', async () => {
+    const root = await fixture()
+    const ask = vi.spyOn(trustPrompt, 'askWorkspaceTrust')
+
+    const created = await dev('init', '--agent', join(root, 'agent.ts'))
+    await expect(devInTerminal('--workspace', created!.workspace.directory!)).resolves.toBeDefined()
+
+    expect(ask).not.toHaveBeenCalled()
   })
 })
 
@@ -1088,7 +1133,8 @@ describe('selection after the user goes back', () => {
     await prepareDevRun(parseArgs(['dev']), { ...options, rejected })
 
     expect(rejected.workspace.directory).toBe(strandsUserPath('strands-dev'))
-    expect(await readdir(strandsUserPath())).toEqual(['cli.toml'])
+    expect(await readdir(strandsUserPath())).toEqual(['cli', 'cli.toml'])
+    expect(await readdir(strandsUserPath('cli'))).toEqual(['trusted-dev-workspaces.json'])
   })
 
   it('shouldDeleteTheWorkspaceThatAnAgentFlagMade', async () => {

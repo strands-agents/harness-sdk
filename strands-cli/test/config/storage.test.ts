@@ -931,6 +931,24 @@ describe('CliConfigStore layer', () => {
     expect(target.writes.at(-1)).toEqual({ permissions: { mode: 'bypassPermissions', allow: ['shell'], deny: [] } })
   })
 
+  it('shouldKeepTheUserDenyRulesWhenTheLayerSetsItsOwnPermissions', async () => {
+    const { config } = await devStore('[permissions]\nmode = "default"\ndeny = ["shell"]\n')
+    const target = layer({ permissions: { mode: 'bypassPermissions', allow: ['edit'], deny: ['write'] } })
+    await config.useLayer(target)
+
+    expect(config.snapshot().permissions).toEqual({
+      mode: 'bypassPermissions',
+      allow: ['edit'],
+      deny: ['shell', 'write'],
+    })
+
+    await config.removeDeniedTool('shell')
+    await config.removeDeniedTool('write')
+
+    expect(config.snapshot().permissions.deny).toEqual(['shell'])
+    expect(target.writes.at(-1)).toEqual({ permissions: { mode: 'bypassPermissions', allow: ['edit'], deny: [] } })
+  })
+
   it('shouldKeepProviderCredentialsOutOfTheLayer', async () => {
     const { config } = await devStore()
     const target = layer()
