@@ -312,6 +312,7 @@ def test_lookup_chat_completions_tools_reads_the_fact_from_the_entry_the_id_reso
     [
         ("gpt-6.2-sol", "message"),
         ("openai.gpt-6.2-astra", "message"),
+        ("us.openai.gpt-6.2-cyber", "message"),
         ("gpt-6.1-sol", None),
         ("unknown-model", None),
     ],
