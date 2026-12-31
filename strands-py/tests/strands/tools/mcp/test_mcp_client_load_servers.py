@@ -431,7 +431,7 @@ def test_config_auth_builds_client_credentials_provider(mock_client, transports)
         client_secret="secret",
         **{SCOPE_KWARG: "read write"},
     )
-    assert transports["http"].call_args.kwargs["auth"] is provider_cls.return_value
+    assert transports["http"].call_args.kwargs["auth"].provider is provider_cls.return_value
 
 
 def test_config_auth_issuer_passed_to_provider(mock_client, transports, monkeypatch):

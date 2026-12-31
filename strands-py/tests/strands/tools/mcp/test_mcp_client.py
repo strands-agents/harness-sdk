@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from datetime import timedelta
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
+import anyio
 import pytest
 from mcp import ListToolsResult
 from mcp.types import CallToolResult as MCPCallToolResult
@@ -886,6 +887,24 @@ def test_enter_with_initialization_exception(mock_transport):
 
         # Verify stop() was called for cleanup
         mock_stop.assert_called_once_with(None, None, None)
+
+
+def test_enter_with_initialization_exception_in_task_group(mock_transport):
+    async def fail_in_task_group():
+        async def fail():
+            raise Exception("Transport initialization failed")
+
+        async with anyio.create_task_group() as task_group:
+            task_group.start_soon(fail)
+
+    mock_transport["transport_cm"].__aenter__.side_effect = fail_in_task_group
+    client = MCPClient(mock_transport["transport_callable"])
+
+    with patch.object(client, "stop"):
+        with pytest.raises(
+            MCPClientInitializationError, match="^the client initialization failed: Transport initialization failed$"
+        ):
+            client.start()
 
 
 def test_mcp_tool_result_type():

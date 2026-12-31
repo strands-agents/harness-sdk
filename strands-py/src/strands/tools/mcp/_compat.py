@@ -235,13 +235,61 @@ def client_credentials_auth(
         options["issuer"] = issuer
     # The provider's own missing-issuer warning stays visible: catch_warnings() resets the
     # once-per-location registry, so suppressing it would make MCPClient's warning repeat.
-    return ClientCredentialsOAuthProvider(  # type: ignore[return-value]
+    provider = ClientCredentialsOAuthProvider(
         server_url=server_url,
         storage=storage,
         client_id=client_id,
         client_secret=client_secret,
         **options,
     )
+    return _require_secure_token_endpoint(provider)
+
+
+def _is_secure_token_endpoint(url: Any) -> bool:
+    """Whether `url` (an httpx or httpx2 URL) is https, or http on a loopback host."""
+    host = url.host.lower()
+    return url.scheme == "https" or host in ("localhost", "127.0.0.1", "::1") or host.endswith(".localhost")
+
+
+def _require_secure_token_endpoint(provider: Any) -> httpx.Auth:
+    """Wrap an OAuth provider so its flow refuses to POST to a token endpoint that is neither https nor loopback.
+
+    Only the flow's POSTs carry client credentials, so metadata discovery and the request being authenticated pass.
+    """
+    from mcp.client.auth.exceptions import OAuthFlowError
+
+    auth_base: Any
+    if MCP_V2:
+        import httpx2  # type: ignore[import-not-found]
+
+        auth_base = httpx2.Auth
+    else:
+        auth_base = httpx.Auth
+
+    class _SecureTokenEndpointAuth(auth_base):
+        requires_response_body = True
+
+        def __init__(self) -> None:
+            self.provider = provider
+
+        async def async_auth_flow(self, request: Any) -> AsyncGenerator[Any, Any]:
+            flow = provider.async_auth_flow(request)
+            try:
+                outgoing = await flow.__anext__()
+                while True:
+                    is_token_request = outgoing is not request and outgoing.method == "POST"
+                    if is_token_request and not _is_secure_token_endpoint(outgoing.url):
+                        raise OAuthFlowError(
+                            f"MCPClient: refusing to send client credentials to the non-https token endpoint "
+                            f'"{outgoing.url}"; only loopback hosts are exempt'
+                        )
+                    outgoing = await flow.asend((yield outgoing))
+            except StopAsyncIteration:
+                return
+            finally:
+                await flow.aclose()
+
+    return _SecureTokenEndpointAuth()
 
 
 async def get_prompt(session: ClientSession, name: str, arguments: dict[str, str] | None) -> Any:
