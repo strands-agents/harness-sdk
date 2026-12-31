@@ -265,6 +265,25 @@ describe('/file', () => {
     expect(sentText(stream)).toMatch(/^\[first.txt\].*\nfirst\n.* \[second.txt\].*\nsecond\n.* both$/u)
   })
 
+  it('adds a file to a message that has files and words, and sends a sentence about /file', async () => {
+    const root = await temporaryDirectory('strands-file-command-')
+    for (const name of ['one', 'two', 'three']) await writeFile(join(root, `${name}.txt`), name)
+    const { input, frame, instance, stream } = await mount(root)
+    await send(input, instance, '/file one.txt')
+    await vi.waitFor(() => expect(frame()).toMatch(/one\.txt.*✕/u))
+    await send(input, instance, '/file two.txt')
+    await vi.waitFor(() => expect(frame()).toMatch(/two\.txt.*✕/u))
+    await send(input, instance, 'and /file three.txt')
+    await vi.waitFor(() => expect(frame()).toMatch(/three\.txt.*✕/u))
+    expect(stream).not.toHaveBeenCalled()
+    await send(input, instance, 'what does /file missing.txt')
+
+    await vi.waitFor(() => expect(stream).toHaveBeenCalledOnce())
+    expect(sentText(stream)).toMatch(
+      /^\[one.txt\].*\none\n.* \[two.txt\].*\ntwo\n.* and \[three.txt\].*\nthree\n.* what does \/file missing.txt$/u
+    )
+  })
+
   it('ignores a native picker result after the message was sent', async () => {
     const root = await temporaryDirectory('strands-file-command-')
     const { input, instance, stream } = await mount(root)

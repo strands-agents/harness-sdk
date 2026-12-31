@@ -1,3 +1,4 @@
+import { statSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, extname, isAbsolute, resolve } from 'node:path'
@@ -9,8 +10,9 @@ import type { ContentBlockData, DocumentFormat, ImageFormat } from '@strands-age
 import type { ChatInputWithAttachments, LoadedFile } from '../../agent/types.js'
 import { attachedText } from '../../session/desktop-profile.js'
 import { splitArguments } from '../../terminal/arguments.js'
-import { readableText } from '../../terminal/composer.js'
+import { readableText, splitFileMarkers } from '../../terminal/composer.js'
 import { oneLine } from '../../terminal/text.js'
+import { fileCommandAtEnd } from './commands.js'
 
 const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
 const MAX_ATTACHMENTS = 10
@@ -49,6 +51,26 @@ export async function filePathsFromPaste(input: string, cwd: string, relative = 
     })
   )
   return results.every(Boolean) ? paths : undefined
+}
+
+/**
+ * A `/file` at the end of a message that already has other files or text. After words it can be a part of the sentence,
+ * so there it is a command only for files that exist.
+ */
+export function addedFiles(input: string, cwd: string): ReturnType<typeof fileCommandAtEnd> {
+  const command = fileCommandAtEnd(input)
+  if (!command) return undefined
+  const words = splitFileMarkers(command.before).filter((part, index) => index % 2 === 0 && part.trim())
+  return words.length === 0 || allFiles(command.argument, cwd) ? command : undefined
+}
+
+function allFiles(argument: string, cwd: string): boolean {
+  try {
+    const paths = splitArguments(argument)
+    return paths.length > 0 && paths.every((path) => statSync(resolveFilePath(path, cwd)).isFile())
+  } catch {
+    return false
+  }
 }
 
 export async function loadAttachments(paths: readonly string[], cwd: string): Promise<LoadedFile[]> {

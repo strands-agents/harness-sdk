@@ -135,6 +135,12 @@ export function takesFiles(input: string): boolean {
   return name !== undefined && !LOCAL_COMMAND_NAMES.has(name)
 }
 
+/** A `/file` at the end of a message, with the text before it, which stays in the message box. */
+export function fileCommandAtEnd(input: string): { before: string; argument: string } | undefined {
+  const [, before, argument = ''] = /^([^]*\s)\/file(?:[ \t]+(\S.*)?)?$/iu.exec(input) ?? []
+  return before?.trim() && takesFiles(input) ? { before, argument } : undefined
+}
+
 export function parseCommandInvocation(
   input: string
 ): { prefix: '/' | '$'; name: string; token: string; argument: string } | undefined {

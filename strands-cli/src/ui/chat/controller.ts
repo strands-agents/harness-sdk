@@ -83,7 +83,7 @@ import { canUseNativePicker, chooseDirectory } from '../../terminal/directory-pi
 import { copyTerminalText } from '../../terminal/terminal.js'
 import { openExternalUrl } from '../../terminal/open-url.js'
 import { expandHome, strandsUserPath } from '../../paths.js'
-import { attachmentContent } from './attachments.js'
+import { addedFiles, attachmentContent } from './attachments.js'
 import { configurationDiffs, sanitizeConfigurationSource } from '../../config/source.js'
 import {
   cloneRuntime,
@@ -583,6 +583,8 @@ export class ChatController implements ChatControllerApi {
     const start = input.length - text.length
     if (text.startsWith('!')) return [{ token: '!', start, end: start + 1 }]
     const skills = skillTokens(input, (token) => this._isSkill(token))
+    const file = addedFiles(input, this._runtime.cwd)
+    if (file) return [...skills, { token: '/file', start: file.before.length, end: file.before.length + 5 }]
     if (!isCommand(text) || skills[0]?.start === start) return skills
     // Another command takes the rest of the text as its argument.
     const { prefix, name = '', token = '' } = parseCommandInvocation(text) ?? {}

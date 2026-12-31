@@ -13,9 +13,9 @@ import { useTerminalInput } from '../input.js'
 
 import type { ChatInput, ChatConfigurationProject, ChatConfigurationLanguage } from '../../agent/types.js'
 import type { ChatControllerApi, ChatSnapshot, DevJobTarget } from './controller.js'
-import { commandAssistance, isCommand, parseCommandInvocation, takesFiles } from './commands.js'
+import { commandAssistance, fileCommandAtEnd, isCommand, parseCommandInvocation, takesFiles } from './commands.js'
 import { listedBackgroundTasks } from './state.js'
-import { checkAttachmentLimits, filePathsFromPaste, loadAttachments } from './attachments.js'
+import { addedFiles, checkAttachmentLimits, filePathsFromPaste, loadAttachments } from './attachments.js'
 import { splitArguments } from '../../terminal/arguments.js'
 import {
   AWS_PROFILE_TOGGLE,
@@ -735,6 +735,12 @@ export function ChatApp({
   )
   const dispatchPrompt = useCallback(
     (prompt: string): void => {
+      const added = addedFiles(prompt, controller.getSnapshot().runtime.cwd)
+      if (added) {
+        restoreMessage(added.before)
+        void handleFileCommand(added.argument)
+        return
+      }
       const input = composer.message(prompt)
       const refusal = refusedFiles(input)
       if (refusal) {
@@ -1787,7 +1793,8 @@ export function ChatApp({
         while (inputHandlerRef.current.currentInputQueue() === pending && pending.events.length > 0) {
           const next = pending.events[0]!
           const currentSnapshot = controllerRef.current.getSnapshot()
-          if (next.kind === 'paste' && !currentSnapshot.panel && takesFiles(composer.editor.input)) {
+          const text = composer.editor.input
+          if (next.kind === 'paste' && !currentSnapshot.panel && takesFiles(text) && !fileCommandAtEnd(text)) {
             const work = attachmentWorkRef.current
             // Among other text, a bare name is a word of the message.
             const boxEmpty = composer.editor.input.trim() === ''
