@@ -143,23 +143,25 @@ export interface DogwoodAuthorizationConfig {
 
 /**
  * Dogwood authorization intervention handler. Evaluates a `.dw` policy set
- * before each tool call, and records the result afterward so temporal rules work.
+ * before each tool call. Afterward, it records the result, so temporal rules work.
  *
- * Each tool maps to: Action = `Action::<tool name>`, qualified by the schema's
- * namespace when it has one, Principal = the configured/resolved user,
- * Resource = the gateway, and `input` = the tool arguments in both the Cedar
- * context and the temporal record.
+ * Each tool maps to:
+ *
+ * - Action: `Action::<tool name>`, qualified by the schema's namespace when it has one.
+ * - Principal: the configured or resolved user.
+ * - Resource: the gateway.
+ * - `input`: the tool arguments, in both the Cedar context and the temporal record.
  *
  * Holds temporal history, so one instance is one ordered history. Every
  * temporal predicate is pinned to the deciding principal, so one instance
  * serves many principals without their histories mixing. History is never
- * pruned; {@link reset} drops every principal's at once.
+ * pruned. {@link reset} drops every principal's at once.
  *
- * A tool's result is not recorded, only the fact that it returned, so a
- * predicate on a result field (`response{ output.x: … }`) type-checks and then
+ * A tool's result is not recorded, only the fact that it returned. So a
+ * predicate on a result field (`response{ output.x: … }`) type-checks, but
  * never matches. A condition compares the tool arguments as the model emitted
- * them, and a generated schema is typed to match, so an enum parameter is
- * compared as a string and a number parameter as a whole number.
+ * them, and a generated schema is typed to match. So an enum parameter is
+ * compared as a string, and a number parameter as a whole number.
  *
  * @see {@link https://github.com/dogwood-policy/dogwood-wasm | dogwood-wasm}
  *

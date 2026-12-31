@@ -86,21 +86,20 @@ export interface StorageSearchResult {
 /**
  * A backend for storing and retrieving raw bytes under string keys.
  *
- * The interface is deliberately minimal — four operations over opaque `Uint8Array`
- * values. Keys are opaque strings — implementations must round-trip the bytes
- * they are given unchanged. The shipped backends interpret `/` as a logical
- * separator (collapsing runs, rejecting `..`), but custom backends may apply
- * their own key scheme.
+ * The interface is deliberately minimal: four operations over opaque `Uint8Array` values.
+ * Keys are opaque strings. Implementations must round-trip bytes unchanged: a read returns
+ * exactly what was written. The shipped backends treat `/` as a logical separator: they
+ * collapse runs of `/` and reject `..`. Custom backends may use their own key scheme.
  *
- * The `ListQuery` type parameter controls what `list` accepts. It defaults to
- * `string` (a key prefix), which every backend supports. Implementations may
- * widen it to accept a richer query object (e.g. a DynamoDB partition/sort-key
- * filter) while still accepting a plain string for SDK-internal callers.
+ * The `ListQuery` type parameter sets what `list` accepts. The default is `string`, a key
+ * prefix, and every backend supports it. An implementation may widen it to a richer query
+ * object, such as a DynamoDB partition/sort-key filter. A widened type still accepts a plain
+ * string, for SDK-internal callers.
  *
- * The `SearchQuery` type parameter controls what `search` accepts. It defaults to
- * `string` (a natural-language query), which every backend interprets in its own way
- * (keyword scan, vector similarity, full-text index). Implementations may widen it to
- * accept a richer query object (e.g. a pre-computed embedding vector with filters).
+ * The `SearchQuery` type parameter sets what `search` accepts. The default is `string`, a
+ * natural-language query. Each backend interprets it in its own way: a keyword scan, vector
+ * similarity or a full-text index. An implementation may widen it to a richer query object,
+ * such as a pre-computed embedding vector with filters.
  *
  * Implement this to add a custom backend; the SDK ships {@link InMemoryStorage},
  * {@link LocalFileStorage}, and {@link S3Storage}.

@@ -98,24 +98,20 @@ MCPTransport = AbstractAsyncContextManager[_MCPStreamPair | MessageStream | _Mes
 class MCPToolResult(ToolResult):
     """Result of an MCP tool execution.
 
-    Extends the base ToolResult with MCP-specific structured content support.
-    The structuredContent field contains optional JSON data returned by MCP tools
-    that provides structured results beyond the standard text/image/document content.
+    Extends the base ToolResult with MCP-specific structured content. The structuredContent field holds
+    optional JSON data from MCP tools, for structured results beyond the standard text, image and document content.
 
     Attributes:
-        structuredContent: Optional JSON object containing structured data returned
-            by the MCP tool. This allows MCP tools to return complex data structures
-            that can be processed programmatically by agents or other tools.
-        metadata: Optional arbitrary metadata returned by the MCP tool. This field allows
-            MCP servers to attach custom metadata to tool results (e.g., token usage,
-            performance metrics, or business-specific tracking information).
-        isError: Whether the MCP tool reported an application-level error via
-            ``CallToolResult.isError``. ``True`` means the tool executed but its logic
-            returned a failure. Absent when the tool succeeded or when the error was a
-            protocol/client exception rather than a tool-reported failure, letting
-            callers distinguish application errors from transport/protocol errors.
-        cancelled: ``True`` when the local per-call cancellation signal was observed.
-            This confirms local cancellation, not that remote execution stopped.
+        structuredContent: Optional JSON object of structured data from the MCP tool. Agents or other tools can
+            process it programmatically.
+        metadata: Optional arbitrary metadata from the MCP tool. MCP servers use it to attach custom metadata to
+            tool results, such as token usage, performance metrics or business-specific tracking information.
+        isError: Whether the MCP tool reported an application-level error through ``CallToolResult.isError``.
+            ``True`` means the tool ran but its logic returned a failure. The field is absent when the tool
+            succeeded. It is also absent when the error was a protocol or client exception, not a tool-reported
+            failure. So callers can tell application errors from failed calls.
+        cancelled: ``True`` when the local per-call cancellation signal was observed. This confirms local
+            cancellation, not that remote execution stopped.
     """
 
     structuredContent: NotRequired[dict[str, Any]]

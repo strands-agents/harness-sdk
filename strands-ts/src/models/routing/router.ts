@@ -1,20 +1,21 @@
 /**
  * Model routing primitives.
  *
- * A {@link ModelRouter} asks its {@link RoutingStrategy} before the first model call and after
- * unclaimed failures until routing stops. Returning `undefined` from the opening selection uses the
- * first candidate's concrete default model; returning it after a failure preserves the pending error.
+ * A {@link ModelRouter} asks its {@link RoutingStrategy} before the first model call. After that,
+ * it asks again after each unclaimed failure, until routing stops. If the strategy returns
+ * `undefined` for the opening selection, the router uses the first candidate's concrete default
+ * model. If it returns `undefined` after a failure, the router keeps the pending error.
  *
  * A failure round uses each candidate at most once. A successful call starts a new round with that
- * candidate already counted as used. Nested routers are opaque candidates: they make one selection
- * with an empty attempt history and do not perform internal failover for the outer router.
+ * candidate already counted as used. Nested routers are opaque candidates. A nested router makes one
+ * selection, with an empty attempt history, and does not fail over internally for the outer router.
  *
- * `agent.model` remains the first candidate's concrete model. Opening selection runs in model input
- * middleware after continuation input is incorporated, so the opening before-model hook reports that
- * default while {@link AfterModelCallEvent} reports the effective routed model. Token estimation also
- * uses the default model, so prefer candidates with comparable context windows and tokenizers. If a
- * candidate fails after emitting part of a streamed response, consumers see that partial output
- * followed by the replacement model's full response.
+ * `agent.model` remains the first candidate's concrete model. The opening selection runs in model
+ * input middleware, after continuation input is added. So the opening before-model hook reports that
+ * default model, and {@link AfterModelCallEvent} reports the routed model. Token
+ * estimation also uses the default model, so prefer candidates with comparable context windows and
+ * tokenizers. If a candidate fails partway through a streamed response, consumers see its partial
+ * output, then the full response from the replacement model.
  *
  * The API is provisional and may change before it is finalized.
  */
