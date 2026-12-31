@@ -8,6 +8,7 @@ import {
   dropUnusableProtocol,
   newlineKeyLabel,
   resolveControlAlias,
+  setProtocolSupported,
   subscribeNewlineKey,
 } from '../terminal/keyboard.js'
 import { parseMouseInput } from '../terminal/mouse-input.js'
@@ -26,6 +27,7 @@ export const useTerminalInput = (
   const { stdout } = useStdout()
   const belongsToMessage = useContext(MessageKeys)
   useInkInput((input, key) => {
+    if (key.return && key.shift) setProtocolSupported()
     dropUnusableProtocol(input, key, stdout)
     const resolved = resolveControlAlias(input, key)
     if (!belongsToMessage(resolved.character, resolved.key)) handler(resolved.character, resolved.key)

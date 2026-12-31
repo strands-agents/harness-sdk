@@ -90,6 +90,8 @@ describe('runInkChat', () => {
     await vi.waitFor(() => expect(chat.prompts).toEqual(['one\ntwo\nthree\nfour']))
     chat.press('\u0003', '\u001b[99;5u')
     await vi.waitFor(() => expect(chat.controller.busy).toBe(false))
+    // The terminal has shown that it reports the key.
+    await chat.shows('Shift+Enter for newline')
     chat.press('\u0003', '\u001b[99;5u')
     expect(await chat.running).toBe(130)
   })

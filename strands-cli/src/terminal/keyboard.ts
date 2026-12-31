@@ -8,6 +8,8 @@ export const KEYBOARD_QUERY = '\u001b[?u'
  */
 const PUSH_KEYBOARD_PROTOCOL = '\u001b[>5u'
 export const POP_KEYBOARD_PROTOCOL = '\u001b[<u'
+/** The older request of xterm for Shift+Enter. tmux passes it on when its `extended-keys` option is on. */
+const MODIFY_OTHER_KEYS = { enable: '\u001b[>4;1m', disable: '\u001b[>4m' } as const
 
 let protocolSupported = false
 let protocol: 'off' | 'on' | 'unusable' = 'off'
@@ -24,7 +26,9 @@ export function resetKeyboardSupport(): void {
   protocol = 'off'
 }
 
+/** The terminal said that it reports Shift+Enter, or did. */
 export function setProtocolSupported(): void {
+  if (protocolSupported) return
   protocolSupported = true
   for (const listener of listeners) listener()
 }
@@ -32,14 +36,17 @@ export function setProtocolSupported(): void {
 export function pushKeyboardProtocol(): string {
   if (protocol === 'unusable') return ''
   protocol = 'on'
-  return PUSH_KEYBOARD_PROTOCOL
+  return PUSH_KEYBOARD_PROTOCOL + (modifiesOtherKeys() ? MODIFY_OTHER_KEYS.enable : '')
 }
 
 export function popKeyboardProtocol(): string {
   if (protocol !== 'on') return ''
   protocol = 'off'
-  return POP_KEYBOARD_PROTOCOL
+  return POP_KEYBOARD_PROTOCOL + (modifiesOtherKeys() ? MODIFY_OTHER_KEYS.disable : '')
 }
+
+/** Only these get the request, because others can take it for underlined text. */
+const modifiesOtherKeys = (): boolean => Boolean(process.env.TMUX || process.env.XTERM_VERSION)
 
 /**
  * Some terminals, such as Alacritty, report Ctrl with a non-Latin letter but not the key's position, so no shortcut

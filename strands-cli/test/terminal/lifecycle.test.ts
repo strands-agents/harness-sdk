@@ -90,6 +90,24 @@ describe('terminal lifecycle', () => {
     }
   })
 
+  it.each([
+    ['TMUX', true],
+    ['XTERM_VERSION', true],
+    ['', false],
+  ])('asks for Shift+Enter the way %s understands it', (variable, asks) => {
+    resetKeyboardSupport()
+    onTestFinished(resetKeyboardSupport)
+    onTestFinished(() => void vi.unstubAllEnvs())
+    vi.stubEnv('TMUX', undefined)
+    vi.stubEnv('XTERM_VERSION', undefined)
+    if (variable) vi.stubEnv(variable, 'set')
+    let written = ''
+    const leave = enterAlternateScreen({ write: (value: string) => (written += value) })
+    expect(written.includes('\u001b[>4;1m')).toBe(asks)
+    leave()
+    expect(written.includes('\u001b[>4m')).toBe(asks)
+  })
+
   it('enables all-motion reporting only for hoverable surfaces', () => {
     const writes: string[] = []
     const output = { write: (value: string) => writes.push(value) }
