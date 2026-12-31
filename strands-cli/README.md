@@ -163,6 +163,13 @@ entrypoint of the project that the workspace binds, that entrypoint runs for one
 Without a terminal, select an existing workspace, an entrypoint, or a creation option explicitly. `strands dev init`
 prepares the workspace and exits without a model request.
 
+Dev opens a `.config` or legacy `.strands/config.json` that it did not create on this machine, such as one in a cloned
+repository, only after you trust it. In a terminal, dev names the workspace and its harness and asks first. Without a terminal, dev stops with an error.
+Dev remembers each trusted workspace and the `.config` contents it approved in
+`~/.strands/cli/trusted-dev-workspaces.json`, and asks again when `.config` changes outside dev, for example after a
+`git pull`. A workspace under `~/.strands`,
+such as the Base CLI workspace, is always trusted.
+
 When `.config` names an agent that is missing, dev stops with an error that names the workspace and the agent. To bind
 the workspace to another agent, run `strands dev init` in a terminal and select the agent. Dev asks you to type DELETE
 before it replaces the workspace. Without the picker, dev never replaces the workspace.
@@ -316,7 +323,8 @@ Dev saves each change that you make in the CLI during a dev session.
   instead. These are the same fields that the harness sends for that model id at that effort, in
   `additionalRequestFields` or `params`. Fields for other purposes do not change.
 - `/settings`, `/permissions`, `/mcp`, and the AWS profile go into the `cli` section of `strands-dev/.config`. This
-  section has the same shape as `cli.toml`, and dev loads it at each start.
+  section has the same shape as `cli.toml`, and dev loads it at each start. Its `permissions` replace the mode and
+  allow rules of `cli.toml`. The deny rules of `cli.toml` always apply, and `/permissions` in dev cannot remove them.
 - For a Base CLI that is a saved profile, the **Appearance** settings (theme, transcript spacing, animations, reasoning,
   and tool output) go into `[settings]` of `~/.strands/cli.toml` instead, so dev and plain `strands` look the same. An
   open dev session takes a change at once, without a reload. Plain `strands` takes it the next time it starts. An

@@ -4,6 +4,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path'
 import { type ParsedArgs } from '../cli/arguments.js'
 import { DEFAULT_HARNESS_AGENT_CONFIG } from '@strands-agents/harness'
 import { CliConfigStore, type CliConfigSnapshot, type ConfigLayer } from '../config/store.js'
+import { isDevWorkspaceTrusted, trustDevWorkspace } from '../config/trust.js'
 import { isProfileBaseCli, promoteBaseCliLook, refreshBaseCliView } from './base-cli.js'
 import { containsPath, expandHome, strandsUserPath } from '../paths.js'
 import { importAgentProject, type ImportedAgentProject } from '../project/import.js'
@@ -503,6 +504,38 @@ const openExplicitHarness = async (
   return bindExistingAgent(directory, project.entrypoint)
 }
 
+const workspaceNotTrusted = (directory: string, reason: string): DevFailure =>
+  new DevFailure(
+    [
+      'Dev workspace is not trusted.',
+      `Folder: ${sanitizeTerminalText(directory)}`,
+      `Reason: ${reason}`,
+      'Next: Run strands dev in a terminal and trust this workspace, or pass --agent <path> --workspace <new folder>.',
+    ].join('\n'),
+    undefined
+  )
+
+/** Asks before opening a workspace file this user did not create, since it picks the harness to run and its permissions. */
+const confirmWorkspaceTrust = async (
+  { directory, entrypoint, file }: { directory: string; entrypoint: string; file: string },
+  screen: StartupScreen | undefined
+): Promise<void> => {
+  // Only the user writes under ~/.strands, which holds the Base CLI workspace.
+  if (containsPath(canonicalPath(strandsUserPath()), directory)) return
+  const contents = await readFile(file)
+  if (await isDevWorkspaceTrusted(directory, contents)) return
+  if (!screen)
+    throw workspaceNotTrusted(
+      directory,
+      'Its workspace file is new or changed since strands dev last created or trusted it, and asking needs a terminal.'
+    )
+  const { askWorkspaceTrust } = await import('./workspace-trust.js')
+  const trusted = await askWorkspaceTrust(screen, directory, entrypoint)
+  screen.signal.throwIfAborted()
+  if (!trusted) throw workspaceNotTrusted(directory, 'You did not trust it.')
+  await trustDevWorkspace(directory, contents)
+}
+
 const undoOnFailure = async <Result>(claims: FolderClaims, work: () => Promise<Result>): Promise<Result> => {
   try {
     return await work()
@@ -552,6 +585,17 @@ export const prepareDevRun = async (
       : entrypointWorkspaceFolder(selected)
     const persisted = await readDevWorkspace(selected.directory ?? selected.root)
     const bound = persisted?.root === selected.root ? persisted : selected
+    const existing = await readWorkspaceBinding(resolve(bound.directory ?? target))
+    if (existing) await confirmWorkspaceTrust({ ...existing, file: join(existing.directory, '.config') }, screen)
+    else if (persisted && !persisted.directory)
+      await confirmWorkspaceTrust(
+        {
+          directory: persisted.root,
+          entrypoint: persisted.entrypoint,
+          file: join(persisted.root, '.strands', 'config.json'),
+        },
+        screen
+      )
     await claims.claim(resolve(bound.directory ?? target))
     const main = await initializeWorkspaceBinding(bound, target)
     const workspace =
