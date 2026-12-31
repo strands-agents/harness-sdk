@@ -600,6 +600,39 @@ def test_validate_tool_spec_with_ref_property():
     assert "description" not in props["ref_field"]
 
 
+@pytest.mark.parametrize("schema_type", ["string", "array", "integer", "boolean", "null", ["string", "null"]])
+@pytest.mark.parametrize("wrapped", [True, False])
+def test_validate_tool_spec_rejects_non_object_schema_type(schema_type, wrapped):
+    """validate_tool_spec must reject inputSchema whose top-level type is not 'object'."""
+    inner_schema = {"type": schema_type}
+    tool_spec = {
+        "name": "bad_tool",
+        "description": "A tool with a non-object schema",
+        "inputSchema": {"json": inner_schema} if wrapped else inner_schema,
+    }
+
+    registry = ToolRegistry()
+    with pytest.raises(ValueError, match="top-level type 'object'"):
+        registry.validate_tool_spec(tool_spec)
+
+    assert "properties" not in inner_schema
+    assert "required" not in inner_schema
+
+
+def test_validate_tool_spec_defaults_missing_type_to_object():
+    """validate_tool_spec still defaults an omitted top-level type to 'object'."""
+    tool_spec = {
+        "name": "default_type_tool",
+        "description": "A tool with omitted schema type",
+        "inputSchema": {"json": {"properties": {"query": {"type": "string", "description": "Query"}}}},
+    }
+
+    registry = ToolRegistry()
+    registry.validate_tool_spec(tool_spec)
+
+    assert tool_spec["inputSchema"]["json"]["type"] == "object"
+
+
 @pytest.mark.parametrize("registration", ["regular", "dynamic", "temporary", "missing"])
 def test_remove_updates_both_registries(registration):
     registry = ToolRegistry()
