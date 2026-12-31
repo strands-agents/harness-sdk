@@ -707,3 +707,27 @@ async def test_parent_closed_mid_subagent_closes_the_child_stream(caplog):
 
     assert result.stop_reason == "end_turn"
     assert not any("Failed to detach context" in record.getMessage() for record in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_run_marks_the_child_stream_as_relayed():
+    """A consumer of the emitted dict can tell the child's events from a chunk a tool chose to yield."""
+
+    class _StreamingChild(_FakeChild):
+        async def stream_async(self, prompt, **kwargs):
+            yield {"data": "token"}
+            yield {"result": self._results.pop(0)}
+
+    child = _StreamingChild(_FakeResult())
+
+    events = await _events(make_subagent(builder=lambda spec: child), {"task": "x"})
+
+    tru_stream_events = [event["tool_stream_event"] for event in events[:-1]]
+    exp_stream_events = [
+        {
+            "tool_use": {"toolUseId": "t1", "name": "subagent", "input": {"task": "x"}},
+            "data": {"data": "token"},
+            "sub_agent": True,
+        }
+    ]
+    assert tru_stream_events == exp_stream_events

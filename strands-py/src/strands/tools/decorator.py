@@ -508,6 +508,8 @@ class DecoratedFunctionTool(AgentTool, Generic[P, R]):
     _tool_spec: ToolSpec
     _tool_func: Callable[P, R]
     _metadata: FunctionToolMetadata
+    # Set by SDK tools whose yields are a child agent or multi-agent stream, not values they chose.
+    _relays_child_stream: bool = False
 
     def __init__(
         self,
@@ -686,7 +688,7 @@ class DecoratedFunctionTool(AgentTool, Generic[P, R]):
             if inspect.isasyncgen(result):
                 try:
                     async for sub_event in result:
-                        yield ToolStreamEvent(tool_use, sub_event)
+                        yield ToolStreamEvent(tool_use, sub_event, sub_agent=self._relays_child_stream)
                 except GeneratorExit:
                     # Closed while suspended: close the tool's generator now, in this context. A failure in its
                     # cleanup is logged, since yielding an error result while closing is not allowed.
