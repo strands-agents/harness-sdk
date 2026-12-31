@@ -195,11 +195,13 @@ const SPINNER_FRAMES = ['|', '/', '-', '\\'] as const
 
 const SPINNER_INTERVAL_MS = 100
 
+const PULSE_FRAMES = 24
+
 let spinnerFrame = 0
 let spinnerTimer: ReturnType<typeof setInterval> | undefined
 const spinnerListeners = new Set<() => void>()
 
-/** All spinners share one clock, so that a tick draws the screen once however many of them turn. */
+/** All that turns or pulses shares one clock, so that a tick draws the screen once. */
 function subscribeSpinner(listener: () => void): () => void {
   spinnerListeners.add(listener)
   spinnerTimer ??= setInterval(() => {
@@ -221,4 +223,10 @@ export function useSpinner(active: boolean, animate: boolean): string {
   const getFrame = (): number => (turning ? spinnerFrame : 0)
   const frame = useSyncExternalStore(turning ? subscribeSpinner : subscribeNothing, getFrame, getFrame)
   return animate ? SPINNER_FRAMES[frame % SPINNER_FRAMES.length]! : '*'
+}
+
+/** Goes from 0 to 1 and back, over and over. */
+export function usePulse(): number {
+  const getLevel = (): number => (1 - Math.cos((2 * Math.PI * spinnerFrame) / PULSE_FRAMES)) / 2
+  return useSyncExternalStore(subscribeSpinner, getLevel, getLevel)
 }

@@ -2067,7 +2067,7 @@ describe('ChatView', () => {
     })
 
     expect(pending).toContain('◆ Waiting for approval')
-    expect(pending).toContain('◆ Shell')
+    expect(pending).toContain('● Shell')
     expect(pending).toContain('· paused')
     expect(pending).not.toContain('esc to interrupt')
     expect(pending).not.toContain('· running')

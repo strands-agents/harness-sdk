@@ -20,8 +20,9 @@ import {
 import { expandTabs, trimBlankLines, trimProse } from '../../terminal/text.js'
 import { skillTokens } from './commands.js'
 import { isOnScreenQuestionTool } from './state.js'
-import { askingOnScreen, isPendingQuestion, isSilentOpening, PAUSED_MARKER } from './turn-status.js'
-import { useSpinner } from '../animation.js'
+import { askingOnScreen, isPendingQuestion, isSilentOpening } from './turn-status.js'
+import { usePulse } from '../animation.js'
+import { mixHexColors } from '../../terminal/colors.js'
 import { Text, useTheme } from '../theme.js'
 
 const SAFETY_STOP_REASONS: ReadonlySet<string> = new Set(['contentFiltered', 'content_filtered', 'refusal'])
@@ -31,12 +32,12 @@ type ToolStatus = Extract<ChatEntry, { type: 'tool' }>['status']
 /** A tool row's displayed state; `paused` is a running call held on an approval prompt. */
 export type ToolActivity = 'running' | 'paused' | 'succeeded' | 'failed' | 'denied' | 'cancelled'
 
-export const TOOL_ACTIVITY: Record<
+const TOOL_ACTIVITY: Record<
   ToolActivity,
-  { label?: string; marker?: string; color: 'yellow' | 'green' | 'red' }
+  { label?: string; marker: string; color: 'yellow' | 'green' | 'red' | 'gray' }
 > = {
-  running: { label: 'running', color: 'yellow' },
-  paused: { label: 'paused', marker: PAUSED_MARKER, color: 'yellow' },
+  running: { label: 'running', marker: '●', color: 'gray' },
+  paused: { label: 'paused', marker: '●', color: 'gray' },
   succeeded: { marker: '✓', color: 'green' },
   failed: { label: 'failed', marker: '×', color: 'red' },
   denied: { label: 'denied', marker: '○', color: 'yellow' },
@@ -50,9 +51,8 @@ const TOOL_ACTIVITY_BY_STATUS: Record<ToolStatus, ToolActivity> = {
   cancelled: 'cancelled',
 }
 
-/** Only a running call shows the spinner; its frames must not redraw the finished ones. */
-const entrySpinner = (entry: ChatEntry, spinner: string): string =>
-  entry.type === 'tool' && entry.status === 'running' ? spinner : ''
+/** Where the name of a tool starts, below which its output stands. */
+const TOOL_NAME_COLUMN = 5
 
 export function toolActivity(status: ToolStatus, paused: boolean): ToolActivity {
   return status === 'running' && paused ? 'paused' : TOOL_ACTIVITY_BY_STATUS[status]
@@ -63,10 +63,6 @@ export function toolGroupActivity(statuses: readonly ToolStatus[], paused: boole
   if (statuses.includes('running')) return paused ? 'paused' : 'running'
   if (statuses.includes('error')) return 'failed'
   return statuses.includes('cancelled') ? 'cancelled' : 'succeeded'
-}
-
-export function toolActivityMarker(activity: ToolActivity, spinner: string): string {
-  return TOOL_ACTIVITY[activity].marker ?? spinner
 }
 
 type BlockKind = 'message' | 'reasoning' | 'answer' | 'tool' | 'status'
@@ -238,6 +234,7 @@ function AgentMessage({ title, color, children }: { title: string; color: string
 function RowTitle({
   mark,
   color,
+  pulse = false,
   name,
   disclosure,
   onElement,
@@ -245,18 +242,20 @@ function RowTitle({
 }: {
   mark: string
   color: string
+  /** Whether the mark gets brighter and darker, for what runs. */
+  pulse?: boolean
   name: string
-  /** The arrow of a row that a click opens or closes. */
-  disclosure?: '▾' | '▸'
+  /** The arrow of a row that a click opens or closes, or its empty place in the row of another tool. */
+  disclosure?: '▾' | '▸' | ' '
   onElement?: (element: DOMElement | null) => void
   children?: ReactNode
 }): ReactElement {
   return (
-    <Box {...(onElement ? { ref: onElement } : {})} width="100%" paddingX={1}>
+    <Box {...(onElement ? { ref: onElement } : {})} width="100%" paddingLeft={1}>
       <Box flexShrink={0}>
         <Text bold>
           {disclosure ? `${disclosure} ` : ''}
-          <Text color={color}>{mark} </Text>
+          {pulse ? <PulsingMark>{mark}</PulsingMark> : <Text color={color}>{mark}</Text>}{' '}
         </Text>
       </Box>
       <Text wrap="wrap">
@@ -267,12 +266,18 @@ function RowTitle({
   )
 }
 
-/** What belongs to the row above it, beside a line that ends at the last item. */
+/** Draws itself, so that a tick leaves the conversation alone. */
+function PulsingMark({ children }: { children: string }): ReactElement {
+  const { border, foreground } = useTheme()
+  return <Text color={mixHexColors(border, foreground, usePulse())}>{children}</Text>
+}
+
+/** What belongs to the tool above it, beside a line that ends at the last item. */
 function Rail({ items }: { items: readonly ReactElement[] }): ReactElement | null {
   const { border } = useTheme()
   if (items.length === 0) return null
   return (
-    <Box paddingLeft={3} flexDirection="column">
+    <Box paddingLeft={TOOL_NAME_COLUMN} flexDirection="column">
       {items.length > 1 ? (
         <Box
           flexDirection="column"
@@ -307,7 +312,7 @@ export function TurnView({
   turn: ChatTurn
   settings: ChatSnapshot['settings']
   active?: boolean
-  /** The tool whose call is paused on an open approval prompt; stills the spinners. */
+  /** The tool whose call is paused on an open approval prompt, during which nothing pulses. */
   approvalToolName?: string
   expandedToolGroups: ReadonlySet<string>
   onToolGroupElement?: (id: string, element: DOMElement | null) => void
@@ -316,8 +321,6 @@ export function TurnView({
   const awaitingApproval = active && approvalToolName !== undefined
   // The question on screen says everything; a tool row next to it is noise.
   const asking = active && askingOnScreen(turn)
-  const toolRunning = turn.entries.some((entry) => entry.type === 'tool' && entry.status === 'running')
-  const spinner = useSpinner(active && toolRunning && !silentOpening && !awaitingApproval, settings.animations)
   const directShell = turn.prompt.trimStart().startsWith('!')
   // All of this comes before grouping, so that what is not shown neither splits a group nor hides in one.
   const visibleEntries = turn.entries.filter(
@@ -348,6 +351,7 @@ export function TurnView({
   for (const entry of entries) {
     const shared = {
       ...(awaitingApproval ? { approvalToolName } : {}),
+      pulse: active && !awaitingApproval && settings.animations,
       settings,
       agentName: turn.agentName,
       forceFullResult: directShell,
@@ -358,16 +362,10 @@ export function TurnView({
       key: entry.id,
       content:
         entry.type === 'toolGroup' ? (
-          <ToolActivityGroup
-            entries={entry.entries}
-            spinner={entry.entries.some(({ status }) => status === 'running') ? spinner : ''}
-            expanded={expandedToolGroups.has(entry.id)}
-            {...shared}
-          />
+          <ToolActivityGroup entries={entry.entries} expanded={expandedToolGroups.has(entry.id)} {...shared} />
         ) : (
           <EntryView
             entry={entry}
-            spinner={entrySpinner(entry, spinner)}
             expanded={expandedToolGroups.has(`${entry.id}:output`)}
             streaming={active && turn.status === 'running' && entry === turn.entries.at(-1)}
             {...shared}
@@ -437,7 +435,7 @@ type ToolGroupProps = Omit<EntryProps, 'entry'> & {
 
 const ToolActivityGroup = memo(function ToolActivityGroup({
   entries,
-  spinner,
+  pulse,
   settings,
   agentName,
   forceFullResult,
@@ -458,8 +456,7 @@ const ToolActivityGroup = memo(function ToolActivityGroup({
     entries.map((entry, index) => (outcomes[index]!.denied === undefined ? entry.status : 'cancelled')),
     paused
   )
-  const marker = toolActivityMarker(activity, spinner)
-  const { color } = TOOL_ACTIVITY[activity]
+  const { marker, color } = TOOL_ACTIVITY[activity]
   const counts = new Map<string, number>()
   for (const entry of entries) {
     const action = toolAction(entry.name, entry.input)
@@ -478,6 +475,7 @@ const ToolActivityGroup = memo(function ToolActivityGroup({
       <RowTitle
         mark={marker}
         color={color}
+        pulse={pulse && activity === 'running'}
         name="Tools"
         disclosure={expanded ? '▾' : '▸'}
         onElement={(element) => onElement?.(id, element)}
@@ -488,16 +486,15 @@ const ToolActivityGroup = memo(function ToolActivityGroup({
         ) : null}
       </RowTitle>
       {(expanded ? entries : previewed.slice(-1)).map((entry) => (
-        <Box key={entry.id} paddingLeft={2} flexDirection="column">
-          <EntryView
-            entry={entry}
-            spinner={entrySpinner(entry, spinner)}
-            {...(approvalToolName !== undefined ? { approvalToolName } : {})}
-            settings={settings}
-            agentName={agentName}
-            forceFullResult={forceFullResult}
-          />
-        </Box>
+        <EntryView
+          key={entry.id}
+          entry={entry}
+          pulse={pulse}
+          {...(approvalToolName !== undefined ? { approvalToolName } : {})}
+          settings={settings}
+          agentName={agentName}
+          forceFullResult={forceFullResult}
+        />
       ))}
     </Box>
   )
@@ -517,7 +514,8 @@ function sameToolGroup(previous: ToolGroupProps, next: ToolGroupProps): boolean 
 
 interface EntryProps {
   entry: ChatEntry
-  spinner: string
+  /** Whether the marks of running calls pulse. */
+  pulse: boolean
   settings: ChatSnapshot['settings']
   agentName: string
   forceFullResult: boolean
@@ -567,7 +565,7 @@ const EntryView = memo(function EntryView(props: EntryProps): ReactElement {
 
 function ToolView({
   entry,
-  spinner,
+  pulse,
   settings,
   forceFullResult,
   approvalToolName,
@@ -595,15 +593,15 @@ function ToolView({
   const backgroundAgent = isBackgroundAgent(entry)
   const activity = outcome.denied === undefined ? toolActivity(entry.status, entry.name === approvalToolName) : 'denied'
   const dispatched = backgroundAgent && activity === 'succeeded'
-  const marker = dispatched ? '↗' : toolActivityMarker(activity, spinner)
-  const color = dispatched ? accent : TOOL_ACTIVITY[activity].color
+  const { marker, color } = dispatched ? { marker: '↗', color: accent } : TOOL_ACTIVITY[activity]
+  const mark = { mark: marker, color, pulse: pulse && activity === 'running' }
   if (backgroundAgent) {
     const dispatch = backgroundTaskDispatch(entry)
     const ended = activity === 'failed' || activity === 'denied' || activity === 'cancelled'
     const state = ended ? activity : dispatch ? 'started' : 'starting'
     return (
       <Box flexDirection="column">
-        <RowTitle mark={marker} color={color} name={`Background task ${state}`}>
+        <RowTitle {...mark} disclosure=" " name={`Background task ${state}`}>
           <Text> {dispatch ? `(${dispatch.toolName}) - ${dispatch.taskId}` : `(${entry.name})`}</Text>
         </RowTitle>
         <Rail items={reasonRows(outcome)} />
@@ -627,28 +625,27 @@ function ToolView({
   return (
     <Box flexDirection="column">
       <RowTitle
-        mark={marker}
-        color={color}
+        {...mark}
         name={toolAction(entry.name, entry.input)}
         {...(hiddenOutput
           ? {
               disclosure: open ? '▾' : '▸',
               onElement: (element: DOMElement | null): void => onElement?.(`${entry.id}:output`, element),
             }
-          : {})}
+          : { disclosure: ' ' })}
       >
         <Text> {summarizeToolInput(entry.name, entry.input)}</Text>
         {statusLabel ? <Text dimColor> · {statusLabel}</Text> : null}
         {!showDetails && outcome.exitCode !== undefined ? <Text> · exit {outcome.exitCode}</Text> : null}
       </RowTitle>
       {settings.toolOutput === 'full' ? (
-        <Box paddingLeft={3} flexDirection="column">
+        <Box paddingLeft={TOOL_NAME_COLUMN} flexDirection="column">
           <Text dimColor>input</Text>
           <Text dimColor>{formatValue(entry.input)}</Text>
         </Box>
       ) : null}
       {showDetails && fullResult ? (
-        <Box paddingLeft={3} flexDirection="column">
+        <Box paddingLeft={TOOL_NAME_COLUMN} flexDirection="column">
           {showResult && settings.toolOutput === 'full' ? <Text dimColor>result</Text> : null}
           {showResult ? <ToolResultContentView content={showResult} /> : null}
           {endRows}
@@ -658,7 +655,7 @@ function ToolView({
         <Rail items={[...(showResult ? previewRows(showResult, endRows.length > 0) : []), ...endRows]} />
       ) : null}
       {mediaResults.length > 0 ? (
-        <Box paddingLeft={3}>
+        <Box paddingLeft={TOOL_NAME_COLUMN}>
           <ToolResultContentView content={mediaResults} />
         </Box>
       ) : null}

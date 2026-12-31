@@ -8,7 +8,7 @@ import { type ChatSnapshot } from './controller.js'
 import { isOnScreenQuestionTool } from './state.js'
 
 /** The still marker that replaces the spinner while activity waits on the user. */
-export const PAUSED_MARKER = '◆'
+const PAUSED_MARKER = '◆'
 
 /** What the chat is doing, shown on the line above the message box. */
 type TurnActivity =

@@ -39,12 +39,12 @@ it('shows how a command with long output failed', () => {
     result: [{ type: 'json', value }],
   } as const
   expect(rows(call)).toEqual([
-    ' ✓ Shell run',
-    '   │ … 3 earlier lines',
-    '   │ 4',
-    '   │ 5',
-    '   │ no space left',
-    '   └ exit 1',
+    '   ✓ Shell run',
+    '     │ … 3 earlier lines',
+    '     │ 4',
+    '     │ 5',
+    '     │ no space left',
+    '     └ exit 1',
   ])
 })
 
