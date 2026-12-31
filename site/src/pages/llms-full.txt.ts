@@ -21,7 +21,7 @@ import { PRODUCT_LANDINGS, buildProductLandingMarkdown } from '../config/product
 export const GET: APIRoute = async () => {
   const allDocs = await getCollection('docs', ({ data }) => !data.draft && data.externalDocs?.status !== 'preview')
   // Exclude API documentation from full content
-  const docs = allDocs.filter((doc) => !doc.id.startsWith('docs/api/'))
+  const docs = allDocs.filter((doc) => doc.data.pageType !== 'api')
   const [boxContent, deciderContent] = await Promise.all([getProductContent('box'), getProductContent('decider')])
   const lines: string[] = []
 

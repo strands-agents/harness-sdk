@@ -105,6 +105,7 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 │   │   ├── jobs/                 # Open roles listed on /careers/ (one YAML per amazon.jobs posting, zod-validated)
 │   │   └── docs/                 # Documentation content (Markdown/MDX)
 │   │       ├── api/
+│   │       │   ├── _meta.yml         # Folder metadata: marks every page below as pageType: api
 │   │       │   ├── python/
 │   │       │   │   └── _generated/   # Symlink to .build/api-docs/python
 │   │       │   ├── rust/

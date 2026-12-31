@@ -44,7 +44,7 @@ if (isDocsPage) {
   const related = tags.length > 0 ? relatedUserGuideFor(entry, await getCollection('docs')) : []
   article = articleSchema(
     {
-      type: entry.id.startsWith('docs/api/') ? 'APIReference' : 'TechArticle',
+      type: entry.data.pageType === 'api' ? 'APIReference' : 'TechArticle',
       title: entry.data.title,
       description: entry.data.description,
       url: siteUrl + Astro.url.pathname,
