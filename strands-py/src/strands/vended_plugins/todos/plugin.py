@@ -63,6 +63,17 @@ def _render_list(todos: list[TodoItem]) -> str:
     return "\n".join(_todo_line(todo) for todo in todos)
 
 
+def _tool_result_statuses(messages: list[dict]) -> dict[str, str | None]:
+    """Map each tool-use id to the status of its result, so callers can tell success from error."""
+    statuses: dict[str, str | None] = {}
+    for message in messages:
+        for block in message.get("content") or []:
+            result = block.get("toolResult") if isinstance(block, dict) else None
+            if isinstance(result, dict) and isinstance(result.get("toolUseId"), str):
+                statuses[result["toolUseId"]] = result.get("status")
+    return statuses
+
+
 class Todos(Plugin):
     """Gives the agent a ``todo_write`` tool and keeps the current list in view.
 
@@ -146,18 +157,24 @@ class Todos(Plugin):
         """
         if not context.state.get(self._state_key):
             return False
+        result_statuses = _tool_result_statuses(context.messages)
         calls_since_shown = 0
         for message in reversed(context.messages):
-            if any(self._shows_list(block) for block in message["content"]):
+            if any(self._shows_list(block, result_statuses) for block in message["content"]):
                 return calls_since_shown >= self._reminder_interval
             if message["role"] == "assistant":
                 calls_since_shown += 1
         return True
 
-    def _shows_list(self, block: ContentBlock) -> bool:
+    def _shows_list(self, block: ContentBlock, result_statuses: dict[str, str | None]) -> bool:
         if "injected" in block:
             return block["injected"]["source"] == self._injector_name
-        return "toolUse" in block and block["toolUse"]["name"] == self.todo_write.tool_name
+        if "toolUse" not in block or block["toolUse"]["name"] != self.todo_write.tool_name:
+            return False
+        # A failed ``todo_write`` never showed the list: the model received an error, not the
+        # todos, so it must not restart the reminder countdown. Results without a status (older
+        # sessions) keep counting as shown.
+        return result_statuses.get(block["toolUse"]["toolUseId"], "success") != "error"
 
     def _render_reminder(self, context: InjectionContext) -> str | None:
         todos = context.state.get(self._state_key)

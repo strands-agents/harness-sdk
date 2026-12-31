@@ -250,6 +250,43 @@ def test_a_list_the_conversation_does_not_show_is_reminded_at_once(todos):
     assert [_has_reminder(request) for request in requests] == [True]
 
 
+def test_a_failed_todo_write_does_not_restart_the_reminder_count():
+    """Regression for #7595: only a todo_write that succeeds counts as having shown the list.
+
+    A call rejected by schema validation returns an error and changes nothing, so the model never
+    saw the list; the countdown must keep running from the last call that actually showed it.
+    """
+    todos = [{"content": "Run tests", "activeForm": "Running tests", "status": "in_progress"}]
+    invalid = [{"content": "Run tests", "activeForm": "Running tests", "status": "nope"}]
+    responses = []
+    # Call 1: a successful todo_write shows the list and starts the countdown.
+    responses.append(
+        {"role": "assistant", "content": [{"toolUse": {"toolUseId": "t0", "name": "todo_write", "input": {"todos": todos}}}]},
+    )
+    responses.append({"role": "assistant", "content": [{"text": "Done"}]})
+    # Call 2: a todo_write rejected by validation - must NOT count as showing the list.
+    responses.append(
+        {"role": "assistant", "content": [{"toolUse": {"toolUseId": "t1", "name": "todo_write", "input": {"todos": invalid}}}]},
+    )
+    responses.append({"role": "assistant", "content": [{"text": "Done"}]})
+    # Call 3: ordinary work; the countdown keeps running from call 1 either way.
+    responses.append({"role": "assistant", "content": [{"toolUse": {"toolUseId": "t2", "name": "work", "input": {}}}]})
+    responses.append({"role": "assistant", "content": [{"text": "Done"}]})
+
+    model = MockedModelProvider(responses)
+    requests = _capture_requests(model)
+    agent = Agent(model=model, callback_handler=None, plugins=[Todos(reminder_interval=2)], tools=[work])
+
+    for _ in range(3):
+        agent("go")
+
+    # Six model calls. With the fix the failed write at call 2 does not restart the count, so the
+    # reminder lands on the second model call of invocation 2 (two model calls after the real
+    # show) and then again interval later. Without the fix the failed write resets the count and
+    # pushes the first reminder two model calls later.
+    assert [_has_reminder(request) for request in requests] == [False, False, False, True, False, True]
+
+
 @pytest.mark.parametrize("reminder_interval", [0, -1, 2.5, True])
 def test_a_reminder_interval_that_is_not_a_positive_integer_is_rejected(reminder_interval):
     with pytest.raises(ValueError, match=f"reminder_interval=<{reminder_interval}>"):
