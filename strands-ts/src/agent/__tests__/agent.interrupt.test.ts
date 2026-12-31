@@ -236,6 +236,57 @@ describe('Agent interrupt system', () => {
       expect(model.callCount).toBe(2)
     })
 
+    // guards against two calls sharing a toolUseId reusing one approval (#7283)
+    it('keeps a separate approval for each tool call when the model repeats a toolUseId', async () => {
+      const model = new MockMessageModel()
+        .addTurn([
+          { type: 'toolUseBlock', name: 'deleteFile', toolUseId: 'dup', input: { path: 'a.txt' } },
+          { type: 'toolUseBlock', name: 'sendEmail', toolUseId: 'dup', input: { to: 'b@example.com' } },
+        ])
+        .addTurn({ type: 'textBlock', text: 'Done' })
+      const executionLog: string[] = []
+      const deleteFile = createMockTool('deleteFile', () => {
+        executionLog.push('deleteFile')
+        return 'deleted'
+      })
+      const sendEmail = createMockTool('sendEmail', () => {
+        executionLog.push('sendEmail')
+        return 'sent'
+      })
+      const agent = new Agent({ model, tools: [deleteFile, sendEmail], printer: false })
+      agent.addHook(BeforeToolCallEvent, (event) => {
+        if (event.interrupt<string>({ name: 'approval', reason: event.toolUse.name }) !== 'approved') {
+          event.cancel = 'denied'
+        }
+      })
+
+      const interrupted = await agent.invoke('Go')
+
+      expect(interrupted.stopReason).toBe('interrupt')
+      const interrupts = interrupted.interrupts!
+      expect(new Set(interrupts.map((interrupt) => interrupt.id)).size).toBe(2)
+
+      const responses = { deleteFile: 'approved', sendEmail: 'rejected' }
+      const result = await agent.invoke(
+        interrupts.map(
+          (interrupt) =>
+            new InterruptResponseContent({
+              interruptId: interrupt.id,
+              response: responses[interrupt.reason as keyof typeof responses],
+            })
+        )
+      )
+
+      expect(result.stopReason).toBe('endTurn')
+      expect(executionLog).toStrictEqual(['deleteFile'])
+      const toolUseIds = (agent.messages[1]!.content as ToolUseBlock[]).map((block) => block.toolUseId)
+      expect(new Set(toolUseIds).size).toBe(2)
+      const toolResults = agent.messages[2]!.content as ToolResultBlock[]
+      expect(toolResults.map((block) => block.toolUseId).sort()).toStrictEqual([...toolUseIds].sort())
+      const statusById = Object.fromEntries(toolResults.map((block) => [block.toolUseId, block.status]))
+      expect(statusById).toStrictEqual({ [toolUseIds[0]!]: 'success', [toolUseIds[1]!]: 'error' })
+    })
+
     // guards against a completed result under a built-in toolUseId being lost from the pending execution (#6903)
     it('keeps a completed tool result whose toolUseId is a built-in property name', async () => {
       const model = new MockMessageModel()

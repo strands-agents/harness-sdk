@@ -490,6 +490,30 @@ function replaceTruncatedToolUse(block: ContentBlock): ContentBlock {
 }
 
 /**
+ * Gives each repeated toolUseId in a model response a fresh id, in place, so every tool call has its own state.
+ */
+function dedupeToolUseIds(message: Message, model: Model): void {
+  const ids = new Set(message.content.flatMap((block) => (block.type === 'toolUseBlock' ? [block.toolUseId] : [])))
+  const seen = new Set<string>()
+  message.content.forEach((block, index) => {
+    if (block.type !== 'toolUseBlock') return
+    if (!seen.has(block.toolUseId)) {
+      seen.add(block.toolUseId)
+      return
+    }
+    let toolUseId: string
+    do {
+      toolUseId = `tooluse_${globalThis.crypto.randomUUID()}`
+    } while (ids.has(toolUseId))
+    ids.add(toolUseId)
+    logger.warn(
+      `provider=<${model.constructor.name}>, model_id=<${model.modelId}>, tool_use_id=<${block.toolUseId}>, new_tool_use_id=<${toolUseId}> | model response repeated a tool use id | assigned a fresh id`
+    )
+    message.content[index] = new ToolUseBlock({ ...block, toolUseId })
+  })
+}
+
+/**
  * Orchestrates the interaction between a model, a set of tools, and MCP clients.
  * The Agent is responsible for managing the lifecycle of tools and clients
  * and invoking the core decision-making loop.
@@ -2879,6 +2903,7 @@ export class Agent implements LocalAgent, InvokableAgent {
         )
         const routedModel = this._modelRouter?.getRoutedModel(this, invocationState) ?? selectedModel
         const model = invokedModelRef.model ?? selectedModel
+        dedupeToolUseIds(result.message, model)
 
         this._meter.updateCycle(result.metadata)
         invokedModelRef.finished = undefined

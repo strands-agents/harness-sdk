@@ -284,3 +284,71 @@ async fn passes_the_deferred_tools_to_the_model_and_records_the_tools_it_receive
         })
     );
 }
+
+mod unique_tool_use_ids {
+    use super::*;
+
+    fn tool_use(name: &str, id: &str, input: JsonValue) -> ContentBlock {
+        ToolUseBlock::new(name, id, input).into()
+    }
+
+    fn ids(message: &Message) -> Vec<String> {
+        message
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::ToolUse(tool_use) => Some(tool_use.tool_use_id.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn gives_a_repeated_id_a_fresh_one_and_warns() {
+        let mut message = Message::new(
+            Role::Assistant,
+            vec![
+                tool_use("first", "dup", json!({"a": 1})),
+                ContentBlock::text("between"),
+                tool_use("second", "dup", json!({"b": 2})),
+                tool_use("third", "other", json!({})),
+                tool_use("fourth", "dup", json!({})),
+            ],
+        );
+
+        let ((), logs) =
+            crate::test_support::capture_logs(|| make_tool_use_ids_unique(&mut message, Some("test-model")));
+
+        let ids = ids(&message);
+        assert_eq!(ids[0], "dup");
+        assert_eq!(ids[2], "other");
+        assert!(
+            ids[1].starts_with("tooluse_") && ids[3].starts_with("tooluse_"),
+            "{ids:?}"
+        );
+        assert_eq!(ids.iter().collect::<HashSet<_>>().len(), 4);
+        let ContentBlock::ToolUse(second) = &message.content[2] else {
+            panic!("expected a tool use");
+        };
+        assert_eq!((second.name.as_str(), &second.input), ("second", &json!({"b": 2})));
+        let warned = format!(
+            "WARN model_id=<test-model>, tool_use_id=<dup>, new_tool_use_id=<{}> | model response repeated a tool use id | assigned a fresh id",
+            ids[1]
+        );
+        assert!(logs.contains(&warned), "{logs}");
+    }
+
+    #[test]
+    fn leaves_unique_ids_unchanged() {
+        let original = Message::new(
+            Role::Assistant,
+            vec![tool_use("first", "a", json!({})), tool_use("second", "b", json!({}))],
+        );
+        let mut message = original.clone();
+
+        let ((), logs) = crate::test_support::capture_logs(|| make_tool_use_ids_unique(&mut message, None));
+
+        assert_eq!(message, original);
+        assert!(logs.is_empty(), "{logs}");
+    }
+}

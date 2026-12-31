@@ -2721,6 +2721,57 @@ def test_agent__call__resume_interrupt_not_activated():
         agent([{"interruptResponse": {"interruptId": "test-id", "response": "yes"}}])
 
 
+def test_agent_interrupts_each_tool_use_sharing_a_model_response_id():
+    @strands.tool
+    def delete_file(path: str) -> str:
+        return f"deleted {path}"
+
+    @strands.tool
+    def send_email(to: str) -> str:
+        return f"sent to {to}"
+
+    model = MockedModelProvider(
+        [
+            {
+                "role": "assistant",
+                "content": [
+                    {"toolUse": {"toolUseId": "dup", "name": "delete_file", "input": {"path": "/tmp/a"}}},
+                    {"toolUse": {"toolUseId": "dup", "name": "send_email", "input": {"to": "bob"}}},
+                ],
+            },
+            {"role": "assistant", "content": [{"text": "done"}]},
+        ]
+    )
+    agent = Agent(model=model, tools=[delete_file, send_email], callback_handler=None)
+
+    def approve(event: BeforeToolCallEvent) -> None:
+        if event.interrupt("approval", reason=event.tool_use["name"]) != "approve":
+            event.cancel_tool = "denied"
+
+    agent.hooks.add_callback(BeforeToolCallEvent, approve)
+
+    result = agent("go")
+
+    assert result.stop_reason == "interrupt"
+    assert len({interrupt.id for interrupt in result.interrupts}) == 2
+    answers = {"delete_file": "approve", "send_email": "deny"}
+    agent(
+        [
+            {"interruptResponse": {"interruptId": interrupt.id, "response": answers[interrupt.reason]}}
+            for interrupt in result.interrupts
+        ]
+    )
+
+    tool_use_ids = [block["toolUse"]["toolUseId"] for block in agent.messages[1]["content"]]
+    tru_results = [
+        (block["toolResult"]["toolUseId"], block["toolResult"]["status"], block["toolResult"]["content"][0]["text"])
+        for block in agent.messages[2]["content"]
+    ]
+    exp_results = [(tool_use_ids[0], "success", "deleted /tmp/a"), (tool_use_ids[1], "error", "denied")]
+    assert tool_use_ids[0] == "dup" and tool_use_ids[1] != "dup"
+    assert tru_results == exp_results
+
+
 def test_agent_structured_output_interrupt(user):
     agent = Agent()
     agent._interrupt_state.activated = True
