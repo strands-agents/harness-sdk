@@ -32,12 +32,22 @@ that integrates directly with Strands. Configure the guardrail on the model:
 <Tabs>
 <Tab label="Python">
 
-When a guardrail triggers, Strands overwrites the offending user input in the
-conversation history so a follow-up turn is not blocked by the same content.
-Control this with `guardrail_redact_input`, and set the replacement text with
-`guardrail_redact_input_message`. Output redaction is disabled by default.
-Enable it with `guardrail_redact_output`, and set its message with
+When a guardrail blocks the input, Strands overwrites the most recent user
+message in the conversation history so a follow-up turn is not blocked by the
+same content. Messages added after it, such as context appended by a session
+manager or a hook, are left unchanged. After a turn that called tools, the most
+recent user message is the tool result, so only the tool result's content is
+replaced. Control this with `guardrail_redact_input`, and set the replacement
+text with `guardrail_redact_input_message`. Output redaction is disabled by
+default. Enable it with `guardrail_redact_output`, and set its message with
 `guardrail_redact_output_message`.
+
+By default the whole conversation is sent to the guardrail as input on every
+call. If an earlier turn placed content in history that the guardrail now blocks
+(for example, a tool result that reached history because output wasn't checked),
+every later turn in that session can be blocked by it. Set
+`guardrail_latest_message=True` to send only the latest user text message to the
+guardrail.
 
 ```python
 import json
@@ -49,6 +59,7 @@ bedrock_model = BedrockModel(
     guardrail_id="your-guardrail-id",         # Your Bedrock guardrail ID
     guardrail_version="1",                    # Guardrail version
     guardrail_trace="enabled",                # Enable trace info for debugging
+    guardrail_latest_message=True,            # Send only the latest user text message to the guardrail
 )
 
 # Create agent with the guardrail-protected model
