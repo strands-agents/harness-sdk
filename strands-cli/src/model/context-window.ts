@@ -111,30 +111,25 @@ export function modelContextWindow(modelId: string): number | undefined {
   return contextWindowLimit(new ModelFacts(modelId))
 }
 
-/** Slider stops below the model's window, any other saved limit, and always the model's own window last. */
+/** Slider stops below the model's window, that window, and any other saved limit, in order of size. */
 export function contextWindowStops({ limit, window = Infinity }: ContextWindowSetting): readonly ContextWindowStop[] {
+  const saved = limit === window ? null : limit
   const limits = STOPS.filter((stop) => stop < window)
-  const capped = limit !== null && limit < window
-  if (capped && !limits.includes(limit)) limits.push(limit)
-  const own = Number.isFinite(window) ? formatTokenCount(window) : undefined
-  const beyond = limit !== null && limit > window
-  return [
-    ...limits
-      .sort((left, right) => left - right)
-      .map((stop) => ({
-        id: String(stop),
-        label: formatTokenCount(stop),
-        ...(capped && stop === limit ? { active: true as const } : {}),
-      })),
-    ...(beyond
-      ? [{ id: String(limit), label: `Model limit (${own}, saved ${formatTokenCount(limit)})`, active: true as const }]
-      : []),
-    {
-      id: MODEL_DEFAULT_STOP,
-      label: own ? `Model default (${own})` : 'Model default',
-      ...(capped || beyond ? {} : { active: true as const }),
-    },
-  ]
+  if (saved !== null && !limits.includes(saved)) limits.push(saved)
+  return [...limits, window]
+    .sort((left, right) => left - right)
+    .map((stop) => ({
+      id: stop === window ? MODEL_DEFAULT_STOP : String(stop),
+      label: Number.isFinite(stop) ? formatTokenCount(stop) : 'Max',
+      ...(stop === (saved ?? window) ? { active: true as const } : {}),
+    }))
+}
+
+/** What the active stop does not say: that the model's own window applies. */
+export function contextWindowNote({ limit, window = Infinity }: ContextWindowSetting): string {
+  if (limit !== null && limit < window) return ''
+  const own = Number.isFinite(window) ? ` (${formatTokenCount(window)})` : ''
+  return limit !== null && limit > window ? `Model limit${own}` : `Model default${own}`
 }
 
 export function contextWindowStopLimit(stop: string): number | null {

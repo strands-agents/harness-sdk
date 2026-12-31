@@ -18,10 +18,10 @@ export type ResolvedColorMode = 'light' | 'dark'
 
 export const CONTEXT_OFFLOAD_THRESHOLD_OPTIONS = [
   { label: 'Default', value: 'default' },
-  { label: '1.5K', value: 1_500 },
-  { label: '2.5K', value: 2_500 },
-  { label: '5K', value: 5_000 },
-  { label: '10K', value: 10_000 },
+  { label: '1.5k', value: 1_500 },
+  { label: '2.5k', value: 2_500 },
+  { label: '5k', value: 5_000 },
+  { label: '10k', value: 10_000 },
 ] as const
 
 export type ContextOffloadThreshold = (typeof CONTEXT_OFFLOAD_THRESHOLD_OPTIONS)[number]['value']
@@ -156,7 +156,7 @@ export interface SettingDefinition {
   label: string
   section: SettingsCategory
   /** `number` is a field that takes a whole number from 0 to `max`; it has no options. */
-  control: 'segmented' | 'toggle' | 'number'
+  control: 'segmented' | 'slider' | 'toggle' | 'number'
   options: readonly { label: string; value: string | number | boolean }[]
   max?: number
 }
@@ -242,9 +242,9 @@ export const SETTING_DEFINITIONS: readonly SettingDefinition[] = [
   },
   {
     key: 'contextOffloadThreshold',
-    label: 'Tool result offloading threshold',
+    label: 'Tool result offloading',
     section: 'Agent',
-    control: 'segmented',
+    control: 'slider',
     options: CONTEXT_OFFLOAD_THRESHOLD_OPTIONS,
   },
   {
@@ -383,7 +383,7 @@ export function settingDescription(settings: ChatSettings, key: SettingKey): str
         ? 'off · an optimization runs only when you start one'
         : `every ${settings.autoOptimize} chat turns · in the background, makes an experiment from your chats and optimizes on it · paid`
     case 'contextOffloadThreshold':
-      return `${CONTEXT_OFFLOAD_THRESHOLD_OPTIONS.find(({ value }) => value === settings.contextOffloadThreshold)!.label} · tool-result tokens · applies at next launch`
+      return 'applies at next launch'
     default:
       return settings[key]
   }

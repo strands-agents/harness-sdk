@@ -78,7 +78,7 @@ import {
 import { useBrandAnimation, useBrandAnimationFrame, SetupBrand, setupBrandFrame } from '../startup.js'
 import { OpeningMenu, openingGridLayout, openingNeighbor, SetupProgress } from './menu.js'
 import { SetupSettingsPanel, type SetupSettingsChoiceTarget } from './form.js'
-import { InlineSlider } from '../panels/settings.js'
+import { EffortSlider } from '../panels/models.js'
 import { ProviderList, PanelSection } from '../panels/shared.js'
 import { availableCliUpdate } from '../../cli/update.js'
 
@@ -97,7 +97,7 @@ function setupRowSection(flow: SetupFlow | undefined, step: number, row: WizardR
 }
 
 function dataRowHeight(row: WizardRow, stacked: boolean): number {
-  if (row.slider) return stacked ? 2 : 1
+  if (row.slider) return stacked ? 3 : 2
   return row.active !== undefined ? 1 : stacked ? 4 : 3
 }
 
@@ -684,8 +684,8 @@ function SetupWizardContent({
   const reasoningRow = selectedModelAvailable ? availableReasoningRow : undefined
   const reasoningRowIndex = reasoningRow ? rows.indexOf(reasoningRow) : -1
   const hiddenReasoningRowIndex = availableReasoningRow && !reasoningRow ? rows.indexOf(availableReasoningRow) : -1
-  // A step has one slider at most: the effort of a model, or the context window.
-  const sliderRowIndex = isData ? rows.findIndex((row) => row.slider) : reasoningRowIndex
+  // A step has one slider at most: the effort of a model, the context window, or a setting.
+  const sliderRowIndex = isData || isSettings ? rows.findIndex((row) => row.slider) : reasoningRowIndex
   const slider = choiceSlider(rows[sliderRowIndex])
   const modelOptionRows = providerReady
     ? providerConfigurationRows.filter((row) => row.id !== 'thinking' || reasoningRow !== undefined)
@@ -772,7 +772,7 @@ function SetupWizardContent({
     modelOptionRows.findIndex((row) => row === rows[selection])
   )
   const modelOptionsContentHeight = Math.max(1, quickstartBodyHeight - 2)
-  const reasoningControlHeight = 3
+  const reasoningControlHeight = 4
   const webSearchControlHeight = modelOptionsContentHeight < 6 ? 4 : 6
   const visibleModelOptionRows =
     modelOptionRows.reduce(
@@ -1093,7 +1093,10 @@ function SetupWizardContent({
         alignItems={stacked ? 'stretch' : 'center'}
         overflow="hidden"
       >
-        <Box {...(stacked ? {} : stackedData ? { flexGrow: 1, flexBasis: 0 } : { width: 22 })} flexShrink={0}>
+        <Box
+          {...(stacked ? {} : stackedData ? { flexGrow: 1, flexBasis: 0 } : { width: 22, flexDirection: 'column' })}
+          flexShrink={0}
+        >
           <Text
             bold={highlighted}
             color={highlighted ? accent : palette.foreground}
@@ -1103,13 +1106,20 @@ function SetupWizardContent({
             {highlighted ? '› ' : '  '}
             {row.label}
           </Text>
+          {row.slider ? (
+            <Text dimColor wrap="truncate-end">
+              {stacked ? ' · ' : '  '}
+              {row.description}
+            </Text>
+          ) : null}
         </Box>
         {row.active !== undefined ? (
           <SetupToggle checked={row.active} focused={highlighted} />
         ) : row.slider ? (
-          <InlineSlider
+          <EffortSlider
             slider={slider!}
-            width={Math.max(5, Math.min(26, controlWidth - 20))}
+            width={Math.max(5, Math.min(60, controlWidth))}
+            compact
             focused={highlighted}
             onElement={(element) => {
               sliderElement.current = element
@@ -1445,9 +1455,10 @@ function SetupWizardContent({
               {rowHighlighted(reasoningRowIndex) ? '› ' : ''}
               Reasoning
             </Text>
-            <InlineSlider
+            <EffortSlider
               slider={slider}
-              width={Math.max(5, Math.min(26, fieldWidth - stringWidth(' Extra high')))}
+              width={Math.max(5, fieldWidth)}
+              compact
               focused={rowHighlighted(reasoningRowIndex)}
               onElement={(element) => {
                 sliderElement.current = element
@@ -3286,6 +3297,9 @@ function SetupWizardContent({
                   onChoiceElement={(target, element) => registerElement(choiceElements.current, target, element)}
                   onCategoriesElement={(element) => {
                     settingsCategoriesElement.current = element
+                  }}
+                  onSliderElement={(element) => {
+                    sliderElement.current = element
                   }}
                 />
               ) : isPermissions ? (

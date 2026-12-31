@@ -45,29 +45,29 @@ async function openSlider() {
   }
   const row = (): number => frame().findIndex((text) => text.includes('Context window limit'))
   const line = (): string => frame()[row()] ?? ''
+  const track = (): string => frame()[row() + 1] ?? ''
 
   await controller.submit('/settings')
   await controller.activatePanelRow({ label: '', description: '', value: 'settings:Agent' })
   await vi.waitFor(() => expect(line()).toContain('Model default (200k)'))
   await send('\t')
   for (let moves = 0; moves < 8 && !line().includes('› Context window'); moves += 1) await send(DOWN)
-  return { controller, save, send, row, line }
+  return { controller, save, send, row, track }
 }
 
 it('saves the context window limit from the arrow keys and from a drag, and the meter follows', async () => {
-  const { controller, save, send, row, line } = await openSlider()
+  const { controller, save, send, row, track } = await openSlider()
   await send(LEFT)
   await send(LEFT)
   expect(save.mock.calls).toEqual([[150_000], [100_000]])
-  expect(line()).toContain(' 100k')
   await vi.waitFor(() => expect(controller.getSnapshot().context.contextWindow).toBe(100_000))
 
-  const start = line().search(/[─█]/u)
-  const end = start + /[─█]+/u.exec(line())![0].length - 1
-  await send(mouseInputSequence(0, start, row(), 'M'))
+  const start = track().search(/[─┬]/u)
+  const end = start + /[─┬█]+/u.exec(track())![0].length - 1
+  await send(mouseInputSequence(0, start, row() + 1, 'M'))
   expect(save).toHaveBeenLastCalledWith(32_000)
-  await send(mouseInputSequence(32, end, row(), 'M'))
-  await send(mouseInputSequence(3, end, row(), 'm'))
+  await send(mouseInputSequence(32, end, row() + 1, 'M'))
+  await send(mouseInputSequence(3, end, row() + 1, 'm'))
   expect(save).toHaveBeenLastCalledWith(null)
   await vi.waitFor(() => expect(controller.getSnapshot().context.contextWindow).toBe(200_000))
 })

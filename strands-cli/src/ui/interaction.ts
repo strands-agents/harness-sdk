@@ -195,9 +195,11 @@ function panelHeightIn(availableHeight: number, snapshot: ChatSnapshot, terminal
           snapshot.panel?.kind === 'permission' ||
           (snapshot.panel?.kind === 'context' && snapshot.context.breakdown)
         ? COMPOSER_EXPANDED_PANEL_HEIGHT
-        : isComposerPanel(snapshot.panel?.kind)
-          ? COMPOSER_RESOURCE_PANEL_HEIGHT
-          : COMPOSER_PANEL_HEIGHT
+        : snapshot.panel?.kind === 'settings'
+          ? COMPOSER_RESOURCE_PANEL_HEIGHT + 2
+          : isComposerPanel(snapshot.panel?.kind)
+            ? COMPOSER_RESOURCE_PANEL_HEIGHT
+            : COMPOSER_PANEL_HEIGHT
   return Math.min(availableHeight, panelHeight + (party ? 2 : 0))
 }
 
@@ -718,8 +720,7 @@ export function adjacentSliderOption(
 /** Where a slider that is `width` columns wide draws each stop, and the columns of the label below it. */
 export function sliderStops(
   options: ChatPanelSlider['options'],
-  width: number,
-  labelled: boolean
+  width: number
 ): { position: number; start: number; width: number }[] {
   const intervals = Math.max(1, options.length - 1)
   const labels = options.map(({ label }) => stringWidth(label))
@@ -730,32 +731,49 @@ export function sliderStops(
     const [right, left] = [Math.floor(labels[index]! / 2), Math.floor((label - 1) / 2)]
     return Math.max(right, left) < step / 2 && right + left + 1 < step
   })
-  const inset = labelled && fits ? room : 0
+  const inset = fits ? room : 0
   const positions = options.map((_, index) => inset + Math.round((index / intervals) * (width - 1 - 2 * inset)))
   const edges = [0, ...positions.slice(1).map((next, index) => Math.ceil((positions[index]! + next) / 2)), width]
-  return positions.map((position, index) => {
+  const stops = positions.map((position, index) => {
     const [from, to] = [edges[index]!, edges[index + 1]!]
-    // Labels that are cut or moved still keep a column between them.
+    // Labels that are moved still keep a column between them.
     const latest = to - labels[index]! - Number(!inset && index < intervals)
     const start = Math.max(from, Math.min(latest, position - Math.floor((labels[index]! - 1) / 2)))
     return { position, start, width: Math.min(labels[index]!, to - start) }
+  })
+  if (stops.every((stop, index) => stop.width === labels[index])) return stops
+  // Without room for every label, only the active one and the ends that are clear of it show theirs.
+  const active = Math.max(
+    0,
+    options.findIndex((option) => option.active)
+  )
+  const alone = positions.map((position, index) => {
+    const label = Math.min(labels[index]!, width)
+    return { start: Math.max(0, Math.min(width - label, position - Math.floor((label - 1) / 2))), width: label }
+  })
+  const shown = alone[active]!
+  return positions.map((position, index) => {
+    const label = alone[index]!
+    const clear = label.start + label.width < shown.start || label.start > shown.start + shown.width
+    const end = index === 0 || index === intervals
+    return { position, start: label.start, width: index === active || (end && clear) ? label.width : 0 }
   })
 }
 
 export function sliderOptionAtMouse(
   slider: ChatPanelSlider,
   element: DOMElement,
-  mouse: MouseInput,
-  labelled = false
+  mouse: MouseInput
 ): ChatPanelSlider['options'][number] | undefined {
   const bounds = elementBounds(element)
   if (!bounds || slider.disabled || slider.options.length <= 1) {
     return undefined
   }
   const column = mouse.column - 1 - bounds.left
-  const distances = sliderStops(slider.options, bounds.width, labelled).map(({ position }) =>
-    Math.abs(position - column)
-  )
+  const stops = sliderStops(slider.options, bounds.width)
+  const label = stops.findIndex(({ start, width }) => column >= start && column < start + width)
+  if (label >= 0 && mouse.row - 1 > bounds.top) return slider.options[label]
+  const distances = stops.map(({ position }) => Math.abs(position - column))
   return slider.options[distances.lastIndexOf(Math.min(...distances))]
 }
 

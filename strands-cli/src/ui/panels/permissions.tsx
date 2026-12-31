@@ -2,6 +2,7 @@ import { type ReactElement } from 'react'
 import { type DOMElement } from '#ink'
 import { type ChatPanelRow, type ChatPermissionPanel, type ChatPermissionsPanel } from '../chat/controller.js'
 import { type ChatPermissionPreset } from '../../agent/types.js'
+import { PERMISSION_PRESET_VALUE } from '../chat/panel-state.js'
 import {
   permissionPanelLayout,
   permissionPreviewCapacity,
@@ -309,7 +310,7 @@ export function PermissionsPanel({
   onRowElement?: (index: number, element: DOMElement | null) => void
   onControlElement?: (key: string, element: DOMElement | null) => void
   onSearchElement?: (element: DOMElement | null) => void
-  onSliderElement?: (element: DOMElement | null) => void
+  onSliderElement?: (key: string, element: DOMElement | null) => void
 }): ReactElement {
   const { accent, error, selection, warning } = useTheme()
   const sidebarWidth = sectionedPanelSidebarWidth(width)
@@ -360,7 +361,7 @@ export function PermissionsPanel({
             slider={panel.slider}
             width={sliderWidth}
             compact
-            {...(onSliderElement ? { onElement: onSliderElement } : {})}
+            onElement={(element) => onSliderElement?.(PERMISSION_PRESET_VALUE, element)}
           />
         </Box>
       </PanelSection>

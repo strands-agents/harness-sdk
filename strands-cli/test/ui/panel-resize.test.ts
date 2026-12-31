@@ -528,7 +528,7 @@ describe('mounted panel resizing', () => {
     })
     const view = await mount(controller)
     await controller.submit('/effort')
-    await vi.waitFor(() => expect(view.screen()).toContain('› Reasoning effort'))
+    await vi.waitFor(() => expect(view.screen()).toContain('Speed · Ultrafast costs up to 6x'))
 
     await view.press(RIGHT)
     expect(state).toEqual({ effort: 'high', ultrafast: false })
@@ -537,7 +537,10 @@ describe('mounted panel resizing', () => {
     expect(state).toEqual({ effort: 'high', ultrafast: false })
     await view.press(RIGHT)
     expect(state).toEqual({ effort: 'high', ultrafast: true })
-    expect(view.screen()).toContain('○ Standard ● Ultrafast (up to 6x price)')
+    await view.click(view.point('Standard'))
+    expect(state).toEqual({ effort: 'high', ultrafast: false })
+    await view.click(view.point('low'))
+    expect(state).toEqual({ effort: 'low', ultrafast: false })
   })
 
   it('keeps the selected agent visible as grid dimensions change', async () => {

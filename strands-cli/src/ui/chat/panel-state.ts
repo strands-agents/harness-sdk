@@ -2,7 +2,7 @@ import type { BackgroundAgentActivity } from '../../agent/background.js'
 import { PROVIDER_IDS, PROVIDER_LABELS } from '../../config/store.js'
 import type { LoadedMcp } from '../../agent/mcp.js'
 import { mcpFailure } from '../mcp-diagnostics.js'
-import { contextWindowStops, type ContextWindowSetting } from '../../model/context-window.js'
+import { contextWindowNote, contextWindowStops, type ContextWindowSetting } from '../../model/context-window.js'
 import { modelDisplayName } from '../../model/metadata.js'
 import { sanitizeDiffPreview } from '../../agent/file-changes.js'
 import { PERMISSION_CHOICES, permissionToolDescription, permissionToolNames } from '../permission-options.js'
@@ -128,8 +128,9 @@ export const SPEED_ULTRAFAST = 'speed:ultrafast'
 export const AWS_PROFILE_VALUE = 'aws-profile:'
 export const AWS_PROFILE_TOGGLE = `${AWS_PROFILE_VALUE}toggle`
 export const awsProfileValue = (profile: string): string => `${AWS_PROFILE_VALUE}select:${encodeURIComponent(profile)}`
-/** Before the id of a stop on the effort or the permission slider. */
+/** Before the id of a stop on the effort, the speed, or the permission slider. */
 export const EFFORT_VALUE = 'effort:'
+export const SPEED_VALUE = 'speed:'
 export const PERMISSION_PRESET_VALUE = 'permissions:preset:'
 
 export function effortSlider(efforts: readonly ChatEffortOption[]): ChatPanelSlider | undefined {
@@ -144,6 +145,16 @@ export function effortSlider(efforts: readonly ChatEffortOption[]): ChatPanelSli
       ...(effort.active ? { active: true } : {}),
     })),
     ...(efforts.length <= 1 ? { disabled: true } : {}),
+  }
+}
+
+export function speedSlider(ultrafast: boolean): ChatPanelSlider {
+  return {
+    label: 'Speed',
+    options: [
+      { id: 'standard', label: 'Standard', active: !ultrafast },
+      { id: 'ultrafast', label: 'Ultrafast', active: ultrafast },
+    ],
   }
 }
 
@@ -218,6 +229,7 @@ export function settingsRows(
             ? { kind: 'number', value: String(settingValue(settings, key)), max: max ?? Number.MAX_SAFE_INTEGER }
             : {
                 kind: 'segmented',
+                ...(control === 'slider' ? { slider: true } : {}),
                 options: options.map((option) => ({
                   label: option.label,
                   value: String(option.value),
@@ -243,7 +255,7 @@ export function contextWindowRow(setting: ContextWindowSetting | { unavailable: 
   if ('unavailable' in setting) return { label, description: setting.unavailable }
   return {
     label,
-    description: '',
+    description: contextWindowNote(setting),
     value: CONTEXT_WINDOW_SETTING,
     control: {
       kind: 'segmented',

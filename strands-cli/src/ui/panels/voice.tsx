@@ -21,7 +21,7 @@ interface VoiceInteraction {
   hoveredControl?: string
   onRowElement?: (index: number, element: DOMElement | null) => void
   onControlElement?: (key: string, element: DOMElement | null) => void
-  onSliderElement?: (element: DOMElement | null) => void
+  onSliderElement?: (key: string, element: DOMElement | null) => void
 }
 
 interface VoiceRow {
@@ -212,7 +212,7 @@ function VoiceControlRow({
             width={Math.max(5, Math.min(SWITCH_WIDTH, centeredWidth - 2))}
             compact
             focused={highlighted}
-            {...(onSliderElement ? { onElement: onSliderElement } : {})}
+            onElement={(element) => onSliderElement?.(`${row.value}=`, element)}
           />
         </Box>
       ) : (

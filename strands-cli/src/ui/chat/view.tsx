@@ -266,7 +266,7 @@ function ChatViewContent({
   onPanelControlElement?: (key: string, element: DOMElement | null) => void
   onPanelFilterElement?: (id: string, element: DOMElement | null) => void
   onPanelSearchElement?: (element: DOMElement | null) => void
-  onPanelSliderElement?: (element: DOMElement | null) => void
+  onPanelSliderElement?: (key: string, element: DOMElement | null) => void
   onSuggestionElement?: (index: number, element: DOMElement | null) => void
   onQueuedPromptElement?: (target: QueuedPromptTarget, element: DOMElement | null) => void
   onBackgroundTaskElement?: (element: DOMElement | null) => void

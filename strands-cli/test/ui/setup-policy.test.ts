@@ -709,7 +709,7 @@ it('saves and removes a context window limit in setup, and leaves the other sett
     (update) => (saved = update.agentConfig),
     () => {}
   ).find(({ id }) => id === 'context-window')!
-  expect(choices?.map(({ label }) => label)).toEqual(['32k', '64k', '100k', '150k', '200k', 'Model default (300k)'])
+  expect(choices?.map(({ label }) => label)).toEqual(['32k', '64k', '100k', '150k', '200k', '300k'])
   choices![1]!.activate()
   expect(saved).toEqual({ maxParallelTools: 2, contextWindowLimit: 64_000 })
   choices!.at(-1)!.activate()

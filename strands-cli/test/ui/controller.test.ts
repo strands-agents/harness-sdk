@@ -577,15 +577,15 @@ describe('ChatController', () => {
     const threshold = controller.getSnapshot().panel!.rows.find((row) => row.value === 'contextOffloadThreshold')!
 
     expect(threshold).toMatchObject({
-      description: 'Default · tool-result tokens · applies at next launch',
+      description: 'applies at next launch',
       control: {
         kind: 'segmented',
         options: [
           { label: 'Default', value: 'default', active: true },
-          { label: '1.5K', value: '1500' },
-          { label: '2.5K', value: '2500' },
-          { label: '5K', value: '5000' },
-          { label: '10K', value: '10000' },
+          { label: '1.5k', value: '1500' },
+          { label: '2.5k', value: '2500' },
+          { label: '5k', value: '5000' },
+          { label: '10k', value: '10000' },
         ],
       },
     })

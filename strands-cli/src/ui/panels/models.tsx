@@ -26,8 +26,8 @@ import { Box, Text, useTheme } from '../theme.js'
 import { mixHexColors } from '../../terminal/colors.js'
 import stringWidth from 'string-width'
 import { PanelHelpFooter } from '../footer.js'
-import { SPEED_STANDARD, SPEED_ULTRAFAST } from '../chat/panel-state.js'
-import { EFFORT_ROW, SPEED_ROW } from './panel-keys.js'
+import { EFFORT_VALUE, SPEED_VALUE, speedSlider } from '../chat/panel-state.js'
+import { SPEED_ROW } from './panel-keys.js'
 import { hash01 } from '../frog-drawing.js'
 
 export function ModelPicker({
@@ -207,12 +207,16 @@ export function EffortSlider({
     0,
     slider.options.findIndex((option) => option.active)
   )
-  const stops = sliderStops(slider.options, width, true)
+  const stops = sliderStops(slider.options, width)
   const thumbStart = Math.max(0, Math.min(width - 3, (stops[activeIndex]?.position ?? 0) - 1))
   const [first, last] = [stops[0]?.position ?? 0, stops.at(-1)?.position ?? 0]
   const track = Array.from({ length: width }, (_, column): string => (column >= first && column <= last ? '─' : ' '))
   for (const { position } of stops) track[position] = '┬'
   track.fill('█', thumbStart, thumbStart + 3)
+  const labels = slider.options.flatMap((option, index) => {
+    const { start, width: columns } = stops[index]!
+    return columns > 0 ? [{ ...option, start, end: start + columns, active: index === activeIndex }] : []
+  })
   return (
     <Box marginTop={compact ? 0 : 1} flexDirection="column" alignItems="center">
       <Box ref={onElement} width={width} flexDirection="column">
@@ -220,27 +224,23 @@ export function EffortSlider({
           {track.join('')}
         </Text>
         <Box width={width} height={1}>
-          {slider.options.map((option, index) => {
-            const { start, width: labelWidth } = stops[index]!
-            const previous = stops[index - 1]
-            return (
-              <Box
-                key={option.id}
-                marginLeft={start - (previous ? previous.start + previous.width : 0)}
-                width={labelWidth}
-                flexShrink={0}
-                overflow="hidden"
+          {labels.map(({ id, label, start, end, active }, index) => (
+            <Box
+              key={id}
+              marginLeft={start - (labels[index - 1]?.end ?? 0)}
+              width={end - start}
+              flexShrink={0}
+              overflow="hidden"
+            >
+              <Text
+                {...(active && !slider.disabled ? { color: accent } : {})}
+                dimColor={!active || slider.disabled === true}
+                wrap="truncate-end"
               >
-                <Text
-                  {...(index === activeIndex ? { color: accent } : {})}
-                  dimColor={index !== activeIndex}
-                  wrap="truncate-end"
-                >
-                  {option.label}
-                </Text>
-              </Box>
-            )
-          })}
+                {label}
+              </Text>
+            </Box>
+          ))}
         </Box>
       </Box>
     </Box>
@@ -305,63 +305,9 @@ function ModelRows({
   )
 }
 
-const SPEEDS = [
-  { id: SPEED_STANDARD, label: 'Standard', ultrafast: false },
-  { id: SPEED_ULTRAFAST, label: 'Ultrafast', ultrafast: true },
-]
-const SPEED_ROW_WIDTH = { wide: 48, narrow: 33 }
-
-function SpeedRow({
-  ultrafast,
-  focused,
-  hovered,
-  width,
-  marginTop,
-  onElement,
-}: {
-  ultrafast: boolean
-  focused: boolean
-  hovered?: string
-  width: number
-  marginTop: number
-  onElement?: (id: string, element: DOMElement | null) => void
-}): ReactElement {
-  const { accent, selection } = useTheme()
-  const wide = width >= SPEED_ROW_WIDTH.wide
-  // Centered by whole columns: half a column from `justifyContent` would clip a label.
-  const left = Math.max(0, Math.floor((width - (wide ? SPEED_ROW_WIDTH.wide : SPEED_ROW_WIDTH.narrow)) / 2))
-  return (
-    <Box marginTop={marginTop} paddingLeft={left} width={width} height={1} flexShrink={0} overflow="hidden">
-      <Text bold={focused} {...(focused ? { color: accent } : {})}>
-        {focused ? '›' : ' '}
-        {wide ? ' Speed ' : ''}
-      </Text>
-      {SPEEDS.map((speed) => {
-        const active = speed.ultrafast === ultrafast
-        return (
-          <Box
-            key={speed.id}
-            ref={(element) => onElement?.(speed.id, element)}
-            marginLeft={1}
-            flexShrink={0}
-            {...(hovered === speed.id ? { backgroundColor: selection } : {})}
-          >
-            <Text bold={active} {...(active ? { color: accent } : { dimColor: true })}>
-              {active ? '●' : '○'} {speed.label}
-            </Text>
-          </Box>
-        )
-      })}
-      <Text dimColor>{wide ? ' (up to 6x price)' : ' (max 6x)'}</Text>
-    </Box>
-  )
-}
-
 export function EffortPanel({
   panel,
   row,
-  hoveredSpeed,
-  onSpeedElement,
   width,
   height,
   energyFrame,
@@ -370,23 +316,23 @@ export function EffortPanel({
 }: {
   panel: ChatEffortPanel
   row: number
-  hoveredSpeed?: string
-  onSpeedElement?: (id: string, element: DOMElement | null) => void
   width: number
   height: number
   energyFrame: number
   onElement?: (element: DOMElement | null) => void
-  onSliderElement?: (element: DOMElement | null) => void
+  onSliderElement?: (key: string, element: DOMElement | null) => void
 }): ReactElement {
-  const theme = useTheme()
   const { slider, ultrafast } = panel
   const [modelName = '', modelId = ''] = panel.body?.split('\n') ?? []
   const contentWidth = Math.max(1, width)
   const model = modelName || modelId
   const showModel = model && stringWidth(`Reasoning effort · ${model}`) <= contentWidth
-  const sliderWidth = Math.min(contentWidth, 60)
   const energized = isMaxEffort(slider)
-  const gap = ultrafast !== undefined && height < 8 ? 0 : 1
+  const hasSpeed = ultrafast !== undefined
+  const onSpeed = hasSpeed && row === SPEED_ROW
+  const gap = hasSpeed && height < 9 ? 0 : 1
+  // Without room for both sliders, the one that the keys change is drawn.
+  const single = height < 7
   return (
     <Box
       ref={onElement}
@@ -399,34 +345,50 @@ export function EffortPanel({
       overflow="hidden"
     >
       {energized ? <EffortEnergyField width={contentWidth} height={height} frame={energyFrame} /> : null}
-      <Box width={contentWidth} justifyContent="center">
-        <Text wrap="truncate-end">
-          <Text bold color={theme.accent}>
-            {ultrafast !== undefined && row === EFFORT_ROW ? '› ' : ''}Reasoning effort
-          </Text>
-          {showModel ? <Text dimColor> · {model}</Text> : null}
-        </Text>
-      </Box>
-      <EffortSlider
-        slider={slider}
-        width={sliderWidth}
-        compact={false}
-        {...(onSliderElement ? { onElement: onSliderElement } : {})}
-      />
-      {ultrafast !== undefined ? (
-        <SpeedRow
-          ultrafast={ultrafast}
-          focused={row === SPEED_ROW}
-          width={contentWidth}
-          marginTop={gap}
-          {...(hoveredSpeed ? { hovered: hoveredSpeed } : {})}
-          {...(onSpeedElement ? { onElement: onSpeedElement } : {})}
-        />
-      ) : null}
+      {single && onSpeed ? null : (
+        <Box flexDirection="column" alignItems="center" flexShrink={0}>
+          <SliderTitle focused={!onSpeed} {...(showModel ? { note: model } : {})}>
+            Reasoning effort
+          </SliderTitle>
+          <EffortSlider
+            slider={slider}
+            width={Math.min(contentWidth, 60)}
+            compact={hasSpeed}
+            focused={!onSpeed}
+            onElement={(element) => onSliderElement?.(EFFORT_VALUE, element)}
+          />
+        </Box>
+      )}
+      {!hasSpeed || (single && !onSpeed) ? null : (
+        <Box marginTop={single ? 0 : gap} flexDirection="column" alignItems="center" flexShrink={0}>
+          <SliderTitle focused={onSpeed} note="Ultrafast costs up to 6x">
+            Speed
+          </SliderTitle>
+          <EffortSlider
+            slider={speedSlider(ultrafast)}
+            width={Math.min(contentWidth, 26)}
+            compact
+            focused={onSpeed}
+            onElement={(element) => onSliderElement?.(SPEED_VALUE, element)}
+          />
+        </Box>
+      )}
       <Box marginTop={gap} width={contentWidth} flexShrink={0}>
         <PanelHelpFooter width={contentWidth} centered />
       </Box>
     </Box>
+  )
+}
+
+function SliderTitle({ focused, note, children }: { focused: boolean; note?: string; children: string }): ReactElement {
+  const { accent } = useTheme()
+  return (
+    <Text wrap="truncate-end">
+      <Text bold={focused} {...(focused ? { color: accent } : {})}>
+        {children}
+      </Text>
+      {note ? <Text dimColor> · {note}</Text> : null}
+    </Text>
   )
 }
 

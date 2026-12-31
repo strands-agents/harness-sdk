@@ -20,9 +20,8 @@ import { splitArguments } from '../../terminal/arguments.js'
 import {
   AWS_PROFILE_TOGGLE,
   AWS_PROFILE_VALUE,
-  CONTEXT_WINDOW_SETTING,
-  EFFORT_VALUE,
-  PERMISSION_PRESET_VALUE,
+  SPEED_VALUE,
+  speedSlider,
   SETTINGS_UPDATE_ACTION,
   settingsUpdateRow,
   type SettingsUpdateStatus,
@@ -260,7 +259,7 @@ export function ChatApp({
   }, [...screenShown, ...contentShown])
   const screenRef = useRef<DOMElement>(null)
   const overlayRef = useRef<DOMElement>(null)
-  const panelSliderDraggingRef = useRef(false)
+  const panelSliderDraggingRef = useRef<string | undefined>(undefined)
   const panelSliderValueRef = useRef<string | undefined>(undefined)
   const mouseMoveStateRef = useRef<MouseMoveState>({
     column: -1,
@@ -287,7 +286,7 @@ export function ChatApp({
   const [panelControlElements, registerPanelControlElement] = useElementMap<string>()
   const [panelFilterElements, registerPanelFilterElement] = useElementMap<string>()
   const panelSearchElement = useRef<DOMElement | undefined>(undefined)
-  const panelSliderElement = useRef<DOMElement | undefined>(undefined)
+  const [panelSliderElements, registerPanelSliderElement] = useElementMap<string>()
   const [suggestionElements, registerSuggestionElement] = useElementMap<number>()
   const [attachmentElements, registerAttachmentElement] = useElementMap<string>()
   const [queuedPromptElements, registerQueuedPromptElement] = useElementMap<QueuedPromptTarget>()
@@ -623,7 +622,6 @@ export function ChatApp({
   const registerBackgroundTaskElement = useElementSetter(backgroundTaskElement)
   const registerDevJobsElement = useElementSetter(devJobsElement)
   const registerPanelSearchElement = useElementSetter(panelSearchElement)
-  const registerPanelSliderElement = useElementSetter(panelSliderElement)
   const registerFrogElement = useElementSetter(frogElement)
   const registerJumpToBottomElement = useElementSetter(jumpToBottomElement)
   const removeAttachment = useCallback(
@@ -885,8 +883,7 @@ export function ChatApp({
     setFocusedQueuedPrompt(undefined)
     setFocusedStatus(undefined)
     setDetailScroll(0)
-    panelSliderDraggingRef.current = false
-    panelSliderValueRef.current = activeSliderOption(snapshot.panel)
+    panelSliderDraggingRef.current = undefined
   }, [controller, snapshot.panel?.id, resetPanelPosition, resetHover, resetPressed])
 
   useEffect(() => {
@@ -901,11 +898,6 @@ export function ChatApp({
       setDockScroll(undefined)
     }
   }, [activeTurnId])
-
-  const activeSliderValue = activeSliderOption(snapshot.panel)
-  useEffect(() => {
-    panelSliderValueRef.current = activeSliderValue
-  }, [activeSliderValue])
 
   // A turn that the user starts comes into view. A queued message, a peer, or a background result does not move them.
   const wasIdleRef = useRef(true)
@@ -979,7 +971,7 @@ export function ChatApp({
         selectionDragRef.current = undefined
         setScreenSelection([])
         transcript.clearSelection()
-        panelSliderDraggingRef.current = false
+        panelSliderDraggingRef.current = undefined
         resetPressed()
         const statusRows = composerStatusLayout(snapshot, terminalHeight, width).maxScroll
         const textScroll = panelScroll({ ...viewPropsRef.current, panelSelection: panelSelectionRef.current })
@@ -1106,8 +1098,7 @@ export function ChatApp({
       const devJobsHit =
         snapshot.devJobs?.length && devJobsElement.current ? elementContainsMouse(devJobsElement.current, mouse) : false
       const devPanelClick = snapshot.panel?.kind === 'dev' ? devPanelClicks.at(mouse) : undefined
-      const sliderElement = panelSlider(snapshot.panel) ? panelSliderElement.current : undefined
-      const sliderHit = sliderElement ? elementContainsMouse(sliderElement, mouse) : false
+      const sliderKey = snapshot.panel ? elementAtMouse(panelSliderElements, mouse) : undefined
       const searchHit = panelSearchElement.current ? elementContainsMouse(panelSearchElement.current, mouse) : false
       const frogHit =
         !snapshot.panel && suggestions.length === 0 && frogElement.current
@@ -1137,7 +1128,7 @@ export function ChatApp({
         setScreenSelection([])
         transcript.clearSelection()
         const overControl =
-          sliderHit ||
+          sliderKey !== undefined ||
           panelControlTarget !== undefined ||
           toolGroupTarget !== undefined ||
           queuedPromptTarget !== undefined ||
@@ -1169,7 +1160,7 @@ export function ChatApp({
         if (searchHit) {
           if (snapshot.panel?.kind === 'models' && snapshot.panel.awsProfile?.open) activateProfile(AWS_PROFILE_TOGGLE)
           setModelPanelFocus('search')
-        } else if (sliderHit && snapshot.panel?.kind === 'permissions') {
+        } else if (sliderKey && snapshot.panel?.kind === 'permissions') {
           setModelPanelFocus('providers')
         } else if (panelFilterId) {
           setModelPanelFocus(panelFilterId.startsWith(AWS_PROFILE_VALUE) ? 'profiles' : 'providers')
@@ -1196,48 +1187,25 @@ export function ChatApp({
         selectionDragRef.current = undefined
         resetPressed()
       }
-      const updateSliderSelection = (): void => {
-        const slider = panelSlider(snapshot.panel)
-        if (!sliderElement || !slider || slider.disabled) {
-          return
-        }
-        const rowValue = sliderRowValue(snapshot.panel)
-        if (rowValue) {
-          const index = panelRows?.findIndex((row) => row.value === rowValue) ?? -1
-          if (index >= 0) {
-            setPanelSelection(index)
-          }
-        }
-        if (snapshot.panel?.kind === 'effort') selectPanelRow(EFFORT_ROW)
-        const option = sliderOptionAtMouse(slider, sliderElement, mouse, snapshot.panel?.kind !== 'settings')
-        if (!option || option.id === panelSliderValueRef.current) {
-          return
-        }
+      const updateSliderSelection = (key: string): void => {
+        const slider = panelSlider(snapshot.panel, key)
+        const element = panelSliderElements.get(key)
+        const option = slider && element && sliderOptionAtMouse(slider, element, mouse)
+        if (!option || option.id === panelSliderValueRef.current) return
         panelSliderValueRef.current = option.id
-        void activateRow({
-          label: slider.label,
-          description: option.label,
-          value:
-            snapshot.panel?.kind === 'permissions'
-              ? `${PERMISSION_PRESET_VALUE}${option.id}`
-              : rowValue
-                ? `${rowValue}=${option.id}`
-                : `${EFFORT_VALUE}${option.id}`,
-        })
+        void activateRow({ label: slider.label, description: option.label, value: `${key}${option.id}` })
       }
 
-      if (mouse.action === 'move' && panelSliderDraggingRef.current) {
-        updateSliderSelection()
-        return
+      if (mouse.action === 'press' && button === 0) panelSliderDraggingRef.current = sliderKey
+      if (mouse.action === 'press' && button === 0 && sliderKey) {
+        panelSliderValueRef.current = panelSlider(snapshot.panel, sliderKey)?.options.find(({ active }) => active)?.id
+        if (snapshot.panel?.kind === 'effort') selectPanelRow(sliderKey === SPEED_VALUE ? SPEED_ROW : EFFORT_ROW)
+        const index = panelRows?.findIndex(({ value }) => `${value}=` === sliderKey) ?? -1
+        if (index >= 0) setPanelSelection(index)
       }
-      if (mouse.action === 'press' && button === 0 && sliderHit) {
-        panelSliderDraggingRef.current = true
-        updateSliderSelection()
-        return
-      }
-      if (mouse.action === 'release' && panelSliderDraggingRef.current) {
-        panelSliderDraggingRef.current = false
-        updateSliderSelection()
+      if (panelSliderDraggingRef.current) {
+        updateSliderSelection(panelSliderDraggingRef.current)
+        if (mouse.action === 'release') panelSliderDraggingRef.current = undefined
         return
       }
       if (completedSelection) {
@@ -1287,9 +1255,6 @@ export function ChatApp({
       } else if (panelFilterId) {
         if (snapshot.panel?.kind === 'models' && panelFilterId.startsWith(AWS_PROFILE_VALUE)) {
           activateProfile(panelFilterId)
-        } else if (snapshot.panel?.kind === 'effort') {
-          selectPanelRow(SPEED_ROW)
-          void activateRow({ label: '', description: '', value: panelFilterId })
         } else if (snapshot.panel?.kind === 'settings' && snapshot.panel.settingsCategory) {
           void activateRow({ label: '', description: '', value: panelFilterId })
         } else if (!snapshot.panel && (panelFilterId === 'typescript' || panelFilterId === 'python')) {
@@ -1983,18 +1948,9 @@ function withSettingDraft(snapshot: ChatSnapshot, draft: { key: string; text: st
   }
 }
 
-function panelSlider(panel: ChatPanel | undefined): ChatPanelSlider | undefined {
-  if (panel?.kind === 'effort' || panel?.kind === 'permissions') return panel.slider
-  const value = sliderRowValue(panel)
-  return value ? rowSlider(panel?.rows.find((row) => row.value === value)) : undefined
-}
-
-/** The row whose control the panel draws as its slider. */
-function sliderRowValue(panel: ChatPanel | undefined): string | undefined {
-  if (panel?.kind === 'voice') return 'voice:enabled'
-  return panel?.kind === 'settings' ? CONTEXT_WINDOW_SETTING : undefined
-}
-
-function activeSliderOption(panel: ChatPanel | undefined): string | undefined {
-  return panelSlider(panel)?.options.find((option) => option.active)?.id
+/** The slider that the panel draws under `key`, which is what comes before the ids of its stops. */
+function panelSlider(panel: ChatPanel | undefined, key: string): ChatPanelSlider | undefined {
+  if (panel?.kind === 'effort') return key === SPEED_VALUE ? speedSlider(panel.ultrafast === true) : panel.slider
+  if (panel?.kind === 'permissions') return panel.slider
+  return rowSlider(panel?.rows.find(({ value }) => `${value}=` === key))
 }

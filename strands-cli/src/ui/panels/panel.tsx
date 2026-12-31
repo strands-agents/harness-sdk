@@ -311,7 +311,7 @@ export function ResourcePanel({
   onControlElement?: (key: string, element: DOMElement | null) => void
   onFilterElement?: (id: string, element: DOMElement | null) => void
   onSearchElement?: (element: DOMElement | null) => void
-  onSliderElement?: (element: DOMElement | null) => void
+  onSliderElement?: (key: string, element: DOMElement | null) => void
 }): ReactElement {
   const width = composer?.width ?? Math.max(1, terminalWidth - 4)
   const height = composer?.height ?? COMPOSER_RESOURCE_PANEL_HEIGHT
@@ -376,8 +376,6 @@ export function ResourcePanel({
       <EffortPanel
         panel={panel}
         row={selected}
-        {...(hoveredFilter ? { hoveredSpeed: hoveredFilter } : {})}
-        {...(onFilterElement ? { onSpeedElement: onFilterElement } : {})}
         width={width}
         height={composer?.height ?? COMPOSER_RESOURCE_PANEL_HEIGHT - 2}
         energyFrame={energyFrame}

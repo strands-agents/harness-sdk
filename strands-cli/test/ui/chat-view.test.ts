@@ -2633,10 +2633,10 @@ describe('ChatView', () => {
         terminalHeight: 30,
       })
     )
-    expect(agentOutput).toContain('Tool result offloading threshold')
+    expect(agentOutput).toContain('Tool result offloading')
     expect(agentOutput).toContain('Providers & default agent')
     expect(agentOutput).toContain('Open setup')
-    for (const option of ['Default', '1.5K', '2.5K', '5K', '10K']) {
+    for (const option of ['Default', '1.5k', '2.5k', '5k', '10k']) {
       expect(agentOutput).toContain(option)
     }
     expect(agentOutput.split('\n').every((line) => stringWidth(line) <= terminalWidth)).toBe(true)

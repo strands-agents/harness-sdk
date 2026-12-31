@@ -2,18 +2,21 @@ import type { ReactElement } from 'react'
 import type { DOMElement } from '#ink'
 import stringWidth from 'string-width'
 
-import type { ChatPanel, ChatPanelRow, ChatPanelSlider } from '../chat/controller.js'
+import type { ChatPanel, ChatPanelRow } from '../chat/controller.js'
 import type { FrogTheme } from '../chat/types.js'
 import { mixHexColors } from '../../terminal/colors.js'
 import {
   PANEL_SECTION_BORDER_COLUMNS,
+  PANEL_SECTION_BORDER_ROWS,
+  PANEL_SECTION_HEADER_GAP,
+  PANEL_SECTION_HEADER_HEIGHT,
   PANEL_SECTION_PADDING_X,
   panelControlTarget,
   sectionedPanelSidebarWidth,
   rowSlider,
-  sliderStops,
   type SettingsPanelFocus,
 } from '../interaction.js'
+import { EffortSlider } from './models.js'
 import { type PanelRowsProps, PanelSection, PanelSectionList } from './shared.js'
 import { Box, getTheme, Text, useTheme, type Theme } from '../theme.js'
 
@@ -22,10 +25,10 @@ type SegmentedControl = Extract<NonNullable<ChatPanelRow['control']>, { kind: 's
 /** `/settings` inside the prompt editor: categories on the left, the category's settings on the right. */
 export function SettingsPicker({
   panel,
-  rows,
+  rows: listed,
   allRows,
   selected,
-  start,
+  start: listStart,
   width,
   height,
   focus,
@@ -54,7 +57,7 @@ export function SettingsPicker({
   pressedFilter?: string
   hoveredFilter?: string
   onControlElement?: (key: string, element: DOMElement | null) => void
-  onSliderElement?: (element: DOMElement | null) => void
+  onSliderElement?: (key: string, element: DOMElement | null) => void
   onFilterElement?: (id: string, element: DOMElement | null) => void
   onCategoriesElement?: (element: DOMElement | null) => void
 }): ReactElement {
@@ -65,10 +68,12 @@ export function SettingsPicker({
   )
   const rowWidth = Math.max(1, width - listWidth - PANEL_SECTION_BORDER_COLUMNS - PANEL_SECTION_PADDING_X * 2)
   // Labels take what the widest control leaves, but at least half the row; the marker and gap add three columns.
+  const lines = allRows.filter((row) => !isSliderRow(row))
   const labelWidth = Math.min(
-    Math.max(0, ...allRows.map((row) => stringWidth(row.label))) + 3,
-    Math.max(Math.floor(rowWidth / 2), rowWidth - Math.max(0, ...allRows.map(minimumControlWidth)))
+    Math.max(0, ...lines.map((row) => stringWidth(row.label))) + 3,
+    Math.max(Math.floor(rowWidth / 2), rowWidth - Math.max(0, ...lines.map(minimumControlWidth)))
   )
+  const { rows, start, gap } = fitSettings(listed, listStart, selected, height - SECTION_FRAME_ROWS)
   const focused = focusActive && focus === 'settings'
   const sectionTitle =
     panel.filters?.find(({ id }) => id === `settings:${panel.settingsCategory}`)?.label ?? panel.settingsCategory
@@ -94,6 +99,49 @@ export function SettingsPicker({
             const active = focused && index === selected
             const rowPressed = index === pressedRow
             const highlighted = active || rowPressed || (!paintBackground && index === hoveredRow)
+            const slider = isSliderRow(row) ? rowSlider(row) : undefined
+            const label = (
+              <Text
+                wrap="truncate-end"
+                {...(highlighted ? { color: accent } : {})}
+                bold={active || (!paintBackground && highlighted)}
+              >
+                {active ? '› ' : '  '}
+                {row.label}
+              </Text>
+            )
+            if (slider) {
+              return (
+                <Box
+                  key={`${panel.id}-setting-${index}`}
+                  ref={(element) => onRowElement?.(index, element)}
+                  height={SLIDER_ROWS}
+                  marginBottom={gap}
+                  flexShrink={0}
+                  flexDirection="column"
+                  paddingX={PANEL_SECTION_PADDING_X}
+                >
+                  <Box height={1} overflow="hidden">
+                    <Box flexShrink={0}>{label}</Box>
+                    {row.description ? (
+                      <Text dimColor wrap="truncate-end">
+                        {' · '}
+                        {row.description}
+                      </Text>
+                    ) : null}
+                  </Box>
+                  <Box paddingLeft={2}>
+                    <EffortSlider
+                      slider={slider}
+                      width={Math.min(60, Math.max(5, rowWidth - 2))}
+                      compact
+                      focused={active}
+                      onElement={(element) => onSliderElement?.(`${row.value}=`, element)}
+                    />
+                  </Box>
+                </Box>
+              )
+            }
             return (
               <Box
                 key={`${panel.id}-setting-${index}`}
@@ -105,14 +153,7 @@ export function SettingsPicker({
                 backgroundColor={paintBackground && (index === hoveredRow || rowPressed) ? selection : undefined}
               >
                 <Box width={labelWidth} flexShrink={0} paddingRight={1} overflow="hidden">
-                  <Text
-                    wrap="truncate-end"
-                    {...(highlighted ? { color: accent } : {})}
-                    bold={active || (!paintBackground && highlighted)}
-                  >
-                    {active ? '› ' : '  '}
-                    {row.label}
-                  </Text>
+                  {label}
                 </Box>
                 {row.control?.kind === 'toggle' ? (
                   <SettingToggle
@@ -125,13 +166,6 @@ export function SettingsPicker({
                   />
                 ) : row.control?.kind === 'number' ? (
                   <SettingNumber control={row.control} active={active} />
-                ) : row.control?.slider ? (
-                  <InlineSlider
-                    slider={rowSlider(row)!}
-                    width={sliderTrackWidth(row.control, rowWidth - labelWidth)}
-                    focused={active}
-                    {...(onSliderElement ? { onElement: onSliderElement } : {})}
-                  />
                 ) : row.control ? (
                   <SettingOptions
                     control={row.control}
@@ -174,6 +208,29 @@ export function SettingsPicker({
   )
 }
 
+const SECTION_FRAME_ROWS = PANEL_SECTION_BORDER_ROWS + PANEL_SECTION_HEADER_HEIGHT + PANEL_SECTION_HEADER_GAP
+/** The label of a slider, its track, and the labels of its stops. */
+const SLIDER_ROWS = 3
+
+const isSliderRow = ({ control }: ChatPanelRow): boolean => control?.kind === 'segmented' && control.slider === true
+
+/** The rows that fit beside the selected one, and the empty lines below each slider. */
+function fitSettings(
+  rows: readonly ChatPanelRow[],
+  start: number,
+  selected: number,
+  height: number
+): { rows: readonly ChatPanelRow[]; start: number; gap: number } {
+  const sliders = rows.filter(isSliderRow).length
+  const lines = rows.length + sliders * (SLIDER_ROWS - 1)
+  if (rows.length > 1 && lines > height) {
+    return start + rows.length - 1 > selected
+      ? fitSettings(rows.slice(0, -1), start, selected, height)
+      : fitSettings(rows.slice(1), start + 1, selected, height)
+  }
+  return { rows, start, gap: lines + sliders <= height ? 1 : 0 }
+}
+
 // A toggle, or one option framed by both overflow markers.
 function minimumControlWidth(row: ChatPanelRow): number {
   if (row.control?.kind === 'toggle') {
@@ -187,52 +244,7 @@ function minimumControlWidth(row: ChatPanelRow): number {
   }
   if (!row.control) return 0
   const widest = Math.max(...row.control.options.map((option) => stringWidth(option.label)))
-  return widest + (row.control.slider ? SLIDER_TRACK_COLUMNS + 1 : 6)
-}
-
-const SLIDER_TRACK_COLUMNS = 20
-
-/** The track gives way to the active option's label, but keeps room for its three-column thumb. */
-function sliderTrackWidth(control: SegmentedControl, width: number): number {
-  const widest = Math.max(...control.options.map((option) => stringWidth(option.label)))
-  return Math.max(5, Math.min(SLIDER_TRACK_COLUMNS, width - widest - 1))
-}
-
-/** A slider on one line: its track, at least three columns wide, then the active option. */
-export function InlineSlider({
-  slider,
-  width,
-  focused,
-  onElement,
-}: {
-  slider: ChatPanelSlider
-  width: number
-  focused: boolean
-  onElement?: (element: DOMElement | null) => void
-}): ReactElement {
-  const { accent } = useTheme()
-  const active = Math.max(
-    0,
-    slider.options.findIndex((option) => option.active)
-  )
-  const position = sliderStops(slider.options, width, false)[active]?.position ?? 0
-  const thumb = Math.max(0, Math.min(width - 3, position - 1))
-  // A single option has nowhere to move, so it gets no track.
-  const track = slider.options.length > 1 ? '─' : ' '
-  const color = slider.disabled ? { dimColor: true } : { color: accent }
-  return (
-    <Box flexShrink={1} overflow="hidden">
-      <Box ref={onElement} width={width} flexShrink={0}>
-        <Text {...color} bold={focused}>
-          {track.repeat(thumb)}███{track.repeat(width - thumb - 3)}
-        </Text>
-      </Box>
-      <Text {...color} wrap="truncate-end">
-        {' '}
-        {slider.options[active]?.label}
-      </Text>
-    </Box>
-  )
+  return widest + 6
 }
 
 // Both brackets with their inner spaces, and the cursor.

@@ -892,8 +892,8 @@ describe('setup presentation', () => {
       const searchRow = lines.findIndex((line) => line.includes('Search models'))
       await click(lines[searchRow]!.indexOf('/'), searchRow)
       expect(frame).not.toContain('Search models')
-      const sliderRow = frame.split('\n').findIndex((line) => /─+█+─+/u.test(line))
-      const slider = /─+█+─+/u.exec(frame.split('\n')[sliderRow]!)!
+      const sliderRow = frame.split('\n').findIndex((line) => /[─┬]+█+[─┬]+/u.test(line))
+      const slider = /[─┬]+█+[─┬]+/u.exec(frame.split('\n')[sliderRow]!)!
       await click(slider.index + slider[0].length - 1, sliderRow)
       input.push('\u001b[D')
       await instance.waitUntilRenderFlush()
@@ -2137,7 +2137,7 @@ describe('setup theme', () => {
       await press('\t')
       expect(frame).toContain('Transcript spacing')
       await press('\u001b[B')
-      expect(frame).toMatch(/Tool result offloading[\s\S]*threshold/u)
+      expect(frame).toMatch(/Tool result offloading[\s\S]*2\.5k/u)
       await press('\u001b[B')
       expect(frame).toContain('Skills')
       expect(frame).toContain('Agents (peer-to-peer messaging)')
@@ -2163,7 +2163,7 @@ describe('setup theme', () => {
       expect(frame).toContain('Transcript spacing')
       const blankCategoryRow = frame.split('\n').findIndex((line) => line.includes('Telemetry')) + 2
       await press(mouseInputSequence(65, categoryColumn, blankCategoryRow, 'M'))
-      expect(frame).toMatch(/Tool result offloading[\s\S]*threshold/u)
+      expect(frame).toMatch(/Tool result offloading[\s\S]*2\.5k/u)
     } finally {
       instance.unmount()
       await instance.waitUntilExit()

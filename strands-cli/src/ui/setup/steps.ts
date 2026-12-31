@@ -18,6 +18,7 @@ import {
 } from '../../config/store.js'
 import { type AwsConfigurationDiscovery, type LiteLlmDiscovery, type OllamaDiscovery } from '../../model/discovery.js'
 import {
+  contextWindowNote,
   contextWindowStopLimit,
   contextWindowStops,
   modelContextWindow,
@@ -143,11 +144,12 @@ export function appearanceSettings(settings: ChatSettings): AppearanceSettings {
 
 export function wizardSettingsRows(settings: ChatSettings, update: (settings: ChatSettings) => void): WizardRow[] {
   return SETTING_DEFINITIONS.filter(({ section }) => section !== 'Workspace').map(
-    ({ key, label, section, options }) => ({
+    ({ key, label, section, control, options }) => ({
       id: key,
       label,
       description: '',
       section,
+      ...(control === 'slider' ? { slider: true } : {}),
       choices: options.map(({ label: optionLabel, value }) => ({
         label: optionLabel,
         value,
@@ -724,15 +726,15 @@ function contextWindowRow(
   updateProfile: (update: Partial<HarnessAgentConfig>) => void
 ): WizardRow {
   const window = profileModelWindow(profile)
-  const limit = profileContextWindowLimit(profile)
+  const setting = { limit: profileContextWindowLimit(profile), ...(window !== undefined ? { window } : {}) }
   return {
     id: 'context-window',
     label: 'Context window',
-    description: '',
+    description: contextWindowNote(setting),
     // Nothing keeps the conversation inside a limit without a context strategy.
     disabled: profile.contextManager === false,
     slider: true,
-    choices: contextWindowStops({ limit, ...(window !== undefined ? { window } : {}) }).map((stop) => ({
+    choices: contextWindowStops(setting).map((stop) => ({
       label: stop.label,
       active: stop.active === true,
       activate: () =>

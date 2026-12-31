@@ -7,6 +7,8 @@ import {
   permissionEscapeRow,
   SPEED_STANDARD,
   SPEED_ULTRAFAST,
+  SPEED_VALUE,
+  speedSlider,
   VOICE_CHECK,
 } from '../chat/panel-state.js'
 import { oneLine, truncateText } from '../../terminal/text.js'
@@ -342,22 +344,17 @@ function effortKeys({ panel, panelSelection }: ViewOf<'effort'>): PanelKeys {
   const { slider, ultrafast } = panel
   const lines = ultrafast === undefined ? 1 : 2
   const onSpeed = lines === 2 && panelSelection === SPEED_ROW
-  const setSpeed = (actions: PanelActions, on: boolean): void => actions.activate(on ? SPEED_ULTRAFAST : SPEED_STANDARD)
   return oneArea({
     ...moves(lines, { label: 'move' }, (key) => moveSelection(panelSelection, key, lines, 1)),
     adjust: {
       label: 'change',
       run: (direction, actions): void => {
-        if (onSpeed) {
-          if ((direction === 1) !== ultrafast) setSpeed(actions, !ultrafast)
-          return
-        }
-        const option = adjacentSliderOption(slider, direction)
-        if (option) actions.activate(`${EFFORT_VALUE}${option.id}`)
+        const option = adjacentSliderOption(onSpeed ? speedSlider(ultrafast!) : slider, direction)
+        if (option) actions.activate(`${onSpeed ? SPEED_VALUE : EFFORT_VALUE}${option.id}`)
       },
     },
     ...done,
-    ...(onSpeed ? { space: { run: (actions) => setSpeed(actions, !ultrafast) } } : {}),
+    ...(onSpeed ? { space: { run: (actions) => actions.activate(ultrafast ? SPEED_STANDARD : SPEED_ULTRAFAST) } } : {}),
   })
 }
 
