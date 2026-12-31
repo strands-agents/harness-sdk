@@ -1,0 +1,9 @@
+name: strands-famulor
+description: Strands tools for the Famulor Platform API v1 plus a helper for the hosted Famulor MCP server, for voice, WhatsApp and messaging agents.
+integrationType: tool
+languages:
+  python: {}
+  typescript: {}
+github: https://github.com/Famulor-SI/strands-famulor
+docsUrl: https://github.com/Famulor-SI/strands-famulor#readme
+addedDate: 2026-12-28
