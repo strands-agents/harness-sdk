@@ -3,6 +3,7 @@
 Mirrors ``strands-ts/src/sandbox/ssh.ts``.
 """
 
+import os
 import re
 import shlex
 import threading
@@ -15,7 +16,7 @@ from ..vended_tools.file_editor import make_file_editor
 from ..vended_tools.file_editor.file_editor import DEFAULT_FILE_EDITOR_DESCRIPTION
 from ..vended_tools.shell import make_shell
 from ..vended_tools.shell.types import SANDBOX_SHELL_DESCRIPTION
-from .posix_shell import PosixShellSandbox, build_shell_env_prefix
+from .posix_shell import _MAX_ARGUMENT_BYTES, PosixShellSandbox, build_shell_env_prefix
 from .stream_process import _stream_process
 from .types import ExecutionResult, StreamChunk
 
@@ -125,6 +126,10 @@ class SshSandbox(PosixShellSandbox):
                         f'SSH option "{name}" is not allowed. Set allow_unsafe_ssh_options=True to bypass.'
                     )
 
+    def _max_command_bytes(self) -> int:
+        # execute_streaming() prepends a ``cd`` to the command.
+        return _MAX_ARGUMENT_BYTES - len(os.fsencode(f"cd {shlex.quote(self.working_dir)} && "))
+
     async def execute_streaming(
         self,
         command: str,
@@ -191,6 +196,7 @@ class SshSandbox(PosixShellSandbox):
             args,
             timeout=timeout,
             enoent_message="ssh is not installed or not on PATH",
+            input=kwargs.get("input"),
             cancel_signal=cancel_signal,
         ):
             yield chunk

@@ -13,7 +13,7 @@ from ..vended_tools.file_editor import make_file_editor
 from ..vended_tools.file_editor.file_editor import DEFAULT_FILE_EDITOR_DESCRIPTION
 from ..vended_tools.shell import make_shell
 from ..vended_tools.shell.types import SANDBOX_SHELL_DESCRIPTION
-from .posix_shell import PosixShellSandbox, validate_env_keys
+from .posix_shell import _MAX_ARGUMENT_BYTES, PosixShellSandbox, validate_env_keys
 from .stream_process import _stream_process
 from .types import ExecutionResult, StreamChunk
 
@@ -42,6 +42,9 @@ class DockerSandbox(PosixShellSandbox):
         self.container = container
         self.working_dir = working_dir
         self._user = user
+
+    def _max_command_bytes(self) -> int:
+        return _MAX_ARGUMENT_BYTES
 
     async def execute_streaming(
         self,
@@ -75,6 +78,10 @@ class DockerSandbox(PosixShellSandbox):
         """
         args = ["exec"]
 
+        stdin = kwargs.get("input")
+        if stdin is not None:
+            args.append("-i")
+
         # An unset user/cwd defers to the container's own configuration.
         if self._user is not None:
             args += ["--user", self._user]
@@ -102,6 +109,7 @@ class DockerSandbox(PosixShellSandbox):
             args,
             timeout=timeout,
             enoent_message="docker is not installed or not on PATH",
+            input=stdin,
             cancel_signal=cancel_signal,
         ):
             yield chunk

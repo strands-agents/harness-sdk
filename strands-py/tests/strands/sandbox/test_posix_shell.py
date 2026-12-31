@@ -28,11 +28,13 @@ from strands.sandbox import (
     PosixShellSandbox,
     StreamChunk,
 )
+from strands.sandbox.docker import DockerSandbox
 from strands.sandbox.errors import SandboxPathNotFoundError
 from strands.sandbox.posix_shell import (
     build_shell_env_prefix,
     validate_env_keys,
 )
+from strands.sandbox.ssh import SshSandbox
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell required")
 
@@ -379,6 +381,102 @@ async def test_handles_shell_metacharacters_in_content(sandbox):
 async def test_empty_content_roundtrip(sandbox):
     await sandbox.write_file("empty.txt", b"")
     assert await sandbox.read_file("empty.txt") == b""
+
+
+# Stand-ins for the CLIs that run the command locally. Like the real one, ``docker exec`` only attaches stdin with -i.
+# STDIN_LIMIT cuts stdin after that many bytes, like a connection lost midway.
+_FAKE_CLIS = {
+    "docker": """#!/bin/sh
+[ "$2" = -i ] || exec < /dev/null
+while [ "$1" != -- ]; do shift; done
+shift 2
+[ -z "$STDIN_LIMIT" ] || { head -c "$STDIN_LIMIT" | "$@"; exit; }
+exec "$@"
+""",
+    "ssh": """#!/bin/sh
+while [ "$1" != -- ]; do shift; done
+[ -z "$STDIN_LIMIT" ] || { head -c "$STDIN_LIMIT" | sh -c "$3"; exit; }
+exec sh -c "$3"
+""",
+}
+
+
+@pytest.fixture(params=["docker", "ssh"])
+def cli_sandbox(request, tmp_path, monkeypatch) -> DockerSandbox | SshSandbox:
+    """A Docker or SSH sandbox whose CLI runs the command on this machine."""
+    cli = tmp_path / "bin" / request.param
+    cli.parent.mkdir()
+    cli.write_text(_FAKE_CLIS[request.param])
+    cli.chmod(0o755)
+    monkeypatch.setenv("PATH", str(cli.parent), prepend=os.pathsep)
+    return DockerSandbox("container") if request.param == "docker" else SshSandbox("host", working_dir=str(tmp_path))
+
+
+# Guards the write limit of one command argument (#7550): 128 KiB on Linux, about 98,200 bytes of content.
+# macOS allows about 1 MiB, so only the last size exceeds the limit there.
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [98_000, 99_000, 3_000_000])
+async def test_write_file_large_content_keeps_symlink_and_mode(cli_sandbox, tmp_path, size):
+    target = tmp_path / "target.bin"
+    target.write_bytes(b"original")
+    target.chmod(0o640)
+    link = tmp_path / "it's a link.bin"
+    link.symlink_to(target)
+    content = (bytes(range(256)) * (size // 256 + 1))[:size]
+
+    await cli_sandbox.write_file(str(link), content)
+
+    assert target.read_bytes() == content
+    assert await cli_sandbox.read_file(str(link)) == content
+    assert link.is_symlink()
+    assert target.stat().st_mode & 0o777 == 0o640
+
+
+@pytest.mark.asyncio
+async def test_write_file_large_content_creates_parent_directories(cli_sandbox, tmp_path):
+    path = tmp_path / "new dir" / "nested" / "file.txt"
+    await cli_sandbox.write_file(str(path), b"x" * 3_000_000)
+    assert path.read_bytes() == b"x" * 3_000_000
+
+
+@pytest.mark.asyncio
+async def test_write_file_large_content_cut_short_leaves_the_file_unchanged(cli_sandbox, tmp_path, monkeypatch):
+    monkeypatch.setenv("STDIN_LIMIT", "1000000")
+    path = tmp_path / "file.txt"
+    path.write_bytes(b"original")
+
+    with pytest.raises(OSError, match="1000000 of 4000000"):
+        await cli_sandbox.write_file(str(path), b"x" * 3_000_000)
+
+    assert path.read_bytes() == b"original"
+
+
+@pytest.mark.asyncio
+async def test_write_file_large_content_reports_a_failed_write(cli_sandbox, tmp_path):
+    with pytest.raises(OSError, match="[Dd]irectory"):
+        await cli_sandbox.write_file(str(tmp_path), b"x" * 3_000_000)
+
+
+@pytest.mark.asyncio
+async def test_write_file_works_on_overrides_that_do_not_accept_input():
+    commands: list[str] = []
+
+    class _MinimalSandbox(PosixShellSandbox):
+        async def execute_streaming(self, command, *, timeout=None, cwd=None, env=None):
+            commands.append(command)
+            yield ExecutionResult(exit_code=0, stdout="", stderr="")
+
+    class _MinimalDockerSandbox(_MinimalSandbox, DockerSandbox):
+        pass
+
+    class _MinimalSshSandbox(_MinimalSandbox, SshSandbox):
+        pass
+
+    await _MinimalSandbox().write_file("file.txt", b"x" * 3_000_000)
+    await _MinimalDockerSandbox("container").write_file("file.txt", b"x" * 98_000)
+    await _MinimalSshSandbox("host", working_dir="/work").write_file("file.txt", b"x" * 98_000)
+
+    assert len(commands) == 3
 
 
 @pytest.mark.asyncio

@@ -81,6 +81,15 @@ async def test_round_trips_text_and_binary_files(container):
     assert await sandbox.read_file("binary.bin") == data
 
 
+# Guards the write limit of one command argument (#7550), about 98,200 bytes of content.
+@pytest.mark.parametrize("size", [98_000, 99_000, 5_000_000])
+async def test_round_trips_large_files(container, size):
+    sandbox = DockerSandbox(container)
+    data = (bytes(range(256)) * (size // 256 + 1))[:size]
+    await sandbox.write_file("large.bin", data)
+    assert await sandbox.read_file("large.bin") == data
+
+
 async def test_lists_and_removes_files(container):
     sandbox = DockerSandbox(container)
 
