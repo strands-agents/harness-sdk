@@ -359,10 +359,11 @@ for every configured product, as above, to start the development server offline.
 **How the width is worked out:** On docs pages, only pages with the left sidebar get wider elements, and only at 72rem and up (blog posts follow their own rule, below). Each side has `(100vw - sidebar - TOC - column) / 2 - panel padding` of room with a TOC (the text is centred between the sidebar and the TOC, see [Docs Layout](#9-docs-layout-srcstylescustomcss)), or `(100vw - sidebar - column) / 2 - panel padding` without one. With a 55rem column there is no room up to about 1536px screens; at 1728px each side gains 100px, and the 136px-per-side cap is reached at about 1850px.
 
 - **Tables** get `width: max-content` with `min-width: 100%` and the cap as `max-width`, so a table grows only as far as its unwrapped cells need, and a table too wide even at the cap still scrolls inside itself.
-- **Images** get the cap as `max-width`, so only an image wider than the column grows.
+- **Images** get the cap as `max-width`, so only an image wider than the column grows. Image zoom wraps each Markdown image in `<starlight-image-zoom-zoomable>`, so the rule lists `p > img` and `p > starlight-image-zoom-zoomable > img` as separate selectors.
 - **Centring:** `.sl-markdown-content` is an inline-size container (which stops its first child's top margin collapsing through it, so that margin is set to 0), and each element is moved by `translateX(min(0px, 50cqw - 50%))`. That is 0 for an element no wider than the column and half its overhang for a wider one.
 - Only direct children of `.sl-markdown-content` widen. Inside an aside or a `<TabItem>` they stay at the width of their box. The block stops one 1.5rem panel padding short of the TOC, the sidebar or the window edge, which also absorbs the up to ~8px a classic scrollbar adds to `100vw`.
 - **Blog posts** (`BlogPostLayout.astro`) use the docs text column and body text (`--docs-content-width`, 16px, 1.75 line height), and widen top-level tables and images the same way, from 50rem up. With no sidebars, each side has `(100vw - column) / 2 - 1.5rem` of room, so the 72rem cap is reached on any screen about 1200px or wider. Code blocks keep the column width.
+- **Test:** `test/wide-content.test.ts` loads built docs and blog pages with their CSS and fails if a top-level table or image on them isn't matched by a widening rule. A markup change such as a new wrapper element, or a selector that can't match, fails CI instead of quietly shrinking content.
 
 ### 11. Site Search (`src/components/SiteSearch.astro`)
 
