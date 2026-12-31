@@ -280,6 +280,24 @@ async def delegate(task: str) -> str:
       await expectUsable(chat)
     })
 
+    it('tells a subagent in another event loop that the turn was cancelled, not that the user denied its call', async () => {
+      const setup = `
+@tool
+async def delegate(task: str) -> str:
+    """Give the task to another agent."""
+    child = create_agent(tools=[status])
+    child(task)
+    with open("child.txt", "w") as log:
+        log.write(str(child.messages))
+    return "done"
+`
+      const authored = source('"ask"', { setup }).replace('"tools": [status]', '"tools": [status, delegate]')
+      const chat = await open(authored, ['allow-once', 'cancel'])
+      await chat.send({ tool: 'delegate', input: child.input })
+      expect(readFileSync(join(root, 'child.txt'), 'utf8')).toContain('DENIED: The turn was cancelled.')
+      await expectUsable(chat)
+    })
+
     it('asks after the user has cancelled a turn', async () => {
       const setup = `
 import asyncio, os

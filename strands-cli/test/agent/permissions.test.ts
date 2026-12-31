@@ -72,7 +72,7 @@ describe('CedarPermissions', () => {
       await vi.waitFor(() => expect(prompted).toHaveBeenCalled())
       cancellation.abort()
       await vi.waitFor(() => expect(prompted).toHaveBeenLastCalledWith(undefined))
-      await expect(decision).resolves.toMatchObject({ type: 'deny' })
+      await expect(decision).resolves.toMatchObject({ type: 'deny', reason: 'The turn was cancelled.' })
     } finally {
       broker.dispose()
       await decision

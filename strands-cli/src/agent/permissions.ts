@@ -286,7 +286,10 @@ export class CedarPermissions extends ToolCallGate {
         agent: event.agent,
       })
       if (signal.aborted) cancel()
-      return await applyPermissionDecision(this._config, toolName, await pending)
+      const decision = await pending
+      // The cancel answered the question, not the user.
+      if (signal.aborted && decision.type === 'deny') return InterventionActions.deny('The turn was cancelled.')
+      return await applyPermissionDecision(this._config, toolName, decision)
     } finally {
       signal.removeEventListener('abort', cancel)
     }

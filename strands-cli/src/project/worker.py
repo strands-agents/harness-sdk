@@ -70,6 +70,14 @@ except ImportError:
     except ImportError:
         StructuredOutputTool = None
 
+
+class TurnCancelled(PermissionError):
+    """Answers a question that the user did not answer."""
+
+    def __init__(self):
+        super().__init__("The turn was cancelled.")
+
+
 channel = os.fdopen(3, "w", buffering=1)
 commands = os.fdopen(4, encoding="utf-8")
 pending_permissions = {}
@@ -311,7 +319,10 @@ async def may_run(context):
         return allowed
     if asked:
         approve(event, "another call")
-    return await authorized(event) and not context.cancel_signal.is_set()
+    allowed = await authorized(event)
+    if context.cancel_signal.is_set():
+        raise TurnCancelled
+    return allowed
 
 
 async def authorized(event):
@@ -432,6 +443,8 @@ async def decision_of(handler, event, **kwargs):
             return Deny(reason=f"The approval check of {handler.name} does not accept a plain yes.")
         approve(event, call)
         return Proceed()
+    except TurnCancelled as error:
+        return Deny(reason=str(error))
     except Exception as error:
         # The handler's own on_error could let the call run without an answer.
         return Deny(reason=f"The approval failed: {error}")
@@ -636,7 +649,7 @@ def settle(future, value):
 def stop_asking():
     cancelled.set()
     for future in list(pending_permissions.values()):
-        settle(future, False)
+        settle(future, TurnCancelled())
 
 
 def read_commands(loop, queue):
@@ -663,7 +676,7 @@ async def permission(request):
     pending_permissions[request_id] = future
     try:
         if cancelled.is_set():
-            return False
+            raise TurnCancelled
         send({**request, "id": request_id})
         return await future
     finally:
@@ -1506,7 +1519,7 @@ class Runtime:
                 for interrupt in result.interrupts:
                     approved = await ask_client(interrupt.id, interrupt.name, interrupt.reason)
                     prompt.append({"interruptResponse": {"interruptId": interrupt.id, "response": approved}})
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, TurnCancelled):
             known = {id(message) for message in history}
             taken = any(id(message) not in known for message in self.agent.messages)
             if taken:
