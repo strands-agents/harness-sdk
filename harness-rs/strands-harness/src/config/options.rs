@@ -1,6 +1,6 @@
 //! The bridge from a portable config to [`HarnessAgentOptions`].
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use strands::ModelSource;
@@ -16,6 +16,7 @@ use super::{
 use crate::agent::{HarnessAgentOptions, MemoryOption, SessionOption, SkillsOption};
 use crate::defaults::{DEFAULT_BUILTIN_PLUGINS, DEFAULT_BUILTIN_TOOLS, DEFAULT_MEMORY_DIR, DEFAULT_SESSION_DIR};
 use crate::env::Env;
+use crate::folders::normalize;
 use crate::interventions::{InterventionValue, InterventionsOption};
 use crate::logging::warn_once;
 use crate::types::{BuiltinToolsConfig, MemoryConfig, SessionConfig, Setting, WebFetchConfig, json_string};
@@ -167,21 +168,6 @@ impl Paths<'_> {
     fn resolve_text(&self, value: &str) -> String {
         self.resolve(value).to_string_lossy().into_owned()
     }
-}
-
-/// Removes `.` and folds `..` lexically, as `path.resolve` does.
-fn normalize(path: &Path) -> PathBuf {
-    let mut normalized = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                normalized.pop();
-            }
-            other => normalized.push(other),
-        }
-    }
-    normalized
 }
 
 fn builtin_tools_option(value: &HarnessConfigBuiltinToolsOption) -> Option<crate::types::BuiltinToolsOption> {

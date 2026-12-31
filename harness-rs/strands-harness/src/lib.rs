@@ -63,6 +63,7 @@ mod config;
 mod defaults;
 mod env;
 mod factory;
+mod folders;
 mod interventions;
 mod logging;
 mod memory;

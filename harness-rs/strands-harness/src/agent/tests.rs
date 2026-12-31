@@ -886,6 +886,28 @@ async fn rejects_an_empty_session_id() {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn refuses_a_session_folder_that_is_a_symbolic_link_before_anything_is_stashed() {
+    let parent = tempfile::tempdir().unwrap();
+    let dir = parent.path().join("sessions");
+    let outside = parent.path().join("outside");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, dir.join("linked")).unwrap();
+    let linked = dir.join("linked");
+    let message = rejection(with_session(SessionConfig::builder().id("linked").dir(&dir).build())).await;
+    assert_eq!(
+        message,
+        format!(
+            "Refusing to use session folder {}: {} is a symbolic link.",
+            linked.display(),
+            linked.display()
+        )
+    );
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+}
+
 #[tokio::test]
 async fn sanitizes_the_session_id() {
     let dir = tempfile::tempdir().unwrap();
