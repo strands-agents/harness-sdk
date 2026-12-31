@@ -10,12 +10,17 @@ const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 const OPENAI_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'] as const
 const GOOGLE_EFFORTS = ['low', 'medium', 'high'] as const
 const GOOGLE_MINIMAL_EFFORTS = ['minimal', 'low', 'medium', 'high'] as const
+const GOOGLE_XHIGH_EFFORTS = ['low', 'medium', 'high', 'xhigh'] as const
+const GOOGLE_HELIUM_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh'] as const
 // Per-model levels by provider; mirrors MODEL_LEVELS in harness-ts src/models.ts.
 // GPT-6 Astra / 6.1 Sol / 6.2 (including healthcare) on OpenAI only accept
 // low/medium/high/xhigh/max; they reject none/minimal.
 const OPENAI_GPT6_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 const MODEL_EFFORTS: Record<string, [string, readonly string[]][]> = {
   google: [
+    ['gemini-4-neon', GOOGLE_XHIGH_EFFORTS],
+    ['gemini-4-hydrogen', GOOGLE_XHIGH_EFFORTS],
+    ['gemini-helium', GOOGLE_HELIUM_EFFORTS],
     ['gemini-3.1-flash-lite-image', ['minimal', 'high']],
     ['gemini-3.6-flash', GOOGLE_MINIMAL_EFFORTS],
     ['gemini-3.5-flash', GOOGLE_MINIMAL_EFFORTS],

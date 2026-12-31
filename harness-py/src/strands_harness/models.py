@@ -110,6 +110,7 @@ _BEDROCK_ERGO_LEVELS = ("low", "medium", "high", "xhigh", "max")
 _GOOGLE_LEVELS = ("low", "medium", "high")
 _GOOGLE_MINIMAL_LEVELS = ("minimal", "low", "medium", "high")
 _GOOGLE_XHIGH_LEVELS = ("low", "medium", "high", "xhigh")
+_GOOGLE_HELIUM_LEVELS = ("minimal", "low", "medium", "high", "xhigh")
 # Per-model levels: https://ai.google.dev/gemini-api/docs/thinking#controlling-thinking for Gemini;
 # Gemma 4 on Mantle only reasons at ``high``.
 # GPT-6 Astra / 6.1 Sol / 6.2 (including healthcare) on OpenAI only accept
@@ -119,6 +120,7 @@ _MODEL_LEVELS = {
     "google": (
         ("gemini-4-neon", _GOOGLE_XHIGH_LEVELS),
         ("gemini-4-hydrogen", _GOOGLE_XHIGH_LEVELS),
+        ("gemini-helium", _GOOGLE_HELIUM_LEVELS),
         ("gemini-3.1-flash-lite-image", ("minimal", "high")),
         ("gemini-3.6-flash", _GOOGLE_MINIMAL_LEVELS),
         ("gemini-3.5-flash", _GOOGLE_MINIMAL_LEVELS),
