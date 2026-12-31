@@ -115,9 +115,14 @@ class SwarmNode:
     def reset_executor_state(self) -> None:
         """Reset SwarmNode executor state to initial state when swarm was created.
 
-        If Swarm is resuming from an interrupt, we reset the executor state from the interrupt context.
+        If Swarm is resuming an interrupt raised by this node's agent, we reset the executor state from the interrupt
+        context. A BeforeNodeCallEvent interrupt fires before the node runs, so that node resets to its initial state.
         """
-        if self.swarm and self.swarm._interrupt_state.activated:
+        if (
+            self.swarm
+            and self.swarm._interrupt_state.activated
+            and self.swarm._interrupt_state.context[self.node_id]["activated"]
+        ):
             context = self.swarm._interrupt_state.context[self.node_id]
             self.executor.messages = context["messages"]
             self.executor.state = AgentState(context["state"])
