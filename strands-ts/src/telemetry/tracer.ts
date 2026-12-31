@@ -1241,16 +1241,18 @@ export class Tracer {
 
   /**
    * Set usage attributes on an attributes object.
-   * Sets both legacy (prompt_tokens/completion_tokens) and new (input_tokens/output_tokens)
-   * attribute names for compatibility with different OTEL backends.
+   * Sets the semconv names (input_tokens/output_tokens), and the deprecated ones
+   * (prompt_tokens/completion_tokens) unless opted into the latest conventions.
    */
   private _setUsageAttributes(attributes: Record<string, AttributeValue>, usage: Usage): void {
     const promptTokens = totalPromptTokens(usage)
-    attributes['gen_ai.usage.prompt_tokens'] = promptTokens
     attributes['gen_ai.usage.input_tokens'] = promptTokens
-    attributes['gen_ai.usage.completion_tokens'] = usage.outputTokens
     attributes['gen_ai.usage.output_tokens'] = usage.outputTokens
     attributes['gen_ai.usage.total_tokens'] = usage.totalTokens
+    if (!this._useLatestConventions) {
+      attributes['gen_ai.usage.prompt_tokens'] = promptTokens
+      attributes['gen_ai.usage.completion_tokens'] = usage.outputTokens
+    }
 
     if ((usage.cacheReadInputTokens ?? 0) > 0) {
       attributes['gen_ai.usage.cache_read.input_tokens'] = usage.cacheReadInputTokens!

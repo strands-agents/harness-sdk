@@ -562,9 +562,7 @@ def test_end_model_invoke_span_latest_conventions(mock_span, monkeypatch):
 
         mock_span.set_attributes.assert_called_once_with(
             {
-                "gen_ai.usage.prompt_tokens": 10,
                 "gen_ai.usage.input_tokens": 10,
-                "gen_ai.usage.completion_tokens": 20,
                 "gen_ai.usage.output_tokens": 20,
                 "gen_ai.usage.total_tokens": 30,
                 "gen_ai.response.finish_reasons": ["end_turn"],
@@ -1405,12 +1403,10 @@ def test_end_agent_span_latest_conventions(mock_span, monkeypatch):
 
     tracer.end_agent_span(mock_span, mock_response)
 
-    # Opted into the latest conventions: semconv cache names only, deprecated aliases suppressed.
+    # Opted into the latest conventions: deprecated aliases suppressed.
     mock_span.set_attributes.assert_called_once_with(
         {
-            "gen_ai.usage.prompt_tokens": 50,
             "gen_ai.usage.input_tokens": 50,
-            "gen_ai.usage.completion_tokens": 100,
             "gen_ai.usage.output_tokens": 100,
             "gen_ai.usage.total_tokens": 150,
             "gen_ai.usage.cache_read.input_tokens": 0,
@@ -2292,9 +2288,7 @@ def test_end_model_invoke_span_langfuse_adds_attributes(mock_span, monkeypatch):
     mock_span.set_attributes.assert_any_call({"gen_ai.output.messages": expected_output})
     mock_span.set_attributes.assert_any_call(
         {
-            "gen_ai.usage.prompt_tokens": 10,
             "gen_ai.usage.input_tokens": 10,
-            "gen_ai.usage.completion_tokens": 20,
             "gen_ai.usage.output_tokens": 20,
             "gen_ai.usage.total_tokens": 30,
             "gen_ai.response.finish_reasons": ["end_turn"],
