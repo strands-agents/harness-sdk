@@ -5,7 +5,7 @@ from collections import Counter
 
 import pytest
 
-from strands.models._validation import _has_location_source, _log_skipped_blocks, validate_region
+from strands.models._validation import _citations_text, _has_location_source, _log_skipped_blocks, validate_region
 
 
 class TestValidateRegion:
@@ -125,3 +125,14 @@ def test_log_skipped_blocks_logs_nothing_when_nothing_was_skipped(caplog):
     _log_skipped_blocks(logging.getLogger("strands.test"), Counter())
 
     assert caplog.records == []
+
+
+def test_citations_text_concatenates_text_blocks():
+    block = {
+        "citationsContent": {
+            "citations": [{"title": "doc.pdf", "sourceContent": [{"text": "src"}]}],
+            "content": [{"text": "Hello, "}, {"text": "world."}],
+        }
+    }
+    assert _citations_text(block) == "Hello, world."
+    assert _citations_text({"citationsContent": {"content": []}}) == ""

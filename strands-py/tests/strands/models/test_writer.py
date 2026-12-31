@@ -942,3 +942,24 @@ async def test_structured_output_leaves_a_caller_http_client_open(model_id, mess
     await alist(model.structured_output(Person, messages))
 
     assert not http_client.is_closed
+
+
+@pytest.mark.parametrize(
+    ("target_model_id", "expected_content"),
+    [
+        ("palmyra-x5", [{"text": "Cited reply.", "type": "text"}]),
+        ("palmyra-x4", "Cited reply."),
+    ],
+)
+def test_format_request_with_citations_content(writer_client, client_args, target_model_id, expected_content):
+    _ = writer_client
+    model = WriterModel(client_args, model_id=target_model_id)
+    messages = [
+        {"role": "user", "content": [{"text": "q"}]},
+        {
+            "role": "assistant",
+            "content": [{"citationsContent": {"citations": [], "content": [{"text": "Cited reply."}]}}],
+        },
+    ]
+    formatted = model.format_request(messages)["messages"]
+    assert formatted[1] == {"role": "assistant", "content": expected_content}

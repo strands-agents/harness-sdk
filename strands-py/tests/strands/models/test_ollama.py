@@ -1132,3 +1132,17 @@ def test_format_request_skips_reasoning_content(model, caplog):
     messages_logged = [record.getMessage() for record in caplog.records]
     assert len(messages_logged) == 1
     assert "count=<2> | reasoningContent is not supported" in messages_logged[0]
+
+
+def test_format_request_with_citations_content(model):
+    messages = [
+        {"role": "user", "content": [{"text": "q"}]},
+        {
+            "role": "assistant",
+            "content": [{"citationsContent": {"citations": [], "content": [{"text": "Cited reply."}]}}],
+        },
+    ]
+    assert model.format_request(messages)["messages"] == [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "Cited reply."},
+    ]

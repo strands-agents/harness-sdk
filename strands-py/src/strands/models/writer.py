@@ -22,6 +22,7 @@ from ..types.streaming import StreamEvent
 from ..types.tools import ToolChoice, ToolResult, ToolSpec, ToolUse
 from ._model_info import SERVER_SIDE_SUMMARY_OFF, ModelInfo
 from ._validation import (
+    _citations_text,
     _has_location_source,
     _log_skipped_blocks,
     validate_config_keys,
@@ -147,6 +148,9 @@ class WriterModel(Model):
             if "text" in content:
                 return {"text": content["text"], "type": "text"}
 
+            if "citationsContent" in content:
+                return {"text": _citations_text(content), "type": "text"}
+
             if "image" in content:
                 mime_type = mimetypes.types_map.get(f".{content['image']['format']}", "application/octet-stream")
                 image_data = base64.b64encode(content["image"]["source"]["bytes"]).decode("utf-8")
@@ -184,12 +188,16 @@ class WriterModel(Model):
             if "text" in content:
                 return content["text"]
 
+            if "citationsContent" in content:
+                return _citations_text(content)
+
             raise TypeError(f"content_type=<{next(iter(content))}> | unsupported type")
 
         content_blocks = list(
             filter(
                 lambda content: (
-                    content.get("text") and not any(block_type in content for block_type in ["toolResult", "toolUse"])
+                    (content.get("text") or ("citationsContent" in content and _citations_text(content)))
+                    and not any(block_type in content for block_type in ["toolResult", "toolUse"])
                 ),
                 contents,
             )

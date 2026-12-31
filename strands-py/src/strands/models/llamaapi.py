@@ -25,6 +25,7 @@ from ..types.streaming import StreamEvent, Usage
 from ..types.tools import ToolChoice, ToolResult, ToolSpec, ToolUse
 from ._model_info import SERVER_SIDE_SUMMARY_OFF, ModelInfo
 from ._validation import (
+    _citations_text,
     _has_location_source,
     _log_skipped_blocks,
     validate_config_keys,
@@ -153,6 +154,9 @@ class LlamaAPIModel(Model):
 
         if "text" in content:
             return {"text": content["text"], "type": "text"}
+
+        if "citationsContent" in content:
+            return {"text": _citations_text(content), "type": "text"}
 
         raise TypeError(f"content_type=<{next(iter(content))}> | unsupported type")
 

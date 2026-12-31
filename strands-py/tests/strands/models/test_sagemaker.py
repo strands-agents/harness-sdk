@@ -1639,3 +1639,18 @@ async def test_stream_preserves_utf8_payload_boundaries(sagemaker_client, model,
     )
     assert text == "你好🙂 café"
     assert response[-1] == {"messageStop": {"stopReason": "end_turn"}}
+
+
+def test_format_request_with_citations_content(model):
+    messages = [
+        {"role": "user", "content": [{"text": "q"}]},
+        {
+            "role": "assistant",
+            "content": [{"citationsContent": {"citations": [], "content": [{"text": "Cited reply."}]}}],
+        },
+    ]
+    body = json.loads(model.format_request(messages)["Body"])
+    assert body["messages"][1] == {
+        "role": "assistant",
+        "content": [{"text": "Cited reply.", "type": "text"}],
+    }

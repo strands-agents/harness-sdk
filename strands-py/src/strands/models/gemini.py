@@ -34,7 +34,7 @@ from ..types.streaming import StreamEvent
 from ..types.tools import ToolChoice, ToolChoiceToolDict, ToolResult, ToolResultContent, ToolSpec
 from ._defaults import resolve_config_metadata
 from ._model_info import SERVER_SIDE_SUMMARY_OFF, ModelCapabilities, ModelInfo
-from ._validation import _has_location_source, _log_skipped_blocks, validate_config_keys
+from ._validation import _citations_text, _has_location_source, _log_skipped_blocks, validate_config_keys
 from .model import (
     BaseModelConfig,
     Model,
@@ -316,6 +316,9 @@ class GeminiModel(Model):
 
         if "text" in content:
             return genai.types.Part(text=content["text"])
+
+        if "citationsContent" in content:
+            return genai.types.Part(text=_citations_text(content))
 
         if "toolResult" in content:
             tool_use_id = content["toolResult"]["toolUseId"]

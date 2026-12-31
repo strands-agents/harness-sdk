@@ -24,6 +24,7 @@ from ._defaults import resolve_config_metadata
 from ._model_info import SERVER_SIDE_SUMMARY_OFF, ModelInfo
 from ._openai_cache import _resolve_cache_key
 from ._validation import (
+    _citations_text,
     _has_location_source,
     _log_skipped_blocks,
     validate_config_keys,
@@ -187,6 +188,9 @@ class MistralModel(Model):
         if "text" in content:
             return content["text"]
 
+        if "citationsContent" in content:
+            return _citations_text(content)
+
         if "image" in content:
             image_data = content["image"]
 
@@ -275,7 +279,7 @@ class MistralModel(Model):
                     skipped["cachePoint content block is not supported by Mistral | skipping"] += 1
                     continue
 
-                if "text" in content or "image" in content:
+                if "text" in content or "image" in content or "citationsContent" in content:
                     message_contents.append(self._format_request_message_content(content))
                 elif "reasoningContent" in content:
                     reasoning_text = content["reasoningContent"].get("reasoningText", {}).get("text")

@@ -21,6 +21,7 @@ from ..types.tools import ToolChoice, ToolSpec
 from ._model_info import SERVER_SIDE_SUMMARY_OFF, ModelInfo
 from ._native_output import with_schema_instructions
 from ._validation import (
+    _citations_text,
     _has_location_source,
     _log_skipped_blocks,
     validate_config_keys,
@@ -153,6 +154,9 @@ class OllamaModel(Model):
         """
         if "text" in content:
             return [{"role": role, "content": content["text"]}]
+
+        if "citationsContent" in content:
+            return [{"role": role, "content": _citations_text(content)}]
 
         if "image" in content:
             return [{"role": role, "images": [content["image"]["source"]["bytes"]]}]
