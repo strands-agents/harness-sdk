@@ -157,7 +157,7 @@ class SshSandbox(PosixShellSandbox):
         """
         effective_cwd = cwd if cwd is not None else self.working_dir
         env_prefix = build_shell_env_prefix(env)
-        remote_command = f"cd {shlex.quote(effective_cwd)} && {env_prefix}{command}"
+        remote_command = f"cd {shlex.quote(effective_cwd)} && {{ {env_prefix}{command}\n}}"
 
         args = [
             "-o",

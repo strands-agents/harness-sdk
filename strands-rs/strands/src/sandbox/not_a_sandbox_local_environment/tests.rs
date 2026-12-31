@@ -90,6 +90,35 @@ async fn execute_applies_the_env_option() {
     assert_eq!(result.stdout, format!("hi{EOL}"));
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn execute_does_not_run_compound_command_when_cwd_is_missing() {
+    let dir = test_dir();
+    let missing = path_in(&dir, "missing");
+    let options = ExecuteOptions {
+        cwd: Some(missing),
+        env: Some(vec![("A".to_owned(), "1".to_owned())]),
+        ..Default::default()
+    };
+    let result = execute("echo ran; echo A=$A; pwd", options).await.unwrap();
+    assert_ne!(result.exit_code, 0);
+    assert_eq!(result.stdout, "");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn execute_handles_trailing_shell_comment() {
+    let dir = test_dir();
+    let options = ExecuteOptions {
+        cwd: Some(dir.path().to_string_lossy().into_owned()),
+        env: greeting_env(),
+        ..Default::default()
+    };
+    let result = execute("echo $GREETING # trailing comment", options).await.unwrap();
+    assert_eq!(result.exit_code, 0);
+    assert_eq!(result.stdout, "hi\n");
+}
+
 // execute_code
 
 #[tokio::test]

@@ -89,7 +89,7 @@ def test_allow_unsafe_ssh_options_bypasses_validation():
 @pytest.mark.asyncio
 async def test_builds_default_args(mock_stream_process):
     await SshSandbox("user@server.com", working_dir="/remote/path").execute("echo hi")
-    assert _args(mock_stream_process) == BASE + TAIL + ["--", "user@server.com", "cd /remote/path && echo hi"]
+    assert _args(mock_stream_process) == BASE + TAIL + ["--", "user@server.com", "cd /remote/path && { echo hi\n}"]
 
 
 @pytest.mark.asyncio
@@ -106,14 +106,14 @@ async def test_allow_unknown_hosts_disables_strict_checking(mock_stream_process)
         "LogLevel=ERROR",
         "--",
         "h",
-        "cd /w && ls",
+        "cd /w && { ls\n}",
     ]
 
 
 @pytest.mark.asyncio
 async def test_includes_identity_file(mock_stream_process):
     await SshSandbox("h", working_dir="/w", identity_file="/home/user/.ssh/key").execute("ls")
-    assert _args(mock_stream_process) == BASE + ["-i", "/home/user/.ssh/key"] + TAIL + ["--", "h", "cd /w && ls"]
+    assert _args(mock_stream_process) == BASE + ["-i", "/home/user/.ssh/key"] + TAIL + ["--", "h", "cd /w && { ls\n}"]
 
 
 @pytest.mark.asyncio
@@ -130,7 +130,7 @@ async def test_uses_custom_port(mock_stream_process):
         "LogLevel=ERROR",
         "--",
         "h",
-        "cd /w && ls",
+        "cd /w && { ls\n}",
     ]
 
 
@@ -145,7 +145,7 @@ async def test_appends_user_ssh_options(mock_stream_process):
     ] + TAIL + [
         "--",
         "h",
-        "cd /w && ls",
+        "cd /w && { ls\n}",
     ]
 
 
@@ -157,20 +157,20 @@ async def test_quotes_cwd_with_special_characters(mock_stream_process):
     assert _args(mock_stream_process) == BASE + TAIL + [
         "--",
         "h",
-        "cd '/path/with spaces/and'\"'\"'quotes' && ls",
+        "cd '/path/with spaces/and'\"'\"'quotes' && { ls\n}",
     ]
 
 
 @pytest.mark.asyncio
 async def test_uses_cwd_option_when_provided(mock_stream_process):
     await SshSandbox("h", working_dir="/default").execute("ls", cwd="/override")
-    assert _args(mock_stream_process) == BASE + TAIL + ["--", "h", "cd /override && ls"]
+    assert _args(mock_stream_process) == BASE + TAIL + ["--", "h", "cd /override && { ls\n}"]
 
 
 @pytest.mark.asyncio
 async def test_prefixes_command_with_env_vars(mock_stream_process):
     await SshSandbox("h", working_dir="/w").execute("echo $FOO", env={"FOO": "bar", "BAZ": "qux"})
-    assert _args(mock_stream_process) == BASE + TAIL + ["--", "h", "cd /w && export FOO=bar BAZ=qux && echo $FOO"]
+    assert _args(mock_stream_process) == BASE + TAIL + ["--", "h", "cd /w && { export FOO=bar BAZ=qux && echo $FOO\n}"]
 
 
 @pytest.mark.asyncio
@@ -178,7 +178,7 @@ async def test_quotes_env_values_with_metacharacters(mock_stream_process):
     # An env value containing shell metacharacters must be quoted so it reaches the
     # remote shell literally, never expanded.
     await SshSandbox("h", working_dir="/w").execute("echo $FOO", env={"FOO": "$(whoami)"})
-    assert _args(mock_stream_process) == BASE + TAIL + ["--", "h", "cd /w && export FOO='$(whoami)' && echo $FOO"]
+    assert _args(mock_stream_process) == BASE + TAIL + ["--", "h", "cd /w && { export FOO='$(whoami)' && echo $FOO\n}"]
 
 
 @pytest.mark.asyncio
