@@ -56,7 +56,13 @@ import {
   type EvalsKnobChange,
   type EvalsSpaceVariable,
 } from '../tuning/knobs.js'
-import { checkEvalsObjective, isEvalsPareto, evalsObjectivePresets, EVALS_USAGE_METRICS } from '../tuning/objective.js'
+import {
+  checkEvalsObjective,
+  isEvalsPareto,
+  evalsObjectivePresets,
+  evalsTakesDerived,
+  EVALS_USAGE_METRICS,
+} from '../tuning/objective.js'
 import { runEvalsOptimization } from '../runs/optimize.js'
 import {
   EVALS_DECISION_CHOICES,
@@ -140,9 +146,10 @@ const NO_OBJECTIVE: OptimizeObjective = { expression: '', constraints: '' }
 
 const objectiveFields = (
   objective: OptimizeObjective,
-  evaluators: readonly string[]
+  evaluators: readonly string[],
+  passed?: readonly string[]
 ): Pick<OptimizePlan, 'objective' | 'objectiveProblem' | 'objectiveWarning'> => {
-  const { problem, warning } = checkEvalsObjective(objective, evaluators)
+  const { problem, warning } = checkEvalsObjective(objective, evaluators, evalsTakesDerived(passed))
   return {
     objective,
     ...(problem ? { objectiveProblem: problem } : {}),
@@ -411,12 +418,16 @@ export class EvalsOptimize extends Store<OptimizeState> {
 
   /** Flags handed to strands-evals optimize run unchanged, such as --reflection-model. */
   setPassed(passed: readonly string[]): void {
-    this.updatePlan(({ passed: _earlier, ...plan }) => (passed.length > 0 ? { ...plan, passed } : plan))
+    this.updatePlan(({ passed: _earlier, objectiveProblem: _problem, objectiveWarning: _warning, ...plan }) => ({
+      ...plan,
+      ...(passed.length > 0 ? { passed } : {}),
+      ...objectiveFields(plan.objective, this.evaluatorNames, passed),
+    }))
   }
 
   setObjective(objective: OptimizeObjective): void {
     this.updatePlan(({ objectiveProblem: _problem, objectiveWarning: _warning, ...plan }) =>
-      this.estimate({ ...plan, ...objectiveFields(objective, this.evaluatorNames) })
+      this.estimate({ ...plan, ...objectiveFields(objective, this.evaluatorNames, plan.passed) })
     )
   }
 

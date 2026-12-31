@@ -55,8 +55,8 @@ const SET_BY_STRANDS_DEV: Readonly<Record<string, string>> = {
   '--output': 'strands dev writes the report itself',
 }
 
-// strands-evals checks this itself, so strands dev hands it on unchanged.
-const TEXT_PASSED = ['--reflection-model']
+// strands-evals checks these itself, so strands dev hands them on unchanged.
+const TEXT_PASSED = ['--reflection-model', '--derived']
 
 const VALUE_FREE = new Set([
   '--rich',

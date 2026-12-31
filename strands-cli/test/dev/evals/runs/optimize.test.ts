@@ -493,6 +493,22 @@ describe('dev optimization', () => {
       error: 'every train trial of the baseline failed, so nothing was measured',
       step: 'If the agent failed, check that it answers one of the cases in a strands dev chat.',
     },
+    {
+      error: "no --objective or --constraint names --derived 'uncached_input'",
+      step: 'Name each Derived metric of --derived in an --objective or --constraint, or remove it from DERIVED.',
+    },
+    {
+      error: "unknown metric 'Contain'; known: ['Contains', 'cost', 'tokens']",
+      step: 'Name only the evaluators, usage metrics, and Derived metrics of --derived that the error lists',
+    },
+    {
+      error: "Derived metric 'cost' read 'input', which is not an evaluator or usage metric; known: ['input_tokens']",
+      step: 'Fix the name that the Derived metric reads in DERIVED, from the names the error lists.',
+    },
+    {
+      error: "goal metric(s) ['cost'] have no value on any train case, so they can't be modeled",
+      step: 'A goal reads a usage metric that no run reports: drop it, or read it in DERIVED with m.get(name, 0).',
+    },
   ])('shouldAddTheNextStepForStrandsDevWhenTheOptimizerReports$error', async ({ error, step }) => {
     const workspace = await workspaceFixture()
     const spawnOptimizer = vi.fn(async () => ({ code: 2, stdout: '', stderrTail: [`strands-evals: error: ${error}`] }))
