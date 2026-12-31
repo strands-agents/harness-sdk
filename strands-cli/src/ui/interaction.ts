@@ -145,12 +145,7 @@ export function isComposerPanel(kind: ChatPanel['kind'] | undefined): boolean {
 
 /** Composer panels that use the prompt editor's accent border instead of drawing their own sections. */
 export function isOutlinedComposerPanel(panel: ChatPanel | undefined): boolean {
-  return (
-    panel?.kind === 'effort' ||
-    panel?.kind === 'context' ||
-    (panel?.kind === 'models' && panel.loading === true) ||
-    (panel?.kind === 'sessions' && panel.loading === true)
-  )
+  return panel?.kind === 'effort' || panel?.kind === 'context' || panel?.loading === true
 }
 
 /** Rows above a startup lockup `height` rows tall; the full frog lockup sits lower than the compact wordmarks. */

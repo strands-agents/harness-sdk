@@ -128,6 +128,11 @@ function refusedFiles(input: ChatInput): string | undefined {
   }
 }
 
+/** Whether what the user types in the panel searches a list. */
+function searchesList(panel: ChatPanel | undefined): boolean {
+  return panel?.loading === true || (panel?.searchable === true && panel.rows.length > 0)
+}
+
 /** The messages of the user in the conversation. */
 function sentMessages({ completedTurns, activeTurn }: ChatSnapshot): string[] {
   return [...completedTurns, ...(activeTurn ? [activeTurn] : [])].flatMap(({ prompt, entries }) => [
@@ -876,9 +881,10 @@ export function ChatApp({
       // It can open while the user types a message, whose Enter must not press its button.
       setPanelSelection(editor.input || typedOverSetup ? 1 : 0)
     }
-    // What the user typed while the models loaded searches them.
-    const loaded = left?.kind === 'models' && left.loading && snapshot.panel?.kind === 'models'
+    // What the user typed while a list loaded searches it. Without a list it goes to the message box.
+    const loaded = left?.loading && snapshot.panel?.kind === left.kind && searchesList(snapshot.panel)
     if (!loaded) setPanelQuery('')
+    if (left?.loading && !loaded && panelQuery) restoreMessage(panelQuery)
     setModelProfileSelection(0)
     setPanelFilter(initialPanelFilter(snapshot.panel))
     if (!loaded || modelPanelFocus !== 'search') setModelPanelFocus(initialPanelFocus(snapshot.panel))
@@ -1537,10 +1543,15 @@ export function ChatApp({
       const typed = isTypedText(character, key)
       const sends = error && key.return && !typed && currentEditor.input.trim() !== ''
       if (sends && !composer.guard.typingOn()) controller.dismissPanel()
+      // A list with nothing in it has no search, so typing goes on with the message.
+      const list = ['mcp', 'skills', 'sessions'].includes(snapshot.panel?.kind ?? '')
+      const leavesList = typed && character.trim() !== '' && list && !searchesList(snapshot.panel)
+      if (leavesList) controller.dismissPanel()
       if (keepTyping(character, key, snapshot.panel?.kind)) return
       // A sticky panel can hand the keyboard to the input; Tab takes it back.
       const inputHasKeyboard =
         sends ||
+        leavesList ||
         (error && typed) ||
         (snapshot.panel?.kind === 'dev' && snapshot.panel.sticky === true && !panelKeyboard)
       if (snapshot.panel?.kind === 'dev') {

@@ -270,12 +270,13 @@ function errorKeys({ panel, input }: ViewOf<'error'>): PanelKeys {
 }
 
 /** What the user types while a list loads already searches it. */
-const loadingKeys = ({ panelQuery: query, modelPanelFocus: focus }: PanelView): PanelKeys => ({
+const loadingKeys = ({ panel, panelQuery: query, modelPanelFocus: focus }: ViewOf<ChatPanel['kind']>): PanelKeys => ({
   areas: [],
   focus,
   search: { query, results: false, atTop: false, afterClear: 'models' },
   enterLeaves: false,
-  back: close,
+  // A panel that waits for the agent to reload cannot close.
+  back: panel.kind === 'models' && panel.focusModels ? nothing : close,
 })
 
 const toggleProfiles = (actions: PanelActions): void => actions.activateProfile(AWS_PROFILE_TOGGLE)
@@ -316,8 +317,6 @@ function profileArea(view: ViewOf<'models'>): PanelAreaKeys {
 
 function modelKeys(view: ViewOf<'models'>): PanelKeys {
   const { panel, row, rows } = view
-  // A panel that waits for the agent to reload cannot close.
-  if (panel.loading) return { ...loadingKeys(view), ...(panel.focusModels ? { back: nothing } : {}) }
   const list: PanelAreaKeys = {
     id: 'models',
     ...moveRows(view, 'model'),
@@ -616,13 +615,11 @@ const PANEL_KEYS: { [Kind in Exclude<ChatPanel['kind'], 'dev'>]: (view: ViewOf<K
       { move: 'category', act: 'items' }
     ),
   sessions: (view) =>
-    view.panel.loading
-      ? loadingKeys(view)
-      : searchableList(
-          view,
-          { ...moveRows(view, 'session'), ...open('open', view.row) },
-          { move: 'directory', act: 'sessions' }
-        ),
+    searchableList(
+      view,
+      { ...moveRows(view, 'session'), ...open('open', view.row) },
+      { move: 'directory', act: 'sessions' }
+    ),
 }
 
 /** The row to highlight after its panel's rows changed. A panel without rows can still have its own things to select. */
@@ -641,7 +638,9 @@ export function panelKeys(view: PanelView): PanelKeys | undefined {
   if (!panel || panel.kind === 'dev') return undefined
   const rows = view.panelRows ?? panel.rows
   const panelSelection = shownPanelSelection(panel.kind, view.panelSelection, rows)
-  const keysOf = PANEL_KEYS[panel.kind] as (view: ViewOf<ChatPanel['kind']>) => PanelKeys
+  const keysOf = panel.loading
+    ? loadingKeys
+    : (PANEL_KEYS[panel.kind] as (view: ViewOf<ChatPanel['kind']>) => PanelKeys)
   return {
     enterLeaves: !panel.rows.some(({ value }) => value),
     ...keysOf({ ...view, panel, rows, panelSelection, row: rows[panelSelection] }),

@@ -5,6 +5,7 @@ import { createElement } from 'react'
 import type { Instance } from '#ink'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
+import type { McpServerInfo } from '../../src/agent/mcp.js'
 import type { ChatBackend, ChatEvent } from '../../src/agent/types.js'
 import { ChatController } from '../../src/ui/chat/controller.js'
 import { sanitizeTerminalText } from '../../src/terminal/text.js'
@@ -58,6 +59,39 @@ it('keeps the line breaks of a paste that ends its lines with carriage returns',
     await press('\r')
     expect(stream.mock.calls).toEqual([['first\nsecond\nthird']])
   })
+})
+
+it('keeps what is typed while a list loads: as its search, or as the message when the list is empty', async () => {
+  const lists: ((servers: readonly McpServerInfo[]) => void)[] = []
+  const list = (): Promise<readonly McpServerInfo[]> => new Promise((resolve) => lists.push(resolve))
+  const controller = new ChatController(idleBackend(), {
+    mcp: { paths: [], warnings: [], list, dispose: async () => {} },
+  })
+  onTestFinished(() => controller.dispose())
+  const { press, screen } = await mountElement(createElement(ChatApp, { controller }))
+  const server = { source: '.mcp.json', transport: 'stdio', target: '', state: 'connected' } as const
+
+  await press('/mcp', '\r')
+  await vi.waitFor(() => expect(lists).toHaveLength(1))
+  await press('frog')
+  lists[0]!([
+    { ...server, name: 'frogs' },
+    { ...server, name: 'birds' },
+  ])
+  await vi.waitFor(() => expect(screen()).toMatch(/\/ frog▌/u))
+  expect(screen()).not.toContain('birds')
+
+  await press('\u001b')
+  await vi.waitFor(() => expect(screen()).toContain('birds'))
+  await press('\u001b')
+  await vi.waitFor(() => expect(controller.getSnapshot().panel).toBeUndefined())
+  await press('/mcp', '\r')
+  await vi.waitFor(() => expect(lists).toHaveLength(2))
+  await press('frog')
+  lists[1]!([])
+  await vi.waitFor(() => expect(controller.getSnapshot().panel?.loading).toBeUndefined())
+  await press('s hop')
+  await vi.waitFor(() => expect(screen()).toContain('frogs hop▌'))
 })
 
 describe('Escape after sending a message', () => {

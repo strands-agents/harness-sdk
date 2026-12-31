@@ -2394,7 +2394,7 @@ export class ChatController implements ChatControllerApi {
     const loading = this._openPanel({
       kind: 'sessions',
       title: 'Sessions',
-      rows: [{ label: 'loading', description: `Reading ${sessionsRuntime.directory}` }],
+      rows: [],
       filters: [{ id: 'all', label: 'All' }],
       loading: true,
     })
@@ -2408,7 +2408,7 @@ export class ChatController implements ChatControllerApi {
       if (generation !== this._sessionGeneration || this._panel?.id !== panelId) {
         return
       }
-      this._showSessionsPanel(sessions, panelId)
+      this._showSessionsPanel(sessions, this._panel.loading ? undefined : panelId)
     } catch (error) {
       if (generation === this._sessionGeneration && this._panel?.id === panelId && !this._sessionCache) {
         this._openError('session discovery failed', sessionsRuntime.directory, errorMessage(error))
@@ -2562,11 +2562,7 @@ export class ChatController implements ChatControllerApi {
       this._openError('skills unavailable', 'skills', 'No skills runtime is configured for this backend.')
       return
     }
-    const loading = this._openPanel({
-      kind: 'skills',
-      title: 'Skills',
-      rows: [{ label: 'loading', description: 'Parsing configured skills with the Strands SDK.' }],
-    })
+    const loading = this._openPanel({ kind: 'skills', title: 'Skills', rows: [], loading: true })
     try {
       const skills = await this._listSkills()
       if (this._panel?.id !== loading.id) {
@@ -2812,11 +2808,7 @@ export class ChatController implements ChatControllerApi {
     if (this._mcpStartup?.settled) {
       this._mcpStartup = undefined
     }
-    const loading = this._openPanel({
-      kind: 'mcp',
-      title: 'MCP servers',
-      rows: [{ label: 'loading', description: 'Checking server connections and tools.' }],
-    })
+    const loading = this._openPanel({ kind: 'mcp', title: 'MCP servers', rows: [], loading: true })
     try {
       const servers = await this._mcp.list(true)
       if (this._panel?.id !== loading.id) {

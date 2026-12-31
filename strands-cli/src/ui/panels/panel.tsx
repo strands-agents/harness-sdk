@@ -4,7 +4,7 @@ import stringWidth from 'string-width'
 import { type ChatPanelRow, type ChatPanel, type ChatSettings } from '../chat/controller.js'
 import { type ChatContextUsage } from '../../agent/types.js'
 import { PanelHelpFooter, panelModelId } from '../footer.js'
-import { badgeColor, PanelSearchHeader, TONE_COLORS, type PanelRowsProps, PanelSection } from './shared.js'
+import { badgeColor, LoadingList, PanelSearchHeader, TONE_COLORS, type PanelRowsProps, PanelSection } from './shared.js'
 import { SettingsControl, SettingsPicker } from './settings.js'
 import { Box, Text, useTheme } from '../theme.js'
 import { type ChatDetailPanel } from '../chat/types.js'
@@ -319,6 +319,20 @@ export function ResourcePanel({
   const start = clampViewportStart(viewportStart, allRows.length, capacity)
   const rows = allRows.slice(start, start + capacity)
 
+  if (panel.loading) {
+    return (
+      <Box ref={onPanelElement} width={width} height={height} overflow="hidden" flexDirection="column">
+        <LoadingList
+          label={`Loading ${panel.kind === 'mcp' ? 'MCP servers' : panel.kind}`}
+          query={query}
+          focus={modelPanelFocus}
+          height={Math.max(1, height - 1)}
+          animate={settings.animations}
+        />
+        <PanelHelpFooter width={width} />
+      </Box>
+    )
+  }
   if (panel.kind === 'help') {
     return (
       <Box ref={onPanelElement} width={width} height={height} overflow="hidden" flexDirection="column">
@@ -416,7 +430,6 @@ export function ResourcePanel({
           query={query}
           filter={filter}
           focus={modelPanelFocus}
-          animate={settings.animations}
           {...(pressedFilter ? { pressedFilter } : {})}
           {...(hoveredFilter ? { hoveredFilter } : {})}
           {...(pressedRow !== undefined ? { pressedRow } : {})}
@@ -490,7 +503,6 @@ export function ResourcePanel({
             filter={filter}
             focus={modelPanelFocus}
             profileSelected={modelProfileSelection}
-            animate={settings.animations}
             {...(onSearchElement ? { onSearchElement } : {})}
           />
         ) : (

@@ -231,6 +231,8 @@ export interface ChatPanelBase {
   searchable?: boolean
   filters?: readonly ChatPanelFilter[]
   body?: string
+  /** What the panel lists is still being discovered. */
+  loading?: boolean
 }
 
 export type NewChatPanel =
@@ -269,13 +271,9 @@ export type NewChatPanel =
     })
   | (ChatPanelBase & {
       kind: 'sessions'
-      /** Saved sessions are still being discovered. */
-      loading?: boolean
     })
   | (ChatPanelBase & {
       kind: 'models'
-      /** Models are still being discovered. */
-      loading?: boolean
       /** Opens on the models of this provider filter instead of the providers. */
       focusModels?: string
       awsProfile?: {

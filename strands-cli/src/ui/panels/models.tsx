@@ -14,7 +14,6 @@ import {
   sliderStops,
 } from '../interaction.js'
 import {
-  LoadingList,
   PanelSearchHeader,
   badgeColor,
   type PanelRowsProps,
@@ -42,7 +41,6 @@ export function ModelPicker({
   filter,
   focus,
   profileSelected = 0,
-  animate,
   pressedFilter,
   hoveredFilter,
   pressedRow,
@@ -58,15 +56,11 @@ export function ModelPicker({
   filter: string
   focus: ModelPanelFocus
   profileSelected?: number
-  animate: boolean
   pressedFilter?: string
   hoveredFilter?: string
   onFilterElement?: (id: string, element: DOMElement | null) => void
   onSearchElement?: (element: DOMElement | null) => void
 }): ReactElement {
-  if (panel.loading) {
-    return <LoadingList label="Loading models" query={query} focus={focus} height={height} animate={animate} />
-  }
   const filters = panel.filters ?? []
   const profiles = awsProfileItems(panel, filter)
   const sidebarWidth = profiles.length
