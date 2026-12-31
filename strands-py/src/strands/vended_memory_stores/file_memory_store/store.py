@@ -10,6 +10,8 @@ import asyncio
 import logging
 import re
 import time
+import unicodedata
+import uuid
 from typing import TYPE_CHECKING
 
 from typing_extensions import Unpack
@@ -52,9 +54,12 @@ def _basename(key: str) -> str:
 
 
 def _slugify(text: str) -> str:
-    """Convert text to a URL-safe kebab-case slug, truncated to 50 characters."""
-    slug = text.lower()
-    slug = re.sub(r"[^a-z0-9\s-]", "", slug)
+    """Convert text to a kebab-case slug of letters and digits in any script, truncated to 50 characters.
+
+    Combining marks (Unicode category M) are kept: they are part of the word in scripts such as Devanagari.
+    """
+    slug = unicodedata.normalize("NFC", text.lower())
+    slug = "".join(char for char in slug if char == "-" or char.isspace() or unicodedata.category(char)[0] in "LMN")
     slug = slug.strip()
     slug = re.sub(r"\s+", "-", slug)
     slug = slug[:_MAX_SLUG_LENGTH]
@@ -202,7 +207,7 @@ class FileMemoryStore(MemoryStore):
         """
         lines = content.split("\n")
         first_line = re.sub(r"^#+\s*", "", lines[0])
-        slug = _slugify(first_line) or f"entry-{int(time.time() * 1000)}"
+        slug = _slugify(first_line) or f"entry-{int(time.time() * 1000)}-{uuid.uuid4().hex[:8]}"
         key = _normalize_key(f"{slug}.md").lower()
 
         async with self._write_lock:

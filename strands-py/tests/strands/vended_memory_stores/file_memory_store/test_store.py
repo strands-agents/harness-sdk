@@ -1,5 +1,6 @@
 """Tests for FileMemoryStore."""
 
+import asyncio
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -123,6 +124,34 @@ class TestAdd:
         assert len(keys) == 1
         assert keys[0].startswith("entry-")
         assert keys[0].endswith(".md")
+
+    @pytest.mark.asyncio
+    async def test_fallback_slug_is_unique_per_entry(self, store):
+        keys = await asyncio.gather(*(store.add(content) for content in ("!!!", "???", "***")))
+
+        assert len(set(keys)) == 3
+
+    @pytest.mark.parametrize(
+        ("content", "expected_key"),
+        [
+            ("मुझे मूंगफली से एलर्जी है", "मुझे-मूंगफली-से-एलर्जी-है.md"),
+            ("我对花生过敏", "我对花生过敏.md"),
+            ("Café préféré", "café-préféré.md"),
+            ("Cafe\u0301 pre\u0301fe\u0301re\u0301", "café-préféré.md"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_keeps_non_ascii_words_in_filename(self, store, content, expected_key):
+        assert await store.add(content) == expected_key
+
+    @pytest.mark.asyncio
+    async def test_keeps_non_ascii_entries_that_share_an_ascii_word(self, store):
+        sister = "मेरी बहन Riya पुणे में रहती है"  # "My sister Riya lives in Pune"
+        friend = "मेरी दोस्त Riya को मूंगफली से एलर्जी है"  # "My friend Riya is allergic to peanuts"
+        await store.add(sister)
+        await store.add(friend)
+
+        assert {entry.content for entry in await store.search("Riya")} == {sister, friend}
 
     @pytest.mark.asyncio
     async def test_slugifies_special_characters(self, store, storage):
