@@ -827,6 +827,7 @@ class GeminiModel(Model):
                 deferred_signature_parts: list[genai.types.Part] = []
                 tool_used = False
                 candidate = None
+                no_candidate_reason = "STOP"
                 event = None
                 events = aiter(response)
                 while True:
@@ -836,6 +837,10 @@ class GeminiModel(Model):
                     if isinstance(nxt, _Cancelled):
                         return
                     event = nxt
+                    # Gemini reports a blocked prompt only here, in the first chunk, and sends no candidates.
+                    block_reason = event.prompt_feedback and event.prompt_feedback.block_reason
+                    if block_reason:
+                        no_candidate_reason = "SAFETY" if block_reason == "SAFETY" else "PROHIBITED_CONTENT"
                     candidates = event.candidates
                     candidate = candidates[0] if candidates else None
                     content = candidate.content if candidate else None
@@ -902,7 +907,9 @@ class GeminiModel(Model):
                         },
                     )
                     yield self._format_chunk({"chunk_type": "content_stop", "data_type": "reasoning_content"})
-                yield self._format_message_stop(candidate.finish_reason if candidate else "STOP", tool_used)
+                yield self._format_message_stop(
+                    candidate.finish_reason if candidate else no_candidate_reason, tool_used
+                )
                 if event and event.usage_metadata is not None:
                     yield self._format_chunk({"chunk_type": "metadata", "data": event.usage_metadata})
             finally:
