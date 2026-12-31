@@ -719,12 +719,17 @@ fn session_parts(session: Option<SessionOption>) -> strands::Result<Option<Sessi
     }
     let dir = config.dir.unwrap_or_else(|| PathBuf::from(DEFAULT_SESSION_DIR));
     let session_id = config.id.as_deref().map_or_else(random_session_id, sanitize_session_id);
-    // `join` in TS drops a leading `./`, so the message names the folder the same way.
-    let folder: PathBuf = dir
-        .join(&session_id)
-        .components()
-        .filter(|c| *c != Component::CurDir)
-        .collect();
+    // Folded the way TS `join` does, so the message names the folder the same way.
+    let mut folder = PathBuf::new();
+    for part in dir.join(&session_id).components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir if matches!(folder.components().next_back(), Some(Component::Normal(_))) => {
+                folder.pop();
+            }
+            other => folder.push(other),
+        }
+    }
     refuse_linked_folder("session", &folder, &dir)?;
     let manager = SessionManager::new(SessionManagerConfig {
         storage: Some(Arc::new(LocalFileStorage::new(&dir).namespace("")?)),

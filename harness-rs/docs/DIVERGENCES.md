@@ -60,8 +60,7 @@ compile-time rejection of concurrent invocation) are not listed.
     ([RFC: harness session layout](../../team/designs/0022-rust-sdk.md#decision-harness-session-layout))
   - Wire impact: None: snapshots parse in both
 - A session or memory folder reached through a symbolic link fails `create_harness`, where harness-ts builds the agent
-  and fails its `initialize()`. The session folder in that message drops `.` parts but keeps `..` (`x/../s/<id>`), where
-  TS `join` folds them (`s/<id>`)
+  and fails its `initialize()`
   - Reason: Rust builds the session and memory stores in `create_harness` and has no lazy `initialize`
   - Wire impact: None
 
