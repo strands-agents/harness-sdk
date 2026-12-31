@@ -1,0 +1,9 @@
+name: ChronoVM
+description: Isolated KVM microVM and WebAssembly sandboxes for Strands agents via PyPI SDK or hosted MCP, with sub-10 ms snapshot fork and live 32-vCPU scaling.
+integrationType: tool
+languages:
+  python:
+    package: chronovm
+github: https://github.com/apenugon/chronovm
+docsUrl: https://github.com/apenugon/chronovm/blob/main/docs/integrations/strands.md
+addedDate: 2026-12-30
