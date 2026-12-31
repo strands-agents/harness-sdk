@@ -13,8 +13,14 @@ import pytest
 from google import genai
 
 import strands
-from strands.models.gemini import GeminiModel
-from strands.types.exceptions import ContextWindowOverflowException, ModelNetworkException, ModelThrottledException
+from strands.models import ModelCapabilities, ModelInfo
+from strands.models._model_info import _accepts_mime_type, lookup_model_info
+from strands.models.gemini import _SENDABLE_MIME_TYPES, GeminiModel
+from strands.types.exceptions import (
+    ContextWindowOverflowException,
+    ModelNetworkException,
+    ModelThrottledException,
+)
 
 
 @pytest.fixture
@@ -103,6 +109,53 @@ def test__init__unknown_model_no_context_window_limit(gemini_client):
     model = GeminiModel(model_id="unknown-model")
 
     assert model.get_config().get("context_window_limit") is None
+
+
+def test_model_info_keeps_only_the_listed_types_the_provider_sends(gemini_client):
+    _ = gemini_client
+    shared = lookup_model_info("gemini-2.5-flash")
+    assert _accepts_mime_type(shared, "audio/mpeg")
+    assert _accepts_mime_type(shared, "image/png")
+
+    info = GeminiModel(model_id="gemini-2.5-flash").model_info
+
+    assert "audio/*" not in info.capabilities.accepted_mime_types
+    assert not _accepts_mime_type(info, "audio/mpeg")
+    assert _accepts_mime_type(info, "image/png")
+    assert _accepts_mime_type(info, "video/mp4")
+
+
+def test_model_info_narrows_wildcards_to_the_types_the_provider_sends(gemini_client):
+    _ = gemini_client
+    assert _accepts_mime_type(lookup_model_info("gemini-2.0-flash"), "audio/mpeg")
+    assert _accepts_mime_type(lookup_model_info("gemini-2.0-flash"), "application/msword")
+
+    info = GeminiModel(model_id="gemini-2.0-flash").model_info
+
+    assert set(info.capabilities.accepted_mime_types) <= set(_SENDABLE_MIME_TYPES)
+    assert not _accepts_mime_type(info, "audio/mpeg")
+    assert _accepts_mime_type(info, "application/msword")
+
+
+def test_model_info_reports_the_types_it_sends_when_the_shared_data_has_no_list(gemini_client):
+    _ = gemini_client
+    assert lookup_model_info("unknown-model").capabilities.accepted_mime_types is None
+
+    info = GeminiModel(model_id="unknown-model").model_info
+
+    assert info.capabilities.accepted_mime_types == _SENDABLE_MIME_TYPES
+    assert not _accepts_mime_type(info, "audio/mpeg")
+
+
+def test_model_info_override_sets_the_accepted_mime_types(gemini_client):
+    _ = gemini_client
+
+    model = GeminiModel(
+        model_id="gemini-2.5-flash",
+        model_info=ModelInfo(capabilities=ModelCapabilities(accepted_mime_types=("audio/mpeg",))),
+    )
+
+    assert model.model_info.capabilities.accepted_mime_types == ("audio/mpeg",)
 
 
 def test_update_config(model, model_id):
