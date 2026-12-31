@@ -1691,6 +1691,10 @@ export function ChatApp({
           finishQueuedPromptEdit()
           return
         }
+        if (snapshot.queueHeld) {
+          controller.sendHeld?.()
+          return
+        }
       }
 
       const result = reduceInputSequence(currentEditor, character, key, phase)

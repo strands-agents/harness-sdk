@@ -11,6 +11,7 @@ import { fileURLToPath, URL } from 'node:url'
 import type { SetupChange } from '../agent/configuration.js'
 import { extensionPolicies, type AgentExtension, type AgentExtensionHost } from '../agent/extension.js'
 import { createDiffPreview } from '../agent/file-changes.js'
+import { InputKeptError } from '../agent/messaging.js'
 import { canonicalPath, permissionRuleDecision } from '../agent/permission-rules.js'
 import {
   DEFAULT_CEDAR_POLICIES,
@@ -34,6 +35,7 @@ import type {
 import { APPEARANCE_SCHEMA, appearanceUnavailable, type AppearanceHandler } from '../config/settings.js'
 import { CliConfigStore } from '../config/store.js'
 import type { DevStateManager } from '../dev/runtime.js'
+import { MODEL_CREDENTIAL_FAILURE } from '../model/credential-failure.js'
 import { discoverProviderModels } from '../model/discovery.js'
 import {
   effortDisplayLabel,
@@ -97,7 +99,8 @@ type WorkerMessage =
   /** The agent that asked has ended. */
   | { type: 'withdraw'; id: string }
   | { type: 'result'; result: ChatRunResult; state: PythonState; reload?: boolean }
-  | { type: 'error'; message: string }
+  /** With a `state` if the agent keeps the input and the finished work of the turn. */
+  | { type: 'error'; message: string; state?: PythonState }
 
 type ToolMessage = { type: 'tool'; id: string; name: string; input: JSONValue }
 
@@ -256,6 +259,7 @@ export class PythonBackend implements ChatBackend {
         type: 'init',
         ...options,
         appearanceSchema: APPEARANCE_SCHEMA,
+        credentialFailure: MODEL_CREDENTIAL_FAILURE.source,
         ...(extension ? { extension: extension.extension } : {}),
       })
       return backend
@@ -317,7 +321,10 @@ export class PythonBackend implements ChatBackend {
         if (message.type === 'error') {
           completed = true
           this._reloadRequested = false
-          throw new Error(sanitizeTerminalText(message.message))
+          const text = sanitizeTerminalText(message.message)
+          if (!message.state) throw new Error(text)
+          this._state = message.state
+          throw new InputKeptError([], text)
         }
         if (message.type === 'result') {
           this._state = message.state

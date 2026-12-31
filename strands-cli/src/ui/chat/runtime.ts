@@ -12,7 +12,7 @@ import type { ChatContextWindowControl, ChatRuntimeInfo, FailedTurnRecord } from
 import { isUnresolvedBackgroundTask } from './state.js'
 import { ConversationManager, type InitialConversations } from './conversations.js'
 import type { ConversationManagerOptions } from './conversations.js'
-import { CliConfigStore } from '../../config/store.js'
+import { CliConfigStore, type ProviderEnvironment } from '../../config/store.js'
 import { AgentMessaging } from '../../agent/messaging.js'
 import { AgentModelRuntime } from '../../model/runtime.js'
 import { discoverAwsConfiguration } from '../../model/aws-config.js'
@@ -244,12 +244,7 @@ export async function createTypescriptChat(
         },
         requestSetup,
         ...dev?.controller(() => backend.info?.() ?? {}, backend.state.turnedOffState),
-        awsProfile: awsProfileSelection(
-          config,
-          requestSetup,
-          () => ({ agentProject: project.entrypoint }),
-          peerEndpointId
-        ),
+        ...providerAccess(config, requestSetup, () => ({ agentProject: project.entrypoint }), peerEndpointId),
         project,
         exportAgentProject: (language, destination, output): Promise<string | undefined> =>
           exportSourceProject(
@@ -451,7 +446,7 @@ export async function createPythonChat(
       setSettings: (settings) => (baseCli ? baseCli.saveSettings(config, settings) : config.setSettings(settings)),
       requestSetup,
       ...dev?.controller(() => backend.info?.() ?? {}, backend.turnedOffState),
-      awsProfile: awsProfileSelection(config, requestSetup, () => ({ agentProject: project.entrypoint })),
+      ...providerAccess(config, requestSetup, () => ({ agentProject: project.entrypoint })),
       project,
       exportAgentProject: (language, destination, output): Promise<string | undefined> => {
         const privatePaths = backend.privatePaths
@@ -721,7 +716,7 @@ export async function createInteractiveChat(
         ...(options.requestSetup
           ? {
               requestSetup: options.requestSetup,
-              awsProfile: awsProfileSelection(
+              ...providerAccess(
                 config,
                 options.requestSetup,
                 () => (options.project ? { agentProject: options.project.entrypoint } : { profile: currentProfile() }),
@@ -891,14 +886,27 @@ export async function createInteractiveChat(
   }
 }
 
-function awsProfileSelection(
+function providerAccess(
   config: CliConfigStore,
   requestSetup: RequestSetup,
-  /** What runs now, because the chat reloads it with the chosen profile. */
+  /** What runs now, because the chat reloads it with the new values. */
   agent: () => { profile: HarnessAgentConfig } | { agentProject: string },
   conversationId?: string
-): NonNullable<ChatControllerOptions['awsProfile']> {
-  return {
+): Required<Pick<ChatControllerOptions, 'awsProfile' | 'credentials'>> {
+  const reload = (providerEnvironment: ProviderEnvironment): void =>
+    requestSetup({ ...agent(), providerEnvironment, ...(conversationId ? { conversationId } : {}) })
+  const credentials = {
+    awsFromShell: (): boolean => {
+      const { AWS_ACCESS_KEY_ID, AWS_BEARER_TOKEN_BEDROCK } = config.providerEnvironment()
+      return AWS_ACCESS_KEY_ID?.source === 'process' || AWS_BEARER_TOKEN_BEDROCK?.source === 'process'
+    },
+    reloadChanged: (): boolean => {
+      const changed = config.environmentChanged()
+      if (changed) reload(config.configuredProviderEnvironment())
+      return changed
+    },
+  }
+  const awsProfile: ReturnType<typeof providerAccess>['awsProfile'] = {
     get: (): ReturnType<NonNullable<ChatControllerOptions['awsProfile']>['get']> => {
       const environment = config.providerEnvironment()
       const value = config.configuredProviderEnvironment().AWS_PROFILE ?? ''
@@ -923,7 +931,8 @@ function awsProfileSelection(
       const providerEnvironment = config.configuredProviderEnvironment()
       if (profile) providerEnvironment.AWS_PROFILE = profile
       else delete providerEnvironment.AWS_PROFILE
-      requestSetup({ ...agent(), providerEnvironment, ...(conversationId ? { conversationId } : {}) })
+      reload(providerEnvironment)
     },
   }
+  return { awsProfile, credentials }
 }

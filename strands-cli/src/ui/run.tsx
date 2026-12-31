@@ -1,6 +1,7 @@
 import { createElement, type ComponentProps, type ReactElement } from 'react'
 import { render, type Instance, type Key } from '#ink'
 import { useTerminalInput } from './input.js'
+import { isDeepStrictEqual } from 'node:util'
 
 import { ChatRoot, type ChatLaunch, type ProviderSetup, type SetupBridge, type McpTrustRequest } from './app.js'
 import { ComposerMemory } from './chat/composer-memory.js'
@@ -291,7 +292,10 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
       if (launch?.configuration) {
         await config!.saveSetup(launch.configuration, { agentProject: launch.agentProject })
       } else if (environment) {
-        await config!.saveProviderEnvironment(environment)
+        // Only the environment files can have changed, and then there is nothing to save.
+        if (!isDeepStrictEqual(environment, previousConfiguration?.providerEnvironment)) {
+          await config!.saveProviderEnvironment(environment)
+        }
       } else if (launch?.profile) {
         if (!config) throw new Error('Configuration is unavailable.')
         await config.saveProfile(launch.profile)

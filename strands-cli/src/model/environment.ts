@@ -41,15 +41,24 @@ export type ProviderEnvironment = Partial<Record<ProviderEnvironmentKey, string>
 export type ProviderEnvironmentSource =
   'process' | 'session' | 'config' | '.env.local' | '.env' | 'env-file' | 'aws-profile'
 
+/** What a chosen AWS profile replaces. The AWS SDKs do not agree on which of the two wins. */
+const AWS_CREDENTIAL_KEYS = [
+  'AWS_ACCESS_KEY_ID',
+  'AWS_SECRET_ACCESS_KEY',
+  'AWS_SESSION_TOKEN',
+  'AWS_BEARER_TOKEN_BEDROCK',
+] as const
+
 const appliedEnvironment = new Map<string, { original: string | undefined; value: string | undefined }>()
 
 function processEnvironmentValue(key: string): string | undefined {
   return Object.hasOwn(process.env, key) ? process.env[key] : undefined
 }
 
+/** Values from the shell stay, except for what the user has `chosen` in Strands. */
 export function applyProviderEnvironmentValues(
   environment: Readonly<Record<string, string>>,
-  useAwsProfile = false
+  chosen: ProviderEnvironment = {}
 ): void {
   for (const [key, applied] of appliedEnvironment) {
     if (processEnvironmentValue(key) === applied.value) {
@@ -63,15 +72,16 @@ export function applyProviderEnvironmentValues(
   appliedEnvironment.clear()
   for (const [key, value] of Object.entries(environment)) {
     const original = processEnvironmentValue(key)
-    if (value && (!original || (key === 'AWS_PROFILE' && useAwsProfile))) {
+    if (value && (!original || Object.hasOwn(chosen, key))) {
       appliedEnvironment.set(key, { original, value })
       process.env[key] = value
     }
   }
-  if (useAwsProfile) {
-    const key = 'AWS_BEARER_TOKEN_BEDROCK'
-    appliedEnvironment.set(key, { original: processEnvironmentValue(key), value: undefined })
-    delete process.env[key]
+  if (chosen.AWS_PROFILE) {
+    for (const key of AWS_CREDENTIAL_KEYS) {
+      appliedEnvironment.set(key, { original: processEnvironmentValue(key), value: undefined })
+      delete process.env[key]
+    }
   }
 }
 
@@ -114,7 +124,7 @@ export function detectEnvironment(
     const current = processEnvironmentValue(key)
     const raw = applied && current === applied.value ? applied.original : current
     const processValue = key === 'AWS_CONFIG_FILE' || key === 'AWS_SHARED_CREDENTIALS_FILE' ? raw : raw?.trim()
-    if (processValue && (key !== 'AWS_PROFILE' || !(session.AWS_PROFILE || stored.AWS_PROFILE))) {
+    if (processValue && detected[key]?.source !== 'session' && !(key === 'AWS_PROFILE' && stored.AWS_PROFILE)) {
       detected[key] = { value: processValue, source: 'process' }
     }
   }
@@ -130,7 +140,7 @@ export function withAwsProfile(
 ): DetectedEnvironment {
   const resolved = { ...environment }
   if (resolved.AWS_PROFILE?.source === 'config' || resolved.AWS_PROFILE?.source === 'session') {
-    delete resolved.AWS_BEARER_TOKEN_BEDROCK
+    for (const key of AWS_CREDENTIAL_KEYS) delete resolved[key]
   }
   if (resolved.AWS_REGION?.source === 'aws-profile') {
     delete resolved.AWS_REGION

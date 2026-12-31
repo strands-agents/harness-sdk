@@ -260,6 +260,29 @@ describe('dev error panel fix', () => {
     expect(controller.getSnapshot().panel).toBeUndefined()
   })
 
+  it('sends the message whose credentials expired again on Enter', async () => {
+    const prompts: unknown[] = []
+    const controller = new ChatController(
+      idleBackend({
+        async *stream(prompt) {
+          prompts.push(prompt)
+          yield* []
+          if (prompts.length === 1) throw new Error('The security token included in the request is expired')
+          return { stopReason: 'endTurn' }
+        },
+      }),
+      { settings: { animations: false } }
+    )
+    const manager = new ConversationManager(controller, { fork: async () => controller })
+    const { input, frame } = renderChat(manager, [controller])
+    await controller.submit('hello')
+    await vi.waitFor(() => expect(frame().join('\n')).toContain('Enter to send the waiting message'))
+
+    input.write('\r')
+
+    await vi.waitFor(() => expect(prompts).toEqual(['hello', 'hello']))
+  })
+
   it('shouldNotOfferAFixWhenTheErrorIsNotAProjectFailure', async () => {
     const open = vi.spyOn(fix, 'fixInNewTab')
     const controller = new ChatController(idleBackend(), {

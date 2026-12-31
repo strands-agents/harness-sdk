@@ -23,7 +23,7 @@ import {
 } from '../agent/interventions.js'
 import { loadMcp, MCP_START_TIMEOUT_MS } from '../agent/mcp.js'
 import type { AgentFactory } from '../project/typescript.js'
-import { requireBedrockRegion } from '../model/aws-config.js'
+import { followAwsCredentialFiles, requireBedrockRegion } from '../model/aws-config.js'
 import { buildWithContextWindowLimit } from '../model/context-window.js'
 import { HARNESS_VERSION, readCliVersion } from '../package-version.js'
 import {
@@ -364,6 +364,7 @@ export async function runAcpServer(
     mcpDigests?: Readonly<Record<string, string>>
   } = {}
 ): Promise<void> {
+  followAwsCredentialFiles()
   const sharedMcp = options.mcpPaths?.length
     ? await loadMcp({
         paths: options.mcpPaths,

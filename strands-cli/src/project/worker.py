@@ -28,6 +28,9 @@ from typing import Literal
 from uuid import UUID, uuid4
 
 import strands_harness
+from botocore.credentials import Credentials
+from botocore.exceptions import NoCredentialsError
+from botocore.session import Session
 from strands import Agent, tool
 from strands.hooks import HookOrder
 from strands.hooks.events import (
@@ -76,6 +79,7 @@ DROPPED_CALL_OF_CLOSED_CHAT = (
     "The last run stopped while a tool call waited for approval. That call did not finish. "
     "Other calls of that turn may have run."
 )
+STOPPED_TURN = "The turn stopped here, because the model provider did not accept the credentials."
 NO_RESULT = "No result. The run stopped before this call ended. It may have run."
 # For each agent, the results of its last tool calls. The SDK adds them to the history only when all of the calls ended.
 last_tool_results = weakref.WeakKeyDictionary()
@@ -466,6 +470,51 @@ def ask_in_every_agent():
         build(self, *args, interventions=[*others, ToolPermissions()], **kwargs)
 
     Agent.__init__ = build_asking
+
+
+class RenewedCredentials(Credentials):
+    """Loads the AWS credentials again after a failure. Clients keep one object for as long as they live."""
+
+    failures = 0
+
+    def __init__(self, loaded, load):
+        self._loaded = loaded
+        self._load = load
+        self._failures = self.failures
+        self.method = loaded.method
+
+    def get_frozen_credentials(self):
+        if self._failures != RenewedCredentials.failures:
+            loaded = self._load()
+            if loaded is None:
+                raise NoCredentialsError
+            self._loaded, self._failures = loaded, RenewedCredentials.failures
+        return self._loaded.get_frozen_credentials()
+
+    access_key = property(lambda self: self.get_frozen_credentials().access_key)
+    secret_key = property(lambda self: self.get_frozen_credentials().secret_key)
+    token = property(lambda self: self.get_frozen_credentials().token)
+    account_id = property(lambda self: self.get_frozen_credentials().account_id)
+
+
+def renew_aws_credentials():
+    """botocore reads the AWS files once per session, and waits up to ten minutes after a renewal that failed."""
+    get_credentials = Session.get_credentials
+
+    def renewed(self):
+        def load():
+            session = Session()
+            for name, value in self.instance_variables().items():
+                session.set_config_variable(name, value)
+            # A profile that assumes a role asks for it in this region if it names none.
+            session._last_client_region_used = getattr(self, "_last_client_region_used", None)
+            return get_credentials(session)
+
+        if self._credentials is None and (loaded := get_credentials(self)):
+            self._credentials = RenewedCredentials(loaded, load)
+        return self._credentials
+
+    Session.get_credentials = renewed
 
 
 async def call_host(name, tool_input):
@@ -902,6 +951,7 @@ class Runtime:
         self.agent: Agent
         self.initial_agent = module.agent
         self.factory = getattr(module, "create_agent", None)
+        self.credential_failure = command["credentialFailure"]
         self.mcp_servers = command.get("mcpServers", {})
         self.skill_paths = command.get("skillPaths", []) if self.options.get("skills", authored.get("skills", True)) else []
         self.extension = command.get("extension") or {}
@@ -1268,6 +1318,7 @@ class Runtime:
             send({"type": "error", "message": f"This session still waits for an approval from an earlier run: {error}"})
             return
         snapshot = self.agent.take_snapshot(preset="session")
+        history = list(self.agent.messages)
         usage_before = dict(self.agent.event_loop_metrics.accumulated_usage)
         emitted_tool_results = set()
         try:
@@ -1347,6 +1398,16 @@ class Runtime:
         except asyncio.CancelledError:
             self.result({"stopReason": "cancelled"})
         except Exception as error:
+            RenewedCredentials.failures += 1
+            known = {id(message) for message in history}
+            finished = any(
+                message["role"] == "assistant" and id(message) not in known for message in self.agent.messages
+            )
+            if finished and re.search(self.credential_failure, str(error), re.IGNORECASE):
+                await close_dropped_turn(self.agent, STOPPED_TURN)
+                await self.save()
+                send({"type": "error", "message": str(error), "state": self.state()})
+                return
             try:
                 self.agent.load_snapshot(snapshot)
                 await self.save()
@@ -1624,6 +1685,7 @@ def load_project(entrypoint, root, dev_root=None):
 async def main():
     dev_root = Path(sys.argv[3]).resolve() if len(sys.argv) > 3 else None
     ask_in_every_agent()
+    renew_aws_credentials()
     module = load_project(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), dev_root)
     command = json.loads(await asyncio.to_thread(commands.readline))
     global interactive
@@ -1662,6 +1724,7 @@ async def main():
                 try:
                     await runtime.command(command)
                 except Exception as error:
+                    RenewedCredentials.failures += 1
                     send({"type": "error", "message": str(error)})
             del command
     finally:

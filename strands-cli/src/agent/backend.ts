@@ -1,17 +1,20 @@
 import {
   Agent,
+  Message,
   SummarizingConversationManager,
+  TextBlock,
   type ContentBlockData,
   type JSONValue,
   type Snapshot,
   type Usage,
 } from '@strands-agents/sdk'
 
+import { isModelCredentialFailure } from '../model/credential-failure.js'
 import { contextWindowLimit } from '../model/metadata.js'
 import type { AgentModelRuntime } from '../model/runtime.js'
 import { effortDisplayLabel } from '../model/selection.js'
 import { clearStoredContext, persistContext, restoreContext, storeContext } from '../session/context.js'
-import { oneLine, sanitizeTerminalText } from '../terminal/text.js'
+import { errorMessage, oneLine, sanitizeTerminalText } from '../terminal/text.js'
 import { latestRootModelUsage, RunUsage } from '../usage.js'
 import type { BackgroundAgentActivity, BackgroundAgentActivityStore } from './background.js'
 import { FinishedTasks, hasReadyBackgroundResults, isBackgroundTaskTool, readBackgroundTasks } from './background.js'
@@ -45,6 +48,15 @@ interface HarnessTodo {
 const TASK_REFRESH_INTERVAL_MS = 200
 const ALWAYS_BACKGROUND_TOOL_NAMES = new Set(['subagent'])
 const COMPACT_PRESERVE_RECENT_MESSAGES = 2
+
+/** Ends a failed turn after its last tool results, so that the next message can go on from them, if it has any. */
+function closeFinishedWork(agent: Agent, history: ReadonlySet<Message>): boolean {
+  const added = agent.messages.filter((message) => !history.has(message))
+  if (added.at(-1)?.role !== 'user' || !added.some(({ role }) => role === 'assistant')) return false
+  const text = 'The turn stopped here, because the model provider did not accept the credentials.'
+  agent.messages.push(new Message({ role: 'assistant', content: [new TextBlock(text)] }))
+  return true
+}
 
 interface StrandsChatBackendOptions {
   sourceDefinition?: Omit<NonNullable<ChatConversation['sourceSelection']>, 'selected'>
@@ -472,6 +484,10 @@ export class StrandsChatBackend implements ChatBackend {
       await persistContext(this._runtime, this._contextScope, next.value, result.context)
       return result
     } catch (error) {
+      if (isModelCredentialFailure(errorMessage(error)) && closeFinishedWork(this._runtime.agent, history)) {
+        await this._runtime.agent.sessionManager?.saveSnapshot({ target: this._runtime.agent, isLatest: true })
+        throw new InputKeptError([error], errorMessage(error), { cause: error })
+      }
       let inputKept = tookInput()
       try {
         this._runtime.agent.loadSnapshot(finishedTasks.restoreIn(snapshot))

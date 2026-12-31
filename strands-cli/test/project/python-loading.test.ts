@@ -8,6 +8,7 @@ import { fileURLToPath, URL } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { unzipSync } from 'fflate'
 
+import { InputKeptError } from '../../src/agent/messaging.js'
 import type { ChatConversations, ChatEvent, ChatPermissionRequest, ChatRunResult } from '../../src/agent/types.js'
 import { CliConfigStore } from '../../src/config/store.js'
 import { parseArgs } from '../../src/cli/arguments.js'
@@ -835,6 +836,29 @@ agent = build(model=PartialUsageModel())
     )
 
     expect((await runTurn(backend)).context?.breakdown).toBeUndefined()
+  })
+
+  it('keeps the finished work of a turn whose credentials expired', async () => {
+    const backend = await open(
+      baseSource.replace(
+        'agent = build()',
+        `
+class ExpiredModel(SourceReloadModel):
+    async def stream(self, messages, *args, **kwargs):
+        if any("toolResult" in block for block in messages[-1]["content"]):
+            raise RuntimeError("The security token included in the request is expired")
+        async for event in super().stream(messages, *args, **kwargs):
+            yield event
+
+agent = build(model=ExpiredModel())
+`
+      )
+    )
+
+    await expect(runTurn(backend)).rejects.toBeInstanceOf(InputKeptError)
+    const { messages } = (await backend.captureConversation()).data as { messages: { role: string }[] }
+    expect(messages.map(({ role }) => role).join()).toBe('user,assistant,user,assistant')
+    expect(JSON.stringify(messages)).toContain('authored tool')
   })
 
   it('passes image attachment bytes through the Python worker', async () => {

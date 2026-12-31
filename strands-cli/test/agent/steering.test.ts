@@ -235,6 +235,21 @@ describe('peer turns that do not finish', () => {
     }
   })
 
+  it('keeps the finished work of a turn whose credentials expired, so that the next message goes on from it', async () => {
+    const model = new ScriptedModel(async (call) => {
+      if (call === 2) throw new Error('The security token included in the request is expired')
+      return call === 1 ? { tool: 'edit' } : { text: 'done' }
+    })
+    const agent = new Agent({ model, printer: false, tools: [define('edit', async () => 'edited the file')] })
+    const backend = new StrandsChatBackend(new AgentModelRuntime(agent))
+
+    await expect(run(backend.stream('fix it'))).rejects.toBeInstanceOf(InputKeptError)
+    await run(backend.stream('Continue'))
+
+    expect(agent.messages.map(({ role }) => role).join()).toBe('user,assistant,user,assistant,user,assistant')
+    expect(JSON.stringify(agent.messages)).toContain('edited the file')
+  })
+
   it('says when a turn was cancelled before the agent took its input', async () => {
     const agent = new Agent({ model: new ScriptedModel(async () => ({ text: 'done' })), printer: false })
     const stop = agent.addHook(BeforeInvocationEvent, () => agent.cancel())

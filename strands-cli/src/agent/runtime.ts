@@ -12,7 +12,7 @@ import { resolve } from 'node:path'
 import { appearanceUnavailable, type AppearanceHandler, type ContextOffloadThreshold } from '../config/settings.js'
 import { type ProfileEffort, type RuntimeConfig } from '../config/store.js'
 import { inspectWorkspaceMcp, isWorkspaceMcpTrusted } from '../config/trust.js'
-import { requireBedrockRegion } from '../model/aws-config.js'
+import { followAwsCredentialFiles, requireBedrockRegion } from '../model/aws-config.js'
 import { takeContextWindowLimit, withContextWindowLimit } from '../model/context-window.js'
 import { discoverContextWindow, discoverProviderModels } from '../model/discovery.js'
 import { rethrowWithProviderHint } from '../model/packages.js'
@@ -113,6 +113,7 @@ export interface InteractiveRuntime {
 
 /** @internal */
 export async function createInteractiveRuntime(options: CreateInteractiveRuntimeOptions): Promise<InteractiveRuntime> {
+  followAwsCredentialFiles()
   const initialWorkspace = resolve(options.cwd ?? process.cwd())
   const configuredSessionSettings = sessionSettings(options.agentOptions?.session)
   const initialSessionDirectory = resolve(initialWorkspace, configuredSessionSettings.dir ?? DEFAULT_SESSION_DIR)

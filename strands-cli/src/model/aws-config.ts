@@ -1,4 +1,6 @@
+import type { STSClientConfig } from '@aws-sdk/client-sts'
 import { readFileSync, statSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { expandHome } from '../paths.js'
@@ -28,6 +30,37 @@ export function requireBedrockRegion(model: unknown): void {
       'A Bedrock API token is configured, but its region is missing. Set AWS_REGION or AWS_DEFAULT_REGION ' +
         'to the region that issued AWS_BEARER_TOKEN_BEDROCK.'
     )
+  }
+}
+
+type AwsCredentialProvider = Extract<NonNullable<STSClientConfig['credentials']>, (...args: never[]) => unknown>
+type FromIni = (init?: { ignoreCache?: boolean }) => AwsCredentialProvider
+
+let followingAwsCredentialFiles = false
+
+/**
+ * Makes every AWS client of this process see keys that change in the AWS credential files. The AWS SDK reads each file
+ * once, and its clients keep keys without an expiration for as long as they live. The harness and the provider SDKs
+ * build those clients, so their shared file reader is the only place to say otherwise.
+ */
+export function followAwsCredentialFiles(): void {
+  if (followingAwsCredentialFiles) return
+  followingAwsCredentialFiles = true
+  const packages = ['@aws-sdk/client-bedrock', '@aws-sdk/credential-provider-node', '@aws-sdk/credential-provider-ini']
+  const load = packages.reduce((from, name) => createRequire(from.resolve(name)), createRequire(import.meta.url))
+  const reader = load(packages.at(-1)!) as { fromIni: FromIni }
+  const { fromIni } = reader
+  reader.fromIni = (init): AwsCredentialProvider => {
+    const read = fromIni({ ...init, ignoreCache: true })
+    return async (properties) => {
+      const credentials = await read(properties)
+      const source = (credentials as { $source?: Record<string, string> }).$source
+      // Only keys written in a file. A credential process without an expiration may ask the user on each run.
+      return credentials.expiration || !source?.CREDENTIALS_PROFILE
+        ? credentials
+        : // The SDK loads keys that have already expired again in a loop.
+          { ...credentials, expiration: new Date(Date.now() + 100) }
+    }
   }
 }
 

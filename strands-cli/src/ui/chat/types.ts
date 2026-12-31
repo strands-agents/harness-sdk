@@ -386,6 +386,8 @@ export interface ChatSnapshot {
     source?: 'peer'
     from?: string
   }[]
+  /** The queue waits for the user, because the credentials failed. */
+  queueHeld?: boolean
   notices: readonly ChatNotice[]
   tasks: readonly ChatTask[]
   context: ChatContextUsage
@@ -450,6 +452,12 @@ export interface ChatControllerOptions {
     get(): Omit<NonNullable<ChatModelPanel['awsProfile']>, 'open'>
     select(profile: string): void
   }
+  credentials?: {
+    /** Whether the AWS keys come from the shell that started the CLI, so that nothing outside can renew them. */
+    awsFromShell(): boolean
+    /** Reloads the agent if the environment files changed. Returns whether it does. */
+    reloadChanged(): boolean
+  }
   builtinTools?: ChatBuiltinToolsRuntime
   exportAgentProject?: (
     language: ChatConfigurationLanguage,
@@ -503,6 +511,8 @@ export interface ChatControllerApi {
   enqueuePeerMessage?(message: PeerMessage): boolean
   steer(input: string): Promise<ChatTurn | undefined>
   steerQueued(id?: string): boolean
+  /** Sends the messages of a queue that is held. */
+  sendHeld?(): void
   /** Sends messages in order that were written while this chat was not ready, up to the one that is still edited. */
   queueMessages(messages: readonly QueuedMessage[], editedId?: string): void
   /** Returns the `unsent` messages and those that wait, and forgets them. */

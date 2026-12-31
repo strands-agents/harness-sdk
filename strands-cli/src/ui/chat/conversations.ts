@@ -381,6 +381,10 @@ export class ConversationManager implements ChatControllerApi {
     return this._active.controller.steerQueued(id)
   }
 
+  sendHeld(): void {
+    this._active.controller.sendHeld()
+  }
+
   queueMessages(messages: readonly QueuedMessage[], editedId?: string): void {
     for (const message of messages) {
       const { text, attachments } = message.input

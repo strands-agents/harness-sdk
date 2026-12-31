@@ -215,8 +215,7 @@ redacted.
 and how dev loads agents. In a dev chat, a failed turn opens the **Agent turn failed** panel. That panel and the **Agent
 reload failed** panel do the same with `Ctrl+F`. The new tab uses the built-in agent, not a saved default agent.
 
-A turn that fails because the model credentials expired opens no panel. The failed turn tells you to refresh the
-credentials and restart.
+A turn that fails because the model credentials expired opens no panel. See [Expired credentials](#expired-credentials).
 
 In tmux, dev opens a new tmux window. On macOS, dev opens an iTerm2 tab, a Ghostty tab (Ghostty 1.3 or later), or a
 Terminal window. In other terminals, dev copies a command and shows it. Run that command in a new tab.
@@ -734,11 +733,22 @@ Workspace, saved-profile, and imported-project `.env` and `.env.local` files are
 trusted files explicitly, in precedence order: `strands --env-file .env --env-file .env.local`. This also loads custom
 environment variables used by agent code or MCP configuration. `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` in
 selected files also control setup discovery. Existing shell values take precedence over saved provider settings, which
-take precedence over selected files, except for an AWS profile chosen in setup or `/model`. That choice persists and
-overrides the shell profile and Bedrock API token; choose the environment/default credential chain to restore automatic
-authentication. For an imported agent, use `strands --agent ./project --env-file ./project/.env`. In setup, **Refresh**
-reloads those files and rechecks AWS credentials without restarting; new exports in another shell require restarting the
-CLI. Amazon Bedrock API tokens also need `AWS_REGION` or `AWS_DEFAULT_REGION` matching the region that issued the token.
+take precedence over selected files, except for an API key typed in setup and an AWS profile chosen in setup or
+`/model`. The chosen profile persists and overrides the profile, access keys, and Bedrock API token of the shell; choose
+the environment/default credential chain to restore automatic authentication. For an imported agent, use
+`strands --agent ./project --env-file ./project/.env`. In setup, **Refresh** reloads those files and rechecks AWS
+credentials without restarting. Amazon Bedrock API tokens also need `AWS_REGION` or `AWS_DEFAULT_REGION` matching the
+region that issued the token.
+
+### Expired credentials
+
+When the model provider rejects your credentials, the message stays at the front of the queue. Refresh the credentials
+in another terminal, for example with `aws sso login`, then press Enter to send it again in the same chat. If tools had
+already run in that turn, their work is kept, and Enter continues from there. This covers AWS profiles, the shared
+credentials file, and files passed with `--env-file`.
+
+Keys exported in the shell that started Strands cannot change from outside. Choose an AWS profile in `/model`, or enter
+another API key in `/setup`.
 
 ## MCP configuration
 
@@ -1020,9 +1030,8 @@ input: resume only sessions you created, not ones that came with a cloned reposi
 apart, so check `.agent/sessions` before you use it in a new clone.
 
 When a turn fails, the conversation stays as it was before the turn. The chat shows a command that resumes the session
-after a restart. In a dev chat, when the model provider reports expired credentials, refresh the credentials. Then
-restart the CLI, because the CLI process can keep the expired credentials. A dev chat keeps each failed message, and a
-resumed dev chat shows it again. Thus you can send it again.
+after a restart. When [credentials expire](#expired-credentials), no restart is necessary. A dev chat keeps each failed
+message, and a resumed dev chat shows it again. Thus you can send it again.
 
 Sessions use the Harness default, `./.agent/sessions`. Set `session.dir` to keep them somewhere else; authored agents
 (`--agent`) keep their own session configuration. Relative paths resolve against the profile's base directory, or the

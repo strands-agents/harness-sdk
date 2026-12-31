@@ -1,5 +1,7 @@
 import { existsSync } from 'node:fs'
 import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -102,6 +104,34 @@ else:
     await expect(backend.setEffort('none')).resolves.toBe('Off')
     expect(backend.modelSelection().thinking).toBe('off')
   })
+
+  it.each(['anthropic.claude-haiku-4-5-20251001-v1:0', 'us.amazon.nova-lite-v1:0'])(
+    'signs the request after a failure with the keys that the AWS file holds by then for %s',
+    async (model) => {
+      const keys: (string | undefined)[] = []
+      const server = createServer((request, response) => {
+        keys.push(/Credential=([^/]+)/.exec(request.headers.authorization ?? '')?.[1])
+        response.writeHead(403, { 'x-amzn-errortype': 'ExpiredTokenException', connection: 'close' })
+        response.end('{"message":"The security token included in the request is expired"}')
+      })
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+      const renew = (key: string): Promise<void> =>
+        writeFile(join(root, 'credentials'), `[default]\naws_access_key_id=${key}\naws_secret_access_key=made-up\n`)
+      try {
+        await renew('old')
+        vi.stubEnv('AWS_BEARER_TOKEN_BEDROCK', undefined)
+        vi.stubEnv('AWS_REGION', 'us-west-2')
+        vi.stubEnv('AWS_ENDPOINT_URL', `http://127.0.0.1:${(server.address() as AddressInfo).port}`)
+        const backend = await openAgent(JSON.stringify(`bedrock/${model}`))
+        await expect(backend.stream('hello').next()).rejects.toThrow('expired')
+        await renew('new')
+        await expect(backend.stream('hello').next()).rejects.toThrow('expired')
+        expect([...new Set(keys)]).toEqual(['old', 'new'])
+      } finally {
+        server.close()
+      }
+    }
+  )
 
   it('leaves a supplied Model instance untouched', async () => {
     const backend = await openAgent('BedrockModel(model_id="custom", region_name="eu-west-1")')

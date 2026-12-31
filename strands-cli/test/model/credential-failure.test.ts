@@ -18,6 +18,7 @@ describe('model credential failures', () => {
     'The security token included in the request is invalid.',
     'Could not resolve authentication method. Expected either apiKey or authToken to be set.',
     'The OPENAI_API_KEY environment variable is missing or empty',
+    '401 {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}',
   ])('shouldReportMissingCredentialsAsNotExpiredWhenTheProviderSays %s', (message) => {
     expect(isModelCredentialFailure(message)).toBe(true)
     expect(isExpiredModelCredential(message)).toBe(false)

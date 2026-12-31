@@ -18,6 +18,7 @@ import {
   PROVIDER_CREDENTIAL_KEYS,
   PROVIDER_ENVIRONMENT_KEYS,
   type DetectedProviderEnvironment,
+  type DetectedProviderEnvironmentValue,
   type ProviderEnvironment,
   type ProviderEnvironmentKey,
 } from '../model/environment.js'
@@ -387,13 +388,29 @@ export class CliConfigStore {
 
   applyProviderEnvironment(): void {
     applyProviderEnvironmentValues(
-      Object.fromEntries(
-        Object.entries(
-          detectEnvironment(this._environmentFiles, this._providerEnvironment, this._sessionProviderEnvironment)
-        ).flatMap(([key, detected]) => (detected ? [[key, detected.value]] : []))
-      ),
-      Boolean(this._providerEnvironment.AWS_PROFILE)
+      Object.fromEntries(this._detectedEnvironment().map(([key, { value }]) => [key, value])),
+      {
+        ...this._sessionProviderEnvironment,
+        ...(this._providerEnvironment.AWS_PROFILE ? { AWS_PROFILE: this._providerEnvironment.AWS_PROFILE } : {}),
+      }
     )
+  }
+
+  /** Whether the environment files no longer hold what was applied. A file that cannot be read counts as changed. */
+  environmentChanged(): boolean {
+    try {
+      return this._detectedEnvironment().some(
+        ([key, { source, value }]) => source !== 'process' && process.env[key] !== value
+      )
+    } catch {
+      return true
+    }
+  }
+
+  private _detectedEnvironment(): [string, DetectedProviderEnvironmentValue][] {
+    return Object.entries(
+      detectEnvironment(this._environmentFiles, this._providerEnvironment, this._sessionProviderEnvironment)
+    ).flatMap(([key, detected]) => (detected ? [[key, detected]] : []))
   }
 
   // Validation errors must reject so setup's save handler can leave its saving state.

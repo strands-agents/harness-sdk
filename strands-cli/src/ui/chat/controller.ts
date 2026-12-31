@@ -74,7 +74,7 @@ import { InputKeptError, peerBatchSize, type PeerMessage, type SteeringInput } f
 import { contextWindowStopLimit } from '../../model/context-window.js'
 import { formatContextWindow, modelDisplayName } from '../../model/metadata.js'
 import { modelControlErrorMessage, profileEffort } from '../../model/selection.js'
-import { isExpiredModelCredential, isModelCredentialFailure } from '../../model/credential-failure.js'
+import { isExpiredModelCredential, isRejectedApiKey, isModelCredentialFailure } from '../../model/credential-failure.js'
 import { presentChatStream, type RunInOrder, type StreamPresentationOptions } from './stream-presentation.js'
 import { SCREEN_CONTEXT_CLOSE, SCREEN_CONTEXT_OPEN, skillActivation } from '../../session/desktop-profile.js'
 import { readableText, skillCompletions } from '../../terminal/composer.js'
@@ -171,14 +171,19 @@ const ULTRAFAST_REJECTED_GUIDANCE =
   'This request asked for Ultrafast, which can need access on your account and can have its own rate limits. ' +
   'It was not sent again at the standard speed. Turn Ultrafast off in /effort to go on without it, then resend your message.'
 
-type TurnFailure = 'expiredCredentials' | 'modelSetup' | 'credentials' | 'other'
+type TurnFailure = 'credentials' | 'modelSetup' | 'shellCredentials' | 'apiKey' | 'other'
 
-const TURN_FAILURE_GUIDANCE: Record<TurnFailure, string> = {
-  expiredCredentials: 'Refresh your credentials, then restart Strands so that it loads them.',
-  modelSetup: 'Press Ctrl+S to choose a model provider, then resend your message.',
-  credentials: 'Refresh your credentials, then resend your message.',
-  other: 'Check your connection and provider, then resend your message.',
+const TURN_FAILURE_GUIDANCE: Record<Exclude<TurnFailure, 'other'>, string> = {
+  credentials: 'Refresh your credentials in another terminal',
+  modelSetup: 'Press Ctrl+S to choose a model provider',
+  shellCredentials:
+    'Your AWS credentials come from the shell that started Strands, so they cannot be refreshed. ' +
+    'Choose an AWS profile in /model',
+  apiKey: 'Set a working API key in /setup or in your --env-file',
 }
+
+/** Goes out again instead of the message of a failed turn whose finished work the agent keeps. */
+const CONTINUE: ChatInputWithAttachments = { text: 'Continue', attachments: [] }
 
 interface PendingUserSubmission {
   kind: 'user'
@@ -258,6 +263,7 @@ export class ChatController implements ChatControllerApi {
   private _fileOpener: ((path: string) => Promise<void>) | undefined
   private _stopWatchingDevJobs: readonly (() => void)[] = []
   private readonly _awsProfile: ChatControllerOptions['awsProfile']
+  private readonly _credentials: ChatControllerOptions['credentials']
   private readonly _builtinTools: ChatControllerOptions['builtinTools']
   private _builtinToolSelection = new Set<string>()
   private readonly _exportAgentProject: ChatControllerOptions['exportAgentProject']
@@ -314,6 +320,8 @@ export class ChatController implements ChatControllerApi {
   private _queuedPanelOpen = false
   /** The peer messages wait for a newer one or for a turn that works, because their last turn failed. */
   private _peersHeld = false
+  /** The credentials failed. The failed message and those behind it wait until the user sends them. */
+  private _queueHeld = false
   private _runtime: ChatRuntimeInfo
   /** The choice in the open `/permissions`, which can be Custom before any tool is allowed. */
   private _permissionPreset: ChatPermissionPreset | undefined
@@ -338,6 +346,7 @@ export class ChatController implements ChatControllerApi {
     this._workspaceAction = options.workspaceAction
     this._devCommands = options.devCommands ?? []
     this._awsProfile = options.awsProfile
+    this._credentials = options.credentials
     this._builtinTools = options.builtinTools
     this._exportAgentProject = options.exportAgentProject
     this._useExportedProject = options.useExportedProject
@@ -708,6 +717,11 @@ export class ChatController implements ChatControllerApi {
     ) {
       return this._executeSubmission(prompt)
     }
+    if (this._queueHeld && !prompt.startsWith('!') && !isLocalCommand(prompt, LOCAL_COMMAND_NAMES)) {
+      const turn = this._enqueueSubmission(submission)
+      this.sendHeld()
+      return turn
+    }
     if (this._execution || this._pendingSubmissionRun || this._resourceChanging) {
       return this._enqueueSubmission(submission)
     }
@@ -719,9 +733,17 @@ export class ChatController implements ChatControllerApi {
       this._tellStopped()
       return this._enqueueSubmission(submission)
     }
-    return this._pendingSubmissions.length > 0
+    return this._pendingSubmissions.length > 0 && !this._queueHeld
       ? this._enqueueSubmission(submission)
       : this._executeSubmission(submission)
+  }
+
+  /** Sends the messages that wait since the credentials failed. */
+  sendHeld(): void {
+    if (this._credentials?.reloadChanged()) return
+    this._queueHeld = false
+    this._emit()
+    this._startPendingSubmissions()
   }
 
   /** Tells what a message waits for, unless the end of the chat still does. */
@@ -781,6 +803,7 @@ export class ChatController implements ChatControllerApi {
   steerQueued(id = this._pendingSubmissions.find((pending) => pending.kind === 'user')?.id): boolean {
     const pending = this._queuedPrompt(id)
     if (!pending || this._closed) return false
+    this._queueHeld = false
     const { text, attachments } = pending.input
     const runs = isCommand(text) || this._skillsIn(text).length > 0
     const steered = attachments.length === 0 && !runs && this._queueLiveSteering(readableText(text))
@@ -1036,6 +1059,7 @@ export class ChatController implements ChatControllerApi {
       ...(turnSource ? {} : { workingWord: this._nextWorkingWord() }),
     }
     let failed = false
+    let unsent: ChatInputWithAttachments | undefined
     let toolOutputEmitTimer: ReturnType<typeof setTimeout> | undefined
     let responseDelayTimer: ReturnType<typeof setTimeout> | undefined
     const runningTools = new Set<string>()
@@ -1084,7 +1108,7 @@ export class ChatController implements ChatControllerApi {
         next = await stream.next()
       }
       projector.finish(next.value)
-      if (mode === 'model' && next.value.stopReason !== 'cancelled') this._peersHeld = false
+      if (mode === 'model' && next.value.stopReason !== 'cancelled') this._peersHeld = this._queueHeld = false
       if (next.value.inputDropped) this._insertBeforePeers(execution.peers)
       if (next.value.context || Object.keys(turnContext).length > 0) {
         this._context = { ...turnContext, ...next.value.context }
@@ -1100,9 +1124,12 @@ export class ChatController implements ChatControllerApi {
       const kept = followed || error instanceof InputKeptError
       execution.peers = kept ? [] : execution.peers.map((p) => ({ ...p, failures: p.failures + Number(counts) }))
       const retries = execution.peers.some(({ failures }) => failures < MAX_PEER_DELIVERY_ATTEMPTS)
+      const again = error instanceof InputKeptError ? CONTINUE : sent
       const recovery =
-        mode === 'shell' ? undefined : this._failureRecoveryHint(error) + (retries ? `\n${PEER_RETRY_HINT}` : '')
+        mode === 'shell' ? undefined : this._failureRecoveryHint(error, again) + (retries ? `\n${PEER_RETRY_HINT}` : '')
       projector.fail(error, recovery)
+      const running = execution.phase === 'running' && !this._backend.stopped
+      if (running && isModelCredentialFailure(errorMessage(error))) unsent = again
       if (mode === 'model') this._offerDevFix(projector.snapshot())
     } finally {
       clearTimeout(toolOutputEmitTimer)
@@ -1112,6 +1139,11 @@ export class ChatController implements ChatControllerApi {
         await steeringDrain
       }
       if (failed) this._returnFailedPeers(execution)
+      if (unsent) {
+        this._queueHeld = true
+        const id = `queued-${nextSubmission++}`
+        this._pendingSubmissions.unshift({ kind: 'user', id, input: unsent, resolve: () => {} })
+      }
       const finished = execution.phase === 'running' ? projector.snapshot() : undefined
       if (finished) {
         this._completedTurns.push(finished)
@@ -1138,7 +1170,7 @@ export class ChatController implements ChatControllerApi {
     if (turn.status !== 'error' || !this._runtime.devWorkspace) return
     const message = turn.error ?? ''
     const failure = this._turnFailure(message)
-    if (failure === 'expiredCredentials') return
+    if (failure === 'credentials' || failure === 'shellCredentials') return
     if (failure === 'modelSetup') {
       this._openPanel({
         kind: 'error',
@@ -1154,8 +1186,11 @@ export class ChatController implements ChatControllerApi {
 
   private _turnFailure(message: string): TurnFailure {
     if (!isModelCredentialFailure(message)) return 'other'
-    if (isExpiredModelCredential(message)) return 'expiredCredentials'
-    return this._runtime.devWorkspace && this._requestSetup ? 'modelSetup' : 'credentials'
+    const apiKey = isRejectedApiKey(message)
+    if (!apiKey && this._credentials?.awsFromShell()) return 'shellCredentials'
+    if (isExpiredModelCredential(message)) return 'credentials'
+    if (this._runtime.devWorkspace && this._requestSetup) return 'modelSetup'
+    return apiKey ? 'apiKey' : 'credentials'
   }
 
   private async _updateFailedTurns(turn: ChatTurn): Promise<void> {
@@ -1172,17 +1207,19 @@ export class ChatController implements ChatControllerApi {
     }
   }
 
-  private _failureRecoveryHint(error: unknown): string {
+  private _failureRecoveryHint(error: unknown, again: ChatInputWithAttachments | undefined): string {
     const message = errorMessage(error)
+    const failure = this._turnFailure(message)
+    if (!this._backend.stopped && failure !== 'other') {
+      const guidance = TURN_FAILURE_GUIDANCE[failure]
+      if (again === CONTINUE) return `The finished work is kept. ${guidance}, then press Enter to continue.`
+      return again ? `${guidance}, then press Enter to send your message again.` : `${guidance}.`
+    }
     const guidance = this._backend.stopped
       ? STOPPED_GUIDANCE
       : this._ultrafastRejected(message)
         ? ULTRAFAST_REJECTED_GUIDANCE
-        : this._runtime.devWorkspace
-          ? TURN_FAILURE_GUIDANCE[this._turnFailure(message)]
-          : TURN_FAILURE_GUIDANCE[
-              /credentials?|expiredtoken|security token|sso.*expired/i.test(message) ? 'credentials' : 'other'
-            ]
+        : 'Check your connection and provider, then resend your message.'
     const session = this.resumeSession
     return session ? `${guidance}\nTo resume after restarting: ${sessionResumeCommand(session)}` : guidance
   }
@@ -1485,7 +1522,7 @@ export class ChatController implements ChatControllerApi {
    */
   private _nextSubmissionToRun(): PendingSubmission | undefined {
     const next = this._pendingSubmissions.find((pending) => pending.kind === 'user' || !this._peersHeld)
-    if (next?.id === this._editedPromptId) return undefined
+    if (this._queueHeld || next?.id === this._editedPromptId) return undefined
     const command = next?.kind === 'user' && isCommand(next.input.text) ? next.input.text : undefined
     if (this._panel && this._panel.kind !== 'dev' && (this._queuedPanelOpen || command)) return undefined
     return this._backend.stopped && !/^\/clear\b/iu.test(command ?? '') ? undefined : next
@@ -1849,6 +1886,7 @@ export class ChatController implements ChatControllerApi {
       ...(this._execution?.workingWord ? { workingWord: this._execution.workingWord } : {}),
       ...(this._mcpStartup ? { mcpStartup: { ...this._mcpStartup } } : {}),
       ...(this._composerStatus ? { composerStatus: this._composerStatus } : {}),
+      ...(this._queueHeld && this._pendingSubmissions.length > 0 ? { queueHeld: true } : {}),
       ...(this._unsent.length > 0 ? { unsent: this._unsent } : {}),
       ...(this._panel ? { panel: makePanel(this._panel.id, this._panel) } : {}),
       ...(this._configuration ? { configuration: this._configuration } : {}),

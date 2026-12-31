@@ -676,7 +676,9 @@ describe('CliConfigStore', () => {
     config.useEnvironmentFiles([path])
     config.applyProviderEnvironment()
     expect(process.env.OPENAI_API_KEY).toBe('first')
+    expect(config.environmentChanged()).toBe(false)
     await writeFile(path, 'OPENAI_API_KEY=second')
+    expect(config.environmentChanged()).toBe(true)
     expect(config.providerEnvironment().OPENAI_API_KEY).toEqual({ value: 'second', source: 'env-file' })
     config.applyProviderEnvironment()
     expect(process.env.OPENAI_API_KEY).toBe('second')
@@ -686,7 +688,7 @@ describe('CliConfigStore', () => {
     expect(process.env.OPENAI_API_KEY).toBeUndefined()
   })
 
-  it('resolves a provider draft without replacing saved values or session and shell credentials', async () => {
+  it('resolves a provider draft without replacing saved values or session credentials', async () => {
     const path = join(await temporaryDirectory(), 'provider.env')
     vi.stubEnv('AWS_PROFILE', undefined)
     vi.stubEnv('OPENAI_API_KEY', undefined)
@@ -701,12 +703,12 @@ describe('CliConfigStore', () => {
     vi.stubEnv('OPENAI_API_KEY', 'shell-key')
     expect(config.providerEnvironment({ AWS_PROFILE: 'draft' })).toMatchObject({
       AWS_PROFILE: { value: 'draft', source: 'config' },
-      OPENAI_API_KEY: { value: 'shell-key', source: 'process' },
+      OPENAI_API_KEY: { value: 'session-key', source: 'session' },
     })
     expect(config.providerEnvironment().AWS_PROFILE?.value).toBe('saved')
   })
 
-  it('persists an explicit AWS profile and restores token authentication when cleared', async () => {
+  it('persists an explicit AWS profile and restores shell credentials when cleared', async () => {
     const directory = await temporaryDirectory()
     const path = join(directory, 'cli.toml')
     const awsConfig = join(directory, 'config')
@@ -720,6 +722,7 @@ describe('CliConfigStore', () => {
     vi.stubEnv('AWS_SHARED_CREDENTIALS_FILE', credentials)
     vi.stubEnv('AWS_PROFILE', 'shell')
     vi.stubEnv('AWS_BEARER_TOKEN_BEDROCK', 'shell-token')
+    vi.stubEnv('AWS_ACCESS_KEY_ID', 'made-up-id')
     vi.stubEnv('AWS_REGION', undefined)
     vi.stubEnv('AWS_DEFAULT_REGION', undefined)
     vi.stubEnv('OPENAI_API_KEY', 'shell-key')
@@ -739,15 +742,16 @@ describe('CliConfigStore', () => {
     expect(config.providerEnvironment()).toMatchObject({
       AWS_PROFILE: { value: 'selected', source: 'config' },
       AWS_REGION: { value: 'us-west-2', source: 'aws-profile' },
-      OPENAI_API_KEY: { value: 'shell-key', source: 'process' },
+      OPENAI_API_KEY: { value: 'session-key', source: 'session' },
     })
     expect(config.providerEnvironment()).not.toHaveProperty('AWS_BEARER_TOKEN_BEDROCK')
     expect(process.env.AWS_BEARER_TOKEN_BEDROCK).toBe('shell-token')
     config.applyProviderEnvironment()
     expect(process.env.AWS_PROFILE).toBe('selected')
     expect(process.env.AWS_BEARER_TOKEN_BEDROCK).toBeUndefined()
+    expect(process.env.AWS_ACCESS_KEY_ID).toBeUndefined()
     expect(process.env.AWS_REGION).toBe('us-west-2')
-    expect(process.env.OPENAI_API_KEY).toBe('shell-key')
+    expect(process.env.OPENAI_API_KEY).toBe('session-key')
     vi.stubEnv('OPENAI_API_KEY', undefined)
     expect(config.providerEnvironment({})).toMatchObject({
       AWS_PROFILE: { value: 'shell', source: 'process' },
@@ -783,6 +787,7 @@ describe('CliConfigStore', () => {
     expect(process.env.AWS_PROFILE).toBe('shell')
     expect(process.env.AWS_REGION).toBe('us-east-1')
     expect(process.env.AWS_BEARER_TOKEN_BEDROCK).toBe('shell-token')
+    expect(process.env.AWS_ACCESS_KEY_ID).toBe('made-up-id')
     expect(await readFile(path, 'utf8')).not.toContain('shell-token')
   })
 

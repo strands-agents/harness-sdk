@@ -799,7 +799,9 @@ function ChatViewContent({
                       ? 'Enter to send • ↑ back to the question'
                       : queuePlaceholder(snapshot, terminalWidth),
                   }
-                : {})}
+                : snapshot.queueHeld
+                  ? { placeholder: 'Enter to send the waiting message • / for commands' }
+                  : {})}
               commandTokens={commandTokens}
               {...(snapshot.panel && !composerPanel && !openDevPanel?.sticky
                 ? { panelStatus: panelEditorStatus(snapshot.panel, keyHints, editorWidth - 4) }

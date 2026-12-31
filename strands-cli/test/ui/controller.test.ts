@@ -1838,54 +1838,80 @@ describe('ChatController', () => {
     expect(controller.getSnapshot()).toMatchObject({ status: 'closed', exitCode: 0 })
   })
 
-  it.each([false, true])('surfaces a credential failure with session recovery (attachment=%s)', async (attachment) => {
-    const target = idleBackend({
-      async *stream() {
-        yield* []
-        throw new Error('The security token included in the request is expired')
-      },
-    })
-    Object.assign(target, {
-      sessionIdentity: {
-        sessionId: 'saved-session',
-        sessionDirectory: '/tmp/saved-sessions',
-        workspace: process.cwd(),
-        configured: { sessionId: null, sessionDir: '/tmp/saved-sessions' },
-      },
-    })
-    const controller = new ChatController(target, { streamPresentation: {} })
+  it.each([false, true])(
+    'sends a message whose credentials failed once more on request (reload=%s)',
+    async (reload) => {
+      const marker = fileMarker(0, 'Image #1')
+      const text = `first ${marker}`
+      const image = {
+        marker,
+        path: '/tmp/image.png',
+        name: 'image.png',
+        size: 1,
+        kind: 'image' as const,
+        content: { image: { format: 'png' as const, source: { bytes: new Uint8Array([0]) } } },
+      }
+      const prompts: unknown[] = []
+      let fail!: () => void
+      const controller = new ChatController(
+        idleBackend({
+          async *stream(prompt) {
+            prompts.push(prompt)
+            yield* []
+            if (prompts.length > 1) return { stopReason: 'endTurn' }
+            await new Promise<void>((resolve) => (fail = resolve))
+            throw new Error('The security token included in the request is expired')
+          },
+        }),
+        { credentials: { awsFromShell: () => false, reloadChanged: () => reload } }
+      )
+      const failed = controller.submit({ text, attachments: [image] })
+      void controller.submit('second')
+      await vi.waitFor(() => expect(fail).toBeDefined())
+      fail()
+      await failed
 
-    await controller.submit(
-      attachment
-        ? {
-            text: `describe ${fileMarker(0, 'Image #1')}`,
-            attachments: [
-              {
-                marker: fileMarker(0, 'Image #1'),
-                path: '/tmp/image.png',
-                name: 'image.png',
-                size: 1,
-                kind: 'image',
-                content: { image: { format: 'png', source: { bytes: new Uint8Array([0]) } } },
-              },
-            ],
-          }
-        : 'hello'
-    )
+      expect(controller.busy).toBe(false)
+      expect(controller.getSnapshot()).toMatchObject({
+        queueHeld: true,
+        queuedPrompts: [{ prompt: text }, { prompt: 'second' }],
+      })
+      expect(prompts).toHaveLength(1)
 
-    expect(controller.getSnapshot()).toMatchObject({
-      status: 'idle',
-      completedTurns: [
-        {
-          status: 'error',
-          error: 'The security token included in the request is expired',
-          recoveryHint: expect.stringContaining('Refresh your credentials, then resend your message.'),
+      controller.sendHeld()
+      controller.sendHeld()
+      if (reload) {
+        expect(controller.takeUnsent().map(({ input }) => input)).toMatchObject([
+          { text, attachments: [image] },
+          { text: 'second' },
+        ])
+      } else {
+        await vi.waitFor(() => expect(prompts).toHaveLength(3))
+        await vi.waitFor(() => expect(controller.busy).toBe(false))
+        expect(prompts[1]).toEqual(prompts[0])
+        expect(prompts[2]).toBe('second')
+        expect(controller.getSnapshot().queuedPrompts).toEqual([])
+      }
+      expect(prompts).toHaveLength(reload ? 1 : 3)
+      await controller.dispose()
+    }
+  )
+
+  it('sends what waits since the credentials failed before a new message', async () => {
+    const prompts: unknown[] = []
+    const controller = new ChatController(
+      idleBackend({
+        async *stream(prompt) {
+          prompts.push(prompt)
+          yield* []
+          if (prompts.length === 1) throw new Error('The security token included in the request is expired')
+          return { stopReason: 'endTurn' }
         },
-      ],
-    })
-    expect(controller.getSnapshot().completedTurns[0]?.recoveryHint).toContain('strands --session-id saved-session')
-    expect(controller.getSnapshot().activeTurn).toBeUndefined()
-    expect(controller.busy).toBe(false)
+      })
+    )
+    await controller.submit('first')
+    await controller.submit('new')
+    expect(prompts).toEqual(['first', 'first', 'new'])
     await controller.dispose()
   })
 
@@ -1943,42 +1969,20 @@ describe('ChatController', () => {
     })
     expect(panel).not.toHaveProperty('fixDirectory')
     expect(controller.getSnapshot().completedTurns[0]?.recoveryHint).toContain(
-      'Press Ctrl+S to choose a model provider, then resend your message.'
+      'Press Ctrl+S to choose a model provider'
     )
     await controller.dispose()
   })
 
-  it('shouldKeepTheFixPanelForACredentialFailureWhenTheDevChatCannotOpenSetup', async () => {
-    const controller = devChat(failingBackend('Could not load credentials from any providers'))
-
-    await controller.submit('hello')
-
-    expect(controller.getSnapshot().panel).toMatchObject({ title: 'Agent turn failed', fixDirectory: '/project' })
-    expect(controller.getSnapshot().completedTurns[0]?.recoveryHint).toContain(
-      'Refresh your credentials, then resend your message.'
-    )
-    await controller.dispose()
-  })
-
-  it('shouldAdviseARestartWithoutAPanelWhenADevChatTurnFailsWithAnExpiredToken', async () => {
-    const backend = failingBackend('The security token included in the request is expired')
-    Object.assign(backend, {
-      sessionIdentity: {
-        sessionId: 'saved-session',
-        sessionDirectory: '/project/strands-dev/.strands/state/sessions',
-        workspace: '/project',
-        configured: { sessionId: null, sessionDir: '/project/strands-dev/.strands/state/sessions' },
-      },
+  it('shouldNotAskForARestartOrBlameTheAgentWhenTheCredentialsOfADevChatExpire', async () => {
+    const controller = devChat(failingBackend('The security token included in the request is expired'), {
+      requestSetup: vi.fn(),
     })
-    const controller = devChat(backend, { requestSetup: vi.fn() })
 
     await controller.submit('hello')
 
-    const hint = controller.getSnapshot().completedTurns[0]?.recoveryHint
     expect(controller.getSnapshot().panel).toBeUndefined()
-    expect(hint).toContain('Refresh your credentials, then restart Strands so that it loads them.')
-    expect(hint).toMatch(/strands dev --workspace '?\S*strands-dev'? --session-id saved-session/u)
-    expect(hint).not.toContain('Press s')
+    expect(controller.getSnapshot().completedTurns[0]?.recoveryHint).toContain('in another terminal')
     await controller.dispose()
   })
 
@@ -1988,7 +1992,7 @@ describe('ChatController', () => {
       idleBackend({
         async *stream() {
           yield* []
-          throw new Error('The security token included in the request is expired')
+          throw new Error('provider unavailable')
         },
       }),
       {
@@ -2007,8 +2011,8 @@ describe('ChatController', () => {
     await controller.submit('second question')
 
     expect(saveFailedTurns).toHaveBeenLastCalledWith([
-      { prompt: 'first question', error: 'The security token included in the request is expired' },
-      { prompt: 'second question', error: 'The security token included in the request is expired' },
+      { prompt: 'first question', error: 'provider unavailable' },
+      { prompt: 'second question', error: 'provider unavailable' },
     ])
     await controller.dispose()
   })
