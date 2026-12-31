@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { HookRegistryImplementation } from '../registry.js'
 import { AfterInvocationEvent, BeforeInvocationEvent, BeforeToolCallEvent } from '../events.js'
 import { Agent } from '../../agent/agent.js'
-import { InterruptError, InterruptState } from '../../interrupt.js'
+import { Interrupt, InterruptError, InterruptState } from '../../interrupt.js'
 
 describe('HookRegistryImplementation', () => {
   let registry: HookRegistryImplementation
@@ -438,6 +438,26 @@ describe('HookRegistryImplementation', () => {
       await expect(registry.invokeCallbacks(event)).rejects.toThrow(
         'interrupt_names=<confirm> | duplicate interrupt names'
       )
+    })
+
+    it.each([
+      ['tool', false],
+      ['middleware', false],
+      ['multiagent-hook', true],
+    ] as const)('checks duplicate %s interrupt names: %s', async (source, rejected) => {
+      for (const index of [1, 2]) {
+        registry.addCallback(BeforeToolCallEvent, () => {
+          throw new InterruptError([new Interrupt({ id: `${source}:task-${index}:approve`, name: 'approve', source })])
+        })
+      }
+
+      const invoked = registry.invokeCallbacks(createEvent())
+
+      if (rejected) {
+        await expect(invoked).rejects.toThrow('interrupt_names=<approve> | duplicate interrupt names')
+      } else {
+        await expect(invoked).rejects.toThrow(InterruptError)
+      }
     })
 
     it('reports all duplicate interrupt names in error', async () => {

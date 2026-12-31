@@ -564,7 +564,10 @@ describe('BackgroundTasks', () => {
       await expect.poll(() => persistedTasks(agent)?.[0]?.status).toBe('cancelled')
     })
 
-    function approvalAgent(approvals = 1): Agent {
+    function approvalAgent(
+      approvals = 1,
+      name: (toolUseId: string) => string = (toolUseId) => `approve-${toolUseId}`
+    ): Agent {
       const approval = tool({
         name: 'approval',
         description: 'Wait for approval.',
@@ -585,11 +588,27 @@ describe('BackgroundTasks', () => {
         .addTurn({ type: 'textBlock', text: 'Done.' })
       const agent = new Agent({ model, tools: [approval], backgroundTasks: {}, printer: false })
       agent.addMiddleware(ExecuteToolStage, async function* (context, next) {
-        context.interrupt<string>({ name: `approve-${context.toolUse.toolUseId}`, reason: 'Approve work?' })
+        context.interrupt<string>({ name: name(context.toolUse.toolUseId), reason: 'Approve work?' })
         return yield* next(context)
       })
       return agent
     }
+
+    it('surfaces task interrupts that share a name', async () => {
+      const agent = approvalAgent(2, () => 'approve')
+      const interrupted = await agent.invoke('Run approvals.')
+      expect(interrupted.stopReason).toBe('interrupt')
+      expect(interrupted.interrupts).toHaveLength(2)
+
+      const resumed = await agent.invoke(
+        interrupted.interrupts!.map(
+          (interrupt) => new InterruptResponseContent({ interruptId: interrupt.id, response: 'yes' })
+        )
+      )
+
+      expect(resumed.stopReason).toBe('endTurn')
+      await expect.poll(() => deliveries(agent)).toHaveLength(2)
+    })
 
     it('cancels an input-required task so the next invoke does not re-raise its interrupt', async () => {
       const agent = approvalAgent()
