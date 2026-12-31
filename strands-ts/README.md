@@ -414,6 +414,7 @@ For detailed guidance, tutorials, and concept overviews, please visit:
   - **[MCP](./examples/mcp/)**: MCP integration example
   - **[Browser Agent](./examples/browser-agent/)**: Browser-based agent with DOM manipulation
 
+- **[Offline Testing](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/docs/OFFLINE_TESTING.md)**: Script model responses through `@strands-agents/sdk/testing`
 - **[Contributing Guide](https://github.com/strands-agents/harness-sdk/blob/main/CONTRIBUTING.md)**: Development setup
   and guidelines
 
