@@ -541,19 +541,13 @@ def _trace_to_lines(trace: dict, allowed_names: set[str], indent: int) -> Iterab
     duration = trace.get("duration", "N/A")
     duration_str = f"{duration:.4f}s" if isinstance(duration, (int, float)) else str(duration)
 
-    safe_name = trace.get("raw_name", trace.get("name"))
-
-    tool_use_id = ""
-    # Check if this trace contains tool info with toolUseId
-    if trace.get("raw_name") and isinstance(safe_name, str) and " - tooluse_" in safe_name:
-        # Already includes toolUseId, use as is
-        yield f"{'   ' * indent}└─ {safe_name} - Duration: {duration_str}"
-    else:
-        # Extract toolUseId if it exists in metadata
-        metadata = trace.get("metadata", {})
-        if isinstance(metadata, dict) and metadata.get("toolUseId"):
-            tool_use_id = f" - {metadata['toolUseId']}"
-        yield f"{'   ' * indent}└─ {safe_name}{tool_use_id} - Duration: {duration_str}"
+    name = trace.get("raw_name") or trace.get("name")
+    metadata = trace.get("metadata")
+    if isinstance(metadata, dict) and metadata.get("toolUseId"):
+        suffix = f" - {metadata['toolUseId']}"
+        if not isinstance(name, str) or not name.endswith(suffix):
+            name = f"{name}{suffix}"
+    yield f"{'   ' * indent}└─ {name} - Duration: {duration_str}"
 
     for child in trace.get("children", []):
         yield from _trace_to_lines(child, allowed_names, indent + 1)
