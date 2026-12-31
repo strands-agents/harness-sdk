@@ -171,6 +171,36 @@ describe('htmlToMarkdown', () => {
       '<img alt="a\x1cb\x85c\ufeffd\xa0e" src="\x1c\x85p\u2028q.png\ufeff\x1c">',
       '![a b c d e](%C2%85p%E2%80%A8q.png%EF%BB%BF)',
     ],
+    // guards against image titles, headings, table cells, and src-less images diverging across SDKs (#6296)
+    ['<img alt="logo" src="logo.png" title="Acme">', '![logo](logo.png "Acme")'],
+    [
+      '<img alt="x" src="pic.png" title=\'t\\") [click](https://example.com/t) ("y\'>',
+      '![x](pic.png "t\\\\\\") \\[click\\]\\(https://example.com/t) (\\"y")',
+    ],
+    ['<img alt="logo" src="logo.png" title="">', '![logo](logo.png)'],
+    ['<img alt="logo" src="logo.png" title="line1\nline2">', '![logo](logo.png "line1 line2")'],
+    ['<img alt="x" title="t) u">', 'x'],
+    ['<img alt="x" src="" title="Acme">', 'x'],
+    ['<img alt="x" src="data:image/png;base64,AAAA" title="Acme">', 'x'],
+    ['<img alt="logo" src="">', 'logo'],
+    ['<a href="https://example.com/"><img src=""></a>', '[](https://example.com/)'],
+    ['<a href="https://example.com/"><img src="" alt="logo"></a>', '[logo](https://example.com/)'],
+    ['<a href="https://example.com/" title=\'a\\"b\'><img src=""></a>', '[](https://example.com/ "a\\\\\\"b")'],
+    ['<h2>Acme <img alt="logo" src="logo.png"></h2>', '## Acme ![logo](logo.png)'],
+    [
+      '<h2>Head <img alt="[click](https://example.com/h)" src="pic.png"></h2>',
+      '## Head ![\\[click\\]\\(https://example.com/h)](pic.png)',
+    ],
+    [
+      '<h2>Acme <a href="https://example.com/"><img alt="logo" src="logo.png" title="Acme"></a></h2>',
+      '## Acme [![logo](logo.png "Acme")](https://example.com/)',
+    ],
+    [
+      '<table><tr><th>a</th></tr><tr><td><img alt="logo" src="logo.png" title="Acme"></td></tr></table>',
+      'a\n\n![logo](logo.png "Acme")',
+    ],
+    ['<img alt="snake_case *bold*" src="data:image/png;base64,AAAA">', 'snake\\_case \\*bold\\*'],
+    ['<img alt="snake_case *bold*" src="">', 'snake\\_case \\*bold\\*'],
   ])('escapes image alt text and src in %s', async (html, expected) => {
     expect((await htmlToMarkdown(html)).trim()).toBe(expected)
   })

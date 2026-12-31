@@ -7,7 +7,7 @@
  * text (or nothing) to avoid enormous blobs in the output. Images with a
  * `javascript:` or `vbscript:` source are dropped, and links with a
  * `javascript:`, `vbscript:`, or `data:` href are reduced to their text.
- * Body text, the page title, image alt text, and link titles and URLs are
+ * Body text, the page title, image alt text, link and image titles, and URLs are
  * escaped so they cannot change the structure of the output.
  *
  * Requires `turndown` as an optional peer dependency.
@@ -150,7 +150,8 @@ async function _createConverter(): Promise<(html: string) => string> {
       const scheme = _urlScheme(src)
       if (scheme === 'javascript' || scheme === 'vbscript') return ''
       if (scheme === 'data') return bareAlt
-      return `![${alt}](${_escapeUrl(src)})`
+      const title = _escapeText(element.getAttribute('title') ?? '').replace(/"/g, '\\"')
+      return `![${alt}](${_escapeUrl(src)}${title && ` "${title}"`})`
     },
   })
 
