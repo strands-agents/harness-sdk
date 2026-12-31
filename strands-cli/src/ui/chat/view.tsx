@@ -1,4 +1,4 @@
-import { useMemo, useRef, useSyncExternalStore, type ReactElement, type ReactNode, type Ref } from 'react'
+import { useCallback, useMemo, useRef, useSyncExternalStore, type ReactElement, type ReactNode, type Ref } from 'react'
 import type { DOMElement } from '#ink'
 import stringWidth from 'string-width'
 import { isRecord } from '../../values.js'
@@ -79,19 +79,23 @@ import {
 import { sanitizeTerminalText } from '../../terminal/text.js'
 
 const QUEUED_PROMPT_ACTIONS = [
-  { action: 'steer', label: 'Steer', enter: 'sends it now' },
-  { action: 'edit', label: 'Edit', enter: 'edits it' },
-  { action: 'delete', label: 'Delete', enter: 'deletes it' },
   { action: 'up', label: '↑', enter: 'moves it up' },
   { action: 'down', label: '↓', enter: 'moves it down' },
+  { action: 'edit', label: 'Edit', enter: 'edits it' },
+  { action: 'steer', label: 'Steer', enter: 'sends it now' },
+  { action: 'delete', label: 'Delete', enter: 'deletes it' },
 ] as const
 export type QueuedPromptAction = (typeof QUEUED_PROMPT_ACTIONS)[number]['action']
-/** An action of a waiting message, or its row. */
-export type QueuedPromptTarget = `${string}:${QueuedPromptAction | 'row'}`
+export type QueuedPromptTarget = `${string}:${QueuedPromptAction}`
 
-/** A message that waits alone has no order to change. */
-export const queuedPromptActions = (waiting: number): readonly (typeof QUEUED_PROMPT_ACTIONS)[number][] =>
-  waiting > 1 ? QUEUED_PROMPT_ACTIONS : QUEUED_PROMPT_ACTIONS.slice(0, 3)
+/** What can be done with the message at `index` of those the user has queued. */
+export const queuedPromptActions = (index: number, count: number): readonly QueuedPromptAction[] =>
+  QUEUED_PROMPT_ACTIONS.map(({ action }) => action).filter(
+    (action) => !(action === 'up' && index === 0) && !(action === 'down' && index === count - 1)
+  )
+
+/** Below this width, the queue leaves out the word "Queued" to have room for the messages. */
+const NARROW_QUEUE_WIDTH = 65
 
 const STARTUP_CARD_MIN_CONTENT_ROWS = 12
 const STARTUP_CARD_BORDER_ROWS = 2
@@ -164,7 +168,6 @@ function ChatViewContent({
   pressedSuggestion,
   hoveredSuggestion,
   pressedQueuedPrompt,
-  hoveredQueuedPrompt,
   editingQueuedPromptId,
   focusedQueuedPrompt,
   focusedBackgroundTask,
@@ -255,7 +258,6 @@ function ChatViewContent({
   pressedSuggestion?: number
   hoveredSuggestion?: number
   pressedQueuedPrompt?: QueuedPromptTarget
-  hoveredQueuedPrompt?: QueuedPromptTarget
   editingQueuedPromptId?: string
   focusedQueuedPrompt?: QueuedPromptTarget
   focusedBackgroundTask?: string
@@ -752,14 +754,15 @@ function ChatViewContent({
                 flexShrink={0}
                 marginBottom={statusOffset - statusLayout.maxScroll}
               >
-                <WaitingMessages
-                  snapshot={snapshot}
+                {snapshot.pendingSteering.length > 0 ? <SteeringSummary prompts={snapshot.pendingSteering} /> : null}
+                <QueuedPromptSummary
+                  prompts={snapshot.queuedPrompts}
+                  narrow={terminalWidth < NARROW_QUEUE_WIDTH}
+                  editable={!snapshot.panel}
+                  {...(pressedQueuedPrompt ? { pressed: pressedQueuedPrompt } : {})}
                   {...(editingQueuedPromptId ? { editingId: editingQueuedPromptId } : {})}
                   {...(focusedQueuedPrompt ? { focused: focusedQueuedPrompt } : {})}
-                  {...((pressedQueuedPrompt ?? hoveredQueuedPrompt)
-                    ? { hovered: pressedQueuedPrompt ?? hoveredQueuedPrompt }
-                    : {})}
-                  {...(onQueuedPromptElement ? { onElement: onQueuedPromptElement } : {})}
+                  {...(onQueuedPromptElement ? { onActionElement: onQueuedPromptElement } : {})}
                 />
                 {snapshot.voice?.status === 'error' ? (
                   <VoiceError lines={voiceErrorLines(snapshot, terminalWidth)} />
@@ -1167,7 +1170,7 @@ function emptySubscribe(): () => void {
 function queuePlaceholder({ queuedPrompts }: ChatSnapshot, terminalWidth: number): string {
   if (queuedPrompts.every((prompt) => prompt.source === 'peer')) return 'Enter to queue'
   const keys = 'Enter to queue • Tab queue actions'
-  return terminalWidth < 65 ? keys : `${keys} • Alt+↑ edit queue`
+  return terminalWidth < NARROW_QUEUE_WIDTH ? keys : `${keys} • Alt+↑ edit queue`
 }
 
 function queueKeys(focused: QueuedPromptTarget): string {
@@ -1175,108 +1178,125 @@ function queueKeys(focused: QueuedPromptTarget): string {
   return `Enter ${enter} • ←→ action • ↑↓ message`
 }
 
-/** What the user and other agents have sent, in the order in which the agent gets it. */
-function WaitingMessages({
-  snapshot: { panel, pendingSteering, queuedPrompts },
-  editingId,
-  focused,
-  hovered,
-  onElement,
-}: {
-  snapshot: ChatSnapshot
-  editingId?: string
-  focused?: QueuedPromptTarget
-  hovered?: QueuedPromptTarget | undefined
-  onElement?: (target: QueuedPromptTarget, element: DOMElement | null) => void
-}): ReactElement {
-  // An open question has the keys, so the text of a message cannot be edited then.
-  const actions = queuedPromptActions(queuedPrompts.filter(({ source }) => source !== 'peer').length).filter(
-    ({ action }) => !panel || action !== 'edit'
-  )
-  const shown = focused ?? hovered
+function SteeringSummary({ prompts }: { prompts: ChatSnapshot['pendingSteering'] }): ReactElement {
+  const { warning } = useTheme()
   return (
     <Box flexDirection="column" flexShrink={0}>
-      {pendingSteering.map((text, index) => (
-        <WaitingMessage key={index} text={text} />
+      {prompts.map((prompt, index) => (
+        <Box key={index} height={1} flexShrink={0} paddingX={1}>
+          <Text wrap="truncate-end">
+            <Text color={warning}>↳ Steering{prompts.length > 1 ? ` ${index + 1}/${prompts.length}` : ''}</Text>
+            <Text dimColor> · {sanitizeTerminalText(prompt).replaceAll('\n', ' ')}</Text>
+          </Text>
+        </Box>
       ))}
-      {queuedPrompts.map((prompt) => {
-        if (prompt.source === 'peer') {
-          return <WaitingMessage key={prompt.id} text={`Message from ${prompt.from ?? 'agent'}: ${prompt.prompt}`} />
-        }
-        const text = readableText(prompt.prompt)
-        const active = shown?.slice(0, shown.lastIndexOf(':')) === prompt.id
+    </Box>
+  )
+}
+
+/** The messages of the user and of other agents, in the order in which the agent gets them. */
+function QueuedPromptSummary({
+  prompts,
+  narrow,
+  editable,
+  pressed,
+  editingId,
+  focused,
+  onActionElement,
+}: {
+  prompts: ChatSnapshot['queuedPrompts']
+  narrow: boolean
+  /** An open question has the keys, so the text of a message cannot be edited then. */
+  editable: boolean
+  pressed?: QueuedPromptTarget
+  editingId?: string
+  focused?: QueuedPromptTarget
+  onActionElement?: (target: QueuedPromptTarget, element: DOMElement | null) => void
+}): ReactElement {
+  const { accent } = useTheme()
+  const userPrompts = prompts.filter((prompt) => prompt.source !== 'peer')
+  return (
+    <Box flexDirection="column" flexShrink={0}>
+      {prompts.map((prompt, index) => {
+        const fromUser = prompt.source !== 'peer'
+        const title = prompts.length === 1 ? 'Queued' : `${narrow ? '' : 'Queued '}${index + 1}/${prompts.length}`
+        const note = !fromUser
+          ? `Message from ${prompt.from ?? 'agent'}: `
+          : editingId === prompt.id
+            ? 'editing · Ctrl+D delete · '
+            : ''
+        const text = fromUser ? readableText(prompt.prompt) : prompt.prompt
+        const actions = queuedPromptActions(userPrompts.indexOf(prompt), userPrompts.length)
         return (
-          <WaitingMessage
-            key={prompt.id}
-            text={editingId === prompt.id ? `editing · Ctrl+D delete · ${text}` : text}
-            skills={prompt.skills}
-            active={active}
-            onElement={(element) => onElement?.(`${prompt.id}:row`, element)}
-          >
-            {active
-              ? actions.map(({ action, label }) => {
-                  const target: QueuedPromptTarget = `${prompt.id}:${action}`
-                  return (
-                    <QueueAction
-                      key={action}
-                      label={label}
-                      focused={focused === target}
-                      hovered={hovered === target}
-                      onElement={(element) => onElement?.(target, element)}
-                    />
-                  )
-                })
+          <Box key={prompt.id} height={1} flexShrink={0} paddingX={1}>
+            <Box flexGrow={1} flexShrink={1} minWidth={0}>
+              <Text wrap="truncate-end">
+                <Text color={accent}>
+                  {index === 0 ? '◇' : ' '} {title}
+                </Text>
+                <Text dimColor> · {sanitizeTerminalText(note)}</Text>
+                <SkillText text={sanitizeTerminalText(text).replaceAll('\n', ' ')} skills={prompt.skills} dimColor />
+              </Text>
+            </Box>
+            {fromUser
+              ? QUEUED_PROMPT_ACTIONS.map(({ action, label }) => (
+                  <QueueButton
+                    key={action}
+                    target={`${prompt.id}:${action}`}
+                    label={label}
+                    disabled={!actions.includes(action) || (action === 'edit' && !editable)}
+                    active={action === 'edit' && editingId === prompt.id}
+                    {...(pressed ? { pressed } : {})}
+                    {...(focused ? { focused } : {})}
+                    {...(onActionElement ? { onElement: onActionElement } : {})}
+                  />
+                ))
               : null}
-          </WaitingMessage>
+          </Box>
         )
       })}
     </Box>
   )
 }
 
-function WaitingMessage({
-  text,
-  skills,
-  active = false,
-  onElement,
-  children,
-}: {
-  text: string
-  skills?: readonly string[] | undefined
-  active?: boolean
-  onElement?: (element: DOMElement | null) => void
-  children?: ReactNode
-}): ReactElement {
-  return (
-    <Box height={1} flexShrink={0} paddingX={1}>
-      <Box ref={onElement} flexGrow={1} flexShrink={1} minWidth={0}>
-        <Text dimColor={!active} wrap="truncate-end">
-          ↳ <SkillText text={sanitizeTerminalText(text).replaceAll('\n', ' ')} skills={skills} dimColor={!active} />
-        </Text>
-      </Box>
-      {children}
-    </Box>
-  )
-}
-
-function QueueAction({
+function QueueButton({
+  target,
   label,
+  disabled,
+  active,
+  pressed,
   focused,
-  hovered,
   onElement,
 }: {
+  target: QueuedPromptTarget
   label: string
-  focused: boolean
-  hovered: boolean
-  onElement: (element: DOMElement | null) => void
+  disabled: boolean
+  active: boolean
+  pressed?: QueuedPromptTarget
+  focused?: QueuedPromptTarget
+  onElement?: (target: QueuedPromptTarget, element: DOMElement | null) => void
 }): ReactElement {
-  const { accent } = useTheme()
-  const chosen = focused || hovered
+  const { warning, accent, panel, selection, background, foreground } = useTheme()
+  const registerElement = useCallback(
+    (element: DOMElement | null): void => onElement?.(target, element),
+    [onElement, target]
+  )
   return (
-    <Box ref={onElement} flexShrink={0}>
-      <Text {...(chosen ? { color: accent } : {})} dimColor={!chosen}>
-        {focused ? ' ›' : '  '}
-        {label}
+    <Box
+      {...(disabled ? {} : { ref: registerElement })}
+      flexShrink={0}
+      marginLeft={1}
+      backgroundColor={
+        focused === target ? selection : disabled ? panel : pressed === target ? selection : active ? warning : accent
+      }
+    >
+      <Text
+        {...(focused === target ? { color: foreground } : disabled ? {} : { color: background })}
+        dimColor={disabled}
+        bold={!disabled}
+      >
+        {focused === target ? '›' : ' '}
+        {label}{' '}
       </Text>
     </Box>
   )

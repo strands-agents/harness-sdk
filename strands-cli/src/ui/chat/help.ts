@@ -18,7 +18,7 @@ const CONTROLS = [
   [
     'Queued message actions',
     'Tab / Shift+Tab',
-    'Tab reaches the messages that wait: ↑↓ picks one, ←→ an action, Enter runs it, and Esc returns to your draft. With the mouse, point at a message. Steer stops the running work and sends the message now.',
+    'Tab reaches the messages that wait: ↑↓ picks one, ←→ a button, Enter runs it, and Esc returns to your draft. With the mouse, click a button. Steer stops the running work and sends the message now.',
   ],
   [
     'Edit queued messages',

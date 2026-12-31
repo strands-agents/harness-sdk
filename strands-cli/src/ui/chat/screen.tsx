@@ -220,7 +220,6 @@ export function ChatApp({
   const [hoveredJumpToBottom, setHoveredJumpToBottom] = useState(false)
   const [updatePromptVersion, setUpdatePromptVersion] = useState<string>()
   const [pressedQueuedPrompt, setPressedQueuedPrompt] = useState<QueuedPromptTarget>()
-  const [hoveredQueuedPrompt, setHoveredQueuedPrompt] = useState<QueuedPromptTarget>()
   const [focusedQueuedPrompt, focusedQueuedPromptRef, setFocusedQueuedPrompt] = useLatestState<
     QueuedPromptTarget | undefined
   >(undefined)
@@ -456,9 +455,7 @@ export function ChatApp({
   const activateQueuedPrompt = useCallback(
     (value: QueuedPromptTarget): void => {
       const target = parseQueuedPromptTarget(value)
-      if (target.action === 'row') {
-        if (!snapshot.panel) setFocusedQueuedPrompt(`${target.id}:steer`)
-      } else if (target.action === 'up' || target.action === 'down') {
+      if (target.action === 'up' || target.action === 'down') {
         controller.moveQueuedPrompt(target.id, target.action === 'up' ? -1 : 1)
       } else if (target.action === 'delete') {
         controller.removeQueuedPrompt(target.id)
@@ -475,7 +472,7 @@ export function ChatApp({
         else editQueuedPrompt(target.id)
       }
     },
-    [controller, editingQueuedPromptId, editQueuedPrompt, finishQueuedPromptEdit, snapshot.panel]
+    [controller, editingQueuedPromptId, editQueuedPrompt, finishQueuedPromptEdit]
   )
   const revealSelectedRow = useCallback((): void => {
     setPanelViewportStart(
@@ -500,7 +497,6 @@ export function ChatApp({
     setHoveredBackgroundTask(false)
     setHoveredDevJobs(false)
     setHoveredAttachment(undefined)
-    setHoveredQueuedPrompt(undefined)
   }, [])
   const resetPressed = useCallback((): void => {
     setPressedMetadata(undefined)
@@ -1126,11 +1122,9 @@ export function ChatApp({
         setHoveredBackgroundTask(backgroundTaskHit)
         setHoveredDevJobs(devJobsHit)
         setHoveredAttachment(attachmentTarget)
-        setHoveredQueuedPrompt(queuedPromptTarget)
       }
       if (mouse.action === 'press' && button === 0) {
         resetHover()
-        setHoveredQueuedPrompt(queuedPromptTarget)
         setFrog(undefined)
         leftMouseDownRef.current = true
         frogPressRef.current = frogHit ? { column: mouse.column, row: mouse.row } : undefined
@@ -1635,13 +1629,14 @@ export function ChatApp({
         else if (key.return) activateQueuedPrompt(queueTarget)
         else if (key.leftArrow || key.rightArrow || key.upArrow || key.downArrow) {
           const { id, action } = parseQueuedPromptTarget(queueTarget)
-          const actions = queuedPromptActions(waiting.length).map((option) => option.action)
           const move = (length: number, from: number, back: boolean, on: boolean): number =>
             Math.max(0, Math.min(length - 1, from + Number(on) - Number(back)))
           const message = waiting.findIndex((prompt) => prompt.id === id)
-          const chosen = actions.findIndex((option) => option === action)
-          const next = waiting[move(waiting.length, message, key.upArrow, key.downArrow)] ?? { id }
-          setFocusedQueuedPrompt(`${next.id}:${actions[move(actions.length, chosen, key.leftArrow, key.rightArrow)]!}`)
+          const next = move(waiting.length, message, key.upArrow, key.downArrow)
+          const actions = queuedPromptActions(next, waiting.length)
+          const chosen = actions.indexOf(action)
+          const button = chosen < 0 ? 'steer' : actions[move(actions.length, chosen, key.leftArrow, key.rightArrow)]!
+          setFocusedQueuedPrompt(`${waiting[next]?.id ?? id}:${button}`)
         }
         return
       }
@@ -1875,7 +1870,6 @@ export function ChatApp({
       {...(hoveredPanelFilter ? { hoveredPanelFilter } : {})}
       {...(hoveredSuggestion !== undefined ? { hoveredSuggestion } : {})}
       {...(pressedQueuedPrompt ? { pressedQueuedPrompt } : {})}
-      {...(hoveredQueuedPrompt ? { hoveredQueuedPrompt } : {})}
       {...(focusedQueuedPrompt ? { focusedQueuedPrompt } : {})}
       {...(editingQueuedPromptId ? { editingQueuedPromptId } : {})}
       {...(frog ? { frog, onFrogComplete: finishFrog } : {})}
@@ -1947,12 +1941,9 @@ function useElementMap<K>(): [Map<K, DOMElement>, (key: K, element: DOMElement |
   return [elements, register]
 }
 
-function parseQueuedPromptTarget(target: QueuedPromptTarget): {
-  id: string
-  action: QueuedPromptAction | 'row'
-} {
+function parseQueuedPromptTarget(target: QueuedPromptTarget): { id: string; action: QueuedPromptAction } {
   const separator = target.lastIndexOf(':')
-  return { id: target.slice(0, separator), action: target.slice(separator + 1) as QueuedPromptAction | 'row' }
+  return { id: target.slice(0, separator), action: target.slice(separator + 1) as QueuedPromptAction }
 }
 
 /** The snapshot with the unsaved digits of a number setting shown in its row. */

@@ -271,10 +271,8 @@ async function main() {
         await typeInComposer(prompt)
         const start = transcript.length
         terminal.write('\r')
-        await waitForStableScreen([`↳ ${prompt}`], 8_000, start)
+        await waitForStableScreen([`· ${prompt}  `], 8_000, start)
       }
-      const { column, row } = screen.locate('delete by mouse')
-      terminal.write(`\u001b[<35;${column};${row}M`)
       await clickText('Delete')
       await waitForStableScreen(['keep this'], 8_000, 0, ['delete by mouse'])
       terminal.write('\u001b[1;9A')
@@ -296,23 +294,20 @@ async function main() {
         await typeInComposer(prompt)
         const start = transcript.length
         terminal.write('\r')
-        await waitForStableScreen([`↳ ${prompt}`], 8_000, start)
+        await waitForStableScreen([`· ${prompt}  `], 8_000, start)
       }
       await typeInComposer('Keep my draft')
       terminal.write('\t')
       await waitForStableScreen(['›Steer', 'Enter sends it now'])
-      terminal.write('\u001b[C'.repeat(4))
-      await waitForStableScreen(['›↓'])
-      const moveStart = transcript.length
+      terminal.write('\u001b[D'.repeat(2))
+      await waitForStableScreen(['›↓', 'Enter moves it down'])
       terminal.write('\r')
-      await waitForStableScreen(['steer this'], 8_000, moveStart)
-      if (screen.text.indexOf('↳ steer this') > screen.text.indexOf('↳ keep this')) {
-        throw new Error('The queued message did not move down')
-      }
+      await waitForStableScreen(['Queued 2/3 · keep this'])
       terminal.write('\u001b[D')
       await waitForStableScreen(['›↑'])
       terminal.write('\r')
-      terminal.write('\u001b[D'.repeat(2))
+      await waitForStableScreen(['Queued 1/3 · keep this'])
+      terminal.write('\u001b[C\u001b[D')
       await waitForStableScreen(['›Edit'])
       terminal.write('\r')
       await waitForStableScreen(['Ctrl+D delete · keep this'])
@@ -321,8 +316,8 @@ async function main() {
       terminal.write('edited keep')
       await waitForStableScreen(['edited keep'])
       terminal.write('\r')
-      await waitForStableScreen(['↳ edited keep', 'Keep my draft'])
-      terminal.write('\u001b[Z\u001b[C\u001b[C')
+      await waitForStableScreen(['Queued 1/3 · edited keep', 'Keep my draft'])
+      terminal.write('\u001b[Z\u001b[C')
       await waitForStableScreen(['›Delete'])
       terminal.write('\r')
       await waitForStableScreen(['Keep my draft'], 8_000, 0, ['delete button'])

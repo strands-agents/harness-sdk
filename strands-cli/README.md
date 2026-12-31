@@ -566,9 +566,9 @@ type `exit` or `quit`; in Ink, use `/exit`. Ctrl-D exits either interactive mode
 In Ink, Ctrl-C cancels an active turn or exits with status 130 when idle. The composer stays editable during a turn:
 Enter queues a follow-up. Escape stops the running work without discarding the current draft, and sends the first queued
 message right away if there is one. Steer does the same for the message you choose: Tab reaches the queue, ↑/↓ picks a
-message, ←/→ an action (Steer, Edit, Delete, or a new place), Enter runs it, and Esc returns to your draft. With the
-mouse, point at a message to see its actions. Alt+↑/↓ also opens a queued message for editing: Enter saves, Esc restores
-your draft, and Ctrl+D removes it. Saving empty text deletes a message.
+message, ←/→ a button (↑, ↓, Edit, Steer, or Delete), Enter runs it, and Esc returns to your draft. With the mouse,
+click a button. Alt+↑/↓ also opens a queued message for editing: Enter saves, Esc restores your draft, and Ctrl+D
+removes it. Saving empty text deletes a message.
 
 Prefix an Ink input with `!` to run a shell command directly in the active workspace without invoking the model, for
 example `!git status`. Each command runs once through the agent's shell sandbox while the full-screen UI remains open,

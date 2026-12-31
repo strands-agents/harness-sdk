@@ -2146,7 +2146,6 @@ describe('ChatView', () => {
       }),
       input: 'Steer toward the failing test',
       cursor: 29,
-      hoveredQueuedPrompt: 'queued-1:row',
       terminalWidth: 100,
       terminalHeight: 40,
     })
@@ -2157,11 +2156,12 @@ describe('ChatView', () => {
     expect(output).toContain('Focus on the failing test')
     expect(lines[steeringRow + 1]).toBe('')
     expect(output).toContain('I am changing direction.')
-    expect(output).toContain('↳ Use parser diagnostics')
+    expect(output).toContain('Steering · Use parser diagnostics')
     expect(output).toContain('* Working (esc to send the next message now)')
     expect(output).toContain('Steer toward the failing test')
-    expect(lines.find((line) => line.includes('Run the focused tests'))).toMatch(/Steer +Edit/u)
-    expect(lines.find((line) => line.includes('Then summarize the result'))).not.toContain('Steer')
+    for (const message of ['1/2 · Run the focused tests', '2/2 · Then summarize the result']) {
+      expect(lines.find((line) => line.includes(message))).toMatch(/↑ +↓ +Edit +Steer +Delete/u)
+    }
   })
 
   it('shows that cancellation is still draining before queued work can run', () => {
@@ -2186,7 +2186,7 @@ describe('ChatView', () => {
     const lines = output.split('\n')
     const interrupting = lines.findIndex((line) => line.includes('Interrupting'))
     expect(interrupting).toBeGreaterThan(-1)
-    expect(lines[interrupting + 1]).toContain('↳ Use a different approach')
+    expect(lines[interrupting + 1]).toContain('◇ Queued · Use a different approach')
     expect(output.match(/Interrupting/gu)).toHaveLength(1)
   })
 
