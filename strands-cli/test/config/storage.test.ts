@@ -942,7 +942,7 @@ describe('CliConfigStore layer', () => {
       deny: ['shell', 'write'],
     })
 
-    await config.removeDeniedTool('shell')
+    await expect(config.removeDeniedTool('shell')).rejects.toThrow('The deny rule shell comes from')
     await config.removeDeniedTool('write')
 
     expect(config.snapshot().permissions.deny).toEqual(['shell'])

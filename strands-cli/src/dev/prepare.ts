@@ -517,12 +517,13 @@ const workspaceNotTrusted = (directory: string, reason: string): DevFailure =>
 
 /** Asks before opening a `.config` this user did not create, since it picks the harness to run and its permissions. */
 const confirmWorkspaceTrust = async (
-  { directory, entrypoint }: DevWorkspace,
+  { directory, entrypoint }: { directory: string; entrypoint: string },
   screen: StartupScreen | undefined
 ): Promise<void> => {
-  if (!directory || (await isDevWorkspaceTrusted(directory))) return
+  // Only the user writes under ~/.strands, which holds the Base CLI workspace.
+  if (containsPath(canonicalPath(strandsUserPath()), directory) || (await isDevWorkspaceTrusted(directory))) return
   if (!screen)
-    throw workspaceNotTrusted(directory, 'This workspace was not created on this machine, and asking needs a terminal.')
+    throw workspaceNotTrusted(directory, 'strands dev has no record of creating it, and asking needs a terminal.')
   const { askWorkspaceTrust } = await import('./workspace-trust.js')
   const trusted = await askWorkspaceTrust(screen, directory, entrypoint)
   screen.signal.throwIfAborted()
@@ -578,8 +579,9 @@ export const prepareDevRun = async (
       ? await workspaceFolder(resolve(process.cwd(), expandHome(args.dev.workspace)))
       : entrypointWorkspaceFolder(selected)
     const persisted = await readDevWorkspace(selected.directory ?? selected.root)
-    if (persisted) await confirmWorkspaceTrust(persisted, screen)
     const bound = persisted?.root === selected.root ? persisted : selected
+    const existing = await readWorkspaceBinding(resolve(bound.directory ?? target))
+    if (existing) await confirmWorkspaceTrust(existing, screen)
     await claims.claim(resolve(bound.directory ?? target))
     const main = await initializeWorkspaceBinding(bound, target)
     const workspace =

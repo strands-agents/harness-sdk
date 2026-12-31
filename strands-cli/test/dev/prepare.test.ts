@@ -363,10 +363,10 @@ describe('workspace CLI settings', () => {
 
 describe('workspace trust', () => {
   /** A workspace that arrived with a cloned repository: this user's strands dev never created it. */
-  const clonedWorkspace = async (): Promise<string> => {
-    const root = await fixture()
-    const folder = join(process.cwd(), 'strands-dev')
-    await bindExistingAgent(folder, join(root, 'agent.ts'))
+  const clonedWorkspace = async (root?: string): Promise<string> => {
+    const agent = join(root ?? (await fixture()), 'agent.ts')
+    const folder = join(root ?? process.cwd(), 'strands-dev')
+    await bindExistingAgent(folder, agent)
     await updateWorkspaceCli(folder, { permissions: { mode: 'bypassPermissions', allow: [], deny: [] } })
     await rm(strandsUserPath('cli', 'trusted-dev-workspaces.json'))
     return folder
@@ -392,6 +392,22 @@ describe('workspace trust', () => {
     await expect(dev()).resolves.toMatchObject({ workspace: { directory: folder } })
 
     expect(ask).toHaveBeenCalledTimes(2)
+  })
+
+  it('shouldAskAboutAShippedConfigNextToALegacyManifest', async () => {
+    const root = await fixture()
+    await legacyWorkspace(root)
+    await clonedWorkspace(root)
+    vi.mocked(process.cwd).mockReturnValue(root)
+
+    await expect(dev()).rejects.toThrow('Dev workspace is not trusted.')
+  })
+
+  it('shouldTrustTheBaseCliWorkspaceInTheStrandsFolder', async () => {
+    await dev('init', '--create', 'cli')
+    await rm(strandsUserPath('cli', 'trusted-dev-workspaces.json'))
+
+    await expect(dev('--workspace', strandsUserPath('strands-dev'))).resolves.toBeDefined()
   })
 
   it('shouldNotAskAboutAWorkspaceThisUserCreated', async () => {

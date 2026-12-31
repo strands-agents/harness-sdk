@@ -434,10 +434,12 @@ export class CliConfigStore {
 
   removeDeniedTool(rule: string): Promise<void> {
     const normalized = normalizeToolName(rule)
-    return this._updatePermissions((permissions) => ({
-      ...permissions,
-      deny: permissions.deny.filter((candidate) => candidate !== normalized),
-    }))
+    return this._updatePermissions((permissions) => {
+      if (this._layer?.base.permissions.deny.includes(normalized)) {
+        throw new Error(`The deny rule ${normalized} comes from ${this._path}. Remove it there.`)
+      }
+      return { ...permissions, deny: permissions.deny.filter((candidate) => candidate !== normalized) }
+    })
   }
 
   setProfileModel(model: string, effort: ProfileEffort): Promise<void> {
