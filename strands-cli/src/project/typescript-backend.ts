@@ -688,9 +688,13 @@ export class TypescriptBackend implements ChatBackend {
     const { model = this.state.currentModel, thinking } = this.modelSelection()
     return effortOptions(model, thinking)
   }
+  private _sameEffort(effort: EffortInput): boolean {
+    const { currentModel, selection } = this.state
+    return effortValue(effort, currentModel) === effortValue(selection.thinking, currentModel)
+  }
   async setEffort(effort: string): Promise<string> {
     validateEffortSelection(effort, this.listEfforts())
-    if (effortValue(effort) === effortValue(this.state.selection.thinking)) {
+    if (this._sameEffort(effort)) {
       await this._connection.call('setEffort', effort)
       this._thinking = undefined
       return effort
@@ -793,10 +797,7 @@ export class TypescriptBackend implements ChatBackend {
     let streamId: number | undefined
     let completed = false
     try {
-      if (
-        input.kind !== 'shell' &&
-        effortValue(this.modelSelection().thinking) !== effortValue(this.state.selection.thinking)
-      ) {
+      if (input.kind !== 'shell' && !this._sameEffort(this.modelSelection().thinking)) {
         await this._rotate({ kind: 'effort', thinking: this.modelSelection().thinking })
         connection = this._connection
       }

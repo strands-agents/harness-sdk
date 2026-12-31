@@ -17,6 +17,7 @@ import {
   type ToolResultBlockData,
 } from '@strands-agents/sdk'
 
+import { withDefaultEffort } from '../model/selection.js'
 import type { AgentFactory } from '../project/typescript.js'
 import { errorMessage } from '../terminal/text.js'
 import { isRecord } from '../values.js'
@@ -263,7 +264,8 @@ export async function buildWithApprovals(
   build: AgentFactory = async (configured, prepare) => createHarness(prepare ? await prepare(configured) : configured)
 ): Promise<Agent> {
   // An authored agent can have other interventions each time that it is built, so they are only known here.
-  return build(options, async (configured) => {
+  return build(options, async (authored) => {
+    const configured = withDefaultEffort(authored)
     if (configured.interventions === undefined) return configured
     const gate = new ApprovalGate(approver)
     const interventions = withApprovals(await resolveInterventions(configured.interventions), gate)

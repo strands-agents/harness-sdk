@@ -316,7 +316,7 @@ export class AgentModelRuntime {
     if (this._thinking === effort) {
       return effort
     }
-    if (!this._restartAgent && effortValue(this._appliedThinking) !== effortValue(effort)) {
+    if (!this._restartAgent && effortValue(this._appliedThinking, this.current) !== effortValue(effort, this.current)) {
       throw new Error('This runtime cannot rebuild the agent.')
     }
     if (!this._target) throw new ModelControlError(OWN_MODEL_EFFORT)
@@ -396,7 +396,7 @@ export class AgentModelRuntime {
   }
 
   async prepareInvocation(): Promise<void> {
-    if (effortValue(this._appliedThinking) === effortValue(this._thinking)) {
+    if (effortValue(this._appliedThinking, this.current) === effortValue(this._thinking, this.current)) {
       return
     }
     if (!this._restartAgent) {
@@ -505,7 +505,7 @@ export function modelChangeMode(
 
 /** A live switch keeps the effort fields of the model before, and Bedrock rejects a level the new one does not have. */
 function canKeepEffort(current: string, modelId: string, thinking: EffortInput): boolean {
-  const effort = effortValue(thinking)
+  const effort = effortValue(thinking, current)
   // Off is "none" on some models and no field at all on others.
   if (effort === 'off' || effort === 'none') return withoutRegionPrefix(modelId) === withoutRegionPrefix(current)
   const accepts = (id: string): boolean => effortOptions(id, effort).some((option) => option.active)

@@ -2,7 +2,7 @@ import { DEFAULT_HARNESS_AGENT_CONFIG, type HarnessAgentConfig } from '@strands-
 
 import { webFetchModelModule } from '../agent/tools.js'
 import { modelContextWindow, profileContextWindowLimit, withContextWindowLimit } from '../model/context-window.js'
-import { resolveModelTarget } from '../model/selection.js'
+import { resolveModelTarget, withDefaultEffort } from '../model/selection.js'
 import { isRecord } from '../values.js'
 import type { AgentProjectLanguage } from './import.js'
 import { pythonMcpServer } from './python-mcp.js'
@@ -103,8 +103,9 @@ export function agentProjectSource(
   if (config.instructions) {
     set('instructions', config.instructions)
   }
-  if (config.effort !== DEFAULT_HARNESS_AGENT_CONFIG.effort) {
-    set('effort', config.effort)
+  const { effort } = config.modelModule ? config : withDefaultEffort(config)
+  if (effort !== DEFAULT_HARNESS_AGENT_CONFIG.effort) {
+    set('effort', effort)
   } else {
     options.delete(optionName('effort'))
   }

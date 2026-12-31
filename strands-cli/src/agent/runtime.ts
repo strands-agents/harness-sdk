@@ -17,7 +17,7 @@ import { takeContextWindowLimit, withContextWindowLimit } from '../model/context
 import { discoverContextWindow, discoverProviderModels } from '../model/discovery.js'
 import { rethrowWithProviderHint } from '../model/packages.js'
 import { AgentModelRuntime, type AgentBuildRequest, type UltrafastPreference } from '../model/runtime.js'
-import { profileEffort } from '../model/selection.js'
+import { profileEffort, withDefaultEffort } from '../model/selection.js'
 import type { ImportedAgentProject } from '../project/import.js'
 import type { AgentFactory } from '../project/typescript.js'
 import { initializeAgentDefinition } from '../session/agent-definition.js'
@@ -198,7 +198,7 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
       // An authored agent can have other interventions each time that it is built, so they are only known here.
       const interventions = await resolveInterventions(authored.interventions)
       const configured: HarnessAgentOptions = {
-        ...authored,
+        ...withDefaultEffort(authored),
         // The chat's own gate is last, so that it judges, and shows the user, the call that runs.
         interventions: [...withApprovals([steering, ...interventions], permissions), permissions],
       }

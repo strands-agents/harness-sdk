@@ -1,4 +1,4 @@
-import { supportsThinking } from '@strands-agents/harness'
+import { supportsThinking, type HarnessAgentOptions } from '@strands-agents/harness'
 import { EFFORT_LEVELS } from '@strands-agents/harness/internal'
 
 import type { ChatEffortOption } from '../agent/types.js'
@@ -47,7 +47,7 @@ const BEDROCK_GPT_PREFIXES = ['openai.gpt-5.', 'openai.gpt-daybreak-', 'openai.g
 const BEDROCK_GPT_OSS_EFFORTS = ['low', 'medium', 'high'] as const
 const BEDROCK_QWEN_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 const BEDROCK_XAI_EFFORTS = ['low', 'medium', 'high', 'xhigh'] as const
-const BEDROCK_NOVA_EFFORTS = ['low', 'medium', 'high'] as const
+const BEDROCK_NOVA_EFFORTS = ['none', 'low', 'medium', 'high'] as const
 const BEDROCK_ERGO_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 /**
  * The CLI's loose runtime form of an effort setting: a level name, `auto`, or a toggle. Narrowed
@@ -126,14 +126,25 @@ export interface ModelTarget {
   specifier: string
 }
 
-export function effortValue(thinking: EffortInput): string {
+/** The CLI leaves reasoning off on these until the user turns it on. The harness's own `auto` is High. */
+const OFF_BY_DEFAULT = /^(?:bedrock\/)?(?:(?:global|apac|us-gov|us|eu|au|jp)\.)?amazon\.nova-2/
+
+export function effortValue(thinking: EffortInput, modelId: string): string {
   if (thinking === null || thinking === false) {
     return 'off'
   }
   if (thinking === true || thinking === undefined || thinking === 'auto') {
-    return 'high'
+    return OFF_BY_DEFAULT.test(modelId) ? 'off' : 'high'
   }
   return thinking
+}
+
+/** Gives the harness the CLI's default effort where the two differ. */
+export function withDefaultEffort<T extends Pick<HarnessAgentOptions, 'model' | 'effort'>>(options: T): T {
+  const { model, effort = 'auto' } = options
+  return effort === 'auto' && typeof model === 'string' && OFF_BY_DEFAULT.test(model)
+    ? { ...options, effort: 'off' }
+    : options
 }
 
 /** The persisted form keeps `auto` as `auto`: only an explicitly chosen effort is written as a level. */
@@ -141,11 +152,10 @@ export function profileEffort(thinking: EffortInput): ProfileEffort {
   if (thinking === true || thinking === undefined || thinking === 'auto') {
     return 'auto'
   }
-  const value = effortValue(thinking)
-  if (value === 'none') {
+  if (thinking === null || thinking === false || thinking === 'none') {
     return 'off'
   }
-  return EFFORT_LEVELS.find((level) => level === value) ?? 'auto'
+  return EFFORT_LEVELS.find((level) => level === thinking) ?? 'auto'
 }
 
 function effortLevels(modelId: string): readonly string[] {
@@ -199,7 +209,7 @@ function effortLevels(modelId: string): readonly string[] {
 
 export function effortOptions(modelId: string, thinking: EffortInput): ChatEffortOption[] {
   const levels = effortLevels(modelId)
-  const current = effortValue(thinking)
+  const current = effortValue(thinking, modelId)
   return levels.map((effort) => ({
     id: effort,
     label: effort === 'none' ? 'Off' : effortDisplayLabel(effort),
@@ -222,7 +232,7 @@ export function effortForModel(
   thinking: Exclude<EffortInput, undefined>
 ): Exclude<EffortInput, undefined> {
   const levels = effortLevels(modelId)
-  const current = effortValue(thinking)
+  const current = effortValue(thinking, modelId)
   if (current === 'none') {
     return 'off'
   }
