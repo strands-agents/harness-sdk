@@ -18,7 +18,7 @@ import {
 } from './controller.js'
 import type { DevPanelOpening, QueuedMessage } from './types.js'
 import type { ChatConversations, ChatInput, ChatInputWithAttachments, ChatTurn } from '../../agent/types.js'
-import { parseCommandInvocation, unquote, type CommandAssistance } from './commands.js'
+import { parseCommandInvocation, unquote, type CommandAssistance, type CommandToken } from './commands.js'
 import { isUnresolvedBackgroundTask, conversationStatus, conversationTitle, readConversationValue } from './state.js'
 import { errorMessage, sanitizeTerminalText } from '../../terminal/text.js'
 import type { AgentMessaging } from '../../agent/messaging.js'
@@ -300,12 +300,12 @@ export class ConversationManager implements ChatControllerApi {
     return this._active.controller.backend
   }
 
-  actionableCommandToken(input: string): string | undefined {
-    return managerCommandToken(input) ?? this._active.controller.actionableCommandToken(input)
+  commandTokens(input: string): readonly CommandToken[] {
+    return this._active.controller.commandTokens(input)
   }
 
-  commandAssistance(input: string): CommandAssistance | undefined {
-    return this._active.controller.commandAssistance(input)
+  commandAssistance(input: string, cursor?: number): CommandAssistance | undefined {
+    return this._active.controller.commandAssistance(input, cursor)
   }
 
   start(firstRequest?: string): Promise<void> {

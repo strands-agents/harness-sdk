@@ -511,7 +511,7 @@ describe('ChatController', () => {
     const command = 'loop'
     const controller = new ChatController(backend())
 
-    expect(controller.actionableCommandToken(`/${command}`)).toBeUndefined()
+    expect(controller.commandTokens(`/${command}`)[0]?.token).toBeUndefined()
 
     await controller.submit(`/${command}`)
 
@@ -642,7 +642,7 @@ describe('ChatController', () => {
     }
     const controller = new ChatController(target)
 
-    expect(controller.actionableCommandToken('!pwd')).toBe('!')
+    expect(controller.commandTokens('!pwd')[0]?.token).toBe('!')
     const turn = await controller.submit('!  pwd ')
 
     expect(shellCommands).toEqual(['pwd'])
@@ -3663,9 +3663,9 @@ describe('ChatController', () => {
       }
     )
 
-    expect(controller.actionableCommandToken('/review this change')).toBe('/review')
-    expect(controller.actionableCommandToken('$review that change')).toBe('$review')
-    expect(controller.actionableCommandToken('/not-a-command')).toBeUndefined()
+    expect(controller.commandTokens('/review this change')[0]?.token).toBe('/review')
+    expect(controller.commandTokens('$review that change')[0]?.token).toBe('$review')
+    expect(controller.commandTokens('/not-a-command')[0]?.token).toBeUndefined()
 
     await controller.submit('/review this change')
     await controller.submit('$review that change')
@@ -3752,7 +3752,7 @@ describe('ChatController', () => {
     await controller.start()
 
     expect(list).not.toHaveBeenCalled()
-    await vi.waitFor(() => expect(controller.actionableCommandToken('$review')).toBe('$review'))
+    await vi.waitFor(() => expect(controller.commandTokens('$review')[0]?.token).toBe('$review'))
     expect(controller.commandAssistance('/rev')?.completions).toEqual([
       {
         name: 'review',
@@ -3798,8 +3798,8 @@ describe('ChatController', () => {
       await vi.waitFor(() => expect(listedCommands(controller, '/')).toContain('review'))
       expect(listedCommands(controller, '/')).not.toContain('optimize-harness')
       expect(controller.commandAssistance('/optimize-harness')).toEqual({ message: 'not found', completions: [] })
-      expect(controller.actionableCommandToken('/optimize-harness')).toBeUndefined()
-      expect(controller.actionableCommandToken('/review')).toBe('/review')
+      expect(controller.commandTokens('/optimize-harness')[0]?.token).toBeUndefined()
+      expect(controller.commandTokens('/review')[0]?.token).toBe('/review')
     })
 
     it('shouldReportAnUnknownCommandWithoutActivatingTheSkillWhenTheDeveloperTypesItsSlashName', async () => {
@@ -3819,7 +3819,7 @@ describe('ChatController', () => {
     it('shouldActivateTheSkillAndKeepItOutOfTheSlashCommandsWhenTheDeveloperUsesTheDollarPrefix', async () => {
       const { controller, activate, prompts } = setup()
 
-      expect(controller.actionableCommandToken('$optimize-harness')).toBe('$optimize-harness')
+      expect(controller.commandTokens('$optimize-harness')[0]?.token).toBe('$optimize-harness')
       await controller.submit('$optimize-harness improve refunds')
 
       expect(activate).toHaveBeenCalledWith('optimize-harness')
@@ -4139,7 +4139,7 @@ describe('dev chat commands', () => {
   it('shouldOfferTheDevCommandWhenTheUserTypesASlash', () => {
     const controller = new ChatController(idleBackend(), { devCommands: [devCommand()] })
 
-    expect(controller.actionableCommandToken('/optimize')).toBe('/optimize')
+    expect(controller.commandTokens('/optimize')[0]?.token).toBe('/optimize')
     expect(controller.commandAssistance('/opt')?.completions).toEqual([expect.objectContaining({ name: 'optimize' })])
   })
 
@@ -4203,7 +4203,7 @@ describe('dev chat commands', () => {
   it('shouldTreatTheCommandAsUnknownWhenNoDevCommandsAreGiven', async () => {
     const controller = new ChatController(idleBackend())
 
-    expect(controller.actionableCommandToken('/optimize')).toBeUndefined()
+    expect(controller.commandTokens('/optimize')[0]?.token).toBeUndefined()
   })
 
   it('shouldActivateTheSkillAndSendTheWorkflowWhenTheUserTypesASkillCommand', async () => {
@@ -4314,7 +4314,7 @@ describe('dev chat commands', () => {
     const controller = new ChatController(idleBackend(), { devCommands: [hidden] })
     await controller.start()
 
-    expect(controller.actionableCommandToken('/ask')).toBeUndefined()
+    expect(controller.commandTokens('/ask')[0]?.token).toBeUndefined()
     expect(controller.commandAssistance('/as')?.completions ?? []).not.toContainEqual(
       expect.objectContaining({ name: 'ask' })
     )

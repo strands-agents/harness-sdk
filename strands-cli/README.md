@@ -918,8 +918,11 @@ connection's capabilities, including Python and ACP backends.
 In a dev chat, press Ctrl+Y to copy the full text of an error message. This works in the chat error panel and on the dev
 setup screen.
 
-An available Agent Skill can also be invoked directly with `/skill-name [prompt]` or `$skill-name [prompt]`. The CLI
-activates it through the SDK's `skills` tool, then runs the trailing prompt with that skill's instructions active.
+You can name an available Agent Skill anywhere in a message as `/skill-name` or `$skill-name`, also several in one
+message: "check my change with /review and write the /changelog". Type `/` at the start of a word to pick one. The CLI
+activates each through the SDK's `skills` tool and sends the whole message with their instructions. A name in the accent
+color will run. Commands such as `/clear` run only at the start of a message. Paths, code in backticks, and the names in
+a paste of more than 8 lines stay plain text.
 
 `/voice` opens the experimental bidirectional voice control panel without starting audio. Use `/voice on` to start
 listening without opening the panel, or select **On** in the panel. Choose Amazon Nova Sonic, OpenAI Realtime, or Gemini

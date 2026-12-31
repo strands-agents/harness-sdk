@@ -4,6 +4,8 @@ export interface LocalCommandSpec {
   description: string
   details?: string
   replacement?: string
+  /** Where the cursor goes in the replacement; at its end by default. */
+  cursor?: number
 }
 
 export const LOCAL_COMMANDS: readonly LocalCommandSpec[] = [
@@ -95,6 +97,31 @@ export function commandAssistance(
 
 /** A path such as `/etc/hosts` or an amount such as `$5` begins a message. It is not the name of a command or skill. */
 const PATH_OR_AMOUNT = /^(?:\/\S*\/|\$\d[\d.,]*[a-z]?(?![a-z\d]|-[a-z]))/i
+
+/** A name in a message that runs something, and its place in the text. */
+export interface CommandToken {
+  readonly token: string
+  readonly start: number
+  readonly end: number
+}
+
+/** A code block, also one that is still open, or code within a line. */
+const CODE = /^[ \t]*(```|~~~)[^`\n]*$[^]*?(?:^[ \t]*\1|(?![^]))|(?<!`)(`+)(?!`)[^\n]*?(?<!`)\2(?!`)/gm
+
+/** The text with its code blanked out, at the same length. */
+export function maskCode(text: string): string {
+  return text.replace(CODE, (code) => '`'.repeat(code.length))
+}
+
+/** Every `/name` and `$name` of a skill in the text. A path, code, or a slash inside a word names none. */
+export function skillTokens(text: string, isSkill: (token: string) => boolean): CommandToken[] {
+  return [...maskCode(text).matchAll(/(?<![^\s(])[/$]\S+/g)].flatMap(({ 0: word, index: start }) => {
+    const token = [word, word.replace(/[.,;:!?…'"’”)\]}]+$/u, '')].find(
+      (name) => !PATH_OR_AMOUNT.test(name) && isSkill(name)
+    )
+    return token ? [{ token, start, end: start + token.length }] : []
+  })
+}
 
 export function isCommand(input: string): boolean {
   const text = input.trimStart()

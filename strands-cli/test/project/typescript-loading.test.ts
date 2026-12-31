@@ -867,7 +867,7 @@ export const agent = await createHarness({ ...${JSON.stringify(defaults)}, effor
       expect(listed('/')).not.toContain('evaluate')
       expect(listed('/').filter((name) => devSkills.includes(name))).toEqual([])
       expect(listed('/opt')).toEqual(['optimize'])
-      expect(chat.actionableCommandToken('/background-evals')).toBeUndefined()
+      expect(chat.commandTokens('/background-evals')[0]?.token).toBeUndefined()
     } finally {
       await chat.dispose()
     }

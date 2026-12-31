@@ -220,7 +220,7 @@ describe('themed Ink output', () => {
         children: h(PromptEditor, {
           input,
           cursor: input.length,
-          actionableCommandToken: '/model',
+          commandTokens: [{ token: '/model', start: 0, end: 6 }],
         }),
       })
     )

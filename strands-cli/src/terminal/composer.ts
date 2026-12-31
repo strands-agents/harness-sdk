@@ -1,7 +1,13 @@
 import type { Key } from '#ink'
 import stringWidth from 'string-width'
 
-import { commandAssistance, isCommand, type LocalCommandSpec } from '../ui/chat/commands.js'
+import {
+  commandAssistance,
+  isCommand,
+  maskCode,
+  type CommandToken,
+  type LocalCommandSpec,
+} from '../ui/chat/commands.js'
 import { isNewlineKey } from './keyboard.js'
 import { graphemes, sanitizeTerminalText, truncateText } from './text.js'
 
@@ -53,9 +59,23 @@ export function fileMarkers(text: string): string[] {
   return [...new Set(text.match(FILE_MARKER))]
 }
 
+/** Invisible after a slash, and one character with it for the editor: the name behind it runs nothing. */
+const PLAIN_NAME = '\ufe0e'
+
 /** The text as people and models read it. */
 export function readableText(text: string): string {
-  return text.replace(FILE_MARKER, (marker) => marker.slice(2, -2))
+  return text.replace(FILE_MARKER, (marker) => marker.slice(2, -2)).replace(/([/$])\ufe0e/g, '$1')
+}
+
+/** Makes the skills in a long paste, such as a log, plain text: the message box cannot show all of them in color. */
+export function plainPaste(text: string, tokensIn: (text: string) => readonly CommandToken[]): string {
+  if (text.split('\n').length <= DEFAULT_MAX_PROMPT_ROWS) return text
+  // Behind a character of its own, no command or skill is at the start of the message.
+  const tokens = tokensIn(`.\n${text}`).map(({ start }) => start - 1)
+  return tokens.reduceRight(
+    (plain, end) => (end > 1 ? plain.slice(0, end) + PLAIN_NAME + plain.slice(end) : plain),
+    text
+  )
 }
 
 /** What the cursor moves over: characters, and whole file markers. */
@@ -87,6 +107,13 @@ export interface PromptViewportRow {
   before: string
   current?: string
   after: string
+  /** Where the row has the tokens that run something. */
+  tokens?: readonly TextRange[]
+}
+
+export interface TextRange {
+  readonly start: number
+  readonly end: number
 }
 
 export function emptyEditor(): EditorState {
@@ -217,7 +244,31 @@ export function reduceInputSequence(
 
 export function completeSuggestion(state: EditorState, command: LocalCommandSpec): EditorState {
   const completed = command.replacement ?? `/${command.name} `
-  return updateInput(state, completed, editorUnits(completed).length)
+  return updateInput(state, completed, command.cursor ?? editorUnits(completed).length)
+}
+
+/** The skills that complete the `/name` before the cursor, each as the whole text with only that name replaced. */
+export function skillCompletions(
+  input: string,
+  cursor: number,
+  skills: readonly LocalCommandSpec[]
+): LocalCommandSpec[] {
+  const offset = editorUnits(input).slice(0, cursor).join('').length
+  const typed = /(?<![^\s(])\/([^\s/]*)$/.exec(maskCode(input).slice(0, offset))?.[1]
+  if (typed === undefined) return []
+  const before = input.slice(0, offset - typed.length)
+  const after = input.slice(offset)
+  const gap = /^[\s.,;:!?)]/.test(after) ? '' : ' '
+  const completions = skills
+    .filter(({ name }) => name.toLowerCase().startsWith(typed.toLowerCase()))
+    .sort((left, right) => Number(right.name === typed) - Number(left.name === typed))
+  if (completions.length === 1 && completions[0]?.name === typed) return []
+  return completions.map((skill) => ({
+    ...skill,
+    usage: `/${sanitizeTerminalText(skill.name)}`,
+    replacement: `${before}${skill.name}${gap}${after}`,
+    cursor: editorUnits(before + skill.name).length + Number(gap === ' ' || after.startsWith(' ')),
+  }))
 }
 
 export function submitEditor(state: EditorState, input: string): Extract<InputResult, { action: 'submit' | 'none' }> {
@@ -278,7 +329,8 @@ export function promptLayout(
   input: string,
   cursor: number,
   width: number,
-  maxRows: number = MIN_PROMPT_ROWS
+  maxRows: number = MIN_PROMPT_ROWS,
+  tokens: readonly TextRange[] = []
 ): { rows: PromptViewportRow[]; hiddenAbove: number; hiddenBelow: number } {
   const safeWidth = Math.max(1, width)
   const characters = editorUnits(input).map((character) =>
@@ -325,6 +377,20 @@ export function promptLayout(
     cursorRow = lines.length - 1
   }
 
+  const unitAt = (offset: number): number => editorUnits(input.slice(0, offset)).length
+  const colored = tokens.map(({ start, end }) => ({ start: unitAt(start), end: unitAt(end) }))
+  const length = (from: number, to: number): number => characters.slice(from, to).join('').length
+  const tokensOf = (line: TextRange): { tokens?: TextRange[] } => {
+    const shown = colored.filter(({ start, end }) => start < line.end && end > line.start)
+    if (shown.length === 0) return {}
+    return {
+      tokens: shown.map(({ start, end }) => ({
+        start: length(line.start, Math.max(start, line.start)),
+        end: length(line.start, Math.min(end, line.end)),
+      })),
+    }
+  }
+
   const rowCount = Math.max(1, maxRows)
   const viewportStart = Math.max(0, cursorRow - rowCount + 1)
   const rows = lines.slice(viewportStart, viewportStart + rowCount).map((line, index) => {
@@ -332,6 +398,7 @@ export function promptLayout(
       return {
         before: characters.slice(line.start, line.end).join(''),
         after: '',
+        ...tokensOf(line),
       }
     }
 
@@ -341,6 +408,7 @@ export function promptLayout(
       before: characters.slice(line.start, cursorEndsLine ? line.end : safeCursor).join(''),
       current: cursorEndsLine ? ' ' : (current ?? ' '),
       after: cursorEndsLine ? '' : characters.slice(safeCursor + 1, line.end).join(''),
+      ...tokensOf(line),
     }
   })
   return { rows, hiddenAbove: viewportStart, hiddenBelow: Math.max(0, lines.length - viewportStart - rows.length) }

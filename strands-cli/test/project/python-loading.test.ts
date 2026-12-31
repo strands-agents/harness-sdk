@@ -340,7 +340,7 @@ ${factorySource.replace('"session": False,', '"session": False, "session_manager
     expect(listed('/')).not.toContain('evaluate')
     expect(listed('/').filter((name) => devSkills.includes(name))).toEqual([])
     expect(listed('/opt')).toEqual(['optimize'])
-    expect(chat.actionableCommandToken('/background-evals')).toBeUndefined()
+    expect(chat.commandTokens('/background-evals')[0]?.token).toBeUndefined()
   })
 
   it('shouldTurnOffTheCustomSessionManagerWhenADevChatOpensTheAgent', { timeout: 30_000 }, async () => {

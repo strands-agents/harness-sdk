@@ -637,7 +637,7 @@ describe('ConversationManager', () => {
     const voice = fakeVoiceInput()
     const manager = new ConversationManager(primary, { fork: async () => primary, voice })
 
-    expect(manager.actionableCommandToken('/voice')).toBe('/voice')
+    expect(manager.commandTokens('/voice')[0]?.token).toBe('/voice')
     await manager.submit('/voice')
     expect(voice.start).not.toHaveBeenCalled()
     expect(manager.getSnapshot().panel).toMatchObject({

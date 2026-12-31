@@ -10,6 +10,8 @@ const PROFILE_GUARD =
 /** Around what an open panel showed when a message was typed beside it: for the agent, not for the transcript. */
 export const SCREEN_CONTEXT_OPEN = '<strands_dev_screen>'
 export const SCREEN_CONTEXT_CLOSE = '</strands_dev_screen>'
+const SKILL_ACTIVATION_OPEN = '<strands_skill_activation>'
+const SKILL_ACTIVATION_CLOSE = '</strands_skill_activation>'
 const ATTACHED_FILE_OPEN = '<file name="'
 const ATTACHED_FILE_CLOSE = '</file>'
 const HIDDEN_DESKTOP_ENVELOPES = [
@@ -17,9 +19,33 @@ const HIDDEN_DESKTOP_ENVELOPES = [
   ['<strands_session_recovery>', '</strands_session_recovery>'],
   ['<strands_recovered_conversation>', '</strands_recovered_conversation>'],
   ['<strands_reply_context>', '</strands_reply_context>'],
-  ['<strands_skill_activation>', '</strands_skill_activation>'],
+  [SKILL_ACTIVATION_OPEN, SKILL_ACTIVATION_CLOSE],
   [SCREEN_CONTEXT_OPEN, SCREEN_CONTEXT_CLOSE],
 ] as const
+
+/** The instructions of the skills that a message runs, and the message. */
+export function skillActivation(skills: readonly { name: string; content: string }[], message: string): string {
+  const names = skills.map(({ name }) => name).join(', ')
+  return [
+    SKILL_ACTIVATION_OPEN,
+    skills.length === 1
+      ? `The user explicitly invoked the ${names} skill. It is already activated; do not call the skills tool again.`
+      : `The user explicitly invoked these skills: ${names}. They are already activated; do not call the skills tool again.`,
+    'Follow the activated instructions below. The message after them is the request, and names each skill as /name or $name. If it has nothing else, apply the skill to the current conversation.',
+    ...skills.flatMap(({ content }) => ['', '<skill_instructions>', content, '</skill_instructions>']),
+    SKILL_ACTIVATION_CLOSE,
+    '',
+    message,
+  ].join('\n')
+}
+
+/** The names of the skills that a saved message ran. */
+export function activatedSkills(text: string): string[] {
+  if (!text.startsWith(SKILL_ACTIVATION_OPEN)) return []
+  const [, one, several] =
+    /explicitly invoked (?:the (.+) skill|these skills: (.+))\. (?:It is|They are) /.exec(text) ?? []
+  return (one ?? several)?.split(', ') ?? []
+}
 
 /** An attached text file, as the model gets it. */
 export function attachedText(name: string, text: string): string {

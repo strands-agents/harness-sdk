@@ -34,7 +34,7 @@ import type { ImportedAgentProject } from '../../project/import.js'
 import type { LoadedSources } from '../../project/watch.js'
 import type { ChatSessionRuntime, ResumeSession } from '../../session/sessions.js'
 import type { LocalCommandSpec } from './commands.js'
-import type { CommandAssistance } from './commands.js'
+import type { CommandAssistance, CommandToken } from './commands.js'
 import type { StreamPresentationOptions } from './stream-presentation.js'
 
 export {
@@ -381,6 +381,8 @@ export interface ChatSnapshot {
     id: string
     /** What the user wrote, with its file markers; see `readableText`. */
     prompt: string
+    /** The names of the skills that it will run. */
+    skills?: readonly string[]
     source?: 'peer'
     from?: string
   }[]
@@ -492,8 +494,10 @@ export interface ChatControllerApi {
   attachCommandRunner?(run: (command: readonly string[]) => Promise<void>): () => void
   setSettings?(settings: Partial<ChatSettings>): Promise<boolean>
   toggleVoiceMute?(): boolean
-  actionableCommandToken(input: string): string | undefined
-  commandAssistance?(input: string): CommandAssistance | undefined
+  /** What Enter runs in the text: the shell or a command at its start, or skills anywhere. The message box colors these. */
+  commandTokens(input: string): readonly CommandToken[]
+  /** With a cursor, it also completes a skill inside the message. */
+  commandAssistance?(input: string, cursor?: number): CommandAssistance | undefined
   start(firstRequest?: string): Promise<void>
   submit(input: ChatInput): Promise<ChatTurn | undefined>
   enqueuePeerMessage?(message: PeerMessage): boolean

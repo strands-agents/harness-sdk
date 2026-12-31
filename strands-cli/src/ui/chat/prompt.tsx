@@ -1,7 +1,7 @@
 import { useRef, type ReactElement, type ReactNode } from 'react'
 import { type DOMElement } from '#ink'
 import stringWidth from 'string-width'
-import { type CommandAssistance, type LocalCommandSpec } from './commands.js'
+import { type CommandAssistance, type CommandToken, type LocalCommandSpec } from './commands.js'
 import { trailingWindowStart } from '../interaction.js'
 import { PanelItemHeader } from '../panels/shared.js'
 import { Box, Text, useTheme, type Theme } from '../theme.js'
@@ -14,6 +14,7 @@ import {
   readableText,
   splitFileMarkers,
   type PromptViewportRow,
+  type TextRange,
 } from '../../terminal/composer.js'
 import { shortNewlineKey } from '../../terminal/keyboard.js'
 import { useNewlineKey } from '../input.js'
@@ -122,7 +123,7 @@ export function PromptEditor({
   cursor,
   panelStatus,
   placeholder,
-  actionableCommandToken,
+  commandTokens = [],
   width = 80,
   height: fixedHeight,
   maxRows = DEFAULT_MAX_PROMPT_ROWS,
@@ -140,7 +141,8 @@ export function PromptEditor({
   cursor: number
   panelStatus?: string
   placeholder?: string
-  actionableCommandToken?: string
+  /** What the text runs, in color. */
+  commandTokens?: readonly CommandToken[]
   width?: number
   height?: number
   maxRows?: number
@@ -187,7 +189,8 @@ export function PromptEditor({
     input,
     cursor,
     width - PROMPT_PADDING_WIDTH - frameSize,
-    Math.max(1, Math.min(Math.max(MIN_PROMPT_ROWS, maxRows), height - frameSize - attachmentRows))
+    Math.max(1, Math.min(Math.max(MIN_PROMPT_ROWS, maxRows), height - frameSize - attachmentRows)),
+    shellMode ? [{ start: 0, end: 1 }] : commandTokens
   )
   return (
     <PromptSurface
@@ -204,17 +207,11 @@ export function PromptEditor({
       {input ? (
         rows.map((row, index) => {
           const firstLine = index === 0 && hiddenAbove === 0
-          const highlight =
-            shellMode && firstLine
-              ? { token: '!', color: 'red', bold: true }
-              : actionableCommandToken
-                ? { token: actionableCommandToken, color: theme.accent }
-                : undefined
           return (
             <Box key={index} ref={row.current === undefined ? undefined : cursorRow} height={1} flexShrink={0}>
               <EditorRow
                 row={row}
-                {...(highlight ? { highlight } : {})}
+                style={shellMode ? { color: 'red', bold: true } : { color: theme.accent }}
                 {...(firstLine && input === '!' ? { hint: SHELL_PLACEHOLDER } : {})}
               />
             </Box>
@@ -523,37 +520,59 @@ function partyBorderColor(position: number, frame: number, mode: Theme['mode']):
   return colors[colorIndex]!
 }
 
+interface TokenStyle {
+  color: string
+  bold?: boolean
+}
+
 function EditorRow({
-  row,
-  highlight,
+  row: { before, current, after, tokens = [] },
+  style,
   hint,
 }: {
   row: PromptViewportRow
-  highlight?: { token: string; color: string; bold?: boolean }
+  style: TokenStyle
   hint?: string
 }): ReactElement {
-  const fullRow = `${row.before}${row.current ?? ''}${row.after}`
-  const token = highlight && fullRow.startsWith(highlight.token) ? highlight.token : ''
-  const style = highlight ? { color: highlight.color, bold: highlight.bold === true } : {}
-  const currentOffset = row.before.length
-  const afterOffset = currentOffset + (row.current === undefined ? 0 : row.current.length)
-  const afterHighlightLength = Math.max(0, token.length - afterOffset)
-  const beforeHighlight = row.before.slice(0, token.length)
-  const afterHighlight = row.after.slice(0, afterHighlightLength)
+  const onToken = tokens.some(({ start, end }) => start <= before.length && before.length < end)
   return (
     <Text wrap="truncate-end">
-      {beforeHighlight ? <Text {...style}>{beforeHighlight}</Text> : null}
-      <MarkedText text={row.before.slice(token.length)} />
-      {row.current === undefined ? null : (
-        <Cursor
-          character={readableText(row.current)}
-          {...(currentOffset < token.length && highlight ? { color: highlight.color } : {})}
-        />
+      <RowText text={before} offset={0} tokens={tokens} style={style} />
+      {current === undefined ? null : (
+        <Cursor character={readableText(current)} {...(onToken ? { color: style.color } : {})} />
       )}
-      {afterHighlight ? <Text {...style}>{afterHighlight}</Text> : null}
-      <MarkedText text={row.after.slice(afterHighlightLength)} />
+      <RowText text={after} offset={before.length + (current?.length ?? 0)} tokens={tokens} style={style} />
       {hint ? <Text dimColor>{hint}</Text> : null}
     </Text>
+  )
+}
+
+/** A part of a row, `offset` characters into it, with the tokens and the file markers in color. */
+function RowText({
+  text,
+  offset,
+  tokens,
+  style,
+}: {
+  text: string
+  offset: number
+  tokens: readonly TextRange[]
+  style: TokenStyle
+}): ReactElement {
+  const cuts = [0, ...tokens.flatMap(({ start, end }) => [start - offset, end - offset]), text.length]
+  const parts = cuts.slice(1).map((end, index) => text.slice(Math.max(0, cuts[index]!), Math.max(0, end)))
+  return (
+    <>
+      {parts.map((part, index) =>
+        index % 2 === 1 ? (
+          <Text key={index} {...style}>
+            {part}
+          </Text>
+        ) : (
+          <MarkedText key={index} text={part} />
+        )
+      )}
+    </>
   )
 }
 
@@ -568,7 +587,7 @@ function MarkedText({ text }: { text: string }): ReactElement {
             {readableText(part)}
           </Text>
         ) : (
-          part
+          readableText(part)
         )
       )}
     </>

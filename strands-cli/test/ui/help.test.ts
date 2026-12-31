@@ -29,7 +29,7 @@ describe('help', () => {
     expect(commandAssistance('/config p')?.completions).toEqual([
       expect.objectContaining({ name: 'python', replacement: '/config python ' }),
     ])
-    expect(controller.actionableCommandToken('/help')).toBe('/help')
+    expect(controller.commandTokens('/help')[0]?.token).toBe('/help')
     await controller.submit('/help')
     const panel = controller.getSnapshot().panel
     expect(panel).toMatchObject({ kind: 'help', title: 'Help', searchable: true })

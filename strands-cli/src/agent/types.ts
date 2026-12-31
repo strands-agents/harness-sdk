@@ -430,6 +430,8 @@ export type ChatEntry =
 export interface ChatTurn {
   id: string
   prompt: string
+  /** The names of the skills that the prompt ran. */
+  skills?: readonly string[]
   attachments?: readonly ChatAttachmentSummary[]
   agentName: string
   source?: 'background' | 'peer'

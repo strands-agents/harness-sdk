@@ -35,6 +35,7 @@ import {
   completeSuggestion,
   editorUnits,
   emptyEditor,
+  plainPaste,
   reduceInputSequence,
   removeFileMarker,
   restorePrompt,
@@ -181,6 +182,8 @@ export function ChatApp({
   const [editor, setEditorState] = useState<EditorState>(composer.editor)
   const [inputRevision, setInputRevision] = useState(0)
   const [suggestionSelection, suggestionSelectionRef, setSuggestionSelection] = useLatestState(0)
+  /** The text right after a key changed it. Only then a skill inside it gets suggestions, so that they never take ↑ or ↓. */
+  const [typedInput, setTypedInput] = useState<string>()
   const [dismissedSuggestions, setDismissedSuggestions] = useState<string>()
   const [panelSelection, panelSelectionRef, setPanelSelection] = useLatestState(0)
   // A sticky panel stays open when the developer clicks away; the keyboard goes to the chat input instead.
@@ -502,15 +505,15 @@ export function ChatApp({
     setPressedSuggestion(undefined)
     setPressedQueuedPrompt(undefined)
   }, [])
-  const actionableCommandToken = controller.actionableCommandToken(editor.input)
+  const commandTokens = controller.commandTokens(editor.input)
   // An unedited recalled `/command` keeps the arrow keys on history instead of opening the palette.
   const recalledEntry = browsingHistory(editor) && editor.input === editor.history[editor.historyIndex]
   const rawAssistance =
     snapshot.panel || dismissedSuggestions === editor.input || recalledEntry
       ? undefined
       : controller.commandAssistance
-        ? controller.commandAssistance(editor.input)
-        : commandAssistance(editor.input, actionableCommandToken)
+        ? controller.commandAssistance(editor.input, typedInput === editor.input ? editor.cursor : undefined)
+        : commandAssistance(editor.input, commandTokens[0]?.token)
   const assistance =
     rawAssistance &&
     (rawAssistance.message !== undefined || rawAssistance.completions.length > 0 || /^\/[^\s]+\s$/.test(editor.input))
@@ -599,7 +602,7 @@ export function ChatApp({
     transcriptHeld: transcriptState.held,
     transcriptSelection: transcriptState.selection,
     statusScroll,
-    ...(actionableCommandToken ? { actionableCommandToken } : {}),
+    commandTokens,
     ...(assistance ? { commandAssistance: assistance } : {}),
     ...(composerHeight !== undefined ? { composerHeight } : {}),
     party,
@@ -1692,6 +1695,7 @@ export function ChatApp({
 
       const result = reduceInputSequence(currentEditor, character, key, phase)
       setEditor(result.state)
+      setTypedInput(result.state.input === currentEditor.input ? undefined : result.state.input)
       if (result.action === 'submit') {
         dispatchPrompt(result.prompt)
       } else if (result.action === 'cancel') {
@@ -1739,7 +1743,7 @@ export function ChatApp({
   )
   usePaste(
     (pasted) => {
-      const text = normalizeLineBreaks(pasted)
+      const text = plainPaste(normalizeLineBreaks(pasted), (typed) => controller.commandTokens(typed))
       const existing = currentInputQueue()
       if (existing) {
         existing.events.push({ kind: 'paste', text })

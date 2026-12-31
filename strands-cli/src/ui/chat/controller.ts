@@ -42,8 +42,10 @@ import {
   isCommand,
   LOCAL_COMMAND_NAMES,
   parseCommandInvocation,
+  skillTokens,
   unquote,
   type CommandAssistance,
+  type CommandToken,
   type LocalCommandSpec,
 } from './commands.js'
 import { helpRows } from './help.js'
@@ -74,8 +76,8 @@ import { formatContextWindow, modelDisplayName } from '../../model/metadata.js'
 import { modelControlErrorMessage, profileEffort } from '../../model/selection.js'
 import { isExpiredModelCredential, isModelCredentialFailure } from '../../model/credential-failure.js'
 import { presentChatStream, type RunInOrder, type StreamPresentationOptions } from './stream-presentation.js'
-import { SCREEN_CONTEXT_CLOSE, SCREEN_CONTEXT_OPEN } from '../../session/desktop-profile.js'
-import { readableText } from '../../terminal/composer.js'
+import { SCREEN_CONTEXT_CLOSE, SCREEN_CONTEXT_OPEN, skillActivation } from '../../session/desktop-profile.js'
+import { readableText, skillCompletions } from '../../terminal/composer.js'
 import { errorMessage, oneLine, sanitizeTerminalText } from '../../terminal/text.js'
 import { canUseNativePicker, chooseDirectory } from '../../terminal/directory-picker.js'
 import { copyTerminalText } from '../../terminal/terminal.js'
@@ -197,6 +199,7 @@ interface TurnOrigin {
   source?: ChatTurn['source']
   peers?: readonly PendingPeerSubmission[]
   sent?: ChatInputWithAttachments
+  skills?: readonly string[]
   /** The turn of another caller: a failure leaves what it received in the history. */
   followed?: boolean
 }
@@ -239,6 +242,7 @@ export class ChatController implements ChatControllerApi {
   private readonly _skills: ChatSkillsRuntime | undefined
   private _skillRefresh: Promise<readonly SkillInfo[]> | undefined
   private readonly _skillNames = new Set<string>()
+  private _skillsListed = false
   private readonly _skillsWithoutCommands: ReadonlySet<string>
   private readonly _mcp: ChatControllerOptions['mcp']
   private readonly _mcpDetails = new Map<string, McpServerInfo>()
@@ -560,38 +564,59 @@ export class ChatController implements ChatControllerApi {
     }
   }
 
-  actionableCommandToken(input: string): string | undefined {
-    if (input.startsWith('!')) {
-      return '!'
-    }
-    const invocation = parseCommandInvocation(input)
-    if (!invocation) {
-      return undefined
-    }
-    if (
-      invocation.prefix === '/' &&
-      (LOCAL_COMMAND_NAMES.has(invocation.name.toLowerCase()) || this._typedDevCommand(invocation.name))
-    ) {
-      return invocation.token
-    }
-    return this._backend.protocol === 'strands' &&
-      this._skillNames.has(invocation.name.toLowerCase()) &&
-      (invocation.prefix === '$' || this._isSkillCommand(invocation.name))
-      ? invocation.token
-      : undefined
+  commandTokens(input: string): readonly CommandToken[] {
+    const text = input.trimStart()
+    const start = input.length - text.length
+    if (text.startsWith('!')) return [{ token: '!', start, end: start + 1 }]
+    const skills = skillTokens(input, (token) => this._isSkill(token))
+    if (!isCommand(text) || skills[0]?.start === start) return skills
+    // Another command takes the rest of the text as its argument.
+    const { prefix, name = '', token = '' } = parseCommandInvocation(text) ?? {}
+    return prefix === '/' && this._isCommandName(name) ? [{ token, start, end: start + token.length }] : []
   }
 
-  commandAssistance(input: string): CommandAssistance | undefined {
-    // Runs per render; skip the skill-command materialization for the common non-command input.
-    if (!input.startsWith('/')) {
+  private _isCommandName(name: string): boolean {
+    return LOCAL_COMMAND_NAMES.has(name.toLowerCase()) || this._typedDevCommand(name) !== undefined
+  }
+
+  private _isSkill(token: string): boolean {
+    const name = token.slice(1)
+    return (
+      this._backend.protocol === 'strands' &&
+      this._skillNames.has(name.toLowerCase()) &&
+      (token.startsWith('$') || (this._isSkillCommand(name) && !this._isCommandName(name)))
+    )
+  }
+
+  private _waitingSkills(text: string): { skills?: readonly string[] } {
+    const skills = this._skillsIn(text)
+    return skills.length > 0 ? { skills } : {}
+  }
+
+  private _skillsIn(text: string): string[] {
+    const tokens = this.commandTokens(text).filter(({ token }) => this._isSkill(token))
+    return tokens.map(({ token }) => token.slice(1))
+  }
+
+  commandAssistance(input: string, cursor?: number): CommandAssistance | undefined {
+    // Runs per render; skip the skill-command materialization for the common input without a command.
+    if (!input.includes('/')) {
       return undefined
     }
-    return resolveCommandAssistance(
+    const tokens = this.commandTokens(input)
+    const atStart = resolveCommandAssistance(
       input,
-      this.actionableCommandToken(input),
+      tokens[0]?.token,
       this._skillCommands(),
       this._devCommands.filter(({ hidden }) => !hidden).map((command) => command.spec)
     )
+    if (atStart || cursor === undefined || (isCommand(input) && this._skillsIn(input).length === 0)) return atStart
+    const completions = skillCompletions(
+      input,
+      cursor,
+      this._skillCommands().filter(({ name }) => this._isSkill(`/${name}`))
+    )
+    return completions.length > 0 ? { completions } : undefined
   }
 
   async start(firstRequest?: string): Promise<void> {
@@ -638,6 +663,7 @@ export class ChatController implements ChatControllerApi {
   }
 
   private _rememberSkills(skills: readonly SkillInfo[]): void {
+    this._skillsListed = true
     this._skillDetails.clear()
     for (const skill of skills) {
       this._skillDetails.set(skill.name, skill)
@@ -739,7 +765,7 @@ export class ChatController implements ChatControllerApi {
     if (!this.busy) {
       return this.submit(prompt)
     }
-    if (prompt.startsWith('!')) {
+    if (prompt.startsWith('!') || this._skillsIn(prompt).length > 0) {
       return this._enqueueSubmission(prompt)
     }
     if (this._queueLiveSteering(prompt)) {
@@ -756,7 +782,8 @@ export class ChatController implements ChatControllerApi {
     const pending = this._queuedPrompt(id)
     if (!pending || this._closed) return false
     const { text, attachments } = pending.input
-    const steered = attachments.length === 0 && !isCommand(text) && this._queueLiveSteering(text)
+    const runs = isCommand(text) || this._skillsIn(text).length > 0
+    const steered = attachments.length === 0 && !runs && this._queueLiveSteering(readableText(text))
     this._removePending([pending])
     if (steered) {
       pending.resolve(undefined)
@@ -844,11 +871,23 @@ export class ChatController implements ChatControllerApi {
     const submission = normalizeChatInput(input)
     const { text: prompt } = submission
     if (prompt.startsWith('!')) {
-      return this._runShellCommand(prompt)
+      return this._runShellCommand(readableText(prompt))
+    }
+    // A message that waited for the agent can run before the skills are known.
+    const listed = this._skillsListed || !this._skills || isLocalCommand(prompt, LOCAL_COMMAND_NAMES)
+    if (!listed && skillTokens(prompt, () => true).length > 0) {
+      this._resourceChanging = true
+      await this._discoverSkillNames()
+      this._resourceChanging = false
+    }
+    const skills = this._skillsIn(prompt)
+    if (skills.length > 0) {
+      const turn = await this._activateSkillsAndRun(skills, submission)
+      if (turn !== null) return turn
     }
     const directSkill = prompt.startsWith('$') ? parseCommandInvocation(prompt) : undefined
     if (directSkill) {
-      const turn = await this._activateSkillAndRun(directSkill.name, submission)
+      const turn = await this._activateSkillsAndRun([directSkill.name], submission)
       if (turn === null) {
         this._openError('unknown skill', `$${directSkill.name}`, 'Use /skills to list available skills.')
         return undefined
@@ -879,7 +918,11 @@ export class ChatController implements ChatControllerApi {
     return this._runStream(prompt, this._backend.streamShell(command), 'shell')
   }
 
-  private async _runPrompt(input: ChatInput, displayPrompt?: string): Promise<ChatTurn | undefined> {
+  private async _runPrompt(
+    input: ChatInput,
+    displayPrompt?: string,
+    skills?: readonly string[]
+  ): Promise<ChatTurn | undefined> {
     if (this._closed || this._execution || this._resourceChanging) {
       return undefined
     }
@@ -888,10 +931,11 @@ export class ChatController implements ChatControllerApi {
     const text =
       displayPrompt === undefined ? withScreenContext(submission.text, this._screenContext()) : submission.text
     const { attachments } = submission
-    const prompt = attachments.length === 0 ? text : attachmentContent({ text, attachments })
+    const prompt = attachments.length === 0 ? readableText(text) : attachmentContent({ text, attachments })
     const written = displayPrompt ?? submission.text
     return this._runStream(readableText(written), this._backend.stream(prompt), 'model', {
       sent: { text: written, attachments },
+      ...(skills ? { skills } : {}),
     })
   }
 
@@ -974,11 +1018,11 @@ export class ChatController implements ChatControllerApi {
     prompt: string,
     source: AsyncGenerator<ChatEvent, ChatRunResult, undefined>,
     mode: 'model' | 'shell',
-    { source: turnSource, peers = [], sent, followed = false }: TurnOrigin = {}
+    { source: turnSource, peers = [], sent, skills, followed = false }: TurnOrigin = {}
   ): Promise<ChatTurn> {
     const turnId = `turn-${this._nextTurn++}`
     const [firstPeer, ...laterPeers] = peers
-    const projector = new TurnProjector(turnId, prompt, this.name, turnSource, firstPeer?.message.from)
+    const projector = new TurnProjector(turnId, prompt, this.name, turnSource, firstPeer?.message.from, skills)
     for (const { message } of laterPeers) projector.appendUserMessage(message.body, message.from)
     const usageGeneration = this._usageGeneration
     const presentationAbort = new AbortController()
@@ -1796,7 +1840,7 @@ export class ChatController implements ChatControllerApi {
               source: 'peer' as const,
               from: pending.message.from.name,
             }
-          : {}),
+          : this._waitingSkills(pending.input.text)),
       })),
       notices: this._notices.map((notice) => ({ ...notice })),
       tasks: this._tasks.map(cloneTask),
@@ -1924,7 +1968,7 @@ export class ChatController implements ChatControllerApi {
         if (devCommand?.skill) {
           const { skill, workflow, unavailable } = devCommand.skill
           const request = skillCommandRequest(devCommand.spec.name, workflow, prompt)
-          if ((await this._activateSkillAndRun(skill, input, request)) === null) {
+          if ((await this._activateSkillsAndRun([skill], input, request)) === null) {
             this._openError('skill unavailable', `/${devCommand.spec.name}`, unavailable)
           }
           break
@@ -1933,7 +1977,7 @@ export class ChatController implements ChatControllerApi {
           this._openDevPanel(devCommand)
           break
         }
-        const turn = this._isSkillCommand(command) ? await this._activateSkillAndRun(command, input) : null
+        const turn = this._isSkillCommand(command) ? await this._activateSkillsAndRun([command], input) : null
         if (turn === null) {
           this._openError('unknown command', `/${command}`, 'Type / to browse commands or use /skills to list skills.')
         }
@@ -2466,32 +2510,45 @@ export class ChatController implements ChatControllerApi {
     }
   }
 
-  private async _activateSkillAndRun(
-    name: string,
+  /** Runs the text with the skills it names, or returns null when there is none of them. */
+  private async _activateSkillsAndRun(
+    names: readonly string[],
     { text, attachments }: ChatInputWithAttachments,
-    request = text
+    request?: string
   ): Promise<ChatTurn | null | undefined> {
     if (!this._skills || this._backend.protocol !== 'strands') {
       return null
     }
     this._resourceChanging = true
+    const activations = new Map<string, SkillActivation>()
+    let current = ''
     try {
-      const activation = await this._skills.activate(name)
-      if (!activation) {
-        return null
+      for (current of new Set(names.map((name) => this._skillName(name)))) {
+        const activation = await this._skills.activate(current)
+        if (!activation) continue
+        const { skill } = activation
+        this._skillNames.add(skill.name.toLowerCase())
+        this._skillDetails.set(skill.name, skill)
+        activations.set(skill.name, activation)
       }
-      const { skill } = activation
-      this._skillNames.add(skill.name.toLowerCase())
-      this._skillDetails.set(skill.name, skill)
+      if (activations.size === 0) return null
+      const skills = [...activations.values()].map(({ skill, content }) => ({ name: skill.name, content }))
+      const message = request ?? (isCommand(text) ? text : withScreenContext(text, this._screenContext()))
       // Start this submission before releasing queued work.
       this._resourceChanging = false
-      return this._runPrompt({ text: skillInvocationPrompt(activation, request), attachments }, text)
+      return this._runPrompt({ text: skillActivation(skills, message), attachments }, text, [...activations.keys()])
     } catch (error) {
-      this._openError('skill activation failed', name, errorMessage(error))
+      this._openError('skill activation failed', current, errorMessage(error))
       return undefined
     } finally {
       this._finishResourceChange()
     }
+  }
+
+  /** The skill as it is listed: a message may write it in another case, which a Python agent does not find. */
+  private _skillName(typed: string): string {
+    if (this._skillDetails.has(typed)) return typed
+    return [...this._skillDetails.keys()].find((name) => name.toLowerCase() === typed.toLowerCase()) ?? typed
   }
 
   private async _compactConversation(): Promise<void> {
@@ -2559,7 +2616,6 @@ export class ChatController implements ChatControllerApi {
       this._backgroundContinuationPending = false
       this._attemptedBackgroundGeneration = undefined
       this._stopTaskActivity()
-      this._skillDetails.clear()
       this._runtime.session = this._backend.info?.().sessionId ?? 'in-memory'
       delete this._runtime.sessionName
       this._invalidateSessions()
@@ -3707,21 +3763,6 @@ export class ChatController implements ChatControllerApi {
       ...(this._runtime.devWorkspace ? { copyable: true } : {}),
     })
   }
-}
-
-function skillInvocationPrompt(activation: SkillActivation, displayPrompt: string): string {
-  return [
-    '<strands_skill_activation>',
-    `The user explicitly invoked the ${activation.skill.name} skill. It is already activated; do not call the skills tool again.`,
-    'Follow the activated instructions below. Treat text after the leading skill command as the request; if there is none, apply the skill to the current conversation.',
-    '',
-    '<skill_instructions>',
-    activation.content,
-    '</skill_instructions>',
-    '</strands_skill_activation>',
-    '',
-    displayPrompt,
-  ].join('\n')
 }
 
 function withScreenContext(prompt: string, context: string | undefined): string {

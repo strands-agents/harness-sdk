@@ -2,7 +2,7 @@ import type { ContentBlock, Message } from '@strands-agents/sdk'
 
 import { readPeerMessageMetadata, type PeerMessage } from '../../agent/messaging.js'
 import { modelErrorMessage } from '../../model/credential-failure.js'
-import { isAttachedText, visibleDesktopPrompt } from '../../session/desktop-profile.js'
+import { activatedSkills, isAttachedText, visibleDesktopPrompt } from '../../session/desktop-profile.js'
 import { limitShellOutputChunk, SHELL_OUTPUT_LIMIT_NOTICE } from '../../terminal/shell-output.js'
 import { sanitizeTerminalText, sanitizeTerminalValue } from '../../terminal/text.js'
 import { projectMediaContent, projectS3Location, projectToolResultContent } from '../../agent/events.js'
@@ -43,11 +43,13 @@ export class TurnProjector {
     prompt: string,
     agentName = 'Strands harness',
     source?: ChatTurn['source'],
-    peer?: ChatTurn['peer']
+    peer?: ChatTurn['peer'],
+    skills?: ChatTurn['skills']
   ) {
     this._turn = {
       id,
       prompt: sanitizeTerminalText(prompt),
+      ...(skills ? { skills } : {}),
       agentName: sanitizeTerminalText(agentName),
       ...(source ? { source } : {}),
       ...(peer ? { peer: { ...peer } } : {}),
@@ -174,6 +176,7 @@ export class TurnProjector {
     return {
       id: this._turn.id,
       prompt: this._turn.prompt,
+      ...(this._turn.skills ? { skills: this._turn.skills } : {}),
       agentName: this._turn.agentName,
       ...(this._turn.source ? { source: this._turn.source } : {}),
       ...(this._turn.peer ? { peer: { ...this._turn.peer } } : {}),
@@ -311,7 +314,7 @@ export const projectFailedTurns = (turns: readonly FailedTurn[], agentName: stri
 export function projectMessages(messages: readonly Message[], agentName = 'Strands harness'): ChatTurn[] {
   const turns: ChatTurn[] = []
   let current:
-    | (Pick<ChatTurn, 'id' | 'prompt' | 'source' | 'peer' | 'usage' | 'attachments'> & {
+    | (Pick<ChatTurn, 'id' | 'prompt' | 'skills' | 'source' | 'peer' | 'usage' | 'attachments'> & {
         entries: ChatEntry[]
         nextEntry: number
         tools: Map<string, Extract<ChatEntry, { type: 'tool' }>>
@@ -337,6 +340,7 @@ export function projectMessages(messages: readonly Message[], agentName = 'Stran
     turns.push({
       id: current.id,
       prompt: current.prompt,
+      ...(current.skills ? { skills: current.skills } : {}),
       ...(current.attachments ? { attachments: current.attachments } : {}),
       agentName: sanitizeTerminalText(agentName),
       ...(current.source ? { source: current.source } : {}),
@@ -360,6 +364,8 @@ export function projectMessages(messages: readonly Message[], agentName = 'Stran
       if (prompt || attachments.length > 0) {
         finish()
         const turn = ensureTurn(prompt)
+        const skills = activatedSkills(restoredText)
+        if (skills.length > 0) turn.skills = skills
         if (attachments.length > 0) {
           turn.attachments = attachments
         }

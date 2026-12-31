@@ -18,6 +18,7 @@ import {
   commandAssistance as commandAssistanceForInput,
   type CommandAssistance,
   type LocalCommandSpec,
+  type CommandToken,
 } from './commands.js'
 import { composerMaxRows, promptEditorHeight, readableText } from '../../terminal/composer.js'
 import type { ScreenSelectionSegment } from '../../terminal/mouse-input.js'
@@ -58,6 +59,7 @@ import {
   useIntroPlaying,
 } from '../startup.js'
 import { SelectionOverlay, TranscriptViewport } from './transcript.js'
+import { SkillText } from './transcript-turn.js'
 import { TurnStatusLine } from './turn-status.js'
 import { MarkdownWidthContext } from '../markdown.js'
 import { PARTY_FRAME_INTERVAL_MS, usePartyFrame, useSpinner, FadeIn } from '../animation.js'
@@ -126,7 +128,7 @@ function ChatViewContent({
   overlayRef,
   commandAssistance,
   suggestions,
-  actionableCommandToken,
+  commandTokens = [],
   suggestionSelection = 0,
   panelSelection = 0,
   panelViewportStart = 0,
@@ -212,7 +214,7 @@ function ChatViewContent({
   overlayRef?: Ref<DOMElement>
   commandAssistance?: CommandAssistance
   suggestions?: readonly LocalCommandSpec[]
-  actionableCommandToken?: string
+  commandTokens?: readonly CommandToken[]
   suggestionSelection?: number
   panelSelection?: number
   panelViewportStart?: number
@@ -294,7 +296,7 @@ function ChatViewContent({
   const { canvas, foreground, accent, panel, selection: selectionBackground } = useTheme()
   const resolvedCommandAssistance =
     commandAssistance ??
-    (suggestions === undefined ? commandAssistanceForInput(input, actionableCommandToken) : undefined)
+    (suggestions === undefined ? commandAssistanceForInput(input, commandTokens[0]?.token) : undefined)
   const resolvedSuggestions = suggestions ?? resolvedCommandAssistance?.completions ?? []
   const hasActivity =
     snapshot.completedTurns.length > 0 || snapshot.activeTurn !== undefined || snapshot.notices.length > 0
@@ -798,7 +800,7 @@ function ChatViewContent({
                       : queuePlaceholder(snapshot, terminalWidth),
                   }
                 : {})}
-              {...(actionableCommandToken ? { actionableCommandToken } : {})}
+              commandTokens={commandTokens}
               {...(snapshot.panel && !composerPanel && !openDevPanel?.sticky
                 ? { panelStatus: panelEditorStatus(snapshot.panel, keyHints, editorWidth - 4) }
                 : {})}
@@ -1201,18 +1203,20 @@ function QueuedPromptSummary({
         const userIndex = prompt.source === 'peer' ? -1 : userPrompts.findIndex((item) => item.id === prompt.id)
         const prefix =
           prompts.length === 1 ? '◇ Queued' : `${index === 0 ? '◇' : ' '} Queued ${index + 1}/${prompts.length}`
-        const label =
+        const note =
           prompt.source === 'peer'
-            ? `Message from ${prompt.from ?? 'agent'}: ${prompt.prompt}`
+            ? `Message from ${prompt.from ?? 'agent'}: `
             : editingId === prompt.id
-              ? `editing · Ctrl+D delete · ${readableText(prompt.prompt)}`
-              : readableText(prompt.prompt)
+              ? 'editing · Ctrl+D delete · '
+              : ''
+        const text = prompt.source === 'peer' ? prompt.prompt : readableText(prompt.prompt)
         return (
           <Box key={prompt.id} height={1} flexShrink={0} paddingX={1}>
             <Box flexShrink={1} minWidth={0}>
               <Text wrap="truncate-end">
                 <Text color={accent}>{prefix}</Text>
-                <Text dimColor> · {sanitizeTerminalText(label).replaceAll('\n', ' ')}</Text>
+                <Text dimColor> · {sanitizeTerminalText(note)}</Text>
+                <SkillText text={sanitizeTerminalText(text).replaceAll('\n', ' ')} skills={prompt.skills} dimColor />
               </Text>
             </Box>
             {prompt.source !== 'peer' ? (

@@ -18,6 +18,7 @@ import {
   toolAction,
 } from '../presentation.js'
 import { expandTabs, trimBlankLines, trimProse } from '../../terminal/text.js'
+import { skillTokens } from './commands.js'
 import { isOnScreenQuestionTool } from './state.js'
 import { askingOnScreen, isPendingQuestion, isSilentOpening, PAUSED_MARKER } from './turn-status.js'
 import { useSpinner } from '../animation.js'
@@ -158,6 +159,31 @@ function stopReasonNotice(stopReason: string | undefined): ReactElement | undefi
     <>
       <Text color="yellow">Stopped by the model&apos;s safety filter ({stopReason}).</Text>
       <Text dimColor>Rephrase the request or switch models.</Text>
+    </>
+  )
+}
+
+/** Text of the user, with the names of the skills it runs in color. */
+export function SkillText({
+  text,
+  skills = [],
+  dimColor = false,
+}: {
+  text: string
+  skills?: readonly string[] | undefined
+  dimColor?: boolean
+}): ReactElement {
+  const { accent } = useTheme()
+  const names = new Set(skills.map((name) => name.toLowerCase()))
+  const tokens = names.size > 0 ? skillTokens(text, (token) => names.has(token.slice(1).toLowerCase())) : []
+  const cuts = [0, ...tokens.flatMap(({ start, end }) => [start, end]), text.length]
+  return (
+    <>
+      {cuts.slice(1).map((end, index) => (
+        <Text key={index} {...(index % 2 === 1 ? { color: accent } : { dimColor })}>
+          {text.slice(cuts[index], end)}
+        </Text>
+      ))}
     </>
   )
 }
@@ -310,7 +336,11 @@ export function TurnView({
       content: (
         <IncomingMessage settings={settings} {...(turn.source === 'peer' ? { from: turn.peer?.name ?? 'agent' } : {})}>
           {turn.attachments?.length ? <AttachmentPreview attachments={turn.attachments} /> : null}
-          {turn.prompt ? <Text>{trimBlankLines(expandTabs(turn.prompt))}</Text> : null}
+          {turn.prompt ? (
+            <Text>
+              <SkillText text={trimBlankLines(expandTabs(turn.prompt))} skills={turn.skills} />
+            </Text>
+          ) : null}
         </IncomingMessage>
       ),
     })
