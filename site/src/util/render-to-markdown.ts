@@ -9,7 +9,7 @@ import { relatedUserGuideFor } from './related-docs'
 import type { SourceLink } from '../content.config'
 import { resolveLanguage, languageLabel, sourceLinkUrl } from './source-links'
 
-type MarkdownEntry = CollectionEntry<'docs'> | CollectionEntry<'blog'> | CollectionEntry<'sampleGuides'>
+export type MarkdownEntry = CollectionEntry<'docs'> | CollectionEntry<'blog'> | CollectionEntry<'sampleGuides'>
 
 /**
  * Render the "Related pages" block for headless consumers. Appended only to

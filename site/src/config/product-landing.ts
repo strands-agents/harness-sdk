@@ -69,9 +69,3 @@ export function buildProductLandingMarkdown(page: ProductLandingPage, headingLev
     headingLevel
   )
 }
-
-export async function productLandingMarkdownResponse(page: ProductLandingPage) {
-  return new Response(await buildProductLandingMarkdown(page), {
-    headers: { 'Content-Type': 'text/markdown; charset=utf-8' },
-  })
-}

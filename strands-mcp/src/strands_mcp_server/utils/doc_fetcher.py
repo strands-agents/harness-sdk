@@ -8,6 +8,8 @@ from ..config import doc_config
 # Example: "[Quickstart](https://strandsagents.com/.../index.md): Get an agent running."
 # A description stops before any further link on the line, so that link is still parsed.
 _MD_LINK = re.compile(r"\[([^\]]+)\]\((https?://[^\)]+)\)(?::[ \t]*((?:(?!\[[^\]]+\]\(https?://)[^\n])*))?")
+# Links to other llms.txt files (e.g. the focused "/box/llms.txt" listed in the root file) are not doc pages.
+_LLMS_FILE = re.compile(r"/llms(?:-full)?\.txt(?:[?#].*)?$")
 _HTML_BLOCK = re.compile(r"(?is)<(script|style|noscript).*?>.*?</\1>")
 _TAG = re.compile(r"(?s)<[^>]+>")
 _TITLE_TAG = re.compile(r"(?is)<title[^>]*>(.*?)</title>")
@@ -54,13 +56,15 @@ def parse_llms_txt(url: str) -> list[tuple[str, str, str]]:
         url: URL of the llms.txt file to parse
 
     Returns:
-        List of (title, url, description) tuples extracted from markdown links; description is empty when absent
+        List of (title, url, description) tuples extracted from markdown links; description is empty when absent.
+        Links to other llms.txt or llms-full.txt files are skipped.
 
     """
     txt = fetch_text(url)
     return [
         (match.group(1).strip() or match.group(2).strip(), match.group(2).strip(), (match.group(3) or "").strip())
         for match in _MD_LINK.finditer(txt)
+        if not _LLMS_FILE.search(match.group(2).strip())
     ]
 
 

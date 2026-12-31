@@ -21,6 +21,7 @@ import {
 import { PRODUCTION_ORIGIN } from '../src/config/deployment'
 import { getProductContent } from '../src/config/product-content'
 import { expectedCanonical } from './site-metadata'
+import { landingLlmsSection } from '../src/util/llms'
 
 function configuredPathWithBase(value: string): string {
   const base = (process.env.ASTRO_BASE_PATH ?? '/').replace(/\/$/, '')
@@ -188,7 +189,7 @@ describe('Box landing page', () => {
     const markdown = readFileSync(new URL('../dist/box/index.md', import.meta.url), 'utf8')
     const content = await getProductContent('box')
 
-    expect(markdown).toBe(buildBoxLandingMarkdown(1, content))
+    expect(markdown).toBe(`${buildBoxLandingMarkdown(1, content).trimEnd()}\n\n${landingLlmsSection('box')}`)
     expect(markdown).not.toContain('staging-')
   })
 

@@ -1,11 +1,4 @@
 import type { APIRoute } from 'astro'
+import { landingMarkdownResponse } from '@util/llms'
 
-import { buildDeciderLandingMarkdown } from '../../config/decider-landing'
-import { getProductContent } from '../../config/product-content'
-
-export const GET: APIRoute = async () =>
-  new Response(buildDeciderLandingMarkdown(1, await getProductContent('decider')), {
-    headers: {
-      'Content-Type': 'text/markdown; charset=utf-8',
-    },
-  })
+export const GET: APIRoute = () => landingMarkdownResponse('decider')
