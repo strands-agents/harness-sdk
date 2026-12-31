@@ -41,6 +41,10 @@ const DISCOVERED_FILES = ['AGENTS.md', 'README.md']
 // Platform probe for a PowerShell sandbox: `$IsLinux`/`$IsMacOS` are unset ($null) on Windows PowerShell 5.1.
 const PWSH_PLATFORM_PROBE = "if ($IsLinux -or $IsMacOS) { uname -s } else { 'Windows' }"
 
+const POSIX_SH_LINE =
+  'Shell: sh, not bash (the shell tool runs commands in POSIX sh, so bash syntax such as `source`, ' +
+  "`{1..5}`, `[[ ]]` and `${var:0:2}` fails; run such a command with `bash -c '...'` if bash is installed)"
+
 // Escaped the way the subagent tool escapes `<parent_context>`.
 const REMINDER_TAG = /<(\/?)system-reminder>/g
 
@@ -109,6 +113,8 @@ function render(g: Gathered): string {
   }
   if (g.shell === 'powershell') {
     env.push('Shell: PowerShell (the shell tool runs commands in it, not sh)')
+  } else if (g.shell === 'sh') {
+    env.push(POSIX_SH_LINE)
   }
   env.push(`Date: ${todayIso()}`)
   if (g.cwd) {

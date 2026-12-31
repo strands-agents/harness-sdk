@@ -79,6 +79,15 @@ class PowerShellSandbox extends FakeSandbox {
   }
 }
 
+class BashSandbox extends FakeSandbox {
+  override async execute(command: string): Promise<ExecutionResult> {
+    if (command === SHELL_PROBE) {
+      return { type: 'executionResult', exitCode: 0, stdout: '|5.2.15(1)-release\n', stderr: '', outputFiles: [] }
+    }
+    return super.execute(command)
+  }
+}
+
 function fakeAgent(sandbox: FakeSandbox): LocalAgent {
   return { sandbox: sandbox as unknown as Sandbox } as unknown as LocalAgent
 }
@@ -188,8 +197,15 @@ describe('EnvironmentContext', () => {
     expect(out).toContain('Shell: PowerShell')
   })
 
-  it('adds no shell line for an sh sandbox', async () => {
+  it('tells a POSIX sh sandbox that it is not bash', async () => {
     const out = await renderEnvironment(fakeAgent(new FakeSandbox({}, { '.': [] })), {})
+    expect(out).toContain('Platform: Linux')
+    expect(out).toContain('Shell: sh, not bash')
+    expect(out).toContain('bash -c')
+  })
+
+  it('adds no shell line for a bash sandbox', async () => {
+    const out = await renderEnvironment(fakeAgent(new BashSandbox({}, { '.': [] })), {})
     expect(out).toContain('Platform: Linux')
     expect(out).not.toContain('Shell:')
   })
