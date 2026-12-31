@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { attachedText } from '../../src/session/desktop-profile.js'
 import { TurnProjector, projectMessages } from '../../src/ui/chat/projector.js'
 import { peerMessageMetadata } from '../../src/agent/messaging.js'
+import { storeTurnUsage } from '../../src/session/context.js'
 import { upgradeDesktopAgentProfileMessages } from '../../src/session/desktop-profile.js'
 import { SHELL_OUTPUT_LIMIT_BYTES, SHELL_OUTPUT_LIMIT_NOTICE } from '../../src/terminal/shell-output.js'
 
@@ -74,6 +75,25 @@ describe('TurnProjector', () => {
     ])
     expect(turn).toMatchObject({ prompt: 'look at [Image #1], then fix [a.js] please' })
     expect(turn).not.toHaveProperty('attachments')
+  })
+
+  it('restores the tokens of the whole turn', () => {
+    const says = (text: string, tokens: number): Message => {
+      const usage = { inputTokens: tokens - 1, outputTokens: 1, totalTokens: tokens }
+      return new Message({ role: 'assistant', content: [new TextBlock(text)], metadata: { usage } })
+    }
+    const asks = (text: string): Message => new Message({ role: 'user', content: [new TextBlock(text)] })
+    const withSubagents = says('d', 40)
+    storeTurnUsage(withSubagents, { totalTokens: 900, cacheReadInputTokens: 0, cacheWriteInputTokens: 0 })
+    const turns = projectMessages([
+      asks('one'),
+      says('a', 10),
+      says('b', 20),
+      asks('two'),
+      says('c', 30),
+      withSubagents,
+    ])
+    expect(turns.map(({ usage }) => usage?.totalTokens)).toEqual([30, 900])
   })
 
   it('preserves reasoning, assistant text, media, and tool activity in order', () => {

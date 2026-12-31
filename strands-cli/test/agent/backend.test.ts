@@ -29,7 +29,7 @@ import { StrandsChatBackend } from '../../src/agent/backend.js'
 import { AgentModelRuntime } from '../../src/model/runtime.js'
 
 function withSnapshotMethods<T extends object>(agent: T): T {
-  return Object.assign({ tools: [] }, agent, {
+  return Object.assign({ tools: [], messages: [] }, agent, {
     addHook: () => {},
     takeSnapshot: () => ({ data: {} }),
     loadSnapshot: () => {},

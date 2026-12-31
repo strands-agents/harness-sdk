@@ -2,6 +2,7 @@ import type { ContentBlock, Message } from '@strands-agents/sdk'
 
 import { readPeerMessageMetadata, type PeerMessage } from '../../agent/messaging.js'
 import { modelErrorMessage } from '../../model/credential-failure.js'
+import { storedTurnUsage } from '../../session/context.js'
 import { activatedSkills, isAttachedText, visibleDesktopPrompt } from '../../session/desktop-profile.js'
 import { limitShellOutputChunk, SHELL_OUTPUT_LIMIT_NOTICE } from '../../terminal/shell-output.js'
 import { sanitizeTerminalText, sanitizeTerminalValue } from '../../terminal/text.js'
@@ -324,6 +325,8 @@ export function projectMessages(messages: readonly Message[], agentName = 'Stran
         entries: ChatEntry[]
         nextEntry: number
         tools: Map<string, Extract<ChatEntry, { type: 'tool' }>>
+        /** The usage of the runs in the turn that have ended. */
+        endedUsage?: TokenUsage
       })
     | undefined
 
@@ -437,19 +440,24 @@ export function projectMessages(messages: readonly Message[], agentName = 'Stran
         }
       }
     }
-    const usage = message.metadata?.usage
-    if (usage) {
-      turn.usage = {
-        inputTokens: usage.inputTokens,
-        outputTokens: usage.outputTokens,
-        totalTokens: usage.totalTokens,
-        cacheReadInputTokens: usage.cacheReadInputTokens ?? 0,
-        cacheWriteInputTokens: usage.cacheWriteInputTokens ?? 0,
-      }
-    }
+    const ended = storedTurnUsage(message)
+    const usage = ended ?? message.metadata?.usage
+    if (usage) turn.usage = addUsage(ended ? turn.endedUsage : turn.usage, usage)
+    if (ended && turn.usage) turn.endedUsage = turn.usage
   }
   finish()
   return turns
+}
+
+function addUsage(sum: TokenUsage | undefined, usage: Partial<TokenUsage>): TokenUsage {
+  const add = (field: keyof TokenUsage): number => (sum?.[field] ?? 0) + (usage[field] ?? 0)
+  return {
+    inputTokens: add('inputTokens'),
+    outputTokens: add('outputTokens'),
+    totalTokens: add('totalTokens'),
+    cacheReadInputTokens: add('cacheReadInputTokens'),
+    cacheWriteInputTokens: add('cacheWriteInputTokens'),
+  }
 }
 
 /** Joins the parts of a message that its files split after their markers. */

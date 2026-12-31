@@ -750,7 +750,9 @@ def display_messages(agent):
                     }
                 )
         if blocks:
-            messages.append({"role": message["role"], "content": blocks})
+            usage = message.get("metadata", {}).get("usage")
+            metadata = {"metadata": {"usage": usage}} if usage else {}
+            messages.append({"role": message["role"], "content": blocks, **metadata})
     return messages
 
 

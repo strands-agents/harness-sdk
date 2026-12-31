@@ -1,6 +1,7 @@
 import {
   AfterModelCallEvent,
   Agent,
+  BeforeInvocationEvent,
   FunctionTool,
   ImageBlock,
   InjectedBlock,
@@ -10,15 +11,17 @@ import {
   TextBlock,
   ToolResultBlock,
   ToolUseBlock,
+  type MessageData,
   type ModelStreamEvent,
   type StreamOptions,
   type Usage,
 } from '@strands-agents/sdk'
+import { AgentSkills, Skill } from '@strands-agents/sdk/vended-plugins/skills'
 import { describe, expect, it, vi } from 'vitest'
 
 import type { ChatContextBreakdown, ChatRunResult } from '../../src/agent/types.js'
 import { AgentModelRuntime } from '../../src/model/runtime.js'
-import { storeContext } from '../../src/session/context.js'
+import { storeContext, storedTurnUsage } from '../../src/session/context.js'
 import { StrandsChatBackend } from '../../src/agent/backend.js'
 
 class ContextModel extends Model {
@@ -296,5 +299,40 @@ describe('context breakdown', () => {
       })
       expect(backend.contextUsage()).toEqual(aggregate)
     }
+  })
+
+  it('restores the usage of an agent with skills, which are not in the system prompt before its first message', async () => {
+    const start = async (messages: Message[]): Promise<StrandsChatBackend> => {
+      const skills = new AgentSkills({
+        skills: [new Skill({ name: 'review', description: 'Review', instructions: '' })],
+      })
+      const model = new ContextModel()
+      const agent = new Agent({
+        model,
+        printer: false,
+        contextManager: false,
+        systemPrompt: 'base',
+        plugins: [skills],
+        messages,
+      })
+      await agent.initialize()
+      return new StrandsChatBackend(new AgentModelRuntime(agent))
+    }
+    const backend = await start([])
+    const result = await run(backend)
+    expect(result.context?.totalTokens).toBeGreaterThan(0)
+    const saved = backend.conversationSnapshot().data.messages as unknown as MessageData[]
+    const reopened = await start(saved.map((message) => Message.fromJSON(message)))
+    expect(reopened.contextUsage()).toEqual(result.context)
+  })
+
+  it('keeps the usage of the last answer when the next message is cancelled before the agent takes it', async () => {
+    const agent = new Agent({ model: new ContextModel(), printer: false, contextManager: false })
+    const backend = new StrandsChatBackend(new AgentModelRuntime(agent))
+    const { usage } = await run(backend)
+    expect(usage?.totalTokens).toBeGreaterThan(0)
+    agent.addHook(BeforeInvocationEvent, () => agent.cancel())
+    expect(await run(backend)).toMatchObject({ inputDropped: true })
+    expect(storedTurnUsage(agent.messages.at(-1)!)).toEqual(usage)
   })
 })

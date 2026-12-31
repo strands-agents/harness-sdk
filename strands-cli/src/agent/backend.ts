@@ -13,7 +13,7 @@ import { isModelCredentialFailure } from '../model/credential-failure.js'
 import { contextWindowLimit } from '../model/metadata.js'
 import type { AgentModelRuntime } from '../model/runtime.js'
 import { effortDisplayLabel } from '../model/selection.js'
-import { clearStoredContext, persistContext, restoreContext, storeContext } from '../session/context.js'
+import { clearStoredContext, persistContext, restoreContext, storeContext, storeTurnUsage } from '../session/context.js'
 import { errorMessage, oneLine, sanitizeTerminalText } from '../terminal/text.js'
 import { latestRootModelUsage, RunUsage } from '../usage.js'
 import type { BackgroundAgentActivity, BackgroundAgentActivityStore } from './background.js'
@@ -467,18 +467,19 @@ export class StrandsChatBackend implements ChatBackend {
       if (result.stopReason === 'cancelled' && !tookInput()) result.inputDropped = true
       const breakdown = contextCapture.breakdown(result.context)
       if (breakdown && result.context) result.context.breakdown = breakdown
+      const answer = result.inputDropped ? undefined : this._runtime.agent.messages.at(-1)
+      if (result.usage) storeTurnUsage(answer, result.usage)
       if (usage?.incomplete) {
         result.watchUsage = (listener): (() => void) =>
           runUsage.onComplete((total) => {
-            listener(
-              total
-                ? {
-                    ...total,
-                    cacheReadInputTokens: total.cacheReadInputTokens ?? 0,
-                    cacheWriteInputTokens: total.cacheWriteInputTokens ?? 0,
-                  }
-                : undefined
-            )
+            const complete = total && {
+              ...total,
+              cacheReadInputTokens: total.cacheReadInputTokens ?? 0,
+              cacheWriteInputTokens: total.cacheWriteInputTokens ?? 0,
+            }
+            // The turn that reads the results of the subagents saves it.
+            if (complete) storeTurnUsage(answer, complete)
+            listener(complete)
           })
       }
       const contextWindow = await this._contextWindow?.()
