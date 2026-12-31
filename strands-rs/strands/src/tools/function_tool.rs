@@ -98,9 +98,13 @@ impl FunctionTool {
     ) -> ToolOutcome {
         let tool_use_id = context.tool_use().tool_use_id.clone();
         let input = context.tool_use().input.clone();
-        if let Some(error) = validator.and_then(|validator| validator.validate(&input).err()) {
-            return ToolError::new(error).into_outcome(tool_use_id);
-        }
+        let input = match validator {
+            Some(validator) => match validator.coerce_and_validate(input) {
+                Ok(coerced) => coerced,
+                Err(error) => return ToolError::new(error).into_outcome(tool_use_id),
+            },
+            None => input,
+        };
         match callback(input, context).await {
             Ok(value) => wrap_in_tool_result(value, tool_use_id).into(),
             Err(error) => error.into_outcome(tool_use_id),
@@ -110,9 +114,13 @@ impl FunctionTool {
     fn run_stream(callback: &StreamCallback, validator: Option<&SchemaValidator>, context: ToolContext) -> ToolStream {
         let tool_use_id = context.tool_use().tool_use_id.clone();
         let input = context.tool_use().input.clone();
-        if let Some(error) = validator.and_then(|validator| validator.validate(&input).err()) {
-            return ToolStream::ready(ToolError::new(error).into_outcome(tool_use_id));
-        }
+        let input = match validator {
+            Some(validator) => match validator.coerce_and_validate(input) {
+                Ok(coerced) => coerced,
+                Err(error) => return ToolStream::ready(ToolError::new(error).into_outcome(tool_use_id)),
+            },
+            None => input,
+        };
         let items = callback(input, context);
         ToolStream::new(async_stream::stream! {
             futures::pin_mut!(items);
