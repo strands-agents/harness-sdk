@@ -634,8 +634,8 @@ conversation.
 ### Where configuration is stored
 
 - `~/.strands/harnesses/<name>/harness.json` holds an agent, in the fields that `defineHarnessAgentConfig` from
-  `@strands-agents/harness` accepts. An optional `baseDir` is the absolute path that relative paths start from; without
-  it, they start from the folder that you run `strands` in.
+  `@strands-agents/harness` accepts. An optional `baseDir` is the path that relative paths start from; without it, they
+  start from the folder that you run `strands` in.
 - `~/.strands/cli.toml` holds your `[settings]`, `[providers]`, and `[permissions]` for every agent. Its
   `harness = "<name>"` line selects the harness that `strands` starts, unless an `agentProject` line names an imported
   agent. Your first harness is named `default`.
@@ -737,10 +737,11 @@ environment variables used by agent code or MCP configuration. `AWS_CONFIG_FILE`
 selected files also control setup discovery. Existing shell values take precedence over saved provider settings, which
 take precedence over selected files, except for an API key typed in setup and an AWS profile chosen in setup or
 `/model`. The chosen profile persists and overrides the profile, access keys, and Bedrock API token of the shell; choose
-the environment/default credential chain to restore automatic authentication. For an imported agent, use
-`strands --agent ./project --env-file ./project/.env`. In setup, **Refresh** reloads those files and rechecks AWS
-credentials without restarting. Amazon Bedrock API tokens also need `AWS_REGION` or `AWS_DEFAULT_REGION` matching the
-region that issued the token.
+the environment/default credential chain to restore automatic authentication. With a profile that a version before 0.8
+saved, Claude on Bedrock goes on using access keys from the shell, as it did there, until you choose the profile again.
+For an imported agent, use `strands --agent ./project --env-file ./project/.env`. In setup, **Refresh** reloads those
+files and rechecks AWS credentials without restarting. Amazon Bedrock API tokens also need `AWS_REGION` or
+`AWS_DEFAULT_REGION` matching the region that issued the token.
 
 ### Expired credentials
 
@@ -998,7 +999,7 @@ To use a preconfigured SDK `Model` instance, use the library directly (see [Beyo
 In Ink, `/model` discovers available Amazon Bedrock models. A compatible Bedrock-family change is applied live; changing
 model family rebuilds the agent immediately while preserving the conversation. The model and context items in the status
 strip remain interactive during a turn; live model changes affect the next model call, while rebuilds wait for the
-active turn to finish.
+active turn to finish. Amazon Nova 2 models do not reason until you choose a level.
 
 #### Ultrafast
 
