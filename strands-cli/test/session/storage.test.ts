@@ -388,7 +388,7 @@ describe('lastUsedSession', () => {
       await utimes(join(folder, id, 'scopes/agent/agent/snapshots/snapshot_latest.json'), usedAt, usedAt)
     }
 
-    await expect(lastUsedSession(folder)).resolves.toBe('b-last')
+    await expect(lastUsedSession(folder, folder)).resolves.toBe('b-last')
   })
 })
 

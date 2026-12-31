@@ -151,6 +151,31 @@ describe('interactive runtime lifecycle', () => {
     }
   })
 
+  it('continues the conversation of the folder when folders share a session directory', async () => {
+    const root = dirname(testSessionRoot)
+    const { createHarness } = await vi.importActual<typeof import('@strands-agents/harness')>('@strands-agents/harness')
+    mocks.createHarness.mockImplementation((options) =>
+      createHarness({ ...options, model: new SystemPromptRecordingModel() })
+    )
+    const sessionAfterTurn = async (folder: string): Promise<string | undefined> => {
+      const cwd = join(root, folder)
+      await mkdir(cwd, { recursive: true })
+      const agentOptions = { memory: false, session: { dir: join(root, 'shared') } } as const
+      const controller = await createInteractiveChat({ cwd, continueSession: true, agentOptions })
+      try {
+        await controller.submit('hello')
+        return controller.backend.info?.().sessionId
+      } finally {
+        await controller.dispose()
+      }
+    }
+    const first = await sessionAfterTurn('one')
+    const second = await sessionAfterTurn('two')
+    expect(second).not.toBe(first)
+    await expect(sessionAfterTurn('one')).resolves.toBe(first)
+    await expect(sessionAfterTurn('two')).resolves.toBe(second)
+  })
+
   it('builds the agent from the profile when the resumed session saved its own agent definition', async () => {
     const workspace = await mkdtemp(join(tmpdir(), 'strands-runtime-definition-'))
     await writeSessionWithSavedSystemPrompt(join(workspace, '.agent', 'sessions'), 'saved-session')

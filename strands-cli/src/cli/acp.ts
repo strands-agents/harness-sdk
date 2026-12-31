@@ -32,7 +32,14 @@ import {
   sessionAgentDefinitionFromMeta,
 } from '../session/agent-definition.js'
 import { upgradeDesktopAgentProfileMessages } from '../session/desktop-profile.js'
-import { DEFAULT_SESSION_DIR, hasSavedSession, sessionDir, sessionSettings, withSession } from '../session/sessions.js'
+import {
+  DEFAULT_SESSION_DIR,
+  hasSavedSession,
+  recordSessionFolder,
+  sessionDir,
+  sessionSettings,
+  withSession,
+} from '../session/sessions.js'
 import { modelErrorMessage } from '../model/credential-failure.js'
 import { errorMessage, escapePermissionText, sanitizeTerminalText } from '../terminal/text.js'
 import { latestRootModelUsage, RunUsage } from '../usage.js'
@@ -257,6 +264,7 @@ export class AcpService {
       if (options.resume && agent.sessionManager?.sessionId !== sessionId) {
         throw acp.RequestError.resourceNotFound(sessionId)
       }
+      recordSessionFolder(agent, agentOptions, process.cwd())
       await initializeAgentDefinition(agent)
       agent.messages = upgradeDesktopAgentProfileMessages(agent.messages)
       this._assertOpen()

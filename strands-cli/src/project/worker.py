@@ -34,6 +34,7 @@ from botocore.session import Session
 from strands import Agent, tool
 from strands.hooks import HookOrder
 from strands.hooks.events import (
+    AfterInvocationEvent,
     AfterToolsEvent,
     BeforeModelCallEvent,
     BeforeToolCallEvent,
@@ -89,6 +90,7 @@ main_agents = weakref.WeakSet()
 # For each agent, the last decision about each tool call id: whether it may run, the call, and whether an intervention asked.
 judged_calls = weakref.WeakKeyDictionary()
 COMPACT_PRESERVE_RECENT_MESSAGES = 2
+SESSION_FOLDER_FILE = "cli-folder.json"
 MAX_SAFE_INTEGER = 9_007_199_254_740_991
 # Their repr shows the whole value.
 PLAIN_TYPES = (
@@ -864,12 +866,41 @@ def agent_private_paths(agent):
     return list(dict.fromkeys(paths))
 
 
+def folder_from(directory):
+    try:
+        return os.path.relpath(Path.cwd(), Path(directory).resolve())
+    except ValueError:  # Another drive on Windows
+        return str(Path.cwd())
+
+
+def record_session_folder(event):
+    """What `recordSessionFolder` in `session/sessions.ts` does for a TypeScript agent."""
+    manager = event.agent._session_manager
+    if not isinstance(manager, SnapshotSessionManager):
+        return
+    for directory in local_storage_paths(getattr(manager, "_storage", None)) or []:
+        path = Path(directory) / manager.session_id / SESSION_FOLDER_FILE
+        # Without the record, every folder can continue the session.
+        with contextlib.suppress(OSError):
+            path.unlink(missing_ok=True)
+            path.write_text(json.dumps({"folder": folder_from(directory)}) + "\n", encoding="utf-8")
+
+
+def recorded_folder(session):
+    with contextlib.suppress(OSError, ValueError, LookupError, TypeError):
+        return json.loads((session / SESSION_FOLDER_FILE).read_bytes())["folder"]
+    return None
+
+
 def last_used_session(directory):
     snapshots = directory.glob("*/scopes/agent/*/snapshots/snapshot_latest.json")
     for path in sorted(snapshots, key=lambda path: path.stat().st_mtime, reverse=True):
+        session = directory / path.relative_to(directory).parts[0]
+        if recorded_folder(session) not in (None, folder_from(directory)):
+            continue
         with contextlib.suppress(OSError, ValueError, LookupError, TypeError):
             if json.loads(path.read_bytes())["data"]["messages"]:
-                return path.relative_to(directory).parts[0]
+                return session.name
     return None
 
 
@@ -1007,6 +1038,7 @@ class Runtime:
     async def augment(self, agent):
         main_agents.add(agent)
         agent.hooks.add_callback(AfterToolsEvent, keep_tool_results)
+        agent.hooks.add_callback(AfterInvocationEvent, record_session_folder)
         agent.hooks.add_callback(BeforeToolCallEvent, authorize_tool, order=HookOrder.INTERVENTION_INPUT)
         if interactive and not any(
             spec["name"] == "strands_config" for spec in agent.tool_registry.get_all_tool_specs()

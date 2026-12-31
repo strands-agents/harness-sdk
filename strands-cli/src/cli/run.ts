@@ -1,6 +1,5 @@
 import { createHarness, harnessAgentOptionsFromConfig } from '@strands-agents/harness'
 import { CommanderError } from 'commander'
-import { resolve } from 'node:path'
 import { stdin, stdout } from 'node:process'
 
 import { buildWithApprovals } from '../agent/interventions.js'
@@ -13,7 +12,13 @@ import { rethrowWithProviderHint } from '../model/packages.js'
 import { importAgentProject } from '../project/import.js'
 import { ProjectWatch } from '../project/watch.js'
 import { initializeAgentDefinition } from '../session/agent-definition.js'
-import { DEFAULT_SESSION_DIR, lastUsedSession, sessionSettings, withSession } from '../session/sessions.js'
+import {
+  DEFAULT_SESSION_DIR,
+  lastUsedSession,
+  recordSessionFolder,
+  sessionSettings,
+  withSession,
+} from '../session/sessions.js'
 import { errorMessage } from '../terminal/text.js'
 import {
   assignsContextWindowLimit,
@@ -235,7 +240,7 @@ async function runConsole(
     let options = await withDiscoveredSkills(invocation.options, settings.skillDiscovery)
     if (args.continueSession) {
       const { enabled, dir = DEFAULT_SESSION_DIR } = sessionSettings(options.session)
-      const id = enabled ? await lastUsedSession(resolve(dir)) : undefined
+      const id = enabled ? await lastUsedSession(dir, process.cwd()) : undefined
       if (id) options = withSession(options, { id })
       else process.stderr.write(`${NOTHING_TO_CONTINUE}\n`)
     }
@@ -258,6 +263,7 @@ async function runConsole(
     agent = await buildWithContextWindowLimit(options, (configured) =>
       buildWithApprovals(configured, approver, invocation.buildAgent)
     ).catch(rethrowWithProviderHint)
+    recordSessionFolder(agent, options, process.cwd())
     await initializeAgentDefinition(agent)
     started = true
     if (mode === 'print') {

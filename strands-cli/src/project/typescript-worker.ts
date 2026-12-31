@@ -214,7 +214,9 @@ async function initialize(
         (saved.configured.sessionId === (configured.id ?? null) && saved.configured.sessionDir === initialDirectory))
     const directory = input.sessionDirectory ?? (preserve ? saved.sessionDirectory : initialDirectory)
     const continued =
-      input.args.continueSession && !input.conversation ? await lastUsedSession(initialDirectory) : undefined
+      input.args.continueSession && !input.conversation
+        ? await lastUsedSession(initialDirectory, input.initialWorkspace)
+        : undefined
     const startId = continued ?? configured.id
     const sessionId = input.freshSession ? undefined : (input.sessionId ?? (preserve ? saved.sessionId : startId))
     const sessionManager =

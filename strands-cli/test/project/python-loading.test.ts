@@ -520,9 +520,14 @@ def build(**overrides):`
         'agent = build()',
         'def create_agent(**overrides):\n    return build(**overrides)\n\nagent = create_agent()'
       )
-    const saved = await open(source, { sessionId: 'saved-session' })
-    await runTurn(saved)
-    await saved.dispose()
+    for (const sessionId of ['saved-session', 'other-folder']) {
+      const saved = await open(source, { sessionId })
+      await runTurn(saved)
+      await saved.dispose()
+    }
+    const folder = (id: string): string => join(root, '.agent', 'sessions', 'session', id, 'cli-folder.json')
+    expect(JSON.parse(await readFile(folder('saved-session'), 'utf8'))).toEqual({ folder: join('..', '..', '..') })
+    await writeFile(folder('other-folder'), JSON.stringify({ folder: join('..', 'other') }))
     const config = CliConfigStore.memory()
     await config.setPermissionMode('bypassPermissions')
     const options = await pythonInvocationOptions(

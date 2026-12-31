@@ -1,7 +1,7 @@
 import { type HarnessAgentOptions, type SessionConfig } from '@strands-agents/harness'
-import { SessionManager } from '@strands-agents/sdk'
+import { AfterInvocationEvent, SessionManager, type Agent } from '@strands-agents/sdk'
 import { promises as fs, type Stats } from 'node:fs'
-import { basename, join, posix, resolve, win32 } from 'node:path'
+import { basename, join, posix, relative, resolve, win32 } from 'node:path'
 import { isMissingPathError } from '../paths.js'
 import { errorMessage, graphemes, oneLine, sanitizeTerminalText } from '../terminal/text.js'
 import { isRecord } from '../values.js'
@@ -108,6 +108,8 @@ export { SessionRootCatalog } from './catalog.js'
 
 const SESSION_REFERENCE_PREFIX = 'strands-session:'
 const SESSION_METADATA_FILE = 'cli-session.json'
+/** Has the folder that last used the session. `project/worker.py` writes it too. */
+const SESSION_FOLDER_FILE = 'cli-folder.json'
 const sessionNameWrites = new Map<string, Promise<void>>()
 export const DEFAULT_SESSION_DIR = './.agent/sessions'
 
@@ -433,14 +435,57 @@ async function readSessionMetadata(sessionDirectory: string): Promise<SessionMet
   return undefined
 }
 
-/** The session in this directory that was used last. Sessions without a message do not count. */
-export async function lastUsedSession(directory: string): Promise<string | undefined> {
+/**
+ * Records after each turn that `workspace` uses the session, because several folders can share a session directory. The
+ * path is relative, so that a project can move together with its sessions.
+ */
+export function recordSessionFolder(
+  agent: Agent,
+  options: Pick<HarnessAgentOptions, 'session' | 'sessionManager'>,
+  workspace: string
+): void {
+  const { dir = DEFAULT_SESSION_DIR, manager = options.sessionManager } = sessionSettings(options.session)
+  const id = agent.sessionManager?.sessionId
+  if (!id || manager) return
+  const directory = resolve(dir)
+  const path = join(directory, id, SESSION_FOLDER_FILE)
+  agent.addHook(AfterInvocationEvent, async () => {
+    try {
+      // The new file takes the place of a link instead of following it.
+      await fs.rm(path, { force: true })
+      await fs.writeFile(path, `${JSON.stringify({ folder: relative(directory, workspace) })}\n`, {
+        mode: 0o600,
+        flag: 'wx',
+      })
+    } catch {
+      // Without the record, every folder can continue the session.
+    }
+  })
+}
+
+async function sessionFolder(sessionDirectory: string): Promise<unknown> {
+  try {
+    const record = JSON.parse(await fs.readFile(join(sessionDirectory, SESSION_FOLDER_FILE), 'utf8')) as unknown
+    return isRecord(record) ? record.folder : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * The session in this directory that the workspace used last. Sessions without a message do not count. Those of earlier
+ * versions do not tell their folder, so they count for each.
+ */
+export async function lastUsedSession(directory: string, workspace: string): Promise<string | undefined> {
+  const folder = relative(resolve(directory), workspace)
   const ids = await fs.readdir(directory).catch(() => [])
   const used = await Promise.all(
     ids.map(async (id) => ({ id, at: (await latestSnapshots(join(directory, id)))[0]?.stat.mtimeMs ?? 0 }))
   )
   for (const { id } of used.sort((left, right) => right.at - left.at)) {
-    if ((await readSessionMetadata(join(directory, id)))?.messageCount) return id
+    const path = join(directory, id)
+    if (((await sessionFolder(path)) ?? folder) !== folder) continue
+    if ((await readSessionMetadata(path))?.messageCount) return id
   }
   return undefined
 }

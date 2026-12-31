@@ -26,6 +26,7 @@ import {
   DEFAULT_SESSION_DIR,
   FileSessionRuntime,
   SessionRootCatalog,
+  recordSessionFolder,
   sessionSettings,
   withSession,
 } from '../session/sessions.js'
@@ -425,8 +426,8 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
       contextWindowLimit === undefined
         ? exportProfile
         : { ...exportProfile, agentConfig: withContextWindowLimit(exportProfile.agentConfig, contextWindowLimit) }
-    const build = (overrides: Partial<HarnessAgentOptions> = {}): Promise<Agent> =>
-      buildAgent(
+    const build = async (overrides: Partial<HarnessAgentOptions> = {}): Promise<Agent> => {
+      const built = await buildAgent(
         controllerOptions,
         configuredTools,
         peerEndpointId,
@@ -436,6 +437,9 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
         liveSteering,
         cedarPermissions
       )
+      recordSessionFolder(built, controllerOptions, workspace)
+      return built
+    }
     let agent: Agent | undefined
     const configuration = options.configurationEnabled
       ? createConfigurationTool({

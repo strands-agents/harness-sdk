@@ -812,7 +812,9 @@ export async function createInteractiveChat(
         })
       }
     } else {
-      const continued = options.continueSession ? await lastUsedSession(initialSessionDirectory) : undefined
+      const continued = options.continueSession
+        ? await lastUsedSession(initialSessionDirectory, initialWorkspace)
+        : undefined
       const sessionId = continued ?? configuredSessionId
       const primary = await createController({
         workspace: initialWorkspace,

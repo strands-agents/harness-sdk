@@ -1038,8 +1038,9 @@ message, and a resumed dev chat shows it again. Thus you can send it again.
 
 Sessions use the Harness default, `./.agent/sessions`. Set `session.dir` to keep them somewhere else; authored agents
 (`--agent`) keep their own session configuration. Relative paths resolve against the profile's base directory, or the
-current workspace when no base directory is set. When several folders share one `session.dir`, `--continue` opens the last
-conversation of all of them. For authored agents with sessions disabled or a custom session manager, `--session-id` and
+current workspace when no base directory is set. Several folders can share one `session.dir`: `--continue` opens the last
+conversation that you used in the current folder. Conversations of version 0.7 and earlier do not tell their folder, so
+they count for each. For authored agents with sessions disabled or a custom session manager, `--session-id` and
 `--continue` are ignored; the authored configuration controls session identity. In Ink, `/sessions` lists sessions from
 registered workspaces and can resume them across worktrees. The CLI keeps this catalog under `~/.strands/sessions/`;
 existing sessions there or under `~/.strands/cli/sessions/` remain available without moving them.
