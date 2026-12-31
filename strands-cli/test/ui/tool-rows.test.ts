@@ -48,6 +48,24 @@ it('shows how a command with long output failed', () => {
   ])
 })
 
+it('shows a command result of a saved chat that is only there in part', () => {
+  const value = { output: `a "quoted" é\\path\n`.repeat(9), error: 'no\tspace left', exit_code: 1 }
+  const saved = JSON.stringify({ json: value })
+  const between = saved.indexOf('","error"')
+  // The context manager of the SDK cuts the JSON anywhere in the two texts, also in an escape sequence.
+  for (let cut = 24; cut < saved.length - 24; cut++) {
+    if (cut >= between - 1 && cut < between + 11) continue
+    for (const end of [saved.slice(cut + 1), saved.slice(-24)]) {
+      const parts = [saved.slice(0, cut), '[... 1,234 chars elided ...]', end].join('\n\n')
+      const text = `[Truncated: 1 block, ~447,237 tokens]\n\n${parts} [ref: toolu_1]`
+      const result = [{ type: 'text', text }] as const
+      const shown = rows({ name: 'shell', input: { command: 'run' }, status: 'success', result: [...result] })
+      expect(shown.at(-1), text).toBe('     └ exit 1')
+      expect(shown.join('\n'), text).not.toMatch(/exit_code|toolu_1|Truncated/)
+    }
+  }
+})
+
 it('says why a message to an agent was not sent', () => {
   const input = { action: 'send', to: 'peer', message: 'hi' }
   const result = [{ type: 'text', text: 'Error: No such agent' }] as const

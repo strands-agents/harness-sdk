@@ -35,7 +35,8 @@ export function splitCommandResult(text: string): { before: string; result: Comm
   const match = COMMAND_RESULT_JSON.exec(text)
   if (!match) return undefined
   try {
-    const result = commandResult(JSON.parse(match[1]!))
+    // Where a large result was cut, the error text can be missing.
+    const result = commandResult({ error: '', ...(JSON.parse(match[1]!) as object) })
     // Escape sequences are plain letters in JSON, so they only come out now.
     return (
       result && { before: text.slice(0, match.index), result: { ...result, text: sanitizeTerminalText(result.text) } }
@@ -43,6 +44,24 @@ export function splitCommandResult(text: string): { before: string; result: Comm
   } catch {
     return undefined
   }
+}
+
+const TRUNCATED =
+  /^\[Truncated: [^\]\n]*\]\n\n([^]*?)\n\n\[\.\.\. ([\d,]+) chars elided \.\.\.\]\n\n([^]*?)(?: \[ref: [^\]\s]+\])?$/u
+
+/**
+ * The start and the end that the context manager of the SDK keeps of a large result. A command result is JSON, cut
+ * anywhere, and comes back as JSON that can be read.
+ */
+export function joinTruncated(text: string): string | undefined {
+  const [, start = '', count, end = ''] = TRUNCATED.exec(text) ?? []
+  if (count === undefined) return undefined
+  const gap = `… ${count} characters are not shown …`
+  // The cut can go through an escape sequence.
+  const head = start.replace(/^\{"json":/u, '').replace(/(?<!\\)((?:\\\\)*)\\(?:u[\da-f]{0,3})?$/iu, '$1')
+  const tail = start.startsWith('{"json":') ? end.replace(/\}$/u, '') : end
+  const command = [tail, `\\${tail}`].map((rest) => `${head}\\n${gap}\\n${rest}`).find(splitCommandResult)
+  return command ?? `${start}\n${gap}\n${end}`
 }
 
 export function limitShellOutputChunk(

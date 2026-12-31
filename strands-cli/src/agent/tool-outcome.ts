@@ -1,4 +1,4 @@
-import { commandResult, splitCommandResult, type CommandResult } from '../terminal/shell-output.js'
+import { commandResult, joinTruncated, splitCommandResult, type CommandResult } from '../terminal/shell-output.js'
 import type { ChatEntry, ChatToolResultContent } from './types.js'
 
 type ToolCall = Pick<Extract<ChatEntry, { type: 'tool' }>, 'status' | 'result' | 'error'>
@@ -18,7 +18,12 @@ const outcomes = new WeakMap<ToolCall, ToolOutcome>()
 export function toolOutcome(entry: ToolCall): ToolOutcome {
   const known = outcomes.get(entry)
   if (known) return known
-  const outcome = entry.status === 'error' ? failedOutcome(entry) : finishedOutcome(entry)
+  const result = entry.result?.map((item): ChatToolResultContent => {
+    const text = item.type === 'text' ? joinTruncated(item.text) : undefined
+    return text === undefined ? item : { type: 'text', text }
+  })
+  const call: ToolCall = result ? { ...entry, result } : entry
+  const outcome = entry.status === 'error' ? failedOutcome(call) : finishedOutcome(call)
   outcomes.set(entry, outcome)
   return outcome
 }
