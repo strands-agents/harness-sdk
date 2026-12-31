@@ -1,0 +1,8 @@
+name: Skip The Rest
+description: Looks up software for a team and what it costs for that many people, each price with its source page. Remote MCP server, read only, no key.
+integrationType: tool
+languages:
+  python: {}
+github: https://github.com/LaunchYay/skip-the-rest-mcp
+docsUrl: https://skiptherest.com/api/agents#strands
+addedDate: 2026-12-30
