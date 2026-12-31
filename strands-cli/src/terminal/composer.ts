@@ -32,14 +32,15 @@ export function promptEditorHeight(
   maxRows = DEFAULT_MAX_PROMPT_ROWS,
   hasStatus = false,
   party = false,
-  maxHeight = Infinity
+  maxHeight = Infinity,
+  previewRows = 0
 ): number {
   const minimumHeight = MIN_PROMPT_HEIGHT + (party ? 2 : 0)
   if (hasStatus) {
     return Math.min(minimumHeight, maxHeight)
   }
   const rows = promptViewport(input, cursor, width - PROMPT_PADDING_WIDTH - 2, Math.max(MIN_PROMPT_ROWS, maxRows))
-  return Math.min(maxHeight, Math.max(minimumHeight, rows.length + 2))
+  return Math.min(maxHeight, Math.max(minimumHeight, previewRows + rows.length + 2))
 }
 
 /**

@@ -392,18 +392,15 @@ function ChatViewContent({
       : 0
   const editorHeight = composerPanel
     ? (composerHeight ?? composerPanelHeight(snapshot, terminalHeight, party, terminalWidth))
-    : Math.min(
+    : promptEditorHeight(
+        input,
+        cursor,
+        editorWidth,
+        editorMaxRows,
+        snapshot.panel !== undefined,
+        party,
         editorMaxHeight,
-        promptEditorHeight(
-          // A free row above the previews.
-          attachmentRows > 0 ? `${input}\n` : input,
-          cursor,
-          editorWidth,
-          editorMaxRows,
-          snapshot.panel !== undefined,
-          party,
-          Math.max(1, editorMaxHeight - attachmentRows)
-        ) + attachmentRows
+        attachmentRows
       )
   const restingEditorHeight = composerPanel
     ? promptEditorHeight('', 0, editorWidth, editorMaxRows, false, party, editorMaxHeight)

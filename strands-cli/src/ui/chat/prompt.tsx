@@ -163,10 +163,15 @@ export function PromptEditor({
     children || panelStatus ? 0 : draftAttachmentRows(attachments.length, attachmentsWidth(width), maxHeight)
   const height =
     fixedHeight ??
-    Math.min(
+    promptEditorHeight(
+      input,
+      cursor,
+      width,
+      maxRows,
+      Boolean(panelStatus && !children),
+      party,
       maxHeight,
-      promptEditorHeight(input, cursor, width, maxRows, Boolean(panelStatus && !children), party, maxHeight) +
-        attachmentRows
+      attachmentRows
     )
   if (children || panelStatus) {
     return (
@@ -204,6 +209,13 @@ export function PromptEditor({
       hiddenAbove={hiddenAbove}
       hiddenBelow={hiddenBelow}
     >
+      {attachmentRows > 0 ? (
+        <DraftAttachments
+          attachments={attachments}
+          width={attachmentsWidth(width)}
+          {...(attachmentRemoval ? { removal: attachmentRemoval } : {})}
+        />
+      ) : null}
       {input ? (
         rows.map((row, index) => {
           const firstLine = index === 0 && hiddenAbove === 0
@@ -227,16 +239,6 @@ export function PromptEditor({
           </Text>
         </Box>
       )}
-      {attachmentRows > 0 ? (
-        <>
-          <Box flexGrow={1} />
-          <DraftAttachments
-            attachments={attachments}
-            width={attachmentsWidth(width)}
-            {...(attachmentRemoval ? { removal: attachmentRemoval } : {})}
-          />
-        </>
-      ) : null}
       <InputCursor
         row={cursorRow}
         column={stringWidth(readableText(rows.find(({ current }) => current !== undefined)?.before ?? ''))}

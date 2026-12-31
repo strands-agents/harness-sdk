@@ -1,6 +1,5 @@
 import { extname } from 'node:path'
 import chalk from 'chalk'
-import stringWidth from 'string-width'
 import { useCallback, type ReactElement } from 'react'
 import type { ChatAttachment, ChatAttachmentSummary, ChatMediaContent, ChatToolResultContent } from '../agent/types.js'
 import { Box, Text, useTheme } from './theme.js'
@@ -12,9 +11,12 @@ import { useThumbnails, type Thumbnail, type ThumbnailRequest } from './thumbnai
 const REMOVE_LABEL = ' ✕ '
 const PREVIEW_WIDTH = 20
 const PREVIEW_ROWS = 5
-const CARD_WIDTH = 24
-const CARD_GAP = 2
+// Room for the number of an image and its ✕ below a narrow one.
+const MIN_PREVIEW_WIDTH = 6
+const PREVIEW_GAP = 1
 const MORE_WIDTH = 8
+// Below a narrower image, a name would be a few letters that tell nothing.
+const MIN_NAMED_WIDTH = 12
 // Shorter editors keep their rows for the message.
 const MIN_PREVIEW_EDITOR_HEIGHT = 14
 
@@ -26,24 +28,25 @@ export interface AttachmentRemoval {
 
 /** Rows the previews of the draft's files take. The text names the files too, so small windows have none. */
 export function draftAttachmentRows(count: number, width: number, editorMaxHeight: number): number {
-  const fits = editorMaxHeight >= MIN_PREVIEW_EDITOR_HEIGHT && width >= CARD_WIDTH + CARD_GAP + MORE_WIDTH
+  const fits = editorMaxHeight >= MIN_PREVIEW_EDITOR_HEIGHT && width >= PREVIEW_WIDTH + PREVIEW_GAP + MORE_WIDTH
   return count > 0 && fits ? PREVIEW_ROWS + 1 : 0
 }
 
-/** How many cards fit side by side, with room for the count of the others. */
-function fittingCards(widths: readonly number[], width: number): number {
+/** How many previews fit side by side, with room for the count of the others. */
+function fittingPreviews(widths: readonly number[], width: number): number {
   let used = 0
-  const overflow = widths.findIndex((card, index) => {
-    used += card + CARD_GAP
-    return used + (index < widths.length - 1 ? MORE_WIDTH : -CARD_GAP) > width
+  const overflow = widths.findIndex((preview, index) => {
+    used += preview + PREVIEW_GAP
+    return used + (index < widths.length - 1 ? MORE_WIDTH : -PREVIEW_GAP) > width
   })
   return overflow < 0 ? widths.length : overflow
 }
 
-/** An image has only a number in the text, which tells here which one it is. */
-function previewName({ marker, name }: ChatAttachment): string {
+/** An image has only a number in the text, which tells here which one it is, also where its name has no room. */
+function previewName({ marker, name }: ChatAttachment, width: number): string {
   const number = /\[Image (#\d+)\]/u.exec(marker)?.[1]
-  return number ? `${number} ${name}` : name
+  if (!number) return name
+  return width < MIN_NAMED_WIDTH ? number : `${number} ${name}`
 }
 
 export function DraftAttachments({
@@ -56,23 +59,16 @@ export function DraftAttachments({
   removal?: AttachmentRemoval
 }): ReactElement {
   const thumbnails = useThumbnails(attachments.map(thumbnailRequest))
-  const widths = attachments.map((attachment, index) =>
-    Math.max(
-      thumbnails[index]?.width ?? PREVIEW_WIDTH,
-      Math.min(CARD_WIDTH, stringWidth(previewName(attachment)) + REMOVE_LABEL.length)
-    )
-  )
-  const shown = fittingCards(widths, width)
+  const widths = thumbnails.map((thumbnail) => Math.max(MIN_PREVIEW_WIDTH, thumbnail?.width ?? PREVIEW_WIDTH))
+  const shown = fittingPreviews(widths, width)
   return (
-    <Box height={PREVIEW_ROWS + 1} flexShrink={0} gap={CARD_GAP} overflow="hidden">
+    <Box height={PREVIEW_ROWS + 1} flexShrink={0} gap={PREVIEW_GAP} overflow="hidden">
       {attachments.slice(0, shown).map((attachment, index) => (
         <Box key={attachment.marker} width={widths[index]} flexShrink={0} flexDirection="column">
-          <Box height={PREVIEW_ROWS} flexShrink={0} overflow="hidden">
-            <FilePreview attachment={attachment} thumbnail={thumbnails[index]} />
-          </Box>
+          <FilePreview attachment={attachment} thumbnail={thumbnails[index]} />
           <Box height={1} flexShrink={0}>
             <Text dimColor wrap="truncate-middle">
-              {previewName(attachment)}
+              {previewName(attachment, widths[index]!)}
             </Text>
             <RemoveButton marker={attachment.marker} removal={removal} />
           </Box>
@@ -101,30 +97,21 @@ function FilePreview({
   thumbnail: Thumbnail | undefined
 }): ReactElement {
   const theme = useTheme()
-  if (thumbnail) return <ThumbnailView thumbnail={thumbnail} />
-  if (!('text' in content)) {
+  if (thumbnail || !('text' in content)) {
     return (
-      <Box
-        width={PREVIEW_WIDTH}
-        height={PREVIEW_ROWS}
-        backgroundColor={theme.surface}
-        alignItems="center"
-        justifyContent="center"
-      >
-        <Text dimColor>{extname(name).slice(1).toUpperCase() || 'FILE'}</Text>
+      <Box height={PREVIEW_ROWS} backgroundColor={theme.surface} alignItems="center" justifyContent="center">
+        {thumbnail ? (
+          <ThumbnailView thumbnail={thumbnail} />
+        ) : (
+          <Text dimColor>{extname(name).slice(1).toUpperCase() || 'FILE'}</Text>
+        )}
       </Box>
     )
   }
   // Only the start can show, and a file may be megabytes on one line.
   const lines = content.text.slice(0, 2000).split(/\r?\n/, PREVIEW_ROWS)
   return (
-    <Box
-      width={PREVIEW_WIDTH}
-      height={PREVIEW_ROWS}
-      backgroundColor={theme.surface}
-      paddingX={1}
-      flexDirection="column"
-    >
+    <Box height={PREVIEW_ROWS} backgroundColor={theme.surface} paddingX={1} flexDirection="column">
       {lines.map((line, index) => (
         <Text key={index} dimColor wrap="truncate-end">
           {expandTabs(sanitizeTerminalText(line)) || ' '}
