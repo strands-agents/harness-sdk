@@ -307,7 +307,9 @@ export type NewChatPanel =
       selected?: number
     })
   | (ChatPanelBase & {
-      kind: 'detail' | 'help-detail'
+      /** A `question` has the question of `/qq` as its title and the answer as its body. */
+      kind: 'detail' | 'help-detail' | 'question'
+      answer?: 'pending' | 'complete' | 'failed'
       followTail?: boolean
       activity?: BackgroundAgentActivity
       wrapWords?: boolean
@@ -336,7 +338,7 @@ export type ChatSessionsPanel = Extract<ChatPanel, { kind: 'sessions' }>
 export type ChatTasksPanel = Extract<ChatPanel, { kind: 'tasks' }>
 export type ChatPermissionsPanel = Extract<ChatPanel, { kind: 'permissions' }>
 export type ChatPermissionPanel = Extract<ChatPanel, { kind: 'permission' }>
-export type ChatDetailPanel = Extract<ChatPanel, { kind: 'detail' | 'help-detail' }>
+export type ChatDetailPanel = Extract<ChatPanel, { kind: 'detail' | 'help-detail' | 'question' }>
 export type ChatDevPanel = Extract<ChatPanel, { kind: 'dev' }>
 
 export interface ChatRuntimeInfo {

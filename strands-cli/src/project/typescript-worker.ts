@@ -48,7 +48,8 @@ let initialization: Promise<unknown> | undefined
 let pendingConfiguration: { token: number; change: SetupChange } | undefined
 const messaging = new AgentMessaging()
 const streams = new Map<number, { generator: Stream; pulling: boolean }>()
-const naming = new Map<number, AbortController>()
+/** The model calls beside the turn. */
+const sideCalls = new Map<number, AbortController>()
 const usageWatches = new Map<number, () => void>()
 const afterResponses = new Map<number, () => void>()
 const activityWatches = new Map<string, () => void>()
@@ -345,12 +346,22 @@ function runResult(result: ChatRunResult, responseId: number): TypescriptRunResu
   return { ...data, usageId: id }
 }
 
+async function sideCall<T>(id: number, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController()
+  sideCalls.set(id, controller)
+  try {
+    return await run(controller.signal)
+  } finally {
+    sideCalls.delete(id)
+  }
+}
+
 async function close(): Promise<void> {
   if (shutdown) return shutdown
   closing = true
   shutdown = (async (): Promise<void> => {
     active?.backend.cancel()
-    for (const controller of naming.values()) controller.abort()
+    for (const controller of sideCalls.values()) controller.abort()
     for (const stop of [...subscriptions, ...usageWatches.values(), ...activityWatches.values()]) stop()
     subscriptions.length = 0
     usageWatches.clear()
@@ -466,17 +477,16 @@ async function dispatch(call: TypescriptCall): Promise<unknown> {
       publishConversation()
       return context
     }
-    case 'nameSession': {
-      const controller = new AbortController()
-      naming.set(call.input, controller)
-      try {
-        return await backend.generateSessionName(controller.signal)
-      } finally {
-        naming.delete(call.input)
-      }
+    case 'nameSession':
+      return sideCall(call.input, (signal) => backend.generateSessionName(signal))
+    case 'quickQuestion': {
+      const { id, prompt } = call.input
+      return sideCall(id, (signal) =>
+        backend.answerQuickQuestion(prompt, signal, (text) => publish({ type: 'quickAnswer', id, text }))
+      )
     }
-    case 'cancelNaming':
-      return naming.get(call.input)?.abort()
+    case 'cancelSideCall':
+      return sideCalls.get(call.input)?.abort()
     case 'respondPermission':
       return backend.respondPermission(call.input.requestId, call.input.optionId, call.input.rule)
     case 'setPermissionMode':

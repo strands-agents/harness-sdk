@@ -34,6 +34,7 @@ from botocore.credentials import Credentials
 from botocore.exceptions import NoCredentialsError
 from botocore.session import Session
 from strands import Agent, tool
+from strands.event_loop.streaming import stream_messages
 from strands.hooks import HookOrder
 from strands.hooks.events import (
     AfterInvocationEvent,
@@ -1418,6 +1419,50 @@ class Runtime:
         }
         return {key: value for key, value in context.items() if value is not None}
 
+    async def answer_quick_question(self, prompt, stop, on_text):
+        """Answers from a copy of the conversation, also during a turn."""
+        agent = self.agent
+        if getattr(agent.model, "stateful", False):
+            raise RuntimeError(
+                "This model keeps the conversation at its provider, so it cannot answer a question beside it."
+            )
+        messages = list(agent.messages)
+        opened = messages.pop()["content"] if messages and messages[-1]["role"] == "user" else []
+        messages.append({"role": "user", "content": [*opened, {"text": prompt}]})
+        # A model that calls a tool all the same is asked again without them.
+        for tool_specs in (agent.tool_registry.get_all_tool_specs(), []):
+            text, stop_reason = "", None
+            async for event in stream_messages(
+                agent.model,
+                agent.system_prompt,
+                messages,
+                tool_specs,
+                system_prompt_content=agent.system_prompt_content,
+                cancel_signal=stop,
+            ):
+                if isinstance(event.get("data"), str):
+                    text += event["data"]
+                    on_text(text)
+                if "stop" in event:
+                    stop_reason = event["stop"][0]
+            if stop_reason != "tool_use":
+                break
+        if not text.strip():
+            raise RuntimeError("The model gave no answer. Ask again with /qq.")
+        return text
+
+    async def quick_question(self, command, stop):
+        reply = {"type": "quickAnswer", "id": command["id"]}
+        try:
+            text = await self.answer_quick_question(
+                command["prompt"], stop, lambda text: send({**reply, "text": text})
+            )
+            send({**reply, "text": text, "done": True})
+        except Exception as error:
+            if not stop.is_set():
+                RenewedCredentials.failures += 1
+            send({**reply, "error": str(error)})
+
     async def close_cancelled(self, answer):
         """The SDK drops an answer that is cut off, so the part that the user has read goes in as its last message."""
         messages = self.agent.messages
@@ -1829,6 +1874,8 @@ async def main():
     queue = asyncio.Queue()
     threading.Thread(target=read_commands, args=(asyncio.get_running_loop(), queue), daemon=True).start()
     running = None
+    # The questions beside the turn: their tasks, and what stops each one.
+    questions = {}
     try:
         while command := await queue.get():
             kind = command["type"]
@@ -1836,6 +1883,14 @@ async def main():
                 future = pending_tools.get(command["id"])
                 if future and not future.done():
                     future.set_result((command["ok"], command["text"]))
+            elif kind == "quickQuestion":
+                stop = threading.Event()
+                task = asyncio.create_task(runtime.quick_question(command, stop))
+                questions[command["id"]] = (task, stop)
+                task.add_done_callback(lambda _, id=command["id"]: questions.pop(id))
+            elif kind == "cancelQuickQuestion":
+                if command["id"] in questions:
+                    questions[command["id"]][1].set()
             elif kind in ("cancel", "close"):
                 # Again, because a turn that started in the meantime has cleared the signal.
                 stop_asking()
@@ -1863,6 +1918,9 @@ async def main():
             running.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await running
+        for task, stop in list(questions.values()):
+            stop.set()
+            task.cancel()
         # A question that is still open in another thread would keep this process alive.
         stop_asking()
         await runtime.cleanup(runtime.agent)

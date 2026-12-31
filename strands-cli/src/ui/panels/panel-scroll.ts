@@ -43,6 +43,7 @@ export function panelScroll({
   switch (panel?.kind) {
     case 'detail':
     case 'help-detail':
+    case 'question':
       return {
         maxScroll: maxDetailScroll(panel, terminalWidth, composerHeight),
         page: detailPageSize(composerHeight ?? terminalHeight),

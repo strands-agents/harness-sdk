@@ -211,6 +211,34 @@ ${(name === 'memory store'
     30_000
   )
 
+  it('answers a quick question while a turn runs', { timeout: 30_000 }, async () => {
+    const source = baseSource.replace(
+      '    return "authored tool"',
+      `    import pathlib, time
+    with open("runs", "a") as runs:
+        runs.write("run\\n")
+    while not pathlib.Path("go").exists():
+        time.sleep(0.02)
+    return "authored tool"`
+    )
+    const backend = await open(source)
+    const running = turn(backend)
+    await vi.waitFor(() => expect(existsSync(join(root, 'runs'))).toBe(true), { timeout: 10_000 })
+    const ask = (request: object, seen: string[] = []): Promise<string> =>
+      backend.answerQuickQuestion(JSON.stringify(request), AbortSignal.timeout(10_000), (text) => seen.push(text))
+    const seen: string[] = []
+
+    const reply = await ask({ describe: 'status' }, seen)
+
+    expect(reply).toContain('"json"')
+    expect(seen).toEqual([reply])
+    await expect(ask({ tool: 'status' })).rejects.toThrow('The model gave no answer')
+    await writeFile(join(root, 'go'), '')
+    expect(await running).toContainEqual(expect.objectContaining({ type: 'textDelta', text: 'Turn complete.' }))
+    expect(await readFile(join(root, 'runs'), 'utf8')).toBe('run\n')
+    expect(JSON.stringify(await backend.captureConversation())).not.toContain('describe')
+  })
+
   it('reloads and clears an agent whose process has stopped', { timeout: 60_000 }, async () => {
     const entrypoint = join(root, 'agent.py')
     const source = factorySource.replace('"session": False', '"session": {"dir": "sessions"}')

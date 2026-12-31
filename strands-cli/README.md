@@ -897,6 +897,7 @@ These commands are local to the full-screen Ink UI:
 | ------------------------------ | ------------------------------------------------------------------ |
 | `/help`                        | Browse controls, commands, and the current agent's available tools |
 | `/docs`                        | Open the harness docs in your browser                              |
+| `/qq <question>`               | Ask a quick question while the agent works                         |
 | `/context`                     | Show context usage and prompt-cache activity                       |
 | `/compact`                     | Summarize older conversation context                               |
 | `/clear`                       | Rebuild the agent with a fresh conversation                        |
@@ -918,6 +919,10 @@ These commands are local to the full-screen Ink UI:
 | `/export`                      | Write the agent as a runnable TypeScript or Python project         |
 | `!<command>`                   | Run a shell command in the active agent's sandbox                  |
 | `/exit`                        | Exit the CLI                                                       |
+
+`/qq` answers beside the conversation, right away, also while the agent works. The answer comes from the same model, which
+sees the conversation and the tool that runs now, but cannot use tools. Neither the question nor the answer goes into the
+conversation, and Esc closes them. It is unavailable for a model whose provider keeps the conversation.
 
 Slash commands provide inline signatures and argument completion. Press Tab or Enter on a completion to replace the
 current argument token.

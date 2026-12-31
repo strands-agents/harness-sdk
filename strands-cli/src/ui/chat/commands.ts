@@ -11,6 +11,12 @@ export interface LocalCommandSpec {
 export const LOCAL_COMMANDS: readonly LocalCommandSpec[] = [
   { name: 'help', usage: '/help', description: 'Browse controls, commands, and the current agent’s tools' },
   { name: 'docs', usage: '/docs', description: 'Open the harness docs in your browser' },
+  {
+    name: 'qq',
+    usage: '/qq <question>',
+    description: 'Ask a quick question while the agent works',
+    replacement: '/qq ',
+  },
   { name: 'context', usage: '/context', description: 'Show context usage' },
   { name: 'compact', usage: '/compact', description: 'Summarize older conversation context' },
   { name: 'clear', usage: '/clear', description: 'Start a fresh conversation' },

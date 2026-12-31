@@ -256,18 +256,21 @@ const copyKey: PanelShortcut = {
 }
 
 /** What the user types goes to the message box, which the panel covers, so the hint of Enter shows the text. */
-function errorKeys({ panel, input }: ViewOf<'error'>): PanelKeys {
+function besideMessage(input: string, shortcuts: readonly PanelShortcut[]): PanelKeys {
   const label = `send "${truncateText(oneLine(input), 30, true)}"`
   return oneArea({
     ...textKeys,
     otherHints: [...(input.trim() ? [{ keys: 'Enter', label, short: label }] : []), ...textKeys.otherHints!],
-    shortcuts: [
-      ...(panel.modelSetup ? [setUpKey] : []),
-      ...(panel.fixDirectory ? [fixKey] : []),
-      ...(panel.copyable ? [copyKey] : []),
-    ],
+    shortcuts,
   })
 }
+
+const errorKeys = ({ panel, input }: ViewOf<'error'>): PanelKeys =>
+  besideMessage(input, [
+    ...(panel.modelSetup ? [setUpKey] : []),
+    ...(panel.fixDirectory ? [fixKey] : []),
+    ...(panel.copyable ? [copyKey] : []),
+  ])
 
 /** What the user types while a list loads already searches it. */
 const loadingKeys = ({ panel, panelQuery: query, modelPanelFocus: focus }: ViewOf<ChatPanel['kind']>): PanelKeys => ({
@@ -605,6 +608,7 @@ const PANEL_KEYS: { [Kind in Exclude<ChatPanel['kind'], 'dev'>]: (view: ViewOf<K
   context: () => oneArea(),
   detail: () => oneArea({ ...textKeys, shortcuts: [deleteKey] }, back),
   'help-detail': () => oneArea({ ...textKeys, shortcuts: [deleteKey] }, back),
+  question: ({ input }) => besideMessage(input, []),
   error: errorKeys,
   tasks: (view) => searchableList(view, { ...moveRows(view, 'task'), ...open('open', view.row) }),
   tools: (view) => oneArea({ ...moveRows(view, 'tool'), ...changeRow(view.row) }, { ...close, label: 'save' }),

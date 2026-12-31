@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
 import { createServer, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -766,6 +767,41 @@ export const agent = await createHarness({ ...${JSON.stringify(defaults)}, effor
     await backend.dispose()
     await stopped(previous)
   }, 60_000)
+
+  it('answers a quick question while a turn runs', async () => {
+    await writeFile(join(root, 'value.ts'), "export const value = 'v0'\n")
+    const waiting: ServerResponse[] = []
+    const server = createServer((_request, response) => waiting.push(response))
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const { port } = server.address() as AddressInfo
+      await writeFile(project().entrypoint, source(`http://127.0.0.1:${port}`))
+      const backend = await open()
+      const turn = answer(backend, 'blocked')
+      await vi.waitFor(() => expect(waiting).toHaveLength(1))
+      const seen: string[] = []
+
+      const reply = await backend.answerQuickQuestion('redirect?', new AbortController().signal, (text) =>
+        seen.push(text)
+      )
+
+      expect(reply).toMatch(/;v0;blocked[^]*\|redirect\?$/)
+      expect(seen.at(-1)).toBe(reply)
+      const stopped = new AbortController()
+      const asked = backend.answerQuickQuestion('wait', stopped.signal, () => {})
+      await vi.waitFor(() => expect(waiting).toHaveLength(2))
+      stopped.abort()
+      await expect(asked).rejects.toThrow()
+      waiting[0]!.end()
+      const answered = await turn
+      expect(answered).toContain(';v0;blocked')
+      expect(answered).not.toContain('redirect?')
+      expect((await backend.captureConversation()).data.messages).toHaveLength(2)
+    } finally {
+      server.closeAllConnections()
+      server.close()
+    }
+  }, 30_000)
 
   it('says why the agent stopped', async () => {
     await writeFile(

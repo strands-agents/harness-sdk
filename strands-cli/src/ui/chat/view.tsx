@@ -419,8 +419,9 @@ function ChatViewContent({
   const commandDeckHeight = composerStatusRows + restingEditorHeight + 2 + devPanelRows
   // A composer panel opens at full size and fades in; its contents carry the only animation.
   const expandedCommandDeckHeight = composerStatusRows + suggestionRows + editorHeight + 2 + devPanelRows
-  // An approval waits on the reader, so the chat ends above it instead of continuing underneath.
-  const reservedDeckHeight = composerPanel?.kind === 'permission' ? expandedCommandDeckHeight : commandDeckHeight
+  // The chat ends above an approval, which waits on the reader, and above a quick question, which is read beside the work.
+  const endsAbovePanel = composerPanel?.kind === 'permission' || composerPanel?.kind === 'question'
+  const reservedDeckHeight = endsAbovePanel ? expandedCommandDeckHeight : commandDeckHeight
   const coveredRows = Math.max(0, expandedCommandDeckHeight - reservedDeckHeight)
   // The dock stays up after a configuration turn ends, until the next prompt starts a turn.
   const configurationTurn = (snapshot.activeTurn ?? snapshot.completedTurns.at(-1))?.entries.some(

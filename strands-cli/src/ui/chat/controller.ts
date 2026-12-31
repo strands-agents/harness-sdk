@@ -69,6 +69,7 @@ import {
 } from '../../session/sessions.js'
 import type { ChatSkillsRuntime, SkillActivation, SkillInfo } from '../../agent/skills.js'
 import type { McpServerInfo } from '../../agent/mcp.js'
+import { quickQuestionPrompt } from '../../agent/quick-question.js'
 import { mcpFailure } from '../mcp-diagnostics.js'
 import { InputKeptError, peerBatchSize, type PeerMessage, type SteeringInput } from '../../agent/messaging.js'
 import { contextWindowStopLimit } from '../../model/context-window.js'
@@ -117,6 +118,7 @@ import {
 import {
   type ChatControllerApi,
   type ChatControllerOptions,
+  type ChatDetailPanel,
   type ChatNotice,
   type ChatErrorOptions,
   type ChatPanel,
@@ -139,7 +141,16 @@ import {
 export * from './types.js'
 
 export const EXIT_WORDS = new Set(['exit', 'quit', '/exit'])
-const LIVE_LOCAL_COMMAND_NAMES = new Set(['help', 'docs', 'settings', 'context', 'model', 'config', 'permissions'])
+const LIVE_LOCAL_COMMAND_NAMES = new Set([
+  'help',
+  'docs',
+  'settings',
+  'context',
+  'model',
+  'config',
+  'permissions',
+  'qq',
+])
 const MAX_PENDING_PEER_MESSAGES = 32
 const MAX_PEER_DELIVERY_ATTEMPTS = 3
 const PEER_RETRY_HINT = 'The agent messages stay queued. They are sent again after your next message.'
@@ -251,6 +262,8 @@ export class ChatController implements ChatControllerApi {
   private _sessionRefresh: Promise<SessionList> | undefined
   private _sessionGeneration = 0
   private _sessionNaming: AbortController | undefined
+  /** The question of `/qq` that waits for its answer, and the panel that shows it. */
+  private _quickQuestion: { panel: string; request: AbortController } | undefined
   private _sessionRename: Promise<unknown> = Promise.resolve()
   private readonly _skills: ChatSkillsRuntime | undefined
   private _skillRefresh: Promise<readonly SkillInfo[]> | undefined
@@ -1962,6 +1975,10 @@ export class ChatController implements ChatControllerApi {
   }
 
   private _emit(): void {
+    if (this._quickQuestion && (this._closed || !this._openPanelWithId(this._quickQuestion.panel))) {
+      this._quickQuestion.request.abort()
+      this._quickQuestion = undefined
+    }
     this._snapshot = this._createSnapshot()
     for (const listener of this._listeners) {
       listener()
@@ -2004,6 +2021,9 @@ export class ChatController implements ChatControllerApi {
         this._openUrl(HARNESS_DOCS_URL)
         break
       }
+      case 'qq':
+        void this._askQuickQuestion(parseCommandInvocation(prompt)?.argument ?? '')
+        break
       case 'context':
         this.openContextPanel()
         break
@@ -2520,6 +2540,48 @@ export class ChatController implements ChatControllerApi {
       this._openError('session rename failed', name, errorMessage(error))
     } finally {
       this._finishResourceChange()
+    }
+  }
+
+  /** The panel, also while a permission request covers it. */
+  private _openPanelWithId(id: string): ChatPanel | undefined {
+    return [this._panel, ...this._panelStack].find((panel) => panel?.id === id)
+  }
+
+  private async _askQuickQuestion(question: string): Promise<void> {
+    if (!question) {
+      this._openError(
+        'question required',
+        '/qq',
+        'Write the question behind the command, as in /qq what is left to do?'
+      )
+      return
+    }
+    if (!this._backend.answerQuickQuestion) {
+      this._openError('quick question unavailable', '/qq', 'This connection cannot answer beside the conversation.')
+      return
+    }
+    const { id } = this._openPanel({ kind: 'question', title: oneLine(question), rows: [], answer: 'pending' })
+    const request = new AbortController()
+    this._quickQuestion = { panel: id, request }
+    const show = (answer: NonNullable<ChatDetailPanel['answer']>, text: string): void => {
+      const panel = this._openPanelWithId(id)
+      if (panel?.kind !== 'question') return
+      Object.assign(panel, { answer, body: sanitizeTerminalText(text) })
+      this._emit()
+    }
+    try {
+      const active = this._activeProjector
+      const work = active && { turn: active.snapshot(), elapsedMs: active.elapsedMs }
+      const prompt = quickQuestionPrompt(question, work)
+      const answer = await this._backend.answerQuickQuestion(prompt, request.signal, (text) => show('pending', text))
+      show('complete', answer)
+    } catch (error) {
+      const message = errorMessage(error)
+      const failure = this._turnFailure(message)
+      show('failed', failure === 'other' ? message : `${message}\n\n${TURN_FAILURE_GUIDANCE[failure]}.`)
+    } finally {
+      if (this._quickQuestion?.request === request) this._quickQuestion = undefined
     }
   }
 

@@ -5,7 +5,12 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { fileMarker } from '../../src/terminal/composer.js'
 import { ChatController } from '../../src/ui/chat/controller.js'
-import type { DevChatCommand, DevChatCommandContext, DevChatPanelView } from '../../src/ui/chat/controller.js'
+import type {
+  DevChatCommand,
+  DevChatCommandContext,
+  DevChatPanelView,
+  NewChatPanel,
+} from '../../src/ui/chat/controller.js'
 import { ConversationManager } from '../../src/ui/chat/conversations.js'
 import {
   type ChatAttachment,
@@ -3660,6 +3665,83 @@ describe('ChatController', () => {
       expect(controller.getSnapshot().completedTurns).toMatchObject([{ prompt: 'typed meanwhile', status: 'complete' }])
     )
     expect(controller.getSnapshot().queuedPrompts).toEqual([])
+  })
+
+  describe('/qq', () => {
+    function asking() {
+      const target = backend(async function* () {
+        yield { type: 'toolStart', toolUseId: '1', name: 'shell', input: { command: 'npm test' } }
+        await finished
+        return { stopReason: 'endTurn' }
+      })
+      let finish = (): void => {}
+      const finished = new Promise<void>((resolve) => (finish = resolve))
+      const calls: { prompt: string; signal: AbortSignal; say(text: string): void; end(text: string): void }[] = []
+      target.answerQuickQuestion = (prompt, signal, say) =>
+        new Promise((resolve, reject) => {
+          calls.push({ prompt, signal, say, end: resolve })
+          signal.addEventListener('abort', () => reject(new Error('stopped')))
+        })
+      const controller = new ChatController(target)
+      return { controller, calls, finish: () => finish() }
+    }
+
+    it('answers in a panel while the turn goes on, and stays out of the conversation', async () => {
+      const { controller, calls, finish } = asking()
+      const turn = controller.submit('Fix the tests')
+      await vi.waitFor(() => expect(controller.getSnapshot().activeTurn?.entries).toHaveLength(1))
+
+      await controller.submit('/qq which  command runs?')
+
+      expect(controller.getSnapshot()).toMatchObject({
+        status: 'running',
+        queuedPrompts: [],
+        panel: { kind: 'question', title: 'which command runs?', answer: 'pending' },
+      })
+      expect(calls[0]!.prompt).toContain('npm test')
+      calls[0]!.say('It is')
+      expect(controller.getSnapshot().panel).toMatchObject({ answer: 'pending', body: 'It is' })
+      calls[0]!.end('It is npm test.')
+      await vi.waitFor(() =>
+        expect(controller.getSnapshot().panel).toMatchObject({ answer: 'complete', body: 'It is npm test.' })
+      )
+      controller.dismissPanel()
+      finish()
+      await turn
+      expect(JSON.stringify(controller.getSnapshot().completedTurns)).not.toContain('It is')
+    })
+
+    it('stops the question when its panel closes or another one takes its place', async () => {
+      const { controller, calls } = asking()
+      await controller.submit('/qq first?')
+      await controller.submit('/qq second?')
+      expect(calls.map(({ signal }) => signal.aborted)).toEqual([true, false])
+      expect(controller.getSnapshot().panel).toMatchObject({ title: 'second?', answer: 'pending' })
+
+      controller.dismissPanel()
+      expect(calls[1]!.signal.aborted).toBe(true)
+      expect(controller.getSnapshot().panel).toBeUndefined()
+    })
+
+    it('goes on behind a permission request', async () => {
+      const { controller, calls } = asking()
+      await controller.submit('/qq first?')
+      const panels = controller as unknown as { _pushPanel(panel: NewChatPanel): void; _panelStack: unknown[] }
+      const request = { id: '1', toolName: 'shell', input: {}, options: [], action: 'ls' }
+      panels._pushPanel({ kind: 'permission', title: 'Permission', rows: [], request })
+      calls[0]!.end('All of it.')
+      await vi.waitFor(() => expect(panels._panelStack).toMatchObject([{ kind: 'question', body: 'All of it.' }]))
+      expect(calls[0]!.signal.aborted).toBe(false)
+    })
+
+    it('says what is wrong with a question that it cannot ask', async () => {
+      const { controller } = asking()
+      await controller.submit('/qq')
+      expect(controller.getSnapshot().panel).toMatchObject({ kind: 'error', title: 'question required' })
+      const other = new ChatController(backend())
+      await other.submit('/qq what is left?')
+      expect(other.getSnapshot().panel).toMatchObject({ kind: 'error', title: 'quick question unavailable' })
+    })
   })
 
   it('shows clearing without a panel and sends what was typed meanwhile when it is over', async () => {

@@ -84,3 +84,20 @@ describe('a choice with consequences', () => {
     expect(calls).toEqual(['voice:install'])
   })
 })
+
+it('sends what is typed beside an answer, and closes the answer', async () => {
+  const { controller, press } = await openPanel({
+    kind: 'question',
+    title: 'What is left?',
+    rows: [],
+    body: 'Only the docs.',
+    answer: 'complete',
+  })
+  const submit = vi.spyOn(controller, 'submit').mockResolvedValue(undefined)
+  await press('Then', ' go')
+  expect(controller.getSnapshot().panel?.kind).toBe('question')
+  clock.now += 5_000
+  await press(ENTER)
+  expect(submit).toHaveBeenCalled()
+  expect(controller.getSnapshot().panel).toBeUndefined()
+})

@@ -159,10 +159,10 @@ export function detailLines(
   })
   const body = panel.activity
     ? activityDetailLines(panel.activity, width, palette)
-    : (panel.wrapWords
+    : (panel.wrapWords || panel.kind === 'question'
         ? wrapWords(panel.body ?? '', width)
         : wrapCells(normalizeDetailText(panel.body ?? ''), Math.max(1, width))
-      ).map((text) => ({ text }))
+      ).map((text) => (panel.answer === 'failed' ? { text, color: palette.error } : { text }))
   return metadata.length > 0 ? [...metadata, { text: '' }, ...body] : body
 }
 

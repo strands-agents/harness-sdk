@@ -149,7 +149,8 @@ export interface TypescriptCalls {
   flush: { input: void; result: void }
   compact: { input: void; result: ChatContextUsage | undefined }
   nameSession: { input: number; result: string }
-  cancelNaming: { input: number; result: void }
+  quickQuestion: { input: { id: number; prompt: string }; result: string }
+  cancelSideCall: { input: number; result: void }
   respondPermission: { input: { requestId: string; optionId?: string; rule?: string }; result: boolean }
   setPermissionMode: { input: CliConfigSnapshot['permissions']['mode']; result: void }
   allowPermission: { input: string; result: void }
@@ -199,6 +200,7 @@ export type TypescriptWorkerMessage =
   | { type: 'permission'; value: ChatPermissionRequest | undefined }
   | { type: 'activity'; id: string; value: BackgroundAgentActivity | undefined }
   | { type: 'consumed'; id: number }
+  | { type: 'quickAnswer'; id: number; text: string }
   | { type: 'usage'; id: number; value: ChatRunResult['usage'] }
   | { type: 'peers'; value: readonly PeerEndpointInfo[] }
   | { type: 'conversation'; value: Snapshot; media: string[] }
@@ -541,6 +543,7 @@ export class TypescriptBackend implements ChatBackend {
   private readonly _disposeListeners = new Set<() => void>()
   private readonly _activityListeners = new Map<string, Set<(activity: BackgroundAgentActivity | undefined) => void>>()
   private readonly _steering = new Map<number, { input: SteeringInput; consumed: () => void }>()
+  private readonly _quickAnswers = new Map<number, (text: string) => void>()
   private readonly _options: Omit<TypescriptInit, 'config'>
   private _sequence = 0
   private _invocation: StreamInvocation | undefined
@@ -868,14 +871,33 @@ export class TypescriptBackend implements ChatBackend {
     }
   }
 
-  async generateSessionName(signal: AbortSignal): Promise<string> {
+  generateSessionName(signal: AbortSignal): Promise<string> {
+    return this._sideCall(signal, (connection, id) => connection.call('nameSession', id))
+  }
+
+  answerQuickQuestion(prompt: string, signal: AbortSignal, onText: (text: string) => void): Promise<string> {
+    return this._sideCall(signal, async (connection, id) => {
+      this._quickAnswers.set(id, onText)
+      try {
+        return await connection.call('quickQuestion', { id, prompt })
+      } finally {
+        this._quickAnswers.delete(id)
+      }
+    })
+  }
+
+  /** A model call beside the turn, which the signal cancels in the process of the agent. */
+  private async _sideCall(
+    signal: AbortSignal,
+    call: (connection: TypescriptConnection, id: number) => Promise<string>
+  ): Promise<string> {
     signal.throwIfAborted()
     const id = ++this._sequence
     const connection = this._connection
-    const cancel = (): void => connection.notify('cancelNaming', id)
+    const cancel = (): void => connection.notify('cancelSideCall', id)
     signal.addEventListener('abort', cancel, { once: true })
     try {
-      return await connection.call('nameSession', id)
+      return await call(connection, id)
     } finally {
       signal.removeEventListener('abort', cancel)
     }
@@ -983,6 +1005,7 @@ export class TypescriptBackend implements ChatBackend {
           for (const listener of listeners) listener(message.value)
         }
       }
+      if (message.type === 'quickAnswer') this._quickAnswers.get(message.id)?.(message.text)
       if (message.type === 'consumed') {
         const item = this._steering.get(message.id)
         this._steering.delete(message.id)

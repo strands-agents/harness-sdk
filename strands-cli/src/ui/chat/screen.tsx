@@ -84,6 +84,7 @@ import {
   initialPanelFilter,
   initialPanelFocus,
   isComposerPanel,
+  typesMessage,
   mouseScrollDirection,
   moveVoiceSelection,
   moveSelection,
@@ -1492,13 +1493,13 @@ export function ChatApp({
 
   /** Returns true for a key that belongs to the message and not to the panel that opened while the user typed it. */
   const keepTyping = useCallback(
-    (character: string, key: Key, panel: ChatPanel['kind'] | undefined): boolean => {
+    (character: string, key: Key, panel: ChatPanel | undefined): boolean => {
       const { guard } = composer
       const typed = isTypedText(character, key)
       const enter = key.return && !typed
       guard.pressed(enter)
-      const covered = panel !== undefined && panel !== 'dev' && panel !== 'error' && guard.typingOn()
-      const asked = panel === 'permission' || (covered && (typed || enter))
+      const covered = panel !== undefined && panel.kind !== 'dev' && !typesMessage(panel) && guard.typingOn()
+      const asked = panel?.kind === 'permission' || (covered && (typed || enter))
       if (typed) guard.typed()
       if (!asked) {
         if (enter || covered) guard.textUsed()
@@ -1517,8 +1518,8 @@ export function ChatApp({
   const handleInput = useCallback(
     (character: string, key: Key): void => {
       const { snapshot, terminalHeight } = viewPropsRef.current
-      // An error covers them.
-      const suggestions = snapshot.panel?.kind === 'error' ? [] : viewPropsRef.current.suggestions
+      // The panel covers them.
+      const suggestions = typesMessage(snapshot.panel) ? [] : viewPropsRef.current.suggestions
       const currentEditor = composer.editor
       const mouse = parseMouseInput(character)
       if (mouse) {
@@ -1544,21 +1545,20 @@ export function ChatApp({
       const scrollPage = Math.max(3, terminalHeight - 8)
       const asked = snapshot.panel?.kind === 'permission'
       if (asked && key.ctrl && transcript.scrollKey(key, scrollPage)) return
-      // Beside an error, the input has the keys that type and the Enter that sends the text.
-      const error = snapshot.panel?.kind === 'error'
+      const beside = typesMessage(snapshot.panel)
       const typed = isTypedText(character, key)
-      const sends = error && key.return && !typed && currentEditor.input.trim() !== ''
+      const sends = beside && key.return && !typed && currentEditor.input.trim() !== ''
       if (sends && !composer.guard.typingOn()) controller.dismissPanel()
       // A list with nothing in it has no search, so typing goes on with the message.
       const list = ['mcp', 'skills', 'sessions'].includes(snapshot.panel?.kind ?? '')
       const leavesList = typed && character.trim() !== '' && list && !searchesList(snapshot.panel)
       if (leavesList) controller.dismissPanel()
-      if (keepTyping(character, key, snapshot.panel?.kind)) return
+      if (keepTyping(character, key, snapshot.panel)) return
       // A sticky panel can hand the keyboard to the input; Tab takes it back.
       const inputHasKeyboard =
         sends ||
         leavesList ||
-        (error && typed) ||
+        (beside && typed) ||
         (snapshot.panel?.kind === 'dev' && snapshot.panel.sticky === true && !panelKeyboard)
       if (snapshot.panel?.kind === 'dev') {
         if (!inputHasKeyboard) return

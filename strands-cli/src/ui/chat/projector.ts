@@ -178,6 +178,10 @@ export class TurnProjector {
     this._turn.agentName = name
   }
 
+  get elapsedMs(): number {
+    return Math.max(0, Date.now() - this._startedAt)
+  }
+
   snapshot(): ChatTurn {
     return {
       id: this._turn.id,
@@ -198,7 +202,7 @@ export class TurnProjector {
   }
 
   private _finishTiming(): void {
-    this._turn.durationMs ??= Math.max(0, Date.now() - this._startedAt)
+    this._turn.durationMs ??= this.elapsedMs
   }
 
   private _reconcileFinalText(type: TextEntry['type'], text: string): void {

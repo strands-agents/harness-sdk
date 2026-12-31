@@ -143,6 +143,11 @@ export function isComposerPanel(kind: ChatPanel['kind'] | undefined): boolean {
   return kind !== undefined && kind !== 'agents' && kind !== 'config' && kind !== 'dev'
 }
 
+/** Beside these panels, the message box has the keys that type and the Enter that sends the text. */
+export function typesMessage(panel: ChatPanel | undefined): boolean {
+  return panel?.kind === 'error' || panel?.kind === 'question'
+}
+
 /** Composer panels that use the prompt editor's accent border instead of drawing their own sections. */
 export function isOutlinedComposerPanel(panel: ChatPanel | undefined): boolean {
   return panel?.kind === 'effort' || panel?.kind === 'context' || panel?.loading === true

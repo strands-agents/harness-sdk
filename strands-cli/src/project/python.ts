@@ -109,6 +109,9 @@ type WorkerMessage =
   /** With a `state` if the agent keeps the input and the finished work of the turn. */
   | { type: 'error'; message: string; state?: PythonState }
 
+/** The whole answer so far, or how it ended. */
+type QuickAnswer = { type: 'quickAnswer'; id: string; text?: string; done?: true; error?: string }
+
 type ToolMessage = { type: 'tool'; id: string; name: string; input: JSONValue }
 
 export interface PythonOptions {
@@ -156,6 +159,10 @@ export class PythonBackend implements ChatBackend {
   private _diagnostics = ''
   private _loadingTimeout: NodeJS.Timeout | undefined
   private _cancelTimeout: NodeJS.Timeout | undefined
+  private readonly _quickAnswers = new Map<
+    string,
+    { onText(text: string): void; resolve(text: string): void; reject(error: Error): void }
+  >()
   /** The open questions of the worker, each of which stands for the agent that asks. */
   private readonly _questions = new Map<string, object>()
 
@@ -180,7 +187,7 @@ export class PythonBackend implements ChatBackend {
           !message ||
           typeof message !== 'object' ||
           !('type' in message) ||
-          !['starting', 'ready', 'event', 'authorize', 'withdraw', 'result', 'error', 'tool'].includes(
+          !['starting', 'ready', 'event', 'authorize', 'withdraw', 'result', 'error', 'tool', 'quickAnswer'].includes(
             String(message.type)
           )
         ) {
@@ -188,6 +195,10 @@ export class PythonBackend implements ChatBackend {
         }
         if (message.type === 'tool') {
           void this._callTool(message as ToolMessage)
+          return
+        }
+        if (message.type === 'quickAnswer') {
+          this._takeQuickAnswer(message as QuickAnswer)
           return
         }
         const received = message as WorkerMessage
@@ -644,6 +655,31 @@ export class PythonBackend implements ChatBackend {
     return policiesAllow(policies, name, input, readsWorkspace)
   }
 
+  async answerQuickQuestion(prompt: string, signal: AbortSignal, onText: (text: string) => void): Promise<string> {
+    signal.throwIfAborted()
+    const id = randomUUID()
+    const cancel = (): void => {
+      if (!this._failure) this._send({ type: 'cancelQuickQuestion', id })
+    }
+    signal.addEventListener('abort', cancel, { once: true })
+    try {
+      return await new Promise<string>((resolve, reject) => {
+        this._quickAnswers.set(id, { onText, resolve, reject })
+        this._send({ type: 'quickQuestion', id, prompt })
+      })
+    } finally {
+      this._quickAnswers.delete(id)
+      signal.removeEventListener('abort', cancel)
+    }
+  }
+
+  private _takeQuickAnswer({ id, text = '', done, error }: QuickAnswer): void {
+    const waiting = this._quickAnswers.get(id)
+    if (error !== undefined) waiting?.reject(new Error(sanitizeTerminalText(error)))
+    else if (done) waiting?.resolve(sanitizeTerminalText(text))
+    else waiting?.onText(sanitizeTerminalText(text))
+  }
+
   private async _callTool({ id, name, input }: ToolMessage): Promise<void> {
     let reply: { ok: boolean; text: string }
     try {
@@ -701,6 +737,7 @@ export class PythonBackend implements ChatBackend {
       if (!this._disposed) this.onStop?.(error)
     }
     this._permissions.cancelAll()
+    for (const { reject } of this._quickAnswers.values()) reject(this._failure)
     this._wake?.()
   }
 

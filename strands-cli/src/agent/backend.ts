@@ -23,6 +23,7 @@ import { projectAgentEvent, projectAgentResult } from './events.js'
 import { dropPendingInterrupt } from './interventions.js'
 import { InputKeptError, peerMessage, type LiveSteering, type PeerMessage, type SteeringInput } from './messaging.js'
 import type { CedarPermissions, ToolPermissionBroker } from './permissions.js'
+import { answerQuickQuestion } from './quick-question.js'
 import { ShellRunner } from './shell.js'
 import type {
   ChatBackend,
@@ -243,6 +244,10 @@ export class StrandsChatBackend implements ChatBackend {
       throw new Error('The model did not return a three-word name. Try /sessions rename again.')
     }
     return name
+  }
+
+  answerQuickQuestion(prompt: string, cancelSignal: AbortSignal, onText: (text: string) => void): Promise<string> {
+    return answerQuickQuestion(this._runtime.agent, prompt, cancelSignal, onText)
   }
 
   forkState(): ChatForkState {

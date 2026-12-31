@@ -3,6 +3,7 @@ import { type DOMElement } from '#ink'
 import stringWidth from 'string-width'
 import { type ChatPanelRow, type ChatPanel, type ChatSettings } from '../chat/controller.js'
 import { type ChatContextUsage } from '../../agent/types.js'
+import { useSpinner } from '../animation.js'
 import { PanelHelpFooter, panelModelId } from '../footer.js'
 import { badgeColor, LoadingList, PanelSearchHeader, TONE_COLORS, type PanelRowsProps, PanelSection } from './shared.js'
 import { SettingsControl, SettingsPicker } from './settings.js'
@@ -161,12 +162,14 @@ export function DetailPanel({
   width,
   height,
   scroll,
+  animate,
   onElement,
 }: {
   panel: ChatDetailPanel
   width: number
   height: number
   scroll: number
+  animate: boolean
   onElement?: (element: DOMElement | null) => void
 }): ReactElement {
   const palette = useTheme()
@@ -176,22 +179,31 @@ export function DetailPanel({
   const boundedScroll = Math.max(0, Math.min(scroll, maximum))
   const start = panel.followTail ? maximum - boundedScroll : boundedScroll
   const end = Math.min(body.length, start + capacity)
-  const header = (
-    <Text dimColor wrap="truncate-end">
-      {panel.title}
-    </Text>
-  )
+  const pending = panel.answer === 'pending'
+  const meta =
+    maximum > 0
+      ? `${start + 1}-${end} / ${body.length}`
+      : panel.kind === 'question' && width >= 60
+        ? 'stays out of the chat'
+        : undefined
+  const spinner = useSpinner(pending, animate)
+  const header =
+    panel.kind === 'question' ? (
+      <Text wrap="truncate-end">
+        <Text color={palette.accent}>{pending ? spinner : '?'} </Text>
+        <Text bold>{panel.title}</Text>
+      </Text>
+    ) : (
+      <Text dimColor wrap="truncate-end">
+        {panel.title}
+      </Text>
+    )
 
   return (
     <Box ref={onElement} width={width} height={height} flexDirection="column" overflow="hidden">
-      <PanelSection
-        focused
-        width={width}
-        height={Math.max(1, height - 1)}
-        header={header}
-        {...(maximum > 0 ? { meta: `${start + 1}-${end} / ${body.length}` } : {})}
-      >
+      <PanelSection focused width={width} height={Math.max(1, height - 1)} header={header} {...(meta ? { meta } : {})}>
         <Box paddingX={1} height={capacity} flexDirection="column" flexShrink={0} overflow="hidden">
+          {pending && !panel.body ? <Text dimColor>Answering…</Text> : null}
           {body.slice(start, end).map((line, index) => (
             <Box key={`${panel.id}-${start + index}`} width="100%">
               <Text
@@ -373,13 +385,14 @@ export function ResourcePanel({
     )
   }
 
-  if (panel.kind === 'detail' || panel.kind === 'help-detail') {
+  if (panel.kind === 'detail' || panel.kind === 'help-detail' || panel.kind === 'question') {
     return (
       <DetailPanel
         panel={panel}
         width={width}
         height={height}
         scroll={detailScroll}
+        animate={settings.animations}
         {...(onPanelElement ? { onElement: onPanelElement } : {})}
       />
     )

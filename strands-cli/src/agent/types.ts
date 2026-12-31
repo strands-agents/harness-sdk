@@ -369,6 +369,8 @@ export interface ChatBackend {
   /** Completes after consumed callbacks; removes and returns all unconsumed input. */
   drainSteering?(): SteeringInput[] | Promise<SteeringInput[]>
   generateSessionName?(cancelSignal: AbortSignal): Promise<string>
+  /** Answers beside the conversation, also during a turn. `onText` gets the whole answer so far. */
+  answerQuickQuestion?(prompt: string, cancelSignal: AbortSignal, onText: (text: string) => void): Promise<string>
   forkState?(): ChatForkState
   forkStash?(): Promise<Record<string, JSONValue> | undefined>
   captureConversation?(): Promise<Snapshot>
