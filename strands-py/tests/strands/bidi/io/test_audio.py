@@ -42,6 +42,8 @@ import sys
 import strands.bidi
 
 optional_modules = (
+    "aiortc",
+    "av",
     "aws_sdk_bedrock_runtime",
     "google.genai",
     "prompt_toolkit",

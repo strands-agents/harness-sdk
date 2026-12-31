@@ -104,7 +104,10 @@ bidi-openai = ["openai[realtime]>=3.35.1,<4.0.0"]
 bidi-aec = ["pywebrtc-audio>=0.2.0,<0.3.0", "numpy>=2.0.0,<3.0.0"]
 # Excluded from aggregate extras because PyAudio requires PortAudio as a system level install.
 bidi-pyaudio = ["pyaudio>=0.2.0,<0.3.0"]
-bidi-all = ["strands-agents[a2a,bidi,bidi-aec,bidi-google,bidi-io,docs,otel]"]
+# PyAV 19.1 adds the resampler thread limit and needs Python 3.12; on older Python the extra installs nothing and
+# WebRTCIO raises ImportError.
+bidi-webrtc = ["aiortc>=1.17.1,<2.0.0; python_version>='3.12'", "av>=19.1.0,<20.0.0; python_version>='3.12'"]
+bidi-all = ["strands-agents[a2a,bidi,bidi-aec,bidi-google,bidi-io,bidi-webrtc,docs,otel]"]
 
 all = [
     "strands-agents[a2a,anthropic,bidi-all,cedar,cost-estimator,docs,dogwood,gemini,litellm,llamaapi,mistral,ollama,openai,programmatic-tool-caller,writer,sagemaker,otel,web-fetch]"
@@ -269,6 +272,8 @@ ignore_missing_imports = false
 
 [[tool.mypy.overrides]]
 module = [
+    "aiortc.*",
+    "av.*",
     "aws_sdk_bedrock_runtime.*",
     "cedarpy",
     "cedar_mcp_schema_generator",

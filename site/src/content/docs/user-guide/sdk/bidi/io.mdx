@@ -1,6 +1,6 @@
 ---
 title: I/O Streams
-description: "Connect microphones, speakers, terminals, and WebSockets to BidiAgent. Combine input and output streams, configure audio, and build custom adapters."
+description: "Connect microphones, speakers, terminals, browsers, and WebSockets to BidiAgent. Combine input and output streams, configure audio, and build custom adapters."
 languages: [python]
 unsupportedLanguages: [TypeScript, Rust]
 sidebar:
@@ -12,6 +12,7 @@ sourceLinks:
   - path: strands-py/src/strands/bidi/io/audio.py
   - path: strands-py/src/strands/bidi/io/configs.py
   - path: strands-py/src/strands/bidi/io/console/_io.py
+  - path: strands-py/src/strands/bidi/io/webrtc.py
   - path: strands-py/src/strands/bidi/_audio/processor.py
 redirectFrom:
   - docs/user-guide/sdk/bidirectional-streaming/io
@@ -48,7 +49,7 @@ When the timeout expires, `asyncio.wait_for()` cancels the run. It waits for the
 
 Your application can also cancel the task running `run()` when a user presses a stop button or a client disconnects. To let users end the conversation through a tool, see [End the conversation by voice](quickstart.mdx#end-the-conversation-by-voice).
 
-The following sections show how to use Strands' built-in `AudioIO` and `ConsoleIO` for audio and terminal interactions.
+The following sections show how to use Strands' built-in `AudioIO`, `ConsoleIO`, and `WebRTCIO` for audio, terminal, and browser interactions.
 
 ## Audio I/O
 
@@ -175,6 +176,115 @@ asyncio.run(main())
 ```
 
 `audio_io.output()` handles both playback and the shared console display, so register it as the only output for those destinations.
+
+## WebRTC I/O
+
+Use [`WebRTCIO`](@api/python/strands.bidi.io#strands.bidi.io.WebRTCIO) to talk to an agent from a browser. The browser sends microphone audio to your server over a WebRTC connection, and `WebRTCIO` sends the agent's speech back. `WebRTCIO` queues the speech on your server and sends it at playback speed, so on [barge-in](events.mdx#barge-in-1) it clears the queue and the browser stops playing the interrupted response at once.
+
+A data channel labeled `strands` carries text both ways. Each text message the browser sends on it reaches the agent as typed input, and the agent's [transcript events](events.mdx#transcripts) come back on it as JSON. Other data channels are left to your application.
+
+`WebRTCIO` uses [aiortc](https://aiortc.readthedocs.io/) and requires Python 3.12 or later. Install the SDK with WebRTC support and a web server:
+
+```bash
+pip install "strands-agents[bidi,bidi-webrtc]" fastapi "uvicorn[standard]"
+```
+
+Your application owns the peer connection. It exchanges the session description with the browser, configures ICE servers, and closes the connection. Create `WebRTCIO` before answering the browser's offer so that the answer includes the agent's audio track. Save the following as `server.py`:
+
+```python
+import asyncio
+
+from aiortc import MediaStreamError, RTCPeerConnection, RTCSessionDescription
+from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
+
+from strands.bidi.agent import BidiAgent
+from strands.bidi.io import WebRTCIO
+
+app = FastAPI()
+conversations: set[asyncio.Task] = set()
+
+
+async def converse(peer_connection: RTCPeerConnection, webrtc_io: WebRTCIO) -> None:
+    agent = BidiAgent()
+    try:
+        await agent.run(inputs=[webrtc_io.input()], outputs=[webrtc_io.output()])
+    except MediaStreamError:
+        pass  # The browser hung up.
+    finally:
+        await peer_connection.close()
+
+
+@app.post("/offer")
+async def offer(description: dict[str, str]) -> dict[str, str]:
+    peer_connection = RTCPeerConnection()
+    webrtc_io = WebRTCIO(peer_connection)
+    await peer_connection.setRemoteDescription(RTCSessionDescription(sdp=description["sdp"], type="offer"))
+    await peer_connection.setLocalDescription(await peer_connection.createAnswer())
+
+    conversation = asyncio.create_task(converse(peer_connection, webrtc_io))
+    conversations.add(conversation)
+    conversation.add_done_callback(conversations.discard)
+
+    answer = peer_connection.localDescription
+    return {"sdp": answer.sdp, "type": answer.type}
+
+
+app.mount("/", StaticFiles(directory="static", html=True))
+```
+
+The browser needs no Strands code. Save the following as `static/index.html`. It sends the microphone with the browser's echo cancellation on, plays the agent's audio, shows transcripts, sends typed messages, and posts its offer once it has gathered its network candidates:
+
+```html
+<button onclick="start()">Start</button>
+<form onsubmit="event.preventDefault(); channel.send(message.value); message.value = '';">
+  <input id="message" placeholder="Type a message">
+</form>
+<audio id="agent" autoplay></audio>
+<ul id="transcripts"></ul>
+<script>
+  let channel;
+
+  async function start() {
+    const peerConnection = new RTCPeerConnection();
+    peerConnection.ontrack = (event) => {
+      document.getElementById("agent").srcObject = new MediaStream([event.track]);
+    };
+    const microphone = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true } });
+    microphone.getTracks().forEach((track) => peerConnection.addTrack(track, microphone));
+
+    channel = peerConnection.createDataChannel("strands");
+    channel.onmessage = (message) => {
+      const event = JSON.parse(message.data);
+      if (event.type === "bidi_transcript_block") {
+        const item = document.createElement("li");
+        item.textContent = `${event.role}: ${event.transcript}`;
+        document.getElementById("transcripts").append(item);
+      }
+    };
+
+    await peerConnection.setLocalDescription(await peerConnection.createOffer());
+    await new Promise((resolve) => {
+      if (peerConnection.iceGatheringState === "complete") return resolve();
+      peerConnection.onicegatheringstatechange = () => peerConnection.iceGatheringState === "complete" && resolve();
+    });
+    const response = await fetch("/offer", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(peerConnection.localDescription),
+    });
+    await peerConnection.setRemoteDescription(await response.json());
+  }
+</script>
+```
+
+Start the server with `uvicorn server:app`, open `http://localhost:8000`, and select **Start**. Speak, or type a message and press Enter. Browsers allow microphone access only on `localhost` or HTTPS pages.
+
+When the browser closes the connection, the input stream raises `MediaStreamError` and `run()` ends. If the browser disappears without closing it, aiortc detects the loss after about 30 seconds. To send the browser other events, such as tool calls, add your own output stream and data channel with [custom I/O](#custom-io).
+
+aiortc gathers its network candidates before it returns the answer. By default, it asks Google's public STUN server for the host's public address from each IPv4 address on the host and waits up to 5 seconds for the replies, so one address that can't reach the server delays every answer by 5 seconds. Pass ICE servers that suit your network, such as TURN servers for browsers behind restrictive networks, to `RTCPeerConnection` through an aiortc `RTCConfiguration`; `RTCConfiguration(iceServers=[])` skips STUN. Chrome hides its local addresses behind `.local` names, which aiortc tries to resolve for up to 1 second, so connections from Chrome take about that long.
+
+aiortc handles every audio packet in Python, so one process carries about 30 calls before audio falls behind, and fewer once the model's own traffic is added. Run more processes to serve more calls.
 
 ## Custom I/O
 
