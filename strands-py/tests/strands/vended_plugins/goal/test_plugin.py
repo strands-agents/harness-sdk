@@ -5,9 +5,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from strands import Agent, tool
 from strands.agent.invocation_context import _create_invocation_context
 from strands.hooks.events import AfterInvocationEvent, BeforeInvocationEvent, BeforeModelCallEvent
 from strands.types._snapshot import Snapshot
+from strands.vended_interventions.hitl import HumanInTheLoop
 from strands.vended_plugins.goal import GoalAttempt, GoalLoop, GoalResult, JudgeConfig, ValidationOutcome
 from strands.vended_plugins.goal.judge import JUDGE_SYSTEM_PROMPT, JudgeOutcome, build_judge_prompt
 from tests.fixtures.mocked_model_provider import MockedModelProvider
@@ -808,3 +810,76 @@ class TestRequestLimits:
         await hooks["after"][0](AfterInvocationEvent(agent=agent, invocation_context=request))
 
         assert request.usage == {"turns_taken": 0, "inputTokens": 40, "outputTokens": 5, "totalTokens": 45}
+
+
+# --- Interrupts ---
+
+
+class TestInterrupts:
+    @pytest.mark.parametrize("response, sent_to", [("y", ["alice"]), ("n", [])])
+    def test_waits_for_the_human_before_grading(self, response, sent_to):
+        sent = []
+
+        @tool
+        def send_email(to: str) -> str:
+            """Send an email."""
+            sent.append(to)
+            return "sent"
+
+        tool_use = {"toolUse": {"toolUseId": "t1", "name": "send_email", "input": {"to": "alice"}}}
+        model = MockedModelProvider(
+            [
+                {"role": "assistant", "content": [tool_use]},
+                {"role": "assistant", "content": [{"text": "draft"}]},
+                {"role": "assistant", "content": [{"text": "done"}]},
+            ]
+        )
+        plugin = GoalLoop(goal=lambda message, _: message["content"][0].get("text") == "done", max_attempts=2)
+        agent = Agent(
+            model=model,
+            tools=[send_email],
+            interventions=[HumanInTheLoop()],
+            plugins=[plugin],
+            callback_handler=None,
+        )
+
+        paused = agent("Email Alice")
+
+        assert paused.stop_reason == "interrupt"
+        assert sent == []
+        assert plugin.last_result(agent) is None
+
+        interrupt_id = paused.interrupts[0].id
+        result = agent([{"interruptResponse": {"interruptId": interrupt_id, "response": response}}])
+
+        assert result.stop_reason == "end_turn"
+        assert sent == sent_to
+        assert plugin.last_result(agent) == GoalResult(
+            passed=True,
+            stop_reason="satisfied",
+            attempts=[GoalAttempt(attempt=1, passed=False), GoalAttempt(attempt=2, passed=True)],
+        )
+
+    @pytest.mark.asyncio
+    async def test_keeps_earlier_attempts_across_an_interrupt(self):
+        agent = _make_mock_agent()
+        plugin = GoalLoop(goal=lambda r, a: False, max_attempts=2)
+        hooks = _setup_plugin_with_hooks(plugin, agent)
+
+        hooks["before"][0](BeforeInvocationEvent(agent=agent))
+        await hooks["after"][0](AfterInvocationEvent(agent=agent))
+
+        hooks["before"][0](BeforeInvocationEvent(agent=agent))
+        paused = AfterInvocationEvent(agent=agent, result=MagicMock(stop_reason="interrupt"))
+        await hooks["after"][0](paused)
+        assert paused.resume is None
+        assert plugin.last_result(agent) is None
+
+        hooks["before"][0](BeforeInvocationEvent(agent=agent))
+        await hooks["after"][0](AfterInvocationEvent(agent=agent))
+
+        assert plugin.last_result(agent) == GoalResult(
+            passed=False,
+            stop_reason="max_attempts",
+            attempts=[GoalAttempt(attempt=1, passed=False), GoalAttempt(attempt=2, passed=False)],
+        )
