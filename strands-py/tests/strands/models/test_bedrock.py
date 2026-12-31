@@ -9248,3 +9248,37 @@ def test_format_request_strict_tools_does_not_warn_about_bounds(bedrock_client, 
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         model.format_request(messages, tool_specs=[_strict_tool_spec(schema)])
+
+
+def test_format_request_deduplicates_document_names_across_messages_and_tool_results(model):
+    """Duplicate document names across messages and toolResult blocks are renamed in order without mutating input."""
+
+    def doc(name: str) -> dict:
+        return {"document": {"format": "pdf", "name": name, "source": {"bytes": b"%PDF"}}}
+
+    messages = [
+        {"role": "user", "content": [doc("claim (2)"), doc("claim")]},
+        {"role": "assistant", "content": [{"toolUse": {"toolUseId": "t1", "name": "read", "input": {}}}]},
+        {
+            "role": "user",
+            "content": [
+                {"toolResult": {"toolUseId": "t1", "content": [doc("claim")]}},
+                {"document": {"format": "pdf", "name": "claim", "source": {"location": {"type": "other"}}}},
+                doc("claim"),
+            ],
+        },
+    ]
+
+    formatted = model.format_request(messages)
+
+    formatted_names = [
+        formatted["messages"][0]["content"][0]["document"]["name"],
+        formatted["messages"][0]["content"][1]["document"]["name"],
+        formatted["messages"][2]["content"][0]["toolResult"]["content"][0]["document"]["name"],
+        formatted["messages"][2]["content"][1]["document"]["name"],
+    ]
+    assert formatted_names == ["claim (2)", "claim", "claim (3)", "claim (4)"]
+    # Caller's original messages remain untouched
+    assert messages[0]["content"][1]["document"]["name"] == "claim"
+    assert messages[2]["content"][0]["toolResult"]["content"][0]["document"]["name"] == "claim"
+    assert messages[2]["content"][2]["document"]["name"] == "claim"

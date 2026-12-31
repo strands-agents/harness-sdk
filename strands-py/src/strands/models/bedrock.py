@@ -236,6 +236,29 @@ def _nova_cache_point_positions(
     return positions
 
 
+def _unique_document_name(name: str, taken: set[str]) -> str:
+    """Return a unique document name for Bedrock Converse, recording it in ``taken``.
+
+    Bedrock rejects requests containing duplicate ``document.name`` values across
+    the message list and caps document names at 200 characters. Renaming duplicates
+    in message order preserves earlier names (and prompt-cache prefixes) while
+    using only Bedrock-accepted characters.
+    """
+    if name not in taken:
+        taken.add(name)
+        return name
+    index = 2
+    while True:
+        suffix = f" ({index})"
+        # Bedrock caps document names at 200 characters.
+        candidate = name[: 200 - len(suffix)].rstrip() + suffix
+        if candidate not in taken:
+            break
+        index += 1
+    taken.add(candidate)
+    return candidate
+
+
 def _strip_blank_json_keys(value: Any) -> Any:
     """Drop empty/whitespace-only object keys (recursively) for Bedrock Converse.
 
@@ -1432,6 +1455,7 @@ class BedrockModel(Model):
         filtered_unknown_members = False
         dropped_reasoning_content = False
         skipped_injected = False
+        seen_document_names: set[str] = set()
 
         # Pre-compute the index of the last user message containing text or image content.
         # This ensures guardContent wrapping is maintained across tool execution cycles, where
@@ -1461,7 +1485,9 @@ class BedrockModel(Model):
                     continue
 
                 # Format content blocks for Bedrock API compatibility
-                formatted_content = self._format_request_message_content(content_block)
+                formatted_content = self._format_request_message_content(
+                    content_block, seen_document_names=seen_document_names
+                )
                 if formatted_content is None:
                     continue
 
@@ -1651,7 +1677,9 @@ class BedrockModel(Model):
             logger.warning("Non s3 location sources are not supported by Bedrock | skipping content block")
             return None
 
-    def _format_request_message_content(self, content: ContentBlock) -> dict[str, Any] | None:
+    def _format_request_message_content(
+        self, content: ContentBlock, seen_document_names: set[str] | None = None
+    ) -> dict[str, Any] | None:
         """Format a Bedrock content block.
 
         Bedrock strictly validates content blocks and throws exceptions for unknown fields.
@@ -1659,6 +1687,8 @@ class BedrockModel(Model):
 
         Args:
             content: Content block to format.
+            seen_document_names: Optional set of document names already used in the request;
+                when provided, duplicate document names are renamed in place within the set.
 
         Returns:
             Bedrock formatted content block.
@@ -1695,8 +1725,6 @@ class BedrockModel(Model):
             result = {}
 
             # Handle required fields (all optional due to total=False)
-            if "name" in document:
-                result["name"] = document["name"]
             if "format" in document:
                 result["format"] = "txt" if document["format"] in ("json", "xml") else document["format"]
 
@@ -1711,6 +1739,14 @@ class BedrockModel(Model):
                 elif "bytes" in source:
                     formatted_document_source = {"bytes": source["bytes"]}
                 result["source"] = formatted_document_source
+
+            if "name" in document:
+                doc_name = document["name"]
+                result["name"] = (
+                    _unique_document_name(doc_name, seen_document_names)
+                    if seen_document_names is not None
+                    else doc_name
+                )
 
             # Handle optional fields
             if "citations" in document and document["citations"] is not None:
@@ -1803,7 +1839,8 @@ class BedrockModel(Model):
                         formatted_content.append({"json": json_value})
                 else:
                     formatted_message_content = self._format_request_message_content(
-                        cast(ContentBlock, tool_result_content)
+                        cast(ContentBlock, tool_result_content),
+                        seen_document_names=seen_document_names,
                     )
                     if formatted_message_content is None:
                         continue
