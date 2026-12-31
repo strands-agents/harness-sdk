@@ -179,6 +179,8 @@ export interface DevChatCommand {
 export interface ChatPanelRow {
   label: string
   description: string
+  /** What a search looks in, instead of all the text of the row. */
+  searchText?: string
   columns?: readonly string[]
   value?: string
   section?: string

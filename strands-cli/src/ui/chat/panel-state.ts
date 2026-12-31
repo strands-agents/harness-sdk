@@ -321,6 +321,7 @@ export function sanitizePanelRow(row: ChatPanelRow): ChatPanelRow {
   return {
     label: sanitizeTerminalText(row.label),
     description: sanitizeTerminalText(row.description),
+    ...(row.searchText !== undefined ? { searchText: row.searchText } : {}),
     ...(row.columns ? { columns: row.columns.map(sanitizeTerminalText) } : {}),
     ...(row.value !== undefined ? { value: sanitizeTerminalText(row.value) } : {}),
     ...(row.bold !== undefined ? { bold: row.bold } : {}),
@@ -566,6 +567,8 @@ export function permissionSettingsRows(
     return {
       label: toolName,
       description: permissionToolDescription(allowed, toolDescription),
+      // The descriptions are written for the model and name other tools.
+      searchText: toolName,
       ...(custom ? { value: `permissions:tool:${encodeURIComponent(toolName)}` } : {}),
       control: { kind: 'toggle', checked: allowed },
     }

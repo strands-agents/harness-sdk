@@ -436,7 +436,10 @@ export function filterPanelRows(
     (row) =>
       (filter === 'all' || row.filter === filter) &&
       (!normalized ||
-        `${row.label} ${row.description} ${row.badge?.text ?? ''} ${row.columns?.join(' ') ?? ''} ${row.section ?? ''}`
+        (
+          row.searchText ??
+          `${row.label} ${row.description} ${row.badge?.text ?? ''} ${row.columns?.join(' ') ?? ''} ${row.section ?? ''}`
+        )
           .toLowerCase()
           .includes(normalized))
   )

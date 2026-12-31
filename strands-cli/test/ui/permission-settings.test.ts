@@ -6,6 +6,7 @@ import { ConversationManager } from '../../src/ui/chat/conversations.js'
 import { type ChatBackend, type ChatPermissionRequest } from '../../src/agent/types.js'
 import { CliConfigStore } from '../../src/config/store.js'
 import { ChatApp } from '../../src/ui/chat/screen.js'
+import { filterPanelRows } from '../../src/ui/interaction.js'
 import { idleBackend } from '../fixtures/chat-backend.js'
 import { captureFrame, render, ttyInput, ttyOutput } from '../fixtures/terminal.js'
 
@@ -125,6 +126,20 @@ it('shows the permission mode in force after a change in another conversation', 
   await manager.activatePanelRow({ label: '', description: '', value: 'conversation:agent-1' })
   expect(manager.getSnapshot().permissionMode).toBe('bypassPermissions')
   await manager.dispose()
+})
+
+it('finds a tool by its name, not by another tool that its description names', async () => {
+  const tools = [
+    { name: 'read', description: 'Read a file. For a page, use web_fetch.' },
+    { name: 'web_fetch', description: 'Fetch a page' },
+  ]
+  const controller = new ChatController(
+    permissionBackend(CliConfigStore.memory(), { info: () => ({ model: 'test', tools }) })
+  )
+  await controller.submit('/permissions')
+  const { rows } = controller.getSnapshot().panel!
+  expect(filterPanelRows(rows, 'web', 'all', false).map(({ label }) => label)).toEqual(['web_fetch'])
+  await controller.dispose()
 })
 
 function permissionBackend(config: CliConfigStore, overrides: Partial<ChatBackend>): ChatBackend {
