@@ -41,7 +41,6 @@ from ..hooks.events import (
     MultiAgentInitializedEvent,
 )
 from ..hooks.registry import HookOrder, HookRegistry
-from ..storage.local_file_storage import LocalFileStorage
 from ..storage.storage import _NAMESPACED, Storage, _NamespacedStorage
 from ..types._snapshot import Snapshot
 from ..types.agent import LocalAgent
@@ -260,8 +259,7 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
             session_id: Unique session identifier. Must not contain path separators.
             storage: Unified storage backend that persists snapshot blobs. When None,
                 resolves from the agent-level ``storage`` during initialization; if no
-                agent-level storage is available, falls back to
-                :class:`~strands.storage.local_file_storage.LocalFileStorage`.
+                agent-level storage is available, initialization raises ``RuntimeError``.
             save_latest_on: For an Agent, when to overwrite ``snapshot_latest``.
                 See :data:`SaveLatestStrategy`.
             bidi_agent_save_latest_on: For a BidiAgent, when to overwrite ``snapshot_latest``.
@@ -422,9 +420,17 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
         Args:
             agent: Agent to restore.
             **kwargs: Additional keyword arguments for future extensibility.
+
+        Raises:
+            RuntimeError: If neither the manager nor the agent provides storage.
         """
         if self._storage is None:
-            raw = agent.storage if agent.storage is not None else LocalFileStorage()
+            if agent.storage is None:
+                raise RuntimeError(
+                    "SnapshotSessionManager requires a storage backend. "
+                    "Provide storage in the constructor or set storage on the Agent."
+                )
+            raw = agent.storage
             self._raw_storage = raw
             self._storage = _resolve_storage(raw)
         if agent.context_manager is not None:
