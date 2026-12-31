@@ -28,14 +28,22 @@ import { logger } from '../../logging/logger.js'
 
 /**
  * Mapping of Gemini finish reasons to SDK stop reasons.
- * Only MAX_TOKENS needs explicit mapping; everything else defaults to endTurn.
+ * Finish reasons not listed here default to endTurn.
  * Gemini has no tool use finish reason, so a function call (the hasToolCalls flag in
- * GoogleStreamState) turns endTurn into toolUse; a truncated turn keeps maxTokens.
+ * GoogleStreamState) turns endTurn into toolUse; a truncated or blocked turn keeps its reason.
  *
  * @internal
  */
 export const FINISH_REASON_MAP: Partial<Record<GeminiFinishReason, StopReason>> = {
   [GeminiFinishReason.MAX_TOKENS]: 'maxTokens',
+  [GeminiFinishReason.SAFETY]: 'guardrailIntervened',
+  [GeminiFinishReason.RECITATION]: 'contentFiltered',
+  [GeminiFinishReason.BLOCKLIST]: 'contentFiltered',
+  [GeminiFinishReason.PROHIBITED_CONTENT]: 'contentFiltered',
+  [GeminiFinishReason.SPII]: 'contentFiltered',
+  [GeminiFinishReason.IMAGE_SAFETY]: 'contentFiltered',
+  [GeminiFinishReason.IMAGE_PROHIBITED_CONTENT]: 'contentFiltered',
+  [GeminiFinishReason.IMAGE_RECITATION]: 'contentFiltered',
 }
 
 // =============================================================================
