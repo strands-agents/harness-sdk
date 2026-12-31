@@ -15,7 +15,7 @@ import { AgentSkills, Skill } from '@strands-agents/sdk/vended-plugins/skills'
 
 import { main, runPlainChat, selectRunMode } from '../../src/cli/run.js'
 import { agentConfig, parseArgs, shouldPersistModelChanges } from '../../src/cli/arguments.js'
-import { invocationAgentForRun, withDiscoveredSkills } from '../../src/cli/invocation.js'
+import { invocationAgentForRun, pythonInvocationOptions, withDiscoveredSkills } from '../../src/cli/invocation.js'
 import * as mcp from '../../src/agent/mcp.js'
 import * as mcpConfig from '../../src/config/mcp.js'
 import { resolveMcpConfig } from '../../src/config/trust.js'
@@ -410,6 +410,26 @@ describe('project invocation', () => {
       })
     }
   )
+
+  it('runs the agent in the --sandbox SSH host', async () => {
+    const invocation = await invocationAgentForRun(
+      parseArgs(['--sandbox', 'ssh://me@dev-box/srv/app']),
+      CliConfigStore.memory(),
+      join(tmpdir(), 'strands-invocation-workspace')
+    )
+    expect(invocation.options.sandbox).toMatchObject({ host: 'me@dev-box', workingDir: '/srv/app' })
+  })
+
+  it('rejects --sandbox for Python agents', async () => {
+    await expect(
+      pythonInvocationOptions(
+        parseArgs(['--sandbox', 'ssh://dev-box']),
+        tmpdir(),
+        { skillDiscovery: false },
+        { paths: [], strictPaths: [] }
+      )
+    ).rejects.toThrow('--sandbox is not supported for Python agents')
+  })
 
   it('shouldUseTheBuiltInAgentWhenTheAgentFlagIsEmptyAndADefaultAgentIsSaved', async () => {
     const workspace = join(tmpdir(), 'strands-invocation-workspace')

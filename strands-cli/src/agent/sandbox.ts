@@ -9,14 +9,48 @@ import {
   type StreamChunk,
 } from '@strands-agents/sdk'
 import { LANGUAGE_PATTERN } from '@strands-agents/sdk/sandbox'
+import { SshSandbox } from '@strands-agents/sdk/sandbox/ssh'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, readdir, stat, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { URL } from 'node:url'
 
 import { isMissingPathError } from '../paths.js'
 import { terminateProcessTree } from '../terminal/process-tree.js'
+
+/**
+ * Build the sandbox named by `--sandbox`: `ssh://[user@]host[:port][/path]`. No path means the login directory,
+ * and `/~/path` is relative to it.
+ */
+export function sandboxFromUrl(value: string): Sandbox {
+  const invalid = new Error(`--sandbox expects a URL like ssh://user@host/path; received ${JSON.stringify(value)}.`)
+  let url: URL
+  let user: string
+  let path: string
+  try {
+    url = new URL(value)
+    user = decodeURIComponent(url.username)
+    path = decodeURIComponent(url.pathname)
+  } catch {
+    throw invalid
+  }
+  if (url.protocol !== 'ssh:') {
+    throw new Error(`--sandbox supports ssh:// URLs; received ${JSON.stringify(value)}.`)
+  }
+  // eslint-disable-next-line no-control-regex
+  if (!url.hostname || /[\u0000-\u001f]/u.test(user + path) || url.search || url.hash) throw invalid
+  if (url.password) throw new Error('--sandbox does not accept SSH passwords; use key-based authentication.')
+  if (url.port === '0') throw new Error('--sandbox port must be between 1 and 65535.')
+  if (/^\/~[^/]/u.test(path)) throw new Error('--sandbox supports /~/ for the login user only.')
+  const hostname = url.hostname.replace(/^\[(.*)\]$/u, '$1')
+  return new SshSandbox({
+    host: user ? `${user}@${hostname}` : hostname,
+    workingDir: path === '' || path === '/~' || path === '/~/' ? '.' : path.startsWith('/~/') ? path.slice(3) : path,
+    ...(url.port ? { port: Number(url.port) } : {}),
+  })
+}
 
 const SIGNAL_CODES: Partial<Record<NodeJS.Signals, number>> = {
   SIGHUP: 1,

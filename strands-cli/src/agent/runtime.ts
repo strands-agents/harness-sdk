@@ -363,6 +363,7 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
       broker: permissionBroker,
       config,
       cwd: workspace,
+      autoAllowWorkspaceReads: sandbox instanceof WorkspaceSandbox,
       ...(options.extension
         ? { policies: DEFAULT_CEDAR_POLICIES + extensionPolicies(options.extension.extension) }
         : {}),

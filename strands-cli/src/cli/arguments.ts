@@ -44,6 +44,7 @@ export interface ParsedArgs {
   memory: string | undefined
   interventions: string | undefined
   mcpConfig: string[]
+  sandbox: string | undefined
 }
 
 export type CliRunMode = 'acp' | 'ink' | 'plain' | 'print'
@@ -150,6 +151,7 @@ const chatProgram = (name: ChatCommandName): Command => {
       "gate tool calls: 'ask', 'smart', a .cedar file path, or a natural-language rule"
     )
     .option('--mcp-config <path>', 'additional MCP configuration file (repeatable)', collect, [])
+    .option('--sandbox <url>', 'run tools and files in a remote sandbox: ssh://[user@]host[:port][/path]')
     .allowExcessArguments(false)
     .exitOverride()
 
@@ -208,6 +210,7 @@ const parseChatArgs = (argv: string[], name: ChatCommandName): ParsedArgs => {
     memory: opts.memory,
     interventions: opts.interventions,
     mcpConfig: opts.mcpConfig,
+    sandbox: opts.sandbox,
   }
 }
 
@@ -244,6 +247,7 @@ function parseUpdateArgs(argv: string[]): ParsedArgs {
     memory: undefined,
     interventions: undefined,
     mcpConfig: [],
+    sandbox: undefined,
   }
 }
 
