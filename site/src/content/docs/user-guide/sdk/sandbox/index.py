@@ -147,6 +147,19 @@ agent("Run the test suite and summarize any failures")
 # --8<-- [end:docker_constructor]
 
 
+# --8<-- [start:docker_private_ranges]
+from strands import Agent
+from strands.sandbox.docker import DockerSandbox
+from strands.vended_tools import make_web_fetch
+
+agent = Agent(
+    sandbox=DockerSandbox("agent-sandbox"),
+    tools=[make_web_fetch(sandbox=True)],
+)
+agent("Summarize the page at http://169.254.169.254/latest/meta-data/")
+# --8<-- [end:docker_private_ranges]
+
+
 # --8<-- [start:ssh_constructor]
 from strands import Agent
 from strands.sandbox.ssh import SshSandbox

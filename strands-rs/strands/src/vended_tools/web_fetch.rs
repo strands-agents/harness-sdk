@@ -37,12 +37,10 @@ pub(crate) const WEB_FETCH_DESCRIPTION_MARKDOWN: &str = concat!(
 
 /// The description of the agentic-mode tool (`WEB_FETCH_DESCRIPTION_AGENTIC`).
 pub(crate) const WEB_FETCH_DESCRIPTION_AGENTIC: &str = concat!(
-    "Fetches an HTTP(S) URL and answers a prompt about its content. ",
-    "The analyst processes the page directly so the full content never enters ",
-    "the main agent's context. ",
-    "The prompt parameter is required. Long pages are analyzed one window at a time: ",
-    "a truncation marker on the result reports the total length and the offset to pass ",
-    "to ask about the next window."
+    "Fetches an HTTP(S) URL. With a prompt, an analyst reads the page and returns only its answer, ",
+    "keeping the page out of your context. Without one, returns the page as markdown. ",
+    "Long pages are handled one window at a time: a truncation marker on the result reports ",
+    "the total length and the offset to pass for the next window."
 );
 
 const USER_AGENT: &str = "strands-agents-web-fetch/1.0";
@@ -126,10 +124,16 @@ fn input_schema(mode: WebFetchMode) -> JsonSchema {
             "type": "object",
             "properties": {
                 "url": url,
-                "prompt": {"type": "string", "description": "Question or instruction about the page content."},
+                "prompt": {
+                    "description": concat!(
+                        "Question or instruction about the page content. ",
+                        "Leave empty to get the page content itself instead of an answer."
+                    ),
+                    "type": "string"
+                },
                 "offset": offset_schema("ask about")
             },
-            "required": ["url", "prompt"],
+            "required": ["url"],
             "additionalProperties": false
         }),
     }
@@ -163,10 +167,10 @@ pub fn web_fetch() -> FunctionTool {
 ///
 /// The tool GETs `url` (http and https only), reads at most `max_bytes` of the body, decodes it
 /// with the response charset, converts HTML and XML to markdown and takes the window of at most
-/// `max_content_chars` starting at `offset`. In markdown mode that window is the result; in
-/// agentic mode a fresh analyst agent answers `prompt` from it. A truncated window ends with a
-/// marker giving its bounds, the total length and the `offset` of the next window. A body that
-/// contains NUL or largely fails to decode returns a marker such as
+/// `max_content_chars` starting at `offset`. In markdown mode, or in agentic mode with an empty
+/// `prompt`, that window is the result; otherwise a fresh analyst agent answers `prompt` from it.
+/// A truncated window ends with a marker giving its bounds, the total length and the `offset` of
+/// the next window. A body that contains NUL or largely fails to decode returns a marker such as
 /// `[binary image/png, 48,136 bytes; not shown]` instead, without the analyst. The request is
 /// cancelled with the call.
 ///
@@ -228,7 +232,7 @@ async fn run(settings: &Settings, input: &JsonValue, context: &ToolContext) -> s
     let mut reader = InputReader::new(input);
     let url = reader.string("url");
     let prompt = match settings.mode {
-        WebFetchMode::Agentic => reader.string("prompt"),
+        WebFetchMode::Agentic => reader.optional_string("prompt"),
         WebFetchMode::Markdown => None,
     };
     let offset = reader.optional_integer("offset");
@@ -236,15 +240,12 @@ async fn run(settings: &Settings, input: &JsonValue, context: &ToolContext) -> s
     let url = url.unwrap_or_default();
     let offset = offset.unwrap_or_default();
     let signal = context.cancel_signal();
-    if settings.mode == WebFetchMode::Markdown {
+    let prompt = prompt.unwrap_or_default();
+    if settings.mode == WebFetchMode::Markdown || prompt.trim().is_empty() {
         return Ok(match page_window(settings, url, offset, signal).await? {
             Page::Window(window) => append_marker(&window, &window.text, true),
             Page::Marker(marker) => marker,
         });
-    }
-    let prompt = prompt.unwrap_or_default();
-    if prompt.trim().is_empty() {
-        return Err(ToolError::msg("web_fetch: agentic mode requires a non-empty prompt."));
     }
     let model = settings
         .model
