@@ -6,6 +6,7 @@ import {
   MessageAddedEvent,
   AfterInvocationEvent,
   AfterModelCallEvent,
+  BeforeModelCallEvent,
   HookableEvent,
   type HookableEventConstructor,
   type HookCallback,
@@ -16,6 +17,7 @@ import { SlidingWindowConversationManager } from '../../conversation-manager/sli
 import { Message, TextBlock } from '../../types/messages.js'
 import type { MessageData } from '../../types/messages.js'
 import { MockMessageModel } from '../../__fixtures__/mock-message-model.js'
+import { TestModelProvider } from '../../__fixtures__/model-test-helpers.js'
 import { ContextInjector } from '../../vended-plugins/context-injector/plugin.js'
 import {
   createMockAgent as createMockAgentWithHooks,
@@ -788,6 +790,43 @@ describe('SessionManager', () => {
         location: { sessionId: 'test-session', scope: 'agent', scopeId: 'test-agent' },
       })
       expect(snapshot).toBeNull()
+    })
+
+    // A redaction rewrites snapshot_latest only; an immutable snapshot keeps what it held (#6283).
+    it('leaves an immutable snapshot as written when a redaction rewrites snapshot_latest', async () => {
+      const model = new TestModelProvider(async function* () {
+        yield { type: 'modelMessageStartEvent', role: 'assistant' }
+        yield { type: 'modelContentBlockStartEvent' }
+        yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text: 'Blocked.' } }
+        yield { type: 'modelContentBlockStopEvent' }
+        yield { type: 'modelMessageStopEvent', stopReason: 'guardrailIntervened' }
+        yield { type: 'modelRedactionEvent', inputRedaction: { replaceContent: '[User input redacted.]' } }
+      })
+      sessionManager = new SessionManager({ sessionId: 'test-session', storage: { snapshot: storage } })
+      const agent = new Agent({ model, sessionManager, id: 'test-agent', printer: false })
+      agent.addHook(BeforeModelCallEvent, async () => {
+        await sessionManager.saveSnapshot({ target: agent, isLatest: false })
+      })
+      const location = { sessionId: 'test-session', scope: 'agent', scopeId: 'test-agent' } as const
+
+      await agent.invoke('sensitive prompt')
+
+      const checkpointIds = await storage.listSnapshotIds({ location })
+      expect(checkpointIds).toStrictEqual([expect.any(String)])
+      const checkpoint = await storage.loadSnapshot({ location, snapshotId: checkpointIds[0]! })
+      const latest = await storage.loadSnapshot({ location })
+      expect(checkpoint?.data.messages).toStrictEqual([
+        { role: 'user', content: [{ text: 'sensitive prompt' }], trackingId: expect.any(String) },
+      ])
+      expect(latest?.data.messages).toStrictEqual([
+        { role: 'user', content: [{ text: '[User input redacted.]' }], trackingId: expect.any(String) },
+        { role: 'assistant', content: [{ text: 'Blocked.' }], trackingId: expect.any(String) },
+      ])
+
+      await sessionManager.restoreSnapshot({ target: agent, snapshotId: checkpointIds[0]! })
+      expect(agent.messages.map((message) => message.toJSON())).toStrictEqual([
+        { role: 'user', content: [{ text: 'sensitive prompt' }], trackingId: expect.any(String) },
+      ])
     })
   })
 })
