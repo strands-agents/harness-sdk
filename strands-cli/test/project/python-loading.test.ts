@@ -21,6 +21,7 @@ import { bindExistingAgent } from '../../src/dev/create.js'
 import type { ConversationManager } from '../../src/ui/chat/conversations.js'
 import { pythonExecutable as python } from '../fixtures/python-runtime.js'
 import { pythonEnvironment } from '../fixtures/python-runtime.js'
+import { attachedImage } from '../fixtures/attached-image.js'
 import { temporaryDirectory } from '../fixtures/tempdir.js'
 
 const baseSource = `from strands import tool
@@ -233,6 +234,8 @@ ${(name === 'memory store'
     const messages = async (chat: ConversationManager): Promise<unknown> =>
       (await chat.captureConversations()).entries[0]!.conversation.snapshot.data.messages
     const chat = await openChat()
+    const image = attachedImage()
+    await chat.submit({ text: `${image.marker}{"tool":"status"}`, attachments: [image] })
     await chat.submit('{"tool":"status"}')
     const before = await messages(chat)
 

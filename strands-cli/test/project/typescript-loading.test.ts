@@ -20,6 +20,7 @@ import { createTypescriptChat } from '../../src/ui/chat/runtime.js'
 import { bindExistingAgent } from '../../src/dev/create.js'
 
 import { projectOptions } from '../../src/project/typescript.js'
+import { attachedImage } from '../fixtures/attached-image.js'
 
 const run = promisify(execFile)
 const loaderUrl = new URL('../../src/project/typescript.ts', import.meta.url).href
@@ -669,10 +670,15 @@ agent.model = new ScriptedToolModel()
     const chat = await openChat()
     let reloaded: typeof chat | undefined
     try {
+      const image = attachedImage()
+      await chat.submit({ text: image.marker, attachments: [image] })
       await chat.submit('first')
+      const conversation = await chat.captureConversations()
       await stopAgent(chat)
 
-      reloaded = await openChat(await chat.captureConversations())
+      const kept = await chat.captureConversations()
+      expect(kept.entries[0]!.conversation.snapshot.data).toEqual(conversation.entries[0]!.conversation.snapshot.data)
+      reloaded = await openChat(kept)
       await reloaded.submit('second')
       expect(lastTurn(reloaded)).toContain('first|second')
 

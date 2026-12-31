@@ -42,6 +42,7 @@ import {
 } from '../model/selection.js'
 import { terminateProcessTree } from '../terminal/process-tree.js'
 import { errorMessage, lastOutput, sanitizeTerminalText } from '../terminal/text.js'
+import { withMedia } from './conversation-copy.js'
 import type { ImportedAgentProject } from './import.js'
 
 /** @internal */
@@ -200,7 +201,8 @@ export type TypescriptWorkerMessage =
   | { type: 'consumed'; id: number }
   | { type: 'usage'; id: number; value: ChatRunResult['usage'] }
   | { type: 'peers'; value: readonly PeerEndpointInfo[] }
-  | { type: 'conversation'; value: Snapshot }
+  | { type: 'conversation'; value: Snapshot; media: string[] }
+  | { type: 'media'; id: string; value: object }
   | { type: 'configuration'; value: TypescriptSetupChange }
   | { type: 'configurationDiscarded' }
 
@@ -239,6 +241,7 @@ class TypescriptConnection {
   private _failure: Error | undefined
   /** The conversation as it was when the agent last answered. */
   private _conversation!: Snapshot
+  private readonly _media = new Map<string, object>()
   private _disposal: Promise<void> | undefined
 
   constructor(
@@ -311,7 +314,8 @@ class TypescriptConnection {
   }
 
   captureConversation(): Promise<Snapshot> {
-    return this.stopped ? Promise.resolve(this._conversation) : this.call('captureConversation', undefined)
+    if (this.stopped) return Promise.resolve(withMedia(this._conversation, (id) => this._media.get(id)))
+    return this.call('captureConversation', undefined)
   }
 
   call<Operation extends keyof TypescriptCalls>(
@@ -393,7 +397,11 @@ class TypescriptConnection {
       return
     }
     if (message.type === 'metadata') this.metadata = message.value
-    if (message.type === 'conversation') this._conversation = message.value
+    if (message.type === 'media') this._media.set(message.id, message.value)
+    if (message.type === 'conversation') {
+      this._conversation = message.value
+      for (const id of this._media.keys()) if (!message.media.includes(id)) this._media.delete(id)
+    }
     if (message.type === 'tasks') this.tasks = message.value
     if (message.type === 'permission') this.permission = message.value
     if (message.type === 'peers') this._updatePeers(message.value)

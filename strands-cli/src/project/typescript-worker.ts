@@ -1,10 +1,4 @@
-import {
-  Message,
-  type JSONValue,
-  type MessageData,
-  type TextBlockData,
-  type ToolResultBlockData,
-} from '@strands-agents/sdk'
+import { Message, type JSONValue, type MessageData } from '@strands-agents/sdk'
 import { resolve } from 'node:path'
 
 import type { SetupChange } from '../agent/configuration.js'
@@ -22,8 +16,8 @@ import type { DevStateManager } from '../dev/runtime.js'
 import { effortForModel } from '../model/selection.js'
 import { DEFAULT_SESSION_DIR, lastUsedSession, sessionSettings } from '../session/sessions.js'
 import { errorMessage } from '../terminal/text.js'
-import { isRecord } from '../values.js'
 import { prepareArchiveDependencies } from './archive.js'
+import { withoutMedia } from './conversation-copy.js'
 import { agentPrivatePaths } from './export.js'
 import type {
   TypescriptCall,
@@ -62,6 +56,8 @@ const subscriptions: (() => void)[] = []
 const hostRequests = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>()
 const notifications = new Map<string, Notification>()
 let sendingNotifications: Promise<void> | undefined
+/** The media in the copy of the conversation that the chat has. */
+let sentMedia: ReadonlySet<string> = new Set()
 
 function send(message: TypescriptWorkerMessage): Promise<void> {
   return new Promise((resolveSend, reject) => {
@@ -148,30 +144,18 @@ function publishConfiguration(): void {
   publish({ type: 'configuration', value: { token, change: { agentProject: change.agentProject } } })
 }
 
-/** The content with a note such as [image] in place of each block that holds the bytes of media. */
-function withoutMedia<T extends object>(content: readonly T[]): (T | TextBlockData)[] {
-  return content.map((block) => {
-    if ('toolResult' in block) {
-      const result = block.toolResult as ToolResultBlockData
-      return { ...block, toolResult: { ...result, content: withoutMedia(result.content) } }
-    }
-    const [kind, value] = Object.entries(block)[0] ?? []
-    return isRecord(value) && isRecord(value.source) && 'bytes' in value.source ? { text: `[${kind}]` } : block
-  })
-}
-
-/**
- * The chat keeps a copy, so that it can reload the agent after this process has stopped. Reading media would freeze the
- * chat after each turn.
- */
+/** The chat keeps a copy, so that it can reload the agent after this process has stopped. It gets media only once. */
 function publishConversation(): void {
   const snapshot = current().backend.conversationSnapshot()
-  const messages = (snapshot.data.messages as unknown as MessageData[]).map((message) => ({
-    ...message,
-    content: withoutMedia(message.content),
-  }))
+  const media = new Set<string>()
+  const messages = withoutMedia(snapshot.data.messages as unknown as MessageData[], (id, block) => {
+    media.add(id)
+    if (!sentMedia.has(id)) publish({ type: 'media', id, value: block })
+  })
+  sentMedia = media
   publish({
     type: 'conversation',
+    media: [...media],
     value: { ...snapshot, data: { ...snapshot.data, messages: messages as unknown as JSONValue } },
   })
 }

@@ -754,16 +754,18 @@ def display_messages(agent):
     return messages
 
 
-def without_media(content):
-    """The content with a note such as [image] in place of each block that holds the bytes of media."""
+def without_media(content, found):
+    """The content with a note such as [image] in place of each block that holds the bytes of media; found gets them."""
     blocks = []
     for block in content:
         kind = next((kind for kind in ("image", "document", "video", "audio") if kind in block), None)
         if kind and "bytes" in block[kind].get("source", {}):
-            block = {"text": f"[{kind}]"}
+            media_id = hashlib.sha256(block[kind]["source"]["bytes"]).hexdigest()
+            found[media_id] = block
+            block = {"text": f"[{kind}]", "mediaId": media_id}
         elif "toolResult" in block:
             result = block["toolResult"]
-            block = {"toolResult": {**result, "content": without_media(result.get("content", []))}}
+            block = {"toolResult": {**result, "content": without_media(result.get("content", []), found)}}
         blocks.append(block)
     return blocks
 
@@ -959,6 +961,7 @@ class Runtime:
         self.reload_requested = False
         self.context_estimates = None
         self.context_usage = None
+        self.sent_media = set()
 
     async def build(self, options, snapshot=None, *, resume=False):
         previous = getattr(self, "agent", self.initial_agent)
@@ -1190,13 +1193,19 @@ class Runtime:
         skills = skills_plugin(self.agent)
         active = skills.get_activated_skills(self.agent) if skills else []
         # The chat keeps a copy, so that it can reload the agent after this process has stopped.
-        # Reading media would freeze the chat after each turn.
+        # It gets media only once, because reading it again after each turn would freeze the chat.
         conversation = None
+        media = {}
         with contextlib.suppress(TypeError, ValueError):
-            conversation = self.conversation(media=False)
+            conversation = self.conversation(media)
+        new_media = {
+            key: json.dumps(block, default=encode) for key, block in media.items() if key not in self.sent_media
+        }
+        self.sent_media = set(media)
         return {
             "name": self.agent.name or "Agent",
             **({"conversation": conversation} if conversation else {}),
+            "media": {key: new_media.get(key) for key in media},
             "reconstructable": callable(self.factory),
             "description": self.agent.description or "",
             "model": model,
@@ -1251,11 +1260,11 @@ class Runtime:
             else [],
         }
 
-    def conversation(self, *, media=True):
+    def conversation(self, media=None):
         snapshot = self.agent.take_snapshot(include=["messages", "state", "conversation_manager_state"])
-        if not media:
+        if media is not None:
             for message in snapshot.data["messages"]:
-                message["content"] = without_media(message["content"])
+                message["content"] = without_media(message["content"], media)
         return json.dumps(
             {
                 "scope": snapshot.scope,

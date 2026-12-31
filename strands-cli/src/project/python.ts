@@ -50,6 +50,7 @@ import { terminateProcessTree } from '../terminal/process-tree.js'
 import { errorMessage, lastOutput, sanitizeTerminalText } from '../terminal/text.js'
 import { isRecord } from '../values.js'
 import { prepareArchiveDependencies } from './archive.js'
+import { withMedia } from './conversation-copy.js'
 import type { ImportedAgentProject } from './import.js'
 import { preparePythonRuntime } from './python-runtime.js'
 
@@ -75,6 +76,8 @@ interface PythonState {
   messages: MessageData[]
   /** The snapshot of the conversation as JSON, unless the agent holds something that cannot be sent. */
   conversation?: string
+  /** The media in it, as JSON where the chat did not have it yet. */
+  media: Record<string, string | null>
   tools: { name: string; description: string }[]
   skills: SkillInfo[]
   privatePaths: string[] | null
@@ -136,6 +139,8 @@ export class PythonBackend implements ChatBackend {
   onStop: ChatBackend['onStop']
   private _state!: PythonState
   private readonly _messages: WorkerMessage[] = []
+  /** The media of the last conversation, as JSON. */
+  private _media: ReadonlyMap<string, string> = new Map()
   private readonly _permissions = new ToolPermissionBroker()
   private readonly _commands: Writable
   private _wake: (() => void) | undefined
@@ -187,6 +192,7 @@ export class PythonBackend implements ChatBackend {
           if (question) this._permissions.cancelAll(question)
           return
         }
+        if ('state' in received && received.state) this._keepMedia(received.state.media)
         this._messages.push(received)
         this._wake?.()
       } catch {
@@ -479,7 +485,15 @@ export class PythonBackend implements ChatBackend {
   /** The conversation as it was when the agent last answered. */
   private _savedConversation(failure: Error): ChatConversation['snapshot'] {
     if (!this._state.conversation) throw failure
-    return JSON.parse(this._state.conversation, decodeBytes) as ChatConversation['snapshot']
+    const copy = JSON.parse(this._state.conversation) as ChatConversation['snapshot']
+    return withMedia(copy, (id) => {
+      const block = this._media.get(id)
+      return block ? (JSON.parse(block, decodeBytes) as object) : undefined
+    })
+  }
+
+  private _keepMedia(media: PythonState['media']): void {
+    this._media = new Map(Object.entries(media).map(([id, block]) => [id, block ?? this._media.get(id) ?? '']))
   }
 
   sourceSelection(): ChatConversation['sourceSelection'] {
