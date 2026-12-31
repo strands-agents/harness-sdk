@@ -228,7 +228,9 @@ jobs:
       contents: read
     with:
       ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      local-strands-ts: ${{ needs.detect-changes.outputs.strands-ts-src == 'true' }}
+      # Always from source: the teams module reads SDK internals that are ahead of the published
+      # package, so a published peer cannot satisfy this build.
+      local-strands-ts: true
 
   rust:
     name: Rust

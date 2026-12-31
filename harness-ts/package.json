@@ -21,6 +21,10 @@
     "./internal": {
       "types": "./dist/src/internal.d.ts",
       "default": "./dist/src/internal.js"
+    },
+    "./teams": {
+      "types": "./dist/src/teams/index.d.ts",
+      "default": "./dist/src/teams/index.js"
     }
   },
   "scripts": {

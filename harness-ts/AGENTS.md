@@ -31,6 +31,7 @@ harness-ts/
 │   ├── builtin-tools.ts  # resolveBuiltinTools(): list (pin) or mapping (edits) -> one resolved record
 │   ├── tools/         # harness-authored built-in tools: web-fetch.ts
 │   ├── plugins/       # built-in feature plugins: todos.ts, environment.ts
+│   ├── teams/         # `@strands-agents/harness/teams`: createTeam() and the roster it drives
 │   ├── index.ts       # public barrel export
 │   ├── internal.ts    # `@strands-agents/harness/internal`: plumbing for the CLI (resolve*, normalize*)
 │   └── tsconfig.json  # build project config (emits to ../dist)
@@ -89,3 +90,31 @@ npm run check        # lint + format:check + type-check + test:coverage
 - **Verifying model resolution in tests** needs dummy API keys for the non-Bedrock providers. `test/setup.ts` sets
   `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_API_KEY` because those SDK constructors read them at construction
   time.
+
+## Conventions specific to `src/teams/`
+
+`createTeam` makes one harness agent the lead of a team it staffs at runtime. It owns very little: it assembles
+harnesses, points `Todos` and `MessageBoard` at one `Storage` backend, and adds the tools that need a roster. Anything a
+member could do without knowing a team exists belongs in an SDK plugin instead — that layering is load-bearing.
+
+- **A teammate never gets `spawn_teammate`.** That keeps the lead the only coordinator and stops a team from recursively
+  staffing itself. `createTeammateTools` is the enforcement point.
+- **Membership is resolved per call, from `context.agent`.** One tool set and one `TeamInbox` serve the whole team;
+  `Team.memberOf(context.agent)` decides which member is acting and whether the caller is one at all. This is
+  load-bearing twice over. It keeps sender identity off the model's input, so no member can write as another. And it is
+  the only thing standing between the team and the `subagent` delegates the harness rebuilds from a member's tools and
+  plugins: a delegate holds the same tool objects but is not on the roster, so every tool refuses it and the inbox gives
+  it nothing. Never key a team decision on a name the model supplied, and never bake one member's name into a tool.
+- **Mail is delivered durably; standing context is not.** A message is said once and must stay said, so it rides a tool
+  result (or the prompt of the next turn) and enters the conversation history. The roster, the task list, and the board
+  index ride a `ContextInjector`, which replaces its block on every call — right for a current view, wrong for a
+  message. Moving mail onto the injector is a regression; it would be visible for exactly one request.
+- **The board's index rides on every model call; its bodies do not.** A standing reminder carries subject, author, and
+  claim only, capped at the most recent entries. Anything that would put a teammate's prose into every other teammate's
+  context window is a regression.
+- **One plugin instance per team, not per member.** `Todos` and `MessageBoard` keep their state in the backend, so a
+  second instance over the same key adds only a second write queue in front of it — which is how two members' concurrent
+  writes lose one of them.
+- **Only one SDK internal is in play.** `_resolveSpecs` and `_toSchemaProperties` come from
+  `@strands-agents/sdk/internal`, which exists for first-party packages that build their own spawning tools. Do not
+  reach for anything else internal; if you need it, export it there deliberately.

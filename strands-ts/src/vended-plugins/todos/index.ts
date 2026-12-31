@@ -1,8 +1,8 @@
 /**
  * Todos plugin for Strands Agents.
  *
- * Provides the {@link Todos} plugin, which gives the agent a `todo_write` tool and re-surfaces the
- * current task list at intervals so a multi-step plan stays in view.
+ * Provides the {@link Todos} plugin, which gives the agent tools for a task list and re-surfaces
+ * that list at intervals so a multi-step plan stays in view.
  *
  * @example
  * ```typescript
@@ -14,4 +14,10 @@
  */
 
 export { Todos } from './plugin.js'
-export type { TodoItem, TodosConfig } from './plugin.js'
+export type { TodosConfig } from './plugin.js'
+
+export type { TodoItem, TodoTools } from './tools.js'
+
+export { TaskList } from './task-list.js'
+export type { TaskListConfig } from './task-list.js'
+export type { Task, TaskExpectation, TaskInput, TaskPatch, TaskState, TaskStatus } from './task.js'

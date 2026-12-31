@@ -297,6 +297,64 @@ const agent = await createHarness({ tools: [researcher.asTool(), reviewer.asTool
 Each specialist is a full `Agent`, so it carries its own model, prompt, and tools. Build them with
 `createHarness` too if you want them to share the harness's defaults.
 
+## Leading a team
+
+A subagent reports back and exits. A **teammate** does not: it is a full harness agent with its own
+context window, kept alive across turns, that messages the lead and its peers, picks work off a
+shared task list, and keeps running until it leaves. Subagents report back; teammates talk to each
+other.
+
+```typescript
+import { createTeam, shutdownTeam } from '@strands-agents/harness/teams'
+
+const lead = await createTeam({ model: 'anthropic/claude-opus-5' })
+
+await lead.invoke(
+  'Spawn three teammates to review src/auth — one on security, one on performance, one on test ' +
+    'coverage. Have them report, then synthesize what they found.'
+)
+
+await shutdownTeam(lead)
+```
+
+Every member is a `createHarness` agent built from the same options, so the whole team inherits the
+model, built-in tools, sandbox, interventions, and MCP servers you configure once. On top of that
+the lead gets `spawn_teammate`, `await_team`, `shutdown_teammate`, and `team_status`; every member
+gets `send_message` and the shared task and board tools; a teammate also gets `leave_team`. A
+teammate never gets `spawn_teammate`, so the lead stays the only coordinator.
+
+Members coordinate over two channels, because they fail in different ways. `send_message` is
+directed at one recipient and reaches a busy teammate mid-task, so use it when you need that member
+to act. `board_post` addresses a _subject_ instead, so telling the whole team something costs one
+call rather than one per peer and still reaches a teammate spawned an hour later. Members see only
+the board's index — subject, author, claim — in their standing reminder; the body arrives when
+someone asks for that subject with `board_read`.
+
+The `team` option configures the team itself:
+
+```typescript
+import { LocalFileStorage } from '@strands-agents/sdk/storage'
+
+const lead = await createTeam({
+  model: 'anthropic/claude-opus-5',
+  team: { maxTeammates: 4, storage: new LocalFileStorage('.team') },
+})
+```
+
+| Option                | Default           | What it does                                  |
+| --------------------- | ----------------- | --------------------------------------------- |
+| `leadName`            | `'lead'`          | Name teammates address the lead by            |
+| `maxTeammates`        | `8`               | Roster size; spawning past it throws          |
+| `awaitTimeoutSeconds` | `300`             | Default `await_team` wait                     |
+| `presets`             | one generic role  | Named roles the lead selects via `agent_type` |
+| `storage`             | `InMemoryStorage` | Backend for the shared task list and board    |
+
+Teams cost significantly more tokens than one session — each teammate is a separate agent with its
+own context window, and every member carries its own standing reminders. They pay off on work that
+genuinely parallelizes (independent modules, competing hypotheses, review from several angles) and
+lose to a single agent on sequential work or same-file edits. Give each teammate a distinct set of
+files.
+
 ## Connecting MCP servers
 
 Point `mcpServers` at a standard `mcpServers` config (a JSON file path, or the mapping inline)
