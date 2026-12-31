@@ -1,5 +1,6 @@
 import json
 import pathlib
+import re
 
 import pytest
 from strands.models._model_info import lookup_model as sdk_lookup_model
@@ -34,7 +35,7 @@ def test_every_spelling_of_a_model_resolves_to_its_entry(model_id):
 
 @pytest.mark.parametrize("model_id", ["gpt-5.4-2026-03-05", "openai.gpt-5.4-2026-03-05"])
 def test_a_dashed_dated_snapshot_resolves_to_its_model(model_id):
-    assert _lookup_model(model_id) is _lookup_model("gpt-5.4")
+    assert _lookup_model(model_id) == _lookup_model("gpt-5.4")
     assert _lookup_model(model_id)["capabilities"]["defaultEffort"] == "medium"
 
 
@@ -42,9 +43,13 @@ def test_an_unknown_model_has_an_empty_entry():
     assert _lookup_model("unknown-model") == {}
 
 
+def _entries() -> dict:
+    data = json.loads(_SHARED.read_text(encoding="utf-8"))
+    return {**data["families"], **data["models"]}
+
+
 def test_every_default_effort_is_an_effort_level():
-    models = json.loads(_SHARED.read_text(encoding="utf-8"))["models"]
-    for model_id, entry in models.items():
+    for model_id, entry in _entries().items():
         level = entry.get("capabilities", {}).get("defaultEffort")
         assert level is None or level in EFFORT_LEVELS[2:], model_id
 
@@ -86,8 +91,53 @@ def _provider_levels(model_id: str) -> tuple[str, ...]:
 
 
 def test_every_default_effort_is_a_level_the_serving_provider_accepts():
-    data = json.loads(_SHARED.read_text(encoding="utf-8"))["models"]
-    for model_id, entry in data.items():
+    for model_id, entry in _entries().items():
         level = entry.get("capabilities", {}).get("defaultEffort")
         if level is not None:
             assert level in _provider_levels(model_id), model_id
+
+
+@pytest.mark.parametrize("model_id", ["claude-opus-5-7", "us.anthropic.claude-sonnet-5-7-v1:0"])
+def test_an_unlisted_claude_model_gets_its_family_limits(model_id):
+    assert _lookup_model(model_id)["limits"] == {"contextWindow": 1_000_000, "maxOutputTokens": 128_000}
+
+
+@pytest.mark.parametrize("model_id", ["gpt-6.4-astra", "us.openai.gpt-6.9-sol-v1:0"])
+def test_an_unlisted_model_gets_its_family_facts(model_id):
+    assert _lookup_model(model_id) == {
+        "limits": {"contextWindow": 1_000_000},
+        "capabilities": {"promptCaching": "cachePoints", "systemPromptPlacement": "message", "defaultEffort": "low"},
+    }
+
+
+def test_entries_override_the_family():
+    assert _lookup_model("gpt-6-luna")["capabilities"]["defaultEffort"] == "medium"
+    assert _lookup_model("openai.gpt-6.1-sol")["limits"] == {"contextWindow": 1_000_000}
+
+
+@pytest.mark.parametrize("model_id", ["gpt-5.9", "my-gpt-6.4"])
+def test_an_id_no_family_fully_matches_stays_unknown(model_id):
+    assert _lookup_model(model_id) == {}
+
+
+def test_a_pattern_with_more_literal_characters_wins(monkeypatch):
+    families = [
+        (re.compile(r"gpt\-.*"), "gpt-*", {"capabilities": {"defaultEffort": "high", "promptCaching": "auto"}}),
+        (re.compile(r"gpt\-7\.1.*"), "gpt-7.1*", {"capabilities": {"defaultEffort": "low"}}),
+    ]
+    monkeypatch.setattr(models, "_FAMILIES", families)
+    assert _lookup_model("gpt-7.1-x") == {"capabilities": {"defaultEffort": "low", "promptCaching": "auto"}}
+    monkeypatch.setattr(models, "_FAMILIES", families[::-1])
+    assert _lookup_model("gpt-7.1-x") == {"capabilities": {"defaultEffort": "low", "promptCaching": "auto"}}
+
+
+def test_lookup_resolves_every_listed_model_to_exactly_its_own_entry():
+    # Entries state every value themselves; a family is only for a model with no entry.
+    changed = {}
+    for model_id, entry in json.loads(_SHARED.read_text(encoding="utf-8"))["models"].items():
+        own = {**entry.get("limits", {}), **entry.get("capabilities", {})}
+        resolved = _lookup_model(model_id)
+        resolved = {**resolved.get("limits", {}), **resolved.get("capabilities", {})}
+        changed.update({(model_id, key): value for key, value in resolved.items() if own.get(key) != value})
+        assert own.keys() <= resolved.keys(), model_id
+    assert changed == {}

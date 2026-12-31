@@ -58,6 +58,9 @@ itself doesn't:
   of its own; extract helpers to flatten control flow, not to name a line or two. Why we measure and how the score
   works: [team/COMPLEXITY.md](./team/COMPLEXITY.md). Check before pushing with `npm run complexity` (or
   `hatch run complexity` from `strands-py/`).
+- **Model data**: `shared/model-info.json` is read by every SDK and harness; follow `shared/README.md` when editing it.
+  Every model entry states all of its own values. A family (`gpt-6*`) is only a stopgap for a model released before it
+  has an entry, never a way to share values between entries.
 - **Branching**: `git checkout -b agent-tasks/{ISSUE_NUMBER}`
 - **Commits**: Use [conventional commits](https://www.conventionalcommits.org/) — `feat:`, `fix:`, `refactor:`, `docs:`,
   etc.

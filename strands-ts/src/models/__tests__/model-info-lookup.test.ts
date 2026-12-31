@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import {
   DEFAULT_CONTEXT_WINDOW_LIMIT,
   lookupChatCompletionsTools,
@@ -8,6 +8,7 @@ import {
   lookupModel,
 } from '../model-info.js'
 import modelInfoData from '../model-info.json' with { type: 'json' }
+import { isNode } from '../../__fixtures__/environment.js'
 
 // Bedrock Converse's image and document types, the widest documented route for Claude and Nova.
 const CLAUDE_MIME_TYPES = [
@@ -40,26 +41,28 @@ describe('shared model info data', () => {
   it('resolves every spelling of a model to its one entry', () => {
     const entry = lookupModel('claude-opus-5-5')
     expect(entry?.limits?.contextWindow).toBe(1_000_000)
-    expect(lookupModel('anthropic.claude-opus-5-5')).toBe(entry)
-    expect(lookupModel('us.anthropic.claude-opus-5-5')).toBe(entry)
-    expect(lookupModel('arn:aws:bedrock:us-west-2:123:inference-profile/global.anthropic.claude-opus-5-5')).toBe(entry)
+    expect(lookupModel('anthropic.claude-opus-5-5')).toEqual(entry)
+    expect(lookupModel('us.anthropic.claude-opus-5-5')).toEqual(entry)
+    expect(lookupModel('arn:aws:bedrock:us-west-2:123:inference-profile/global.anthropic.claude-opus-5-5')).toEqual(
+      entry
+    )
   })
 
   it('resolves a dated snapshot to the undated model', () => {
-    expect(lookupModel('anthropic.claude-opus-5-5-20260401-v1:0')).toBe(lookupModel('claude-opus-5-5'))
-    expect(lookupModel('claude-haiku-4-5@20251001')).toBe(lookupModel('claude-haiku-4-5'))
+    expect(lookupModel('anthropic.claude-opus-5-5-20260401-v1:0')).toEqual(lookupModel('claude-opus-5-5'))
+    expect(lookupModel('claude-haiku-4-5@20251001')).toEqual(lookupModel('claude-haiku-4-5'))
     expect(lookupModel('claude-3-5-haiku-20241022')?.limits?.contextWindow).toBe(200_000)
-    expect(lookupModel('gpt-5.4-2026-03-05')).toBe(lookupModel('gpt-5.4'))
-    expect(lookupModel('gpt-4o-mini-2024-07-18')).toBe(lookupModel('gpt-4o-mini'))
+    expect(lookupModel('gpt-5.4-2026-03-05')).toEqual(lookupModel('gpt-5.4'))
+    expect(lookupModel('gpt-4o-mini-2024-07-18')).toEqual(lookupModel('gpt-4o-mini'))
   })
 
   // Regression test for https://github.com/strands-agents/harness-sdk/issues/6347.
   it('drops a leading provider segment', () => {
-    expect(lookupModel('openai/gpt-5.6')).toBe(lookupModel('gpt-5.6'))
-    expect(lookupModel('openai/gpt-5.6-2026-04-23')).toBe(lookupModel('gpt-5.6'))
-    expect(lookupModel('anthropic/claude-3-7-sonnet-20250219')).toBe(lookupModel('claude-3-7-sonnet-20250219'))
-    expect(lookupModel('openrouter/openai/gpt-4o')).toBe(lookupModel('gpt-4o'))
-    expect(lookupModel('bedrock/openai.gpt-6.1-sol')).toBe(lookupModel('openai.gpt-6.1-sol'))
+    expect(lookupModel('openai/gpt-5.6')).toEqual(lookupModel('gpt-5.6'))
+    expect(lookupModel('openai/gpt-5.6-2026-04-23')).toEqual(lookupModel('gpt-5.6'))
+    expect(lookupModel('anthropic/claude-3-7-sonnet-20250219')).toEqual(lookupModel('claude-3-7-sonnet-20250219'))
+    expect(lookupModel('openrouter/openai/gpt-4o')).toEqual(lookupModel('gpt-4o'))
+    expect(lookupModel('bedrock/openai.gpt-6.1-sol')).toEqual(lookupModel('openai.gpt-6.1-sol'))
   })
 
   it('does not read inherited object keys', () => {
@@ -68,7 +71,7 @@ describe('shared model info data', () => {
   })
 
   it('ignores a trailing Bedrock version suffix', () => {
-    expect(lookupModel('anthropic.claude-3-5-haiku-20241022-v1:0')).toBe(lookupModel('claude-3-5-haiku-20241022'))
+    expect(lookupModel('anthropic.claude-3-5-haiku-20241022-v1:0')).toEqual(lookupModel('claude-3-5-haiku-20241022'))
     expect(lookupModel('us.anthropic.claude-3-5-sonnet-20241022-v2:0')?.limits?.contextWindow).toBe(200_000)
   })
 
@@ -156,7 +159,8 @@ describe('shared model info data', () => {
   it.each([
     ['gpt-6.2-sol', 'message'],
     ['openai.gpt-6.2-astra', 'message'],
-    ['gpt-6.1-sol', undefined],
+    ['gpt-6.1-sol', 'message'],
+    ['gpt-5.4', undefined],
     ['unknown-model', undefined],
   ])('reads the systemPromptPlacement fact for %s from the entry the id resolves to', (modelId, placement) => {
     expect(lookupSystemPromptPlacement(modelId)).toBe(placement)
@@ -173,11 +177,14 @@ describe('shared model info data', () => {
 
   it('has only the fields ModelInfo defines, with the right types, in every entry', () => {
     const data = modelInfoData as Record<string, unknown>
-    expect(Object.keys(data).sort()).toEqual(['$comment', 'defaults', 'models'])
+    expect(Object.keys(data).sort()).toEqual(['$comment', 'defaults', 'families', 'models'])
     expect(data.defaults).toEqual({ limits: { contextWindow: expect.any(Number) } })
+    const families = data.families as Record<string, Record<string, Record<string, unknown>>>
+    for (const pattern of Object.keys(families)) expect(pattern, pattern).toMatch(/^(?=.*\*)[a-z0-9*][a-z0-9.:@*-]*$/)
 
-    for (const [id, entry] of Object.entries(data.models as Record<string, Record<string, Record<string, unknown>>>)) {
-      expect(id, id).toMatch(/^[a-z0-9][a-z0-9.:@-]*$/)
+    const entries = { ...families, ...(data.models as Record<string, Record<string, Record<string, unknown>>>) }
+    for (const [id, entry] of Object.entries(entries)) {
+      if (!Object.hasOwn(families, id)) expect(id, id).toMatch(/^[a-z0-9][a-z0-9.:@-]*$/)
       expect(
         Object.keys(entry).every((key) => ['limits', 'capabilities'].includes(key)),
         id
@@ -210,5 +217,101 @@ describe('shared model info data', () => {
         else throw new Error(`${id}.capabilities.${key} is not a known model info field`)
       }
     }
+  })
+})
+
+const GPT_6_FAMILY = { capabilities: { promptCaching: 'cachePoints' }, limits: { contextWindow: 1_000_000 } }
+
+describe('model info families', () => {
+  it.each([
+    ['claude-opus-5-7', 'claude-opus-5*'],
+    ['us.anthropic.claude-sonnet-5-7-v1:0', 'claude-sonnet-5*'],
+    ['claude-haiku-5-6', 'claude-haiku-5*'],
+    ['claude-fable-5-3', 'claude-fable-5*'],
+    ['claude-mythos-5-3', 'claude-mythos-5*'],
+    ['gemini-3.9-flash', 'gemini-3*'],
+    ['gemini-4-xenon', 'gemini-4*'],
+    ['xai.grok-4.8', 'grok-4*'],
+    ['us.amazon.nova-2-max-v1:0', 'nova-2*'],
+  ])('gives the unlisted %s the whole %s record', (modelId, family) => {
+    const record = modelInfoData.families[family as keyof typeof modelInfoData.families]
+    expect(record).toBeDefined()
+    expect(lookupModel(modelId)).toStrictEqual(record)
+  })
+
+  it.each(['gpt-6.4-astra', 'us.openai.gpt-6.9-sol-v1:0', 'openai/gpt-6.4-luna-2027-01-01'])(
+    'gives the unlisted %s its family facts',
+    (modelId) => {
+      expect(lookupModel(modelId)).toStrictEqual(GPT_6_FAMILY)
+      expect(lookupSystemPromptPlacement(modelId)).toBe('message')
+      expect(lookupChatCompletionsTools(modelId)).toBeUndefined()
+    }
+  )
+
+  it('lets entries override the family and the shorter id', () => {
+    const sol = lookupModelInfo('openai.gpt-6.1-sol')
+    expect(sol.limits?.contextWindow).toBe(1_000_000)
+    expect(sol.capabilities?.acceptedMimeTypes).toStrictEqual(['image/*', 'application/*', 'text/*'])
+    expect(lookupChatCompletionsTools('gpt-6-luna')).toBe('reasoningOff')
+  })
+
+  it.each([
+    'gpt-5.9',
+    'my-gpt-6.4',
+    'unknown-model',
+    'gemini-2.6-flash',
+    'amazon.nova-3-lite-v1:0',
+    'claude-opus-4-9',
+    'xai.grok-5',
+  ])('leaves %s, which no family fully matches, unknown', (modelId) => {
+    expect(lookupModel(modelId)).toBeUndefined()
+  })
+
+  // Browser mode does not apply vi.doMock to the JSON import.
+  it.runIf(isNode)('lets a pattern with more literal characters win', async () => {
+    vi.resetModules()
+    vi.doMock('../model-info.json', () => ({
+      default: {
+        defaults: { limits: { contextWindow: 200_000 } },
+        // Listed narrow first, so the result shows the lookup orders them.
+        families: {
+          'gpt-7.1*': { limits: { contextWindow: 1 } },
+          'gpt-*': { limits: { contextWindow: 2, maxOutputTokens: 3 } },
+        },
+        models: {},
+      },
+    }))
+    try {
+      const { lookupModel: lookup } = await import('../model-info.js')
+      expect(lookup('gpt-7.1-x')).toStrictEqual({ limits: { contextWindow: 1, maxOutputTokens: 3 } })
+      expect(lookup('gpt-7.2-x')).toStrictEqual({ limits: { contextWindow: 2, maxOutputTokens: 3 } })
+    } finally {
+      vi.doUnmock('../model-info.json')
+      vi.resetModules()
+    }
+  })
+
+  // Entries state every value themselves; a family is only for a model with no entry.
+  it('resolves every listed model to exactly its own entry', () => {
+    // Read by other consumers, not by the SDK.
+    const untyped = ['defaultEffort', 'toolUse']
+    const changed: Record<string, unknown> = {}
+    const models = modelInfoData.models as Record<string, { limits?: object; capabilities?: object }>
+    for (const [id, entry] of Object.entries(models)) {
+      const own = Object.fromEntries(
+        Object.entries({ ...entry.capabilities, ...entry.limits }).filter(([key]) => !untyped.includes(key))
+      )
+      const info = lookupModelInfo(id)
+      const resolved: Record<string, unknown> = {
+        ...info.capabilities,
+        ...info.limits,
+        chatCompletionsTools: lookupChatCompletionsTools(id),
+        systemPromptPlacement: lookupSystemPromptPlacement(id),
+      }
+      for (const key of new Set([...Object.keys(own), ...Object.keys(resolved)])) {
+        if (JSON.stringify(resolved[key]) !== JSON.stringify(own[key])) changed[`${id} ${key}`] = resolved[key]
+      }
+    }
+    expect(changed).toStrictEqual({})
   })
 })

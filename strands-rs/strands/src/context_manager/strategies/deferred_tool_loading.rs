@@ -17,7 +17,7 @@ use crate::context_manager::types::{ContextState, ContextStrategy};
 use crate::error::{Error, Result};
 use crate::logging::warn_once;
 use crate::middleware::{ExecuteToolContext, ExecuteToolResult, ExecuteToolStage, InvokeModelStage, StageStream};
-use crate::models::model_info::{default_context_window_limit, lookup_model};
+use crate::models::model_info::{default_context_window_limit, is_listed};
 use crate::models::model_proxy::CallTools;
 use crate::models::{DeferredToolLoading, Model, heuristic_json};
 use crate::tools::{
@@ -487,7 +487,7 @@ fn takes_stubs_by_default(model: &dyn Model) -> bool {
             .get_config()
             .model_info
             .is_none_or(|info| info.capabilities.deferred_tool_loading.is_none())
-        && lookup_model(&model.model_id().unwrap_or_default()).is_none()
+        && !is_listed(&model.model_id().unwrap_or_default())
 }
 
 /// Whether the model defers tools, which only a model that sends every full spec doesn't.

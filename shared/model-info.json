@@ -5,6 +5,222 @@
       "contextWindow": 200000
     }
   },
+  "families": {
+    "gpt-6*": {
+      "limits": {
+        "contextWindow": 1000000
+      },
+      "capabilities": {
+        "promptCaching": "cachePoints",
+        "systemPromptPlacement": "message",
+        "defaultEffort": "low"
+      }
+    },
+    "claude-opus-5*": {
+      "limits": {
+        "contextWindow": 1000000,
+        "maxOutputTokens": 128000
+      },
+      "capabilities": {
+        "promptCaching": "cachePoints",
+        "deferredToolLoading": "native",
+        "acceptedMimeTypes": [
+          "image/png",
+          "image/jpeg",
+          "image/gif",
+          "image/webp",
+          "application/pdf",
+          "text/csv",
+          "application/msword",
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          "application/vnd.ms-excel",
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          "text/html",
+          "text/plain",
+          "text/markdown"
+        ]
+      }
+    },
+    "claude-sonnet-5*": {
+      "limits": {
+        "contextWindow": 1000000,
+        "maxOutputTokens": 128000
+      },
+      "capabilities": {
+        "promptCaching": "cachePoints",
+        "deferredToolLoading": "native",
+        "acceptedMimeTypes": [
+          "image/png",
+          "image/jpeg",
+          "image/gif",
+          "image/webp",
+          "application/pdf",
+          "text/csv",
+          "application/msword",
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          "application/vnd.ms-excel",
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          "text/html",
+          "text/plain",
+          "text/markdown"
+        ]
+      }
+    },
+    "claude-haiku-5*": {
+      "limits": {
+        "contextWindow": 1000000,
+        "maxOutputTokens": 128000
+      },
+      "capabilities": {
+        "promptCaching": "cachePoints",
+        "deferredToolLoading": "native",
+        "acceptedMimeTypes": [
+          "image/png",
+          "image/jpeg",
+          "image/gif",
+          "image/webp",
+          "application/pdf",
+          "text/csv",
+          "application/msword",
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          "application/vnd.ms-excel",
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          "text/html",
+          "text/plain",
+          "text/markdown"
+        ]
+      }
+    },
+    "claude-fable-5*": {
+      "limits": {
+        "contextWindow": 1000000,
+        "maxOutputTokens": 128000
+      },
+      "capabilities": {
+        "promptCaching": "cachePoints",
+        "deferredToolLoading": "native",
+        "acceptedMimeTypes": [
+          "image/png",
+          "image/jpeg",
+          "image/gif",
+          "image/webp",
+          "application/pdf",
+          "text/csv",
+          "application/msword",
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          "application/vnd.ms-excel",
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          "text/html",
+          "text/plain",
+          "text/markdown"
+        ]
+      }
+    },
+    "claude-mythos-5*": {
+      "limits": {
+        "contextWindow": 1000000,
+        "maxOutputTokens": 128000
+      },
+      "capabilities": {
+        "promptCaching": "cachePoints",
+        "deferredToolLoading": "native",
+        "acceptedMimeTypes": [
+          "image/png",
+          "image/jpeg",
+          "image/gif",
+          "image/webp",
+          "application/pdf",
+          "text/csv",
+          "application/msword",
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          "application/vnd.ms-excel",
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          "text/html",
+          "text/plain",
+          "text/markdown"
+        ]
+      }
+    },
+    "gemini-3*": {
+      "limits": {
+        "contextWindow": 1048576
+      },
+      "capabilities": {
+        "acceptedMimeTypes": [
+          "image/png",
+          "image/jpeg",
+          "image/webp",
+          "application/pdf",
+          "application/msword",
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          "application/vnd.ms-excel",
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          "text/html",
+          "text/plain",
+          "text/markdown",
+          "video/x-flv",
+          "video/quicktime",
+          "video/mpeg",
+          "video/mp4",
+          "video/3gpp",
+          "video/webm",
+          "video/x-ms-wmv",
+          "audio/*",
+          "text/csv",
+          "application/json",
+          "application/xml"
+        ]
+      }
+    },
+    "gemini-4*": {
+      "limits": {
+        "contextWindow": 1048576
+      },
+      "capabilities": {
+        "acceptedMimeTypes": [
+          "image/png",
+          "image/jpeg",
+          "image/webp",
+          "application/pdf",
+          "application/msword",
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          "application/vnd.ms-excel",
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          "text/html",
+          "text/plain",
+          "text/markdown",
+          "video/x-flv",
+          "video/quicktime",
+          "video/mpeg",
+          "video/mp4",
+          "video/3gpp",
+          "video/webm",
+          "video/x-ms-wmv",
+          "audio/*",
+          "text/csv",
+          "application/json",
+          "application/xml"
+        ]
+      }
+    },
+    "grok-4*": {
+      "limits": {
+        "contextWindow": 500000
+      },
+      "capabilities": {
+        "deferredToolLoading": "unsupported",
+        "acceptedMimeTypes": ["image/*", "application/*", "text/*"]
+      }
+    },
+    "nova-2*": {
+      "limits": {
+        "contextWindow": 1000000
+      },
+      "capabilities": {
+        "deferredToolLoading": "unsupported"
+      }
+    }
+  },
   "models": {
     "claude-sonnet-4-6": {
       "limits": {
@@ -897,8 +1113,9 @@
         "promptCaching": "cachePoints",
         "chatCompletionsTools": "unsupported",
         "defaultEffort": "low",
-        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"],
-        "deferredToolLoading": "native"
+        "deferredToolLoading": "native",
+        "systemPromptPlacement": "message",
+        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"]
       }
     },
     "gpt-6.1-sol": {
@@ -909,8 +1126,9 @@
         "promptCaching": "cachePoints",
         "chatCompletionsTools": "unsupported",
         "defaultEffort": "low",
-        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"],
-        "deferredToolLoading": "native"
+        "deferredToolLoading": "native",
+        "systemPromptPlacement": "message",
+        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"]
       }
     },
     "openai.gpt-6.1-sol": {
@@ -921,6 +1139,8 @@
         "promptCaching": "cachePoints",
         "chatCompletionsTools": "unsupported",
         "defaultEffort": "low",
+        "systemPromptPlacement": "message",
+        "deferredToolLoading": "native",
         "acceptedMimeTypes": ["image/*", "application/*", "text/*"]
       }
     },
@@ -932,8 +1152,9 @@
         "promptCaching": "cachePoints",
         "chatCompletionsTools": "reasoningOff",
         "defaultEffort": "low",
-        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"],
-        "deferredToolLoading": "native"
+        "deferredToolLoading": "native",
+        "systemPromptPlacement": "message",
+        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"]
       }
     },
     "openai.gpt-6.1-terra": {
@@ -943,6 +1164,9 @@
       "capabilities": {
         "chatCompletionsTools": "reasoningOff",
         "defaultEffort": "low",
+        "promptCaching": "cachePoints",
+        "systemPromptPlacement": "message",
+        "deferredToolLoading": "native",
         "acceptedMimeTypes": ["image/*", "application/*", "text/*"]
       }
     },
@@ -954,8 +1178,9 @@
         "promptCaching": "cachePoints",
         "chatCompletionsTools": "reasoningOff",
         "defaultEffort": "medium",
-        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"],
-        "deferredToolLoading": "native"
+        "deferredToolLoading": "native",
+        "systemPromptPlacement": "message",
+        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"]
       }
     },
     "gpt-6-luna": {
@@ -966,8 +1191,9 @@
         "promptCaching": "cachePoints",
         "chatCompletionsTools": "reasoningOff",
         "defaultEffort": "medium",
-        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"],
-        "deferredToolLoading": "native"
+        "deferredToolLoading": "native",
+        "systemPromptPlacement": "message",
+        "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"]
       }
     },
     "gpt-6-cyber": {
@@ -975,6 +1201,9 @@
         "contextWindow": 1050000
       },
       "capabilities": {
+        "promptCaching": "cachePoints",
+        "systemPromptPlacement": "message",
+        "defaultEffort": "low",
         "acceptedMimeTypes": ["image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"]
       }
     },
@@ -1651,6 +1880,67 @@
           "application/json",
           "application/xml"
         ]
+      }
+    },
+    "gemini-3-pro-image": {
+      "limits": {
+        "contextWindow": 65536,
+        "maxOutputTokens": 32768
+      },
+      "capabilities": {
+        "acceptedMimeTypes": [
+          "image/png",
+          "image/jpeg",
+          "image/webp",
+          "image/heic",
+          "image/heif",
+          "application/pdf",
+          "text/plain"
+        ]
+      }
+    },
+    "gemini-3-pro-image-preview": {
+      "limits": {
+        "contextWindow": 65536,
+        "maxOutputTokens": 32768
+      },
+      "capabilities": {
+        "acceptedMimeTypes": [
+          "image/png",
+          "image/jpeg",
+          "image/webp",
+          "image/heic",
+          "image/heif",
+          "application/pdf",
+          "text/plain"
+        ]
+      }
+    },
+    "gemini-3.1-flash-image": {
+      "limits": {
+        "contextWindow": 131072,
+        "maxOutputTokens": 32768
+      },
+      "capabilities": {
+        "acceptedMimeTypes": ["image/*", "video/*", "application/pdf", "text/plain"]
+      }
+    },
+    "gemini-3.1-flash-image-preview": {
+      "limits": {
+        "contextWindow": 131072,
+        "maxOutputTokens": 32768
+      },
+      "capabilities": {
+        "acceptedMimeTypes": ["image/*", "video/*", "application/pdf", "text/plain"]
+      }
+    },
+    "gemini-3.1-flash-lite-image": {
+      "limits": {
+        "contextWindow": 65536,
+        "maxOutputTokens": 4096
+      },
+      "capabilities": {
+        "acceptedMimeTypes": ["image/*", "video/*", "application/pdf", "text/plain"]
       }
     },
     "mistral-large-latest": {
