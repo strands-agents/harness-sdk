@@ -22,6 +22,7 @@ from strands.agent.agent import Agent as SAAgent
 from strands.agent.agent_result import AgentResult as SAAgentResult
 from strands.multiagent.a2a._converters import convert_content_blocks_to_parts
 from strands.multiagent.a2a.executor import StrandsA2AExecutor, _StreamState
+from strands.types._mime import _MEDIA_MIME_TYPES
 from strands.types.content import ContentBlock
 from tests.fixtures.mocked_model_provider import MockedModelProvider
 
@@ -217,6 +218,29 @@ def test_get_file_format_from_mime_type():
     # Test None/empty cases
     assert executor._get_file_format_from_mime_type(None, "image") == "png"
     assert executor._get_file_format_from_mime_type("", "video") == "mp4"
+
+
+@pytest.mark.parametrize(
+    ("kind", "media_format"),
+    [
+        pytest.param(kind, media_format, id=f"{kind}-{media_format}")
+        for kind in ("image", "document", "video")
+        for media_format in _MEDIA_MIME_TYPES[kind]
+    ],
+)
+def test_convert_a2a_parts_round_trips_every_media_format(kind, media_format):
+    """Every image, document and video format survives the A2A round trip."""
+    executor = StrandsA2AExecutor(MagicMock())
+    block = {kind: {"format": media_format, "source": {"bytes": b"media"}}}
+    if kind == "document":
+        block[kind]["name"] = "file"
+
+    parts = convert_content_blocks_to_parts([block])
+    got = executor._convert_a2a_parts_to_content_blocks(parts)
+
+    # jpg/jpeg and mpg/mpeg share a MIME type, so either spelling of the same format is fine.
+    aliases = {"jpg": "jpeg", "mpg": "mpeg"}
+    assert aliases.get(got[0][kind]["format"], got[0][kind]["format"]) == aliases.get(media_format, media_format)
 
 
 def test_strip_file_extension():
