@@ -66,6 +66,15 @@ describe('permission rule decisions', () => {
     expect(decide('shell', { command: 'echo "rm -rf build"' }, ['shell'], ['shell(rm *)'])).toBe('allow')
   })
 
+  it('denies a program by its path too, but allows it only as the rule names it', () => {
+    for (const command of ['/bin/rm -rf x', 'ls && ./tools/rm x', '"/usr/bin/rm" x']) {
+      expect(decide('shell', { command }, ['shell'], ['shell(rm *)']), command).toBe('deny')
+      expect(decide('shell', { command }, ['shell(rm *)']), command).toBeUndefined()
+    }
+    expect(decide('shell', { command: 'rm x' }, ['shell'], ['shell(/bin/rm *)'])).toBe('allow')
+    expect(decide('shell', { command: 'cat /bin/rm' }, ['shell'], ['shell(rm *)'])).toBe('allow')
+  })
+
   it('denies quoted, escaped, prefixed and grouped forms of a denied command', () => {
     const commands = [
       'rm -rf x',

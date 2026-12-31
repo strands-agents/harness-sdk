@@ -852,8 +852,9 @@ The Ink backend installs the Strands Harness SDK's Cedar intervention before con
 except `apply`. Every other built-in or MCP tool call opens a permission panel with **Allow once**, **Always allow**,
 **Deny once**, and **Always deny**. Saved choices let you select a specific action or the whole tool. Saved allow and
 deny rules are written to `~/.strands/cli.toml` and apply across launches. Shell scopes match command text; they do not
-sandbox what commands execute. `web_fetch` rules check the address of the call, not where a redirect leads. A denial is
-returned to the agent as a denied tool call. Subagents and background agents follow the same permissions and rules.
+sandbox what commands execute. A deny rule that names a program, such as `shell(rm *)`, also covers it by its path, such
+as `/bin/rm`. `web_fetch` rules check the address of the call, not where a redirect leads. A denial is returned to the
+agent as a denied tool call. Subagents and background agents follow the same permissions and rules.
 
 The CLI reads user-level permission settings from `~/.strands/cli.toml`:
 

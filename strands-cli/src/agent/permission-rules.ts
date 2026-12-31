@@ -248,9 +248,14 @@ function subjectDenied(subject: PermissionSubject, pattern: string, workspace: s
   if (subject.kind !== 'command') return subjectMatches(subject, pattern, true)
   return (
     subject.command === pattern ||
-    parseShell(subject.command).segments.some(
-      (words) => commandWordsMatch(words, pattern) || commandWordsMatch(commandWords(words), pattern, unquoteWord)
-    )
+    parseShell(subject.command).segments.some((words) => {
+      const [program = '', ...rest] = commandWords(words)
+      return (
+        commandWordsMatch(words, pattern) ||
+        // A rule that names a program also covers it by its path.
+        [program, basename(program)].some((name) => commandWordsMatch([name, ...rest], pattern, unquoteWord))
+      )
+    })
   )
 }
 
