@@ -1092,6 +1092,27 @@ async def test_swarm_node_timeout_with_mocked_streaming():
 
 
 @pytest.mark.asyncio
+async def test_swarm_records_a_failed_result_for_a_timed_out_node():
+    class SlowModel(MockedModelProvider):
+        async def stream(self, *args, **kwargs):
+            await asyncio.sleep(1)
+            async for event in super().stream(*args, **kwargs):
+                yield event
+
+    model = SlowModel([{"role": "assistant", "content": [{"text": "too late"}]}])
+    swarm = Swarm([Agent(name="slow", model=model, callback_handler=None)], node_timeout=0.1)
+
+    events = [event async for event in swarm.stream_async("task")]
+
+    stop_events = [event for event in events if event.get("type") == "multiagent_node_stop"]
+    assert [event["node_id"] for event in stop_events] == ["slow"]
+    result = events[-1]["result"]
+    assert result.status == Status.FAILED
+    assert result.results["slow"].status == Status.FAILED
+    assert str(result.results["slow"].result) == "Node 'slow' execution timed out after 0.1s"
+
+
+@pytest.mark.asyncio
 async def test_swarm_timeout_cleanup_on_exception():
     """Test that timeout properly cleans up tasks even when exceptions occur."""
     # Create an agent
