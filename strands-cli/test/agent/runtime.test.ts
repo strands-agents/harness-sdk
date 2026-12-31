@@ -125,6 +125,32 @@ describe('interactiveBackgroundTasks', () => {
 })
 
 describe('interactive runtime lifecycle', () => {
+  it('shouldKeepTheContinuedConversationWhenAForkIsNewerAtReload', async () => {
+    const workspace = dirname(testSessionRoot)
+    await writeSessionWithSavedSystemPrompt(join(workspace, '.agent', 'sessions'), 'saved-session')
+    const { createHarness } = await vi.importActual<typeof import('@strands-agents/harness')>('@strands-agents/harness')
+    mocks.createHarness.mockImplementation((options) =>
+      createHarness({ ...options, model: new SystemPromptRecordingModel() })
+    )
+    const options = { cwd: workspace, continueSession: true, agentOptions: { memory: false } }
+    const controller = await createInteractiveChat(options)
+    let reloaded: Awaited<ReturnType<typeof createInteractiveChat>> | undefined
+    try {
+      expect(controller.backend.info?.().sessionId).toBe('saved-session')
+      await controller.submit('/fork')
+      await controller.submit('newer')
+      const captured = await controller.captureConversations()
+      reloaded = await createInteractiveChat(options, captured)
+      const { entries } = await reloaded.captureConversations()
+      expect(entries.map(({ conversation }) => conversation.session?.sessionId)).toEqual([
+        'saved-session',
+        captured.entries[1]!.conversation.session!.sessionId,
+      ])
+    } finally {
+      await Promise.all([controller.dispose(), reloaded?.dispose()])
+    }
+  })
+
   it('builds the agent from the profile when the resumed session saved its own agent definition', async () => {
     const workspace = await mkdtemp(join(tmpdir(), 'strands-runtime-definition-'))
     await writeSessionWithSavedSystemPrompt(join(workspace, '.agent', 'sessions'), 'saved-session')

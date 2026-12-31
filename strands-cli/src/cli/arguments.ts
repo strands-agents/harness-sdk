@@ -41,6 +41,7 @@ export interface ParsedArgs {
   contextManager: string | undefined
   session: string | undefined
   sessionId: string | undefined
+  continueSession: boolean
   skills: string | undefined
   memory: string | undefined
   interventions: string | undefined
@@ -144,6 +145,7 @@ const chatProgram = (name: ChatCommandName): Command => {
     .option('--context-manager <mode>', "context management: 'auto', 'agentic', or 'off'")
     .option('--session <mode>', "conversation persistence: 'on' or 'off'")
     .option('--session-id <id>', 'persist and resume this conversation by id')
+    .addOption(new Option('-c, --continue', 'resume the last conversation of this folder').hideHelp(init))
     .option('--skills <dirs>', "comma-separated directories to load skills from, or 'off' to disable")
     .option('--memory <mode>', "long-term memory: 'on' or 'off'")
     .option(
@@ -184,6 +186,12 @@ const parseChatArgs = (argv: string[], name: ChatCommandName): ParsedArgs => {
   if (opts.prompt !== undefined && program.args[0] !== undefined) {
     program.error('error: pass the initial request either positionally or with --prompt, not both.')
   }
+  if (opts.continue && opts.sessionId !== undefined) {
+    program.error('error: --continue and --session-id cannot be combined.')
+  }
+  if (opts.continue && (opts.session === 'off' || opts.acpServer)) {
+    program.error('error: --continue cannot be combined with --session off or --acp-server.')
+  }
   return {
     ...(dev ? { dev: { init, workspace: opts.workspace, searchRoots: opts.searchRoot, create: opts.create } } : {}),
     update: false,
@@ -205,6 +213,7 @@ const parseChatArgs = (argv: string[], name: ChatCommandName): ParsedArgs => {
     contextManager: opts.contextManager,
     session: opts.session,
     sessionId: opts.sessionId,
+    continueSession: Boolean(opts.continue),
     skills: opts.skills,
     memory: opts.memory,
     interventions: opts.interventions,
@@ -241,6 +250,7 @@ function parseUpdateArgs(argv: string[]): ParsedArgs {
     contextManager: undefined,
     session: undefined,
     sessionId: undefined,
+    continueSession: false,
     skills: undefined,
     memory: undefined,
     interventions: undefined,

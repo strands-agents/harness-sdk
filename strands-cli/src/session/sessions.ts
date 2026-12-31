@@ -1,6 +1,6 @@
 import { type HarnessAgentOptions, type SessionConfig } from '@strands-agents/harness'
 import { SessionManager } from '@strands-agents/sdk'
-import { promises as fs } from 'node:fs'
+import { promises as fs, type Stats } from 'node:fs'
 import { basename, join, posix, resolve, win32 } from 'node:path'
 import { isMissingPathError } from '../paths.js'
 import { errorMessage, graphemes, oneLine, sanitizeTerminalText } from '../terminal/text.js'
@@ -384,16 +384,17 @@ async function writeSessionNames(
   })
 }
 
-async function readSessionMetadata(sessionDirectory: string): Promise<SessionMetadata | undefined> {
+/** The latest snapshot of each agent in a session, newest first. */
+async function latestSnapshots(sessionDirectory: string): Promise<{ path: string; stat: Stats }[]> {
   const scopeDirectory = join(sessionDirectory, 'scopes', 'agent')
   let agents
   try {
     agents = await fs.readdir(scopeDirectory, { withFileTypes: true })
   } catch {
-    return undefined
+    return []
   }
 
-  const candidates = (
+  return (
     await Promise.all(
       agents
         .filter((entry) => entry.isDirectory())
@@ -409,8 +410,10 @@ async function readSessionMetadata(sessionDirectory: string): Promise<SessionMet
   )
     .filter((candidate) => candidate !== undefined)
     .sort((left, right) => right.stat.mtimeMs - left.stat.mtimeMs)
+}
 
-  for (const candidate of candidates) {
+async function readSessionMetadata(sessionDirectory: string): Promise<SessionMetadata | undefined> {
+  for (const candidate of await latestSnapshots(sessionDirectory)) {
     try {
       const snapshot = JSON.parse(await fs.readFile(candidate.path, 'utf8')) as unknown
       if (!isRecord(snapshot) || !isRecord(snapshot.data) || !Array.isArray(snapshot.data.messages)) {
@@ -426,6 +429,18 @@ async function readSessionMetadata(sessionDirectory: string): Promise<SessionMet
     } catch {
       continue
     }
+  }
+  return undefined
+}
+
+/** The session in this directory that was used last. Sessions without a message do not count. */
+export async function lastUsedSession(directory: string): Promise<string | undefined> {
+  const ids = await fs.readdir(directory).catch(() => [])
+  const used = await Promise.all(
+    ids.map(async (id) => ({ id, at: (await latestSnapshots(join(directory, id)))[0]?.stat.mtimeMs ?? 0 }))
+  )
+  for (const { id } of used.sort((left, right) => right.at - left.at)) {
+    if ((await readSessionMetadata(join(directory, id)))?.messageCount) return id
   }
   return undefined
 }

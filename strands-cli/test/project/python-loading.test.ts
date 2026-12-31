@@ -509,6 +509,52 @@ def build(**overrides):`
     }
   )
 
+  it('shouldKeepTheContinuedConversationWhenAForkIsNewerAtReload', async () => {
+    const source = baseSource
+      .replace('"session": False', '"session": True')
+      .replace(
+        'agent = build()',
+        'def create_agent(**overrides):\n    return build(**overrides)\n\nagent = create_agent()'
+      )
+    const saved = await open(source, { sessionId: 'saved-session' })
+    await runTurn(saved)
+    await saved.dispose()
+    const config = CliConfigStore.memory()
+    await config.setPermissionMode('bypassPermissions')
+    const options = await pythonInvocationOptions(
+      parseArgs(['--continue']),
+      root,
+      { skillDiscovery: false },
+      { paths: [], strictPaths: [] }
+    )
+    const openChat = async (captured?: ChatConversations): Promise<Awaited<ReturnType<typeof createPythonChat>>> => {
+      const chat = await createPythonChat(
+        join(root, 'agent.py'),
+        config,
+        options,
+        AbortSignal.timeout(30_000),
+        vi.fn(),
+        captured
+      )
+      chats.push(chat)
+      return chat
+    }
+    const chat = await openChat()
+    expect(chat.backend.info?.().sessionId).toBe('saved-session')
+    await chat.submit('/fork')
+    await chat.submit('{"tool":"status"}')
+    const captured = await chat.captureConversations()
+    const forked = captured.entries[1]!.conversation.session!.sessionId
+    expect(forked).not.toBe('saved-session')
+
+    const reloaded = await (await openChat(captured)).captureConversations()
+
+    expect(reloaded.entries.map(({ conversation }) => conversation.session?.sessionId)).toEqual([
+      'saved-session',
+      forked,
+    ])
+  }, 60_000)
+
   it.each(['False', 'True', '{}', '{"id": "authored", "dir": "custom-sessions"}'])(
     'restores the complete roster with authored session=%s',
     async (session) => {

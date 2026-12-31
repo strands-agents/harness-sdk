@@ -602,6 +602,7 @@ Run `strands --help` for the parser's current list.
 | `--context-manager <mode>`    | Harness backend | `auto` (default), `agentic`, or `off`; object forms go through `--set`                                                                  |
 | `--session <mode>`            | Harness backend | Conversation persistence: `on` (default) or `off`                                                                                       |
 | `--session-id <id>`           | Harness backend | Resume a conversation by id (defaults to a fresh one); writes `session.id`                                                              |
+| `-c`, `--continue`            | Harness backend | Resume the last conversation of this folder; cannot be combined with `--session-id`                                                     |
 | `--skills <dirs>`             | Harness backend | Comma-separated Agent Skills directories or URLs, or `off`; defaults to `./.agent/skills`                                               |
 | `--memory <mode>`             | Harness backend | Long-term memory: `on` (default) or `off`                                                                                               |
 | `--interventions <policy>`    | Harness backend | Gate tool calls with `ask`, `smart`, a `.cedar` policy file, or a natural-language rule                                                 |
@@ -989,10 +990,14 @@ standard speed. For prices, limits, and access, see
 ### Remembering a conversation
 
 Every run persists by default, minting a fresh session id when you don't supply one, for interactive chats and one-shot
-`-p` runs alike. Use `/sessions` to browse and resume them. Pass `--session-id` to choose a memorable id or pick up that
-exact conversation directly:
+`-p` runs alike. `strands --continue` (or `-c`) opens the conversation in this folder that you used last, and starts a new
+one when there is none. Use `/sessions` to browse and resume the others. Pass `--session-id` to choose a memorable id or
+pick up that exact conversation directly:
 
 ```bash
+strands --continue
+strands -c -p "now add tests for it"
+
 strands --session-id my-project "let's refactor the parser"
 # ...later...
 strands --session-id my-project "where did we leave off?"
@@ -1003,7 +1008,8 @@ Pass `--session off` to disable conversation saving. Long-term memory is control
 For built-in profiles and TypeScript agents, resuming restores the saved conversation while keeping the current agent's
 instructions and system prompt. Python agents follow the Python SDK: both resume and startup with a saved session ID
 restore the saved system prompt along with the conversation, replacing the current prompt. Session files are trusted
-input: resume only sessions you created, not ones that came with a cloned repository.
+input: resume only sessions you created, not ones that came with a cloned repository. `--continue` does not tell them
+apart, so check `.agent/sessions` before you use it in a new clone.
 
 When a turn fails, the conversation stays as it was before the turn. The chat shows a command that resumes the session
 after a restart. In a dev chat, when the model provider reports expired credentials, refresh the credentials. Then
@@ -1012,8 +1018,9 @@ resumed dev chat shows it again. Thus you can send it again.
 
 Sessions use the Harness default, `./.agent/sessions`. Set `session.dir` to keep them somewhere else; authored agents
 (`--agent`) keep their own session configuration. Relative paths resolve against the profile's base directory, or the
-current workspace when no base directory is set. For authored agents with sessions disabled or a custom session manager,
-`--session-id` is ignored; the authored configuration controls session identity. In Ink, `/sessions` lists sessions from
+current workspace when no base directory is set. When several folders share one `session.dir`, `--continue` opens the last
+conversation of all of them. For authored agents with sessions disabled or a custom session manager, `--session-id` and
+`--continue` are ignored; the authored configuration controls session identity. In Ink, `/sessions` lists sessions from
 registered workspaces and can resume them across worktrees. The CLI keeps this catalog under `~/.strands/sessions/`;
 existing sessions there or under `~/.strands/cli/sessions/` remain available without moving them.
 

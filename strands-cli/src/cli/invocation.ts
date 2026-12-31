@@ -201,7 +201,12 @@ export async function pythonInvocationOptions(
     ...(args.dev?.prepared ? { prepared: true } : {}),
     overrides,
     assignments: args.configSet,
-    configFlags: { session: args.session, memory: args.memory, sessionId: args.sessionId },
+    configFlags: {
+      session: args.session,
+      memory: args.memory,
+      sessionId: args.sessionId,
+      continueSession: args.continueSession,
+    },
     mcpServers: pythonServers(definitions),
     skillPaths: resolveSkillPaths(undefined, cwd, settings.skillDiscovery),
   }

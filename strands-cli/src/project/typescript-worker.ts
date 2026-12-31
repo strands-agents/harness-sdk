@@ -20,7 +20,7 @@ import { invocationAgentForRun } from '../cli/invocation.js'
 import type { RuntimeConfig } from '../config/store.js'
 import type { DevStateManager } from '../dev/runtime.js'
 import { effortForModel } from '../model/selection.js'
-import { DEFAULT_SESSION_DIR, sessionSettings } from '../session/sessions.js'
+import { DEFAULT_SESSION_DIR, lastUsedSession, sessionSettings } from '../session/sessions.js'
 import { errorMessage } from '../terminal/text.js'
 import { isRecord } from '../values.js'
 import { prepareArchiveDependencies } from './archive.js'
@@ -229,7 +229,10 @@ async function initialize(
       (input.preserveSession ||
         (saved.configured.sessionId === (configured.id ?? null) && saved.configured.sessionDir === initialDirectory))
     const directory = input.sessionDirectory ?? (preserve ? saved.sessionDirectory : initialDirectory)
-    const sessionId = input.freshSession ? undefined : (input.sessionId ?? (preserve ? saved.sessionId : configured.id))
+    const continued =
+      input.args.continueSession && !input.conversation ? await lastUsedSession(initialDirectory) : undefined
+    const startId = continued ?? configured.id
+    const sessionId = input.freshSession ? undefined : (input.sessionId ?? (preserve ? saved.sessionId : startId))
     const sessionManager =
       input.peerEndpointId === 'agent-1' && !input.freshSession && input.restoreSeedMessages !== false
         ? (invocation.options.sessionManager ?? configured.manager)

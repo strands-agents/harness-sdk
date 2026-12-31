@@ -11,7 +11,8 @@ const packageRoot = fileURLToPath(new URL('..', import.meta.url))
 const entrypoint = fileURLToPath(new URL('../dist/src/main.js', import.meta.url))
 
 const forwardedArgs = process.argv.slice(2)
-const sessionArgs = forwardedArgs.includes('--session-id') ? [] : ['--session-id', `fresh-${Date.now().toString(36)}`]
+const picksSession = ['--session-id', '--continue', '-c'].some((flag) => forwardedArgs.includes(flag))
+const sessionArgs = picksSession ? [] : ['--session-id', `fresh-${Date.now().toString(36)}`]
 
 let child
 let restarting = false

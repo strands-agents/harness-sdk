@@ -1093,6 +1093,39 @@ await agent.invoke('startup request')
     15000
   )
 
+  it('shouldKeepTheContinuedConversationWhenAForkIsNewerAtReload', async () => {
+    await writeFile(join(root, 'value.ts'), "export const value = 'roster'\n")
+    await writeFile(project().entrypoint, source(undefined, true))
+    const saved = await open()
+    await answer(saved, 'earlier')
+    const savedSession = saved.sessionId!
+    await saved.dispose()
+    const config = CliConfigStore.memory({}, { mcpDiscovery: false, skillDiscovery: false, agentMessaging: false })
+    const options = {
+      args: parseArgs(['--continue']),
+      cwd: root,
+      initialWorkspace: root,
+      mcpPaths: [],
+      mcpStrictPaths: [],
+    }
+    const openChat = (captured?: ChatConversations): ReturnType<typeof createTypescriptChat> =>
+      createTypescriptChat(project().entrypoint, config, options, AbortSignal.timeout(30000), vi.fn(), captured)
+    const chat = await openChat()
+    let reloaded: Awaited<ReturnType<typeof createTypescriptChat>> | undefined
+    try {
+      expect(chat.backend.info?.().sessionId).toBe(savedSession)
+      await chat.submit('/fork')
+      await chat.submit('newer')
+      const captured = await chat.captureConversations()
+      reloaded = await openChat(captured)
+      const sessions = (await reloaded.captureConversations()).entries.map(({ conversation }) => conversation.session)
+      expect(sessions[0]?.sessionId).toBe(savedSession)
+      expect(sessions[1]?.sessionId).toBe(captured.entries[1]!.conversation.session!.sessionId)
+    } finally {
+      await Promise.all([chat.dispose(), reloaded?.dispose()])
+    }
+  }, 60_000)
+
   it('forks, resumes and reloads a real process roster with session provenance', async () => {
     await writeFile(join(root, 'value.ts'), "export const value = 'roster'\n")
     await writeFile(project().entrypoint, source(undefined, true))

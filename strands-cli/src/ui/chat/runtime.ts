@@ -20,6 +20,7 @@ import {
   sessionSettings,
   DEFAULT_SESSION_DIR,
   FileSessionRuntime,
+  lastUsedSession,
   SessionRootCatalog,
   type SessionTarget,
 } from '../../session/sessions.js'
@@ -564,6 +565,8 @@ interface CreateInteractiveChatOptions extends Omit<
 > {
   persistModelChanges?: boolean
   persistContextWindowLimit?: boolean
+  /** Opens the conversation of the workspace that was used last. */
+  continueSession?: boolean
   configPath?: string
   config?: CliConfigStore
   requestSetup?: RequestSetup
@@ -814,10 +817,12 @@ export async function createInteractiveChat(
         })
       }
     } else {
+      const continued = options.continueSession ? await lastUsedSession(initialSessionDirectory) : undefined
+      const sessionId = continued ?? configuredSessionId
       const primary = await createController({
         workspace: initialWorkspace,
         sessionDirectory: initialSessionDirectory,
-        ...(configuredSessionId ? { sessionId: configuredSessionId } : {}),
+        ...(sessionId ? { sessionId } : {}),
         ...(configuredSessionManager !== undefined ? { sessionManager: configuredSessionManager } : {}),
       })
       entries.push({

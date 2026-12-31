@@ -811,6 +811,15 @@ def agent_private_paths(agent):
     return list(dict.fromkeys(paths))
 
 
+def last_used_session(directory):
+    snapshots = directory.glob("*/scopes/agent/*/snapshots/snapshot_latest.json")
+    for path in sorted(snapshots, key=lambda path: path.stat().st_mtime, reverse=True):
+        with contextlib.suppress(OSError, ValueError, LookupError, TypeError):
+            if json.loads(path.read_bytes())["data"]["messages"]:
+                return path.relative_to(directory).parts[0]
+    return None
+
+
 class Runtime:
     def __init__(self, module, command):
         self.module = module
@@ -883,6 +892,13 @@ class Runtime:
                 **({"dir": str(Path(command["sessionDir"]).parent)} if "sessionDir" in command else {}),
             }
             self.explicit_option_keys.add("session")
+        # A reload and a fork name the session they need.
+        starting = restoration is None and "sessionId" not in command
+        if flags.get("continueSession") and starting and (session is True or isinstance(session, dict)):
+            last = last_used_session(Path(self.session_configuration["sessionDir"]) / "session")
+            if last:
+                self.options["session"] = {**session_options, "id": last}
+                self.explicit_option_keys.add("session")
         self.agent: Agent
         self.initial_agent = module.agent
         self.factory = getattr(module, "create_agent", None)

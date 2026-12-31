@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,7 +9,7 @@ import { ChatController } from '../../src/ui/chat/controller.js'
 import { filterPanelRows } from '../../src/ui/interaction.js'
 import { idleBackend } from '../fixtures/chat-backend.js'
 import { FileSessionRuntime, SessionRootCatalog } from '../../src/session/sessions.js'
-import { savedSessionCount } from '../../src/session/sessions.js'
+import { lastUsedSession, savedSessionCount } from '../../src/session/sessions.js'
 import { temporaryDirectory } from '../fixtures/tempdir.js'
 
 describe('session catalog', () => {
@@ -374,6 +374,23 @@ const saveSession = async (folder: string, id: string, messages: number): Promis
   const turns = Array.from({ length: messages }, () => ({ role: 'user', content: [{ text: 'hello' }] }))
   await writeFile(join(snapshots, 'snapshot_latest.json'), JSON.stringify({ data: { messages: turns } }))
 }
+
+describe('lastUsedSession', () => {
+  it('shouldSkipTheEmptySessionsWhenTheyAreNewer', async () => {
+    const folder = await temporaryDirectory()
+    for (const [id, messages, usedAt] of [
+      ['z-older', 2, 100],
+      ['b-last', 2, 300],
+      ['a-old', 2, 200],
+      ['empty', 0, 400],
+    ] as const) {
+      await saveSession(folder, id, messages)
+      await utimes(join(folder, id, 'scopes/agent/agent/snapshots/snapshot_latest.json'), usedAt, usedAt)
+    }
+
+    await expect(lastUsedSession(folder)).resolves.toBe('b-last')
+  })
+})
 
 describe('savedSessionCount', () => {
   it('shouldCountOnlyTheSessionsWithMessagesWhenOneIsExcluded', async () => {

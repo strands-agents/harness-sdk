@@ -358,7 +358,11 @@ describe('profile model persistence', () => {
 })
 
 describe('saved session prompts', () => {
-  it.each(['print', 'plain'] as const)('keeps the current profile prompt in %s mode', async (mode) => {
+  it.each([
+    { mode: 'print', session: ['--session-id', 'saved-session'] },
+    { mode: 'plain', session: ['--session-id', 'saved-session'] },
+    { mode: 'print', session: ['--continue'] },
+  ])('keeps the current profile prompt in $mode mode with $session', async ({ mode, session }) => {
     const workspace = await mkdtemp(join(tmpdir(), 'strands-console-session-'))
     await writeSessionWithSavedSystemPrompt(join(workspace, '.agent', 'sessions'), 'saved-session')
     const model = new SystemPromptRecordingModel()
@@ -388,7 +392,7 @@ describe('saved session prompts', () => {
     process.stdin.isTTY = true
     process.stdout.isTTY = false
     try {
-      await main([...(mode === 'print' ? ['-p'] : []), 'continue', '--session-id', 'saved-session'])
+      await main([...(mode === 'print' ? ['-p'] : []), 'continue', ...session])
       expect(errors).not.toHaveBeenCalled()
       expect(model.systemPrompts).toEqual([harnessSystemPrompt()])
       expect(model.systemPrompts[0]).not.toContain(SAVED_SYSTEM_PROMPT)
@@ -400,6 +404,17 @@ describe('saved session prompts', () => {
       process.exitCode = exitCode
       for (const spy of [create, config, cwd, output, errors, prompt]) spy.mockRestore()
       await rm(workspace, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('--continue', () => {
+  it('shouldFailWhenASessionIdIsAlsoGiven', async () => {
+    const errors = vi.spyOn(process.stderr, 'write').mockReturnValue(true)
+    try {
+      expect(() => parseArgs(['--continue', '--session-id', 'other'])).toThrow('cannot be combined')
+    } finally {
+      errors.mockRestore()
     }
   })
 })

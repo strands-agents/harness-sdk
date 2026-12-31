@@ -1,5 +1,6 @@
 import { createHarness, harnessAgentOptionsFromConfig } from '@strands-agents/harness'
 import { CommanderError } from 'commander'
+import { resolve } from 'node:path'
 import { stdin, stdout } from 'node:process'
 
 import { buildWithApprovals } from '../agent/interventions.js'
@@ -12,6 +13,7 @@ import { rethrowWithProviderHint } from '../model/packages.js'
 import { importAgentProject } from '../project/import.js'
 import { ProjectWatch } from '../project/watch.js'
 import { initializeAgentDefinition } from '../session/agent-definition.js'
+import { DEFAULT_SESSION_DIR, lastUsedSession, sessionSettings, withSession } from '../session/sessions.js'
 import { errorMessage } from '../terminal/text.js'
 import {
   assignsContextWindowLimit,
@@ -24,12 +26,15 @@ import { approvalNeeded, ConsoleApprover, runPlainChat, runPythonConsole, runTur
 import { invocationAgentForRun, pythonInvocationOptions, withDiscoveredSkills } from './invocation.js'
 import { buildTelemetryPing, sendTelemetryPing, telemetryEnabled } from './telemetry.js'
 import type { CliConfigStore } from '../config/store.js'
+import type { ConversationManager } from '../ui/chat/conversations.js'
 import type { StartupScreen } from '../ui/run.js'
 import type { WorkspaceAction } from '../agent/configuration.js'
 import type { PreparedDevRun } from '../dev/prepare.js'
 import type { DevChat } from '../dev/project-setup.js'
 
 export { runPlainChat, runTurn, TurnRenderer } from './console.js'
+
+const NOTHING_TO_CONTINUE = 'No earlier conversation in this folder. This is a new one.'
 
 /** Run the Strands CLI using ACP, Ink, plain readline, or one-shot output as the streams allow. */
 export async function main(argv: string[] = process.argv.slice(2)): Promise<void> {
@@ -221,12 +226,19 @@ async function runConsole(
       const options = await pythonInvocationOptions(args, process.cwd(), settings, mcp)
       const backend = await PythonBackend.open(project, config, options)
       started = true
+      if (args.continueSession && backend.messages.length === 0) process.stderr.write(`${NOTHING_TO_CONTINUE}\n`)
       await runPythonConsole(backend, request, mode === 'plain')
       return
     }
     const invocation = await invocationAgentForRun(args, config, process.cwd(), project)
     const { settings } = config.snapshot()
-    const options = await withDiscoveredSkills(invocation.options, settings.skillDiscovery)
+    let options = await withDiscoveredSkills(invocation.options, settings.skillDiscovery)
+    if (args.continueSession) {
+      const { enabled, dir = DEFAULT_SESSION_DIR } = sessionSettings(options.session)
+      const id = enabled ? await lastUsedSession(resolve(dir)) : undefined
+      if (id) options = withSession(options, { id })
+      else process.stderr.write(`${NOTHING_TO_CONTINUE}\n`)
+    }
     const mcp = await resolveMcpConfig(args.mcpConfig, {
       ...(mode === 'plain' ? { confirm: confirmWorkspaceMcp } : {}),
       discovery: settings.mcpDiscovery,
@@ -311,10 +323,13 @@ async function runInteractive(
     let rejected: PreparedDevRun | undefined
     let opened: PreparedDevRun | undefined
     let keepFailure: string | undefined
-    const keepOpened = <Chat>(chat: Chat): Chat => {
+    const chatOpened = (chat: ConversationManager, first: boolean): ConversationManager => {
       void opened?.keep().catch((error: unknown) => {
         keepFailure = errorMessage(error)
       })
+      if (first && args.continueSession && chat.getSnapshot().completedTurns.length === 0) {
+        chat.notify('success', NOTHING_TO_CONTINUE)
+      }
       return chat
     }
     const prepare =
@@ -384,7 +399,7 @@ async function runInteractive(
         }
         if (project?.language === 'python') {
           const { createPythonChat } = await import('../ui/chat/runtime.js')
-          return keepOpened(
+          return chatOpened(
             await openProjectChat(async (projectWatch) =>
               createPythonChat(
                 project.entrypoint,
@@ -396,12 +411,13 @@ async function runInteractive(
                 launch?.conversationId,
                 projectWatch
               )
-            )
+            ),
+            !conversations
           )
         }
         if (project?.language === 'typescript') {
           const { createTypescriptChat } = await import('../ui/chat/runtime.js')
-          return keepOpened(
+          return chatOpened(
             await openProjectChat((projectWatch) =>
               createTypescriptChat(
                 project.entrypoint,
@@ -420,7 +436,8 @@ async function runInteractive(
                 launch?.conversationId,
                 projectWatch
               )
-            )
+            ),
+            !conversations
           )
         }
         const { createInteractiveChat } = await import('../ui/chat/runtime.js')
@@ -448,6 +465,7 @@ async function runInteractive(
             cwd: initialWorkspace,
             persistModelChanges: !invocation.project && (savedProfile || shouldPersistModelChanges(args)),
             persistContextWindowLimit: savedProfile || !assignsContextWindowLimit(args),
+            continueSession: args.continueSession,
             config,
             mcpPaths: initialMcp.paths,
             mcpStrictPaths: initialMcp.strictPaths,
@@ -462,7 +480,7 @@ async function runInteractive(
           pinged = true
           void sendTelemetryPing(buildTelemetryPing(invocation.profile))
         }
-        return chat
+        return chatOpened(chat, !conversations)
       },
       {
         ...(request ? { firstRequest: request } : {}),
