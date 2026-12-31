@@ -6,10 +6,17 @@ import { validateIdentifier } from './validation.js'
 import type { SnapshotTriggerCallback } from './types.js'
 import type { Snapshot } from '../types/snapshot.js'
 import type { JSONValue } from '../types/json.js'
+import { deepCopyWithValidation } from '../types/json.js'
 import type { Plugin } from '../plugins/plugin.js'
 import type { LocalAgent } from '../types/agent.js'
 import { Archive } from '../context-manager/archive.js'
-import { AfterInvocationEvent, AfterModelCallEvent, InitializedEvent, MessageAddedEvent } from '../hooks/events.js'
+import {
+  AfterInvocationEvent,
+  AfterModelCallEvent,
+  BeforeInvocationEvent,
+  InitializedEvent,
+  MessageAddedEvent,
+} from '../hooks/events.js'
 import { HookOrder } from '../hooks/types.js'
 import { v7 as uuidV7 } from 'uuid'
 import { logger } from '../logging/logger.js'
@@ -60,6 +67,18 @@ export type SaveLatestStrategy = 'message' | 'invocation' | 'trigger'
  */
 export type MultiAgentSaveLatestStrategy = 'node' | 'invocation'
 
+/** Target and session being captured by a snapshot app-data provider. */
+export type SnapshotAppDataContext =
+  | { scope: 'agent'; target: LocalAgent; sessionId: string }
+  | { scope: 'multiAgent'; target: Graph | Swarm; sessionId: string }
+
+/**
+ * Synchronously reads the complete application-owned metadata for one snapshot capture.
+ * Must not mutate the target, start another save, or return a Promise.
+ * Called once per capture, which may occur several times during one invocation.
+ */
+export type SnapshotAppDataProvider = (context: SnapshotAppDataContext) => Record<string, JSONValue>
+
 export interface SessionManagerConfig {
   /**
    * Storage backend for snapshot persistence.
@@ -78,6 +97,8 @@ export interface SessionManagerConfig {
   saveLatestOn?: SaveLatestStrategy
   /** Callback invoked after each invocation to decide whether to create an immutable snapshot. */
   snapshotTrigger?: SnapshotTriggerCallback
+  /** Supplies application metadata for each capture; otherwise preserves the target's snapshot data. See {@link SnapshotAppDataProvider}. */
+  snapshotAppData?: SnapshotAppDataProvider
   /**
    * When to save snapshot_latest for multi-agent orchestrators.
    * Default: `'node'` (after each node invocation completes).
@@ -104,6 +125,11 @@ interface ExternalArchiveSnapshot extends Record<string, JSONValue> {
 }
 type ArchiveSnapshotData = InlineArchiveSnapshot | ExternalArchiveSnapshot
 
+type FailedRedactionFlush = { error: unknown; persisted: boolean }
+
+type SnapshotCapture =
+  { snapshot: Snapshot; appDataValid: true } | { snapshot: Snapshot; appDataValid: false; error: unknown }
+
 /**
  * Manages session persistence for agents, enabling conversation state
  * to be saved and restored across invocations using pluggable storage backends.
@@ -129,6 +155,7 @@ export class SessionManager implements Plugin, MultiAgentPlugin {
   private _agentArchive: Archive | undefined
   private readonly _saveLatestOn: SaveLatestStrategy
   private readonly _snapshotTrigger?: SnapshotTriggerCallback | undefined
+  private readonly _snapshotAppData: SnapshotAppDataProvider | undefined
   private readonly _multiAgentSaveLatestOn: MultiAgentSaveLatestStrategy
   private _multiAgentRestoredIds = new Set<string>()
 
@@ -155,6 +182,7 @@ export class SessionManager implements Plugin, MultiAgentPlugin {
     this._saveLatestOn = config.saveLatestOn ?? 'invocation'
     this._multiAgentSaveLatestOn = config.multiAgentSaveLatestOn ?? 'node'
     this._snapshotTrigger = config.snapshotTrigger
+    this._snapshotAppData = config.snapshotAppData
   }
 
   private get _snapshotStorage(): SnapshotStorage {
@@ -195,15 +223,35 @@ export class SessionManager implements Plugin, MultiAgentPlugin {
     // Persist guardrail redactions immediately for auto-save strategies.
     // 'trigger' is an explicit opt-out from auto-saves, so the caller's snapshotTrigger
     // stays in control there.
+    let failedFlush: FailedRedactionFlush | undefined
     if (this._saveLatestOn !== 'trigger') {
+      if (this._snapshotAppData) {
+        // A preceding hook can abort finalization. Never carry a failure into the next invocation.
+        agent.addHook(BeforeInvocationEvent, () => {
+          failedFlush = undefined
+        })
+      }
       agent.addHook(AfterModelCallEvent, async (event) => {
-        await this._onAfterModelCall(event)
+        if (!event.stopData?.redaction) return
+        const capture = this._captureSnapshot(event.agent)
+        try {
+          await this._writeAgentLatest(event.agent, capture.snapshot)
+        } catch (error) {
+          if (this._snapshotAppData) failedFlush = { error, persisted: false }
+          throw error
+        }
+        if (!capture.appDataValid) {
+          failedFlush = { error: capture.error, persisted: true }
+          throw capture.error
+        }
       })
     }
     agent.addHook(
       AfterInvocationEvent,
       async (event) => {
-        await this._onAfterAgentInvocation(event)
+        const previous = failedFlush
+        failedFlush = undefined
+        await this._onAfterAgentInvocation(event, previous)
       },
       { order: HookOrder.SDK_LAST }
     )
@@ -213,7 +261,11 @@ export class SessionManager implements Plugin, MultiAgentPlugin {
     return { sessionId: this._sessionId, scope: 'agent', scopeId: agent.id }
   }
 
-  /** Saves a snapshot of the target's current state. */
+  /**
+   * Saves a snapshot of the target's current state and application metadata.
+   * @param params - Target, optional orchestrator state, and whether to overwrite the latest snapshot.
+   * @throws Error - If snapshot capture, app-data validation, or persistence fails.
+   */
   async saveSnapshot(params: { target: LocalAgent; isLatest: boolean }): Promise<void>
   async saveSnapshot(params: { target: Graph | Swarm; state?: MultiAgentState; isLatest: boolean }): Promise<void>
   async saveSnapshot(params: {
@@ -222,9 +274,9 @@ export class SessionManager implements Plugin, MultiAgentPlugin {
     isLatest: boolean
   }): Promise<void> {
     const isAgent = 'messages' in params.target
-    const snapshot = isAgent
-      ? (params.target as LocalAgent).takeSnapshot({ preset: 'session' })
-      : takeMultiAgentSnapshot(params.target as Graph | Swarm, params.state)
+    const capture = this._captureSnapshot(params.target, params.state)
+    if (!capture.appDataValid) throw capture.error
+    const { snapshot } = capture
     if (isAgent) {
       await this._includeArchiveData(params.target as LocalAgent, snapshot)
     }
@@ -307,13 +359,24 @@ export class SessionManager implements Plugin, MultiAgentPlugin {
   }
 
   /** Saves latest for auto-save strategies and fires the snapshot trigger if configured. */
-  private async _onAfterAgentInvocation(event: AfterInvocationEvent): Promise<void> {
-    if (this._saveLatestOn !== 'trigger') {
+  private async _onAfterAgentInvocation(
+    event: AfterInvocationEvent,
+    failedFlush?: FailedRedactionFlush
+  ): Promise<void> {
+    if (failedFlush) {
+      // AfterInvocation also fires on failure. When the flush did not persist, use this final
+      // save even with empty metadata, so an earlier message save does not retain unredacted input.
+      const capture = this._captureSnapshot(event.agent)
+      if (capture.appDataValid || !failedFlush.persisted) {
+        await this._writeAgentLatest(event.agent, capture.snapshot)
+      }
+      if (!capture.appDataValid) throw failedFlush.error
+    } else if (this._saveLatestOn !== 'trigger') {
       await this.saveSnapshot({ target: event.agent, isLatest: true })
     }
 
     if (this._snapshotTrigger?.({ agentData: event.agent })) {
-      await this._saveImmutableAndLatest(event.agent)
+      await this._saveImmutableAndLatest(event.agent, failedFlush)
     }
   }
 
@@ -321,20 +384,21 @@ export class SessionManager implements Plugin, MultiAgentPlugin {
     await this.saveSnapshot({ target: event.agent, isLatest: true })
   }
 
-  /**
-   * Saves snapshot when a message is redacted after a model call.
-   * Critical for ensuring guardrail redactions are persisted immediately.
-   */
-  private async _onAfterModelCall(event: AfterModelCallEvent): Promise<void> {
-    // Only save if there was a redaction
-    if (event.stopData?.redaction) {
-      await this.saveSnapshot({ target: event.agent, isLatest: true })
-    }
+  private async _writeAgentLatest(agent: LocalAgent, snapshot: Snapshot): Promise<void> {
+    await this._includeArchiveData(agent, snapshot)
+    await this._snapshotStorage.saveSnapshot({
+      location: this._location(agent),
+      snapshotId: 'latest',
+      isLatest: true,
+      snapshot,
+    })
   }
 
   /** Captures one snapshot and writes it to both immutable history and snapshot_latest. */
-  private async _saveImmutableAndLatest(agent: LocalAgent): Promise<void> {
-    const snapshot = agent.takeSnapshot({ preset: 'session' })
+  private async _saveImmutableAndLatest(agent: LocalAgent, failedFlush?: FailedRedactionFlush): Promise<void> {
+    const capture = this._captureSnapshot(agent)
+    if (!capture.appDataValid) throw failedFlush ? failedFlush.error : capture.error
+    const { snapshot } = capture
     await this._includeArchiveData(agent, snapshot)
     const snapshotId = uuidV7()
     await Promise.all([
@@ -346,6 +410,45 @@ export class SessionManager implements Plugin, MultiAgentPlugin {
         snapshot,
       }),
     ])
+  }
+
+  private _captureSnapshot(target: LocalAgent | Graph | Swarm, state?: MultiAgentState): SnapshotCapture {
+    const context: SnapshotAppDataContext =
+      'messages' in target
+        ? { scope: 'agent', target: target as LocalAgent, sessionId: this._sessionId }
+        : { scope: 'multiAgent', target: target as Graph | Swarm, sessionId: this._sessionId }
+    const snapshot =
+      context.scope === 'agent'
+        ? context.target.takeSnapshot({ preset: 'session' })
+        : takeMultiAgentSnapshot(context.target, state)
+    if (!this._snapshotAppData) return { snapshot, appDataValid: true }
+    // Capture and detach app data before any asynchronous archive or storage operation.
+    // Framework capture failures propagate directly; only app-data failures are recoverable
+    // for a redaction flush.
+    try {
+      const appData = this._snapshotAppData(context)
+      this._validateAppData(appData)
+      const copied = deepCopyWithValidation(appData, 'snapshotAppData')
+      this._validateAppData(copied)
+      snapshot.appData = copied
+      return { snapshot, appDataValid: true }
+    } catch (error) {
+      snapshot.appData = {}
+      return { snapshot, appDataValid: false, error }
+    }
+  }
+
+  private _validateAppData(value: unknown): asserts value is Record<string, JSONValue> {
+    if (
+      value === null ||
+      typeof value !== 'object' ||
+      Array.isArray(value) ||
+      ('then' in value && typeof value.then === 'function')
+    ) {
+      // An async reader can reject after the caller has already handled the synchronous contract error.
+      if (value instanceof Promise) void value.catch(() => undefined)
+      throw new TypeError('snapshotAppData must synchronously return a JSON object')
+    }
   }
 
   // ---------------------------------------------------------------------------

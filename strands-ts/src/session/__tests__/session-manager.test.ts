@@ -1,5 +1,6 @@
 import { describe, expect, it, beforeEach, vi } from 'vitest'
 import { SessionManager } from '../session-manager.js'
+import type { SnapshotAppDataContext } from '../session-manager.js'
 import { MockSnapshotStorage, createTestSnapshot } from '../../__fixtures__/mock-storage-provider.js'
 import {
   InitializedEvent,
@@ -16,6 +17,7 @@ import { SlidingWindowConversationManager } from '../../conversation-manager/sli
 import { Message, TextBlock } from '../../types/messages.js'
 import type { MessageData } from '../../types/messages.js'
 import { MockMessageModel } from '../../__fixtures__/mock-message-model.js'
+import { TestModelProvider } from '../../__fixtures__/model-test-helpers.js'
 import { ContextInjector } from '../../vended-plugins/context-injector/plugin.js'
 import {
   createMockAgent as createMockAgentWithHooks,
@@ -35,6 +37,7 @@ import {
   AfterNodeCallEvent,
   BeforeMultiAgentInvocationEvent,
   Graph,
+  Swarm,
   type MultiAgent,
   MultiAgentState,
   NodeResult,
@@ -130,6 +133,371 @@ describe('SessionManager', () => {
   beforeEach(() => {
     storage = new MockSnapshotStorage()
     mockAgent = createMockAgent()
+  })
+
+  describe('snapshotAppData', () => {
+    const location = { sessionId: 'app-data', scope: 'agent' as const, scopeId: 'agent' }
+
+    it.each(['message', 'invocation', 'trigger'] as const)('captures metadata for %s saves', async (saveLatestOn) => {
+      const provider = vi.fn(() => ({ experiment: { seed: 42 }, round: 3 }))
+      sessionManager = new SessionManager({
+        sessionId: location.sessionId,
+        storage: { snapshot: storage },
+        saveLatestOn,
+        snapshotTrigger: () => saveLatestOn === 'trigger',
+        snapshotAppData: provider,
+      })
+      const event =
+        saveLatestOn === 'message'
+          ? new MessageAddedEvent(createMockMessageEvent(mockAgent))
+          : new AfterInvocationEvent(createMockEvent(mockAgent))
+      await initPluginAndInvokeHook(sessionManager, event)
+      expect(provider.mock.calls).toEqual([[{ scope: 'agent', target: mockAgent, sessionId: location.sessionId }]])
+      const latest = await storage.loadSnapshot({ location })
+      expect(latest).toEqual({
+        ...mockAgent.takeSnapshot({ preset: 'session' }),
+        createdAt: expect.any(String),
+        appData: { experiment: { seed: 42 }, round: 3 },
+      })
+      if (saveLatestOn === 'trigger') {
+        const ids = await storage.listSnapshotIds({ location })
+        expect(ids).toHaveLength(1)
+        expect(await storage.loadSnapshot({ location, snapshotId: ids[0]! })).toEqual(latest)
+      }
+    })
+
+    it('captures default auto-save and trigger separately, sharing one capture within the pair', async () => {
+      const provider = vi.fn(() => ({ round: 2 }))
+      const save = vi.spyOn(storage, 'saveSnapshot')
+      sessionManager = new SessionManager({
+        storage: { snapshot: storage },
+        snapshotTrigger: () => true,
+        snapshotAppData: provider,
+      })
+      await initPluginAndInvokeHook(sessionManager, new AfterInvocationEvent(createMockEvent(mockAgent)))
+      expect(provider).toHaveBeenCalledTimes(2)
+      expect(save).toHaveBeenCalledTimes(3)
+      expect(save.mock.calls[1]![0].snapshot).toBe(save.mock.calls[2]![0].snapshot)
+    })
+
+    it('replaces appData for manual saves and leaves application variables alone on restore', async () => {
+      let metadata: Record<string, JSONValue> = { round: 1 }
+      const provider = vi.fn(() => metadata)
+      sessionManager = new SessionManager({
+        sessionId: location.sessionId,
+        storage: { snapshot: storage },
+        snapshotAppData: provider,
+      })
+      mockAgent.messages.push(MOCK_MESSAGE)
+      await sessionManager.saveSnapshot({ target: mockAgent, isLatest: false })
+      const ids = await storage.listSnapshotIds({ location })
+      expect((await storage.loadSnapshot({ location, snapshotId: ids[0]! }))?.appData).toEqual({ round: 1 })
+      metadata = {}
+      await sessionManager.saveSnapshot({ target: mockAgent, isLatest: true })
+      expect((await storage.loadSnapshot({ location }))?.appData).toEqual({})
+      mockAgent.messages.length = 0
+      expect(await sessionManager.restoreSnapshot({ target: mockAgent, snapshotId: ids[0]! })).toBe(true)
+      expect(mockAgent.messages).toEqual([MOCK_MESSAGE])
+      expect(metadata).toEqual({})
+      expect(provider).toHaveBeenCalledTimes(2)
+    })
+
+    it('detaches metadata before asynchronous archive capture and preserves archive data', async () => {
+      const metadata = { nested: { round: 1 } }
+      const archive = new Archive(new InMemoryStorage(), location.sessionId, 'agent')
+      const archiveData = { saved: 'value' }
+      vi.spyOn(archive, 'takeSnapshot').mockImplementation(async () => {
+        metadata.nested.round = 99
+        return archiveData
+      })
+      Object.assign(mockAgent, { contextManager: createMockContextManager(archive) })
+      sessionManager = new SessionManager({
+        sessionId: location.sessionId,
+        storage: { snapshot: storage },
+        snapshotAppData: () => metadata,
+      })
+      await sessionManager.saveSnapshot({ target: mockAgent, isLatest: true })
+      const snapshot = await storage.loadSnapshot({ location })
+      expect({ appData: snapshot?.appData, archive: snapshot?.data.archive }).toEqual({
+        appData: { nested: { round: 1 } },
+        archive: { location: 'inline', entries: archiveData },
+      })
+    })
+
+    it.each([
+      null,
+      undefined,
+      [],
+      'text',
+      1,
+      Promise.resolve({}),
+      { nested: undefined },
+      { nested: () => true },
+      { nested: Symbol('invalid') },
+      { toJSON: () => null },
+      { toJSON: () => [] },
+      { toJSON: () => 'invalid' },
+    ])('rejects invalid metadata without writing a snapshot (%#)', async (invalid) => {
+      const save = vi.spyOn(storage, 'saveSnapshot')
+      sessionManager = new SessionManager({
+        storage: { snapshot: storage },
+        snapshotAppData: () => invalid as unknown as Record<string, JSONValue>,
+      })
+      await expect(sessionManager.saveSnapshot({ target: mockAgent, isLatest: true })).rejects.toThrow()
+      expect(save).not.toHaveBeenCalled()
+    })
+
+    it('rejects async metadata without leaking an unhandled rejection', async () => {
+      const save = vi.spyOn(storage, 'saveSnapshot')
+      sessionManager = new SessionManager({
+        storage: { snapshot: storage },
+        // @ts-expect-error JavaScript callers can supply an async reader.
+        snapshotAppData: async () => {
+          throw new Error('metadata unavailable')
+        },
+      })
+      await expect(sessionManager.saveSnapshot({ target: mockAgent, isLatest: true })).rejects.toThrow(TypeError)
+      expect(save).not.toHaveBeenCalled()
+    })
+
+    it('rejects circular metadata and propagates provider errors before storage', async () => {
+      const circular: Record<string, JSONValue> = {}
+      circular.self = circular
+      const failure = new Error('metadata failed')
+      const provider = vi
+        .fn(() => circular)
+        .mockImplementationOnce(() => {
+          throw failure
+        })
+      const save = vi.spyOn(storage, 'saveSnapshot')
+      sessionManager = new SessionManager({ storage: { snapshot: storage }, snapshotAppData: provider })
+      await expect(sessionManager.saveSnapshot({ target: mockAgent, isLatest: true })).rejects.toBe(failure)
+      await expect(sessionManager.saveSnapshot({ target: mockAgent, isLatest: true })).rejects.toThrow()
+      expect(save).not.toHaveBeenCalled()
+    })
+
+    it('accepts serialized records and empty objects when no provider is configured', async () => {
+      sessionManager = new SessionManager({ sessionId: location.sessionId, storage: { snapshot: storage } })
+      await sessionManager.saveSnapshot({ target: mockAgent, isLatest: true })
+      expect((await storage.loadSnapshot({ location }))?.appData).toEqual({})
+      sessionManager = new SessionManager({
+        sessionId: location.sessionId,
+        storage: { snapshot: storage },
+        snapshotAppData: () => ({ toJSON: () => ({ round: 1 }) }) as unknown as Record<string, JSONValue>,
+      })
+      await sessionManager.saveSnapshot({ target: mockAgent, isLatest: true })
+      expect((await storage.loadSnapshot({ location }))?.appData).toEqual({ round: 1 })
+    })
+
+    it('preserves custom target metadata when no provider is configured', async () => {
+      const customSnapshot = { ...mockAgent.takeSnapshot({ preset: 'session' }), appData: { custom: true } }
+      const expected = { ...customSnapshot, appData: { custom: true } }
+      vi.spyOn(mockAgent, 'takeSnapshot').mockReturnValue(customSnapshot)
+      sessionManager = new SessionManager({ sessionId: location.sessionId, storage: { snapshot: storage } })
+      await sessionManager.saveSnapshot({ target: mockAgent, isLatest: true })
+      expect(await storage.loadSnapshot({ location })).toEqual(expected)
+    })
+
+    it.each(['message', 'invocation'] as const)(
+      'persists redactions despite metadata failure under %s',
+      async (saveLatestOn) => {
+        const failure = new Error('metadata failed')
+        const provider = vi.fn(() => {
+          throw failure
+        })
+        const archive = new Archive(new InMemoryStorage(), location.sessionId, 'agent')
+        vi.spyOn(archive, 'takeSnapshot').mockResolvedValue({ saved: 'value' })
+        Object.assign(mockAgent, { contextManager: createMockContextManager(archive) })
+        mockAgent.messages.push(new Message({ role: 'user', content: [new TextBlock('[redacted]')] }))
+        sessionManager = new SessionManager({
+          sessionId: location.sessionId,
+          storage: { snapshot: storage },
+          saveLatestOn,
+          snapshotAppData: provider,
+        })
+        const event = new AfterModelCallEvent({
+          agent: mockAgent,
+          model: new MockMessageModel(),
+          invocationState: {},
+          attemptCount: 1,
+          stopData: { message: MOCK_MESSAGE, stopReason: 'endTurn', redaction: { userMessage: '[redacted]' } },
+        })
+        await expect(initPluginAndInvokeHook(sessionManager, event)).rejects.toBe(failure)
+        expect(await storage.loadSnapshot({ location })).toEqual({
+          ...mockAgent.takeSnapshot({ preset: 'session' }),
+          createdAt: expect.any(String),
+          data: {
+            ...mockAgent.takeSnapshot({ preset: 'session' }).data,
+            archive: { location: 'inline', entries: { saved: 'value' } },
+          },
+          appData: {},
+        })
+        expect(provider).toHaveBeenCalledTimes(1)
+        const storageError = new Error('storage failed')
+        vi.spyOn(storage, 'saveSnapshot').mockRejectedValue(storageError)
+        await expect(initPluginAndInvokeHook(sessionManager, event)).rejects.toBe(storageError)
+        expect(provider).toHaveBeenCalledTimes(2)
+      }
+    )
+
+    function redactingModel(): TestModelProvider {
+      return new TestModelProvider(async function* () {
+        yield { type: 'modelMessageStartEvent', role: 'assistant' }
+        yield { type: 'modelMessageStopEvent', stopReason: 'guardrailIntervened' }
+        yield { type: 'modelRedactionEvent', inputRedaction: { replaceContent: '[redacted]' } }
+      })
+    }
+
+    it.each([
+      ['metadata', false],
+      ['storage', false],
+      ['both', false],
+      ['metadata', true],
+      ['storage', true],
+      ['both', true],
+    ] as const)(
+      'preserves the redaction failure (%s) on a later metadata error (trigger=%s)',
+      async (failure, trigger) => {
+        const metadataError = new Error('redaction metadata')
+        const storageError = new Error('redaction storage')
+        const finalError = new Error('final metadata')
+        const provider = vi.fn((): Record<string, JSONValue> => ({ round: 6 }))
+        provider.mockImplementationOnce(() => {
+          if (failure !== 'storage') throw metadataError
+          return { round: 5 }
+        })
+        if (trigger) provider.mockReturnValueOnce({ round: 5 })
+        provider.mockImplementationOnce(() => {
+          throw finalError
+        })
+        const save = vi.spyOn(storage, 'saveSnapshot')
+        if (failure !== 'metadata') save.mockRejectedValueOnce(storageError)
+        const model = redactingModel()
+        sessionManager = new SessionManager({
+          storage: { snapshot: storage },
+          snapshotAppData: provider,
+          snapshotTrigger: () => trigger,
+        })
+        const agent = new Agent({ model, sessionManager, printer: false, retryStrategy: null })
+
+        await expect(agent.invoke('first')).rejects.toBe(failure === 'metadata' ? metadataError : storageError)
+        expect(provider).toHaveBeenCalledTimes(trigger ? 3 : 2)
+        const firstWrites = trigger || failure !== 'metadata' ? 2 : 1
+        expect(save).toHaveBeenCalledTimes(firstWrites)
+
+        await agent.invoke('next')
+        expect(save).toHaveBeenCalledTimes(firstWrites + (trigger ? 4 : 2))
+        expect(save.mock.calls.at(-1)?.[0].snapshot.appData).toEqual({ round: 6 })
+      }
+    )
+
+    it.each([false, true])(
+      'uses the final message save when redaction storage and metadata fail (persistent=%s)',
+      async (persistent) => {
+        const first = new Error('flush failed')
+        const second = new Error('final save failed')
+        const write = storage.saveSnapshot.bind(storage)
+        const save = vi.spyOn(storage, 'saveSnapshot').mockImplementationOnce(write).mockRejectedValueOnce(first)
+        if (persistent) save.mockRejectedValueOnce(second)
+        const provider = vi
+          .fn((): Record<string, JSONValue> => {
+            throw new Error('metadata unavailable')
+          })
+          .mockReturnValueOnce({ round: 5 })
+        sessionManager = new SessionManager({
+          storage: { snapshot: storage },
+          sessionId: location.sessionId,
+          saveLatestOn: 'message',
+          snapshotAppData: provider,
+        })
+        const agent = new Agent({
+          id: location.scopeId,
+          model: redactingModel(),
+          sessionManager,
+          printer: false,
+          retryStrategy: null,
+        })
+
+        await expect(agent.invoke('original input')).rejects.toBe(persistent ? second : first)
+        expect(provider).toHaveBeenCalledTimes(3)
+        expect(save).toHaveBeenCalledTimes(3)
+        const latest = await storage.loadSnapshot({ location })
+        if (persistent) {
+          expect(JSON.stringify(latest?.data.messages)).toContain('original input')
+        } else {
+          expect(JSON.stringify(latest)).not.toContain('original input')
+          expect(JSON.stringify(latest?.data.messages)).toContain('[redacted]')
+          expect(latest?.appData).toEqual({})
+        }
+      }
+    )
+
+    it('uses metadata on successful redaction flushes', async () => {
+      sessionManager = new SessionManager({
+        sessionId: location.sessionId,
+        storage: { snapshot: storage },
+        snapshotAppData: () => ({ round: 1 }),
+      })
+      await initPluginAndInvokeHook(
+        sessionManager,
+        new AfterModelCallEvent({
+          agent: mockAgent,
+          model: new MockMessageModel(),
+          invocationState: {},
+          attemptCount: 1,
+          stopData: { message: MOCK_MESSAGE, stopReason: 'endTurn', redaction: { userMessage: '[redacted]' } },
+        })
+      )
+      expect((await storage.loadSnapshot({ location }))?.appData).toEqual({ round: 1 })
+    })
+
+    it.each(['graph', 'swarm'] as const)('captures %s metadata on manual and lifecycle saves', async (kind) => {
+      const provider = vi.fn((context: SnapshotAppDataContext) => ({ scope: context.scope, run: 7 }))
+      sessionManager = new SessionManager({
+        sessionId: location.sessionId,
+        storage: { snapshot: storage },
+        snapshotAppData: provider,
+      })
+      const node = new Agent({
+        id: 'node',
+        model: new MockMessageModel().addTurn(
+          kind === 'graph'
+            ? new TextBlock('done')
+            : {
+                type: 'toolUseBlock',
+                name: 'strands_structured_output',
+                toolUseId: 't1',
+                input: { message: 'done' },
+              }
+        ),
+        printer: false,
+      })
+      const config = { id: kind, nodes: [node], plugins: [sessionManager] }
+      const orchestrator = kind === 'graph' ? new Graph({ ...config, edges: [] }) : new Swarm(config)
+      const state = new MultiAgentState({ nodeIds: ['node'] })
+      state.steps = 3
+      await sessionManager.saveSnapshot({ target: orchestrator, state, isLatest: false })
+      const multiLocation = { sessionId: location.sessionId, scope: 'multiAgent' as const, scopeId: kind }
+      const ids = await storage.listSnapshotIds({ location: multiLocation })
+      const immutable = await storage.loadSnapshot({ location: multiLocation, snapshotId: ids[0]! })
+      expect(immutable?.data.state).toEqual(expect.objectContaining({ steps: 3 }))
+      expect(immutable?.appData).toEqual({ scope: 'multiAgent', run: 7 })
+      const result = await orchestrator.invoke('test')
+      expect(result.status).toBe(Status.COMPLETED)
+      expect(provider.mock.calls).toEqual(
+        Array.from({ length: 3 }, () => [
+          {
+            scope: 'multiAgent',
+            target: orchestrator,
+            sessionId: location.sessionId,
+          },
+        ])
+      )
+      expect((await storage.loadSnapshot({ location: multiLocation }))?.appData).toEqual({
+        scope: 'multiAgent',
+        run: 7,
+      })
+    })
   })
 
   describe('constructor', () => {
