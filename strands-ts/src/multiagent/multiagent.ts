@@ -175,15 +175,19 @@ export function groupInterruptResponsesByNode(
 /**
  * Removes a stale INTERRUPTED result for the given node from both per-node history
  * and the orchestrator-level aggregate so a fresh result (from resume or cancel)
- * replaces it cleanly. No-op if the node isn't in an INTERRUPTED state.
+ * replaces it cleanly, and returns it. No-op if the node isn't in an INTERRUPTED state.
  */
-export function dropStaleInterruptedResult(nodeId: string, nodeState: NodeState, state: MultiAgentState): void {
-  if (nodeState.status !== Status.INTERRUPTED) return
-  if (nodeState.results[nodeState.results.length - 1]?.status === Status.INTERRUPTED) {
-    nodeState.results.pop()
-  }
+export function dropStaleInterruptedResult(
+  nodeId: string,
+  nodeState: NodeState,
+  state: MultiAgentState
+): NodeResult | undefined {
+  if (nodeState.status !== Status.INTERRUPTED) return undefined
+  const dropped =
+    nodeState.results[nodeState.results.length - 1]?.status === Status.INTERRUPTED ? nodeState.results.pop() : undefined
   const idx = state.results.findIndex((r) => r.nodeId === nodeId && r.status === Status.INTERRUPTED)
   if (idx >= 0) state.results.splice(idx, 1)
+  return dropped
 }
 
 /**

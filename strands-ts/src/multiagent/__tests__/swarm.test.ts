@@ -13,6 +13,11 @@ import { SessionManager } from '../../session/session-manager.js'
 import { MockSnapshotStorage } from '../../__fixtures__/mock-storage-provider.js'
 import { createMockTool } from '../../__fixtures__/tool-helpers.js'
 import type { MultiAgentPlugin } from '../plugins.js'
+import type { Usage } from '../../models/streaming.js'
+
+function tokenUsage(totalTokens: number): Usage {
+  return { inputTokens: totalTokens, outputTokens: 0, totalTokens }
+}
 
 /**
  * Creates an agent that produces a structured output handoff via the strands_structured_output tool.
@@ -834,6 +839,36 @@ describe('Swarm', () => {
 
       await expect(swarm.initialize()).rejects.toBe(initializationError)
       await expect(swarm.initialize()).rejects.toBe(initializationError)
+    })
+  })
+
+  describe('node usage', () => {
+    it('counts each call of a revisited node once', async () => {
+      const handoff = (toolUseId: string, input: { agentId?: string; message: string }) => ({
+        type: 'toolUseBlock' as const,
+        name: 'strands_structured_output',
+        toolUseId,
+        input: input as JSONValue,
+      })
+      const routerModel = new MockMessageModel()
+        .addTurn(handoff('r1', { agentId: 'expert', message: 'route' }), { usage: tokenUsage(10) })
+        .addTurn(handoff('r2', { message: 'final' }), { usage: tokenUsage(100) })
+      const expertModel = new MockMessageModel().addTurn(handoff('e1', { agentId: 'router', message: 'answer' }), {
+        usage: tokenUsage(1000),
+      })
+      const swarm = new Swarm({
+        nodes: [
+          new Agent({ model: routerModel, printer: false, id: 'router', description: 'routes' }),
+          new Agent({ model: expertModel, printer: false, id: 'expert', description: 'answers' }),
+        ],
+        start: 'router',
+      })
+
+      const result = await swarm.invoke('question')
+
+      expect(result.results.map((r) => r.nodeId)).toStrictEqual(['router', 'expert', 'router'])
+      expect(result.usage).toEqual(tokenUsage(1110))
+      expect(result.results[0]!.usage).toEqual(tokenUsage(10))
     })
   })
 })
