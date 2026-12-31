@@ -65,6 +65,7 @@ from ..types.exceptions import (
 )
 from ..types.streaming import MetadataEvent, StopReason
 from ..types.tools import ToolChoiceToolDict, ToolResult, ToolSpec, ToolUse
+from ._model_metrics import _ModelInvocationMetrics
 from ._recover_message_on_max_tokens_reached import recover_message_on_max_tokens_reached
 from ._retry import ModelRetryStrategy
 from .streaming import extract_usage_metrics
@@ -1010,6 +1011,9 @@ def _make_invoke_model_terminal(
         streamed_metadata: MetadataEvent | None = None
         with trace_api.use_span(model_invoke_span, end_on_exit=False):
             try:
+                invocation = agent.event_loop_metrics.latest_agent_invocation
+                cycle_metric = invocation.cycles[-1] if invocation is not None and invocation.cycles else None
+                observation = _ModelInvocationMetrics()
                 async with contextlib.aclosing(
                     ModelProxy(ctx.model, agent).stream(
                         ctx.messages,
@@ -1027,11 +1031,19 @@ def _make_invoke_model_terminal(
                     )
                 ) as model_stream:
                     async for event in model_stream:
-                        if isinstance(event, ModelStreamChunkEvent) and "metadata" in event.chunk:
-                            streamed_metadata = event.chunk["metadata"]
+                        if isinstance(event, ModelStreamChunkEvent):
+                            observation.observe(event.chunk)
+                            if "metadata" in event.chunk:
+                                streamed_metadata = event.chunk["metadata"]
                         elif isinstance(event, ModelStopReason):
                             streamed_metadata = None
                             finished_call.stop_event = event
+                            if cycle_metric is not None:
+                                sample = observation.finish(
+                                    event["stop"][0], model_id if isinstance(model_id, str) else None
+                                )
+                                if sample is not None:
+                                    cycle_metric.model_invocations.append(sample)
                         yield event
 
                 stop_reason, message, usage, metrics = event["stop"]
