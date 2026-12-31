@@ -262,6 +262,7 @@ describe('ACP server', () => {
     await writeSavedSession(sessionDirectory, sessionId)
     const initialize = vi.fn(async () => undefined)
     const fakeAgent = {
+      addHook: vi.fn(),
       cancel: vi.fn(),
       shutdown: fakeShutdown,
       initialize,
@@ -600,6 +601,7 @@ describe('ACP server', () => {
       }
       return {
         sessionManager: { sessionId: id },
+        addHook: vi.fn(),
         cancel: vi.fn(),
         shutdown: fakeShutdown,
         initialize,
@@ -650,6 +652,7 @@ describe('ACP server', () => {
       const buildAgent = vi.fn(async () => {
         if (stage === 'construction') await wait()
         return {
+          addHook: vi.fn(),
           cancel,
           shutdown: fakeShutdown,
           initialize,

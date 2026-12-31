@@ -2,15 +2,18 @@ import { createHarness, type HarnessAgentOptions } from '@strands-agents/harness
 import { resolveInterventions } from '@strands-agents/harness/internal'
 import { createHash } from 'node:crypto'
 import {
+  AfterInvocationEvent,
   BeforeToolCallEvent,
   ExecuteToolStage,
   InterruptError,
+  InterruptEvent,
   InterventionActions,
   InterventionHandler,
   Message,
   TextBlock,
   ToolResultBlock,
   type Agent,
+  type JSONValue,
   type LocalAgent,
   type MessageData,
   type MiddlewareHandlerOf,
@@ -23,6 +26,8 @@ import { errorMessage } from '../terminal/text.js'
 import { isRecord } from '../values.js'
 
 export type ToolCallDecision = ReturnType<typeof InterventionActions.deny | typeof InterventionActions.proceed>
+type Interrupt = InterruptEvent['interrupt']
+type AskedCall = Pick<BeforeToolCallEvent, 'toolUse'> & { reason: string | undefined }
 type ToolCallAction = Awaited<ReturnType<InterventionHandler['beforeToolCall']>>
 
 /** Asks the user about a tool call. */
@@ -112,6 +117,40 @@ function approvalReason(prompt: string, { name, input }: BeforeToolCallEvent['to
   return prompt.slice(start.length, -end.length).replace(/^ — /u, '') || undefined
 }
 
+/** The call in that prompt, for a call that is known only from it. */
+function askedCall({ id, reason: prompt }: Interrupt): AskedCall[] {
+  const [, name, reason, input] = /^Approve "(.*?)"(?: — ([^]*))?\?\n {2}Input: (.*)$/u.exec(String(prompt)) ?? []
+  if (name === undefined || input === undefined) return []
+  try {
+    return [{ toolUse: { name, input: JSON.parse(input) as JSONValue, toolUseId: id }, reason }]
+  } catch {
+    return []
+  }
+}
+
+/**
+ * A tool of `agent` can run another agent that asks about its own calls, which pauses the whole turn. The user answers
+ * here, and the turn goes on. A question that is not about a tool call still ends the turn.
+ */
+export function answerPausedAgents(agent: Agent, gate: ToolCallGate): void {
+  const paused: Interrupt[] = []
+  agent.addHook(InterruptEvent, ({ interrupt }) => void paused.push(interrupt))
+  agent.addHook(AfterInvocationEvent, async (event) => {
+    const interrupts = paused.splice(0)
+    const calls = interrupts.flatMap(askedCall)
+    if (calls.length === 0 || calls.length < interrupts.length) return
+    const answers = []
+    for (const { toolUse, reason } of calls) {
+      const { invocationState } = event
+      const call = new BeforeToolCallEvent({ agent, toolUse, tool: undefined, invocationState })
+      const decision = gate.refuse(call) ?? (await gate.confirm(call, reason))
+      if (agent.cancelSignal.aborted) return
+      answers.push({ interruptResponse: { interruptId: toolUse.toolUseId, response: decision.type === 'proceed' } })
+    }
+    event.resume = answers
+  })
+}
+
 const CHANGED_CALL_REASON = 'The call changed after you approved it.'
 
 type CallCheck = (later: BeforeToolCallEvent) => boolean
@@ -145,6 +184,8 @@ interface JudgedCall {
   decision: ToolCallDecision
   unchanged: CallCheck
   approved: boolean
+  /** The call runs and waits for an answer. The SDK starts it again to go on. */
+  paused?: boolean
 }
 
 /**
@@ -170,16 +211,19 @@ export abstract class ToolCallGate extends InterventionHandler {
   /** Asks for an intervention. An approval also counts for the gate, as long as the call stays as it is now. */
   async confirm(event: BeforeToolCallEvent, reason?: string): Promise<ToolCallDecision> {
     const unchanged = pinCall(event)
-    const decision = await ifUnchanged(event, () => this.ask(event, reason))
+    const decision = this._isResumed(event)
+      ? InterventionActions.proceed()
+      : await ifUnchanged(event, () => this.ask(event, reason))
     if (decision.type === 'proceed') this._approved.set(event, unchanged)
     return decision
   }
 
   override async beforeToolCall(event: BeforeToolCallEvent): Promise<ToolCallDecision> {
     const unchanged = this._approved.get(event)
-    const decision = unchanged?.(event)
-      ? (this.refuse(event) ?? InterventionActions.proceed())
-      : await this._decide(event, unchanged !== undefined)
+    const decision =
+      unchanged?.(event) || this._isResumed(event)
+        ? (this.refuse(event) ?? InterventionActions.proceed())
+        : await this._decide(event, unchanged !== undefined)
     this.record(event, decision)
     return decision
   }
@@ -191,6 +235,11 @@ export abstract class ToolCallGate extends InterventionHandler {
       unchanged: pinCall(event),
       approved: this._approved.has(event),
     })
+  }
+
+  private _isResumed(event: BeforeToolCallEvent): boolean {
+    const judged = this._callsOf(event.agent).get(event.toolUse.toolUseId)
+    return judged?.paused === true && judged.unchanged(event)
   }
 
   /** `askAgain` is for a call that changed after its approval. */
@@ -220,7 +269,15 @@ export abstract class ToolCallGate extends InterventionHandler {
       const event = new BeforeToolCallEvent({ agent, toolUse, tool, invocationState })
       event.selectedTool = tool
       const decision = await decide(event)
-      if (decision.type === 'proceed' && !cancelSignal.aborted) return yield* next(context)
+      if (decision.type === 'proceed' && !cancelSignal.aborted) {
+        try {
+          return yield* next(context)
+        } catch (error) {
+          const judged = calls.get(toolUse.toolUseId)
+          if (judged && error instanceof InterruptError) judged.paused = true
+          throw error
+        }
+      }
       const reason = decision.type === 'deny' ? decision.reason : 'The call was cancelled.'
       const content = [new TextBlock(`DENIED: ${reason}`)]
       return { result: new ToolResultBlock({ toolUseId: toolUse.toolUseId, status: 'error', content }) }
@@ -263,14 +320,16 @@ export async function buildWithApprovals(
   approver: ToolCallApprover,
   build: AgentFactory = async (configured, prepare) => createHarness(prepare ? await prepare(configured) : configured)
 ): Promise<Agent> {
+  const gate = new ApprovalGate(approver)
   // An authored agent can have other interventions each time that it is built, so they are only known here.
-  return build(options, async (authored) => {
+  const agent = await build(options, async (authored) => {
     const configured = withDefaultEffort(authored)
     if (configured.interventions === undefined) return configured
-    const gate = new ApprovalGate(approver)
     const interventions = withApprovals(await resolveInterventions(configured.interventions), gate)
     return { ...configured, interventions: [...interventions, gate] }
   })
+  answerPausedAgents(agent, gate)
+  return agent
 }
 
 const DROPPED_CALL = 'The last run stopped while a tool call waited for approval. That call did not finish.'

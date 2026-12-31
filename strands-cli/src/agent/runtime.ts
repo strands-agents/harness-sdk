@@ -48,7 +48,7 @@ import {
   extensionTools,
   type AgentExtensionHost,
 } from './extension.js'
-import { withApprovals } from './interventions.js'
+import { answerPausedAgents, withApprovals } from './interventions.js'
 import { loadMcp, type LoadedMcp, type LoadMcpOptions } from './mcp.js'
 import { AgentMessaging, BackgroundAgentInbox, LiveSteering, type PeerMessageRouter } from './messaging.js'
 import { CedarPermissions, DEFAULT_CEDAR_POLICIES, ToolPermissionBroker } from './permissions.js'
@@ -246,6 +246,7 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
     try {
       if (disposed) throw new Error('Runtime was disposed while building an agent.')
       await initializeAgentDefinition(agent)
+      answerPausedAgents(agent, permissions)
       agent.messages = upgradeDesktopAgentProfileMessages(agent.messages)
       if (options.extension) {
         if (skills && !skillsExtended) await addExtensionSkills(skills, agent, options.extension.extension)

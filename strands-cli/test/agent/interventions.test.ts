@@ -1,4 +1,4 @@
-import type { HarnessAgentOptions } from '@strands-agents/harness'
+import { createHarness, type HarnessAgentOptions } from '@strands-agents/harness'
 import {
   ExecuteToolStage,
   FunctionTool,
@@ -272,6 +272,31 @@ describe('interventions that ask, in the chat', () => {
     expect(chat.requests.map(({ toolName }) => toolName)).toEqual(['subagent', 'shell'])
     expect(chat.ran).toEqual([])
   })
+
+  it.each([
+    ['approves', 'allow-once', 'endTurn', 1],
+    ['denies', 'deny', 'endTurn', 0],
+    ['cancels', (_request, backend): void => backend.cancel(), 'interrupt', 0],
+  ] satisfies [string, Answer, string, number][])(
+    'asks for an authored agent that runs as a tool, and the user %s',
+    async (_, answer, stopReason, calls) => {
+      const ran: JSONValue[] = []
+      const model = new ScriptedToolModel()
+      const child = await createHarness({ ...base, model, tools: [shellTool(ran)], interventions: 'ask' })
+      const chat = await openChat('ask', ['allow-once', answer], {
+        options: { tools: [child.asTool({ name: 'child' })] },
+      })
+      const { result } = await chat.send([{ tool: 'child', input: { input: JSON.stringify(pwd) } }])
+      expect(result.stopReason).toBe(stopReason)
+      expect(chat.requests).toMatchObject([
+        { toolName: 'child' },
+        { toolName: 'shell', input: { command: 'pwd' }, reason: expect.stringContaining('asks about this call') },
+      ])
+      expect(ran).toHaveLength(calls)
+      await chat.send('hello')
+      await expectUsable(chat)
+    }
+  )
 
   it('keeps the calls that ran before a dropped question', async () => {
     let prompt = ''

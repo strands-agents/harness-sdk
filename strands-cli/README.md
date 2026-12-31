@@ -869,8 +869,9 @@ allow = ["shell", "edit"]
 still apply. It does not disable additional interventions supplied by the caller or an operating-system sandbox.
 
 An intervention that asks, such as `--interventions ask`, uses the same prompt, also in bypass mode and for tools that
-you always allow. The plain terminal chat asks with `[y/N]`, and `--acp-server` asks the ACP client. Print mode cannot
-ask: it refuses the call and exits with status 1.
+you always allow. So does an agent with such an intervention that your agent runs as a tool. The plain terminal chat
+asks with `[y/N]`, and `--acp-server` asks the ACP client. Print mode cannot ask: it refuses the call and exits with
+status 1.
 
 Permission configuration is user-owned; the CLI does not load a project config file that could silently enable bypass
 mode. Use `/permissions` to inspect or change the mode and remove saved tool grants. Use `/settings` to persist
