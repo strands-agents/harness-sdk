@@ -50,6 +50,24 @@ def test_tool_name(mcp_agent_tool, mock_mcp_tool):
     assert mcp_agent_tool.tool_name == mock_mcp_tool.name
 
 
+def test_tool_name_sanitizes_characters_providers_reject(mock_mcp_client):
+    tool = make_mcp_tool(name="files.read")
+    agent_tool = MCPAgentTool(tool, mock_mcp_client)
+
+    assert agent_tool.tool_name == "files_read"
+    assert agent_tool.tool_spec["name"] == "files_read"
+    # The server still receives the original MCP name.
+    assert tool.name == "files.read"
+
+
+def test_tool_name_override_is_sanitized(mock_mcp_client):
+    tool = make_mcp_tool(name="files.read")
+    agent_tool = MCPAgentTool(tool, mock_mcp_client, name_override="srv.files.read")
+
+    assert agent_tool.tool_name == "srv_files_read"
+    assert agent_tool.tool_spec["name"] == "srv_files_read"
+
+
 def test_tool_type(mcp_agent_tool):
     assert mcp_agent_tool.tool_type == "python"
 

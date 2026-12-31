@@ -6,6 +6,7 @@ It allows MCP tools to be seamlessly integrated and used within the agent ecosys
 """
 
 import logging
+import re
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -20,6 +21,18 @@ if TYPE_CHECKING:
     from .mcp_client import MCPClient
 
 logger = logging.getLogger(__name__)
+
+_INVALID_TOOL_NAME_CHARS = re.compile(r"[^A-Za-z0-9_-]")
+
+
+def sanitize_tool_name(name: str) -> str:
+    """Replace characters that model providers reject in tool names (e.g. the dot in ``files.read``) with ``_``.
+
+    The MCP spec allows ``.`` in a tool name, but providers such as Amazon Bedrock accept only
+    ``[A-Za-z0-9_-]`` and reject the whole request when a tool name carries any other character.
+    The name the model sees is sanitized; the server still receives the original name.
+    """
+    return _INVALID_TOOL_NAME_CHARS.sub("_", name)
 
 
 class MCPAgentTool(AgentTool):
@@ -51,7 +64,7 @@ class MCPAgentTool(AgentTool):
         logger.debug("tool_name=<%s> | creating mcp agent tool", mcp_tool.name)
         self.mcp_tool = mcp_tool
         self.mcp_client = mcp_client
-        self._agent_tool_name = name_override or mcp_tool.name
+        self._agent_tool_name = sanitize_tool_name(name_override or mcp_tool.name)
         self.timeout = timeout
 
     @property
