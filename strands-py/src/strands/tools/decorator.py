@@ -494,6 +494,14 @@ P = ParamSpec("P")  # Captures all parameters
 R = TypeVar("R")  # Return type
 
 
+def _is_tool_result(value: Any) -> bool:
+    """Whether a tool's return value is a tool result, not data that has its own status and content fields."""
+    if not isinstance(value, dict) or "status" not in value:
+        return False
+    content = value.get("content")
+    return isinstance(content, (list, tuple)) and all(isinstance(item, dict) for item in content)
+
+
 class DecoratedFunctionTool(AgentTool, Generic[P, R]):
     """An AgentTool that wraps a function that was decorated with @tool.
 
@@ -731,7 +739,7 @@ class DecoratedFunctionTool(AgentTool, Generic[P, R]):
 
     def _wrap_tool_result(self, tool_use_d: str, result: Any, exception: Exception | None = None) -> ToolResultEvent:
         # FORMAT THE RESULT for Strands Agent
-        if isinstance(result, dict) and "status" in result and "content" in result:
+        if _is_tool_result(result):
             # Result is already in the expected format, just add toolUseId
             result["toolUseId"] = tool_use_d
             return ToolResultEvent(cast(ToolResult, result), exception=exception)
