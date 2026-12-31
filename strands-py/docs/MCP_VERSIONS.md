@@ -55,6 +55,9 @@ These behave differently on 2.x:
 - `get_prompt` and `read_resource` return the installed `mcp` package's own result models, and 2.x renamed their fields
   from camelCase to snake_case (for example `mimeType` became `mime_type`). Code that reads fields on those results
   follows the installed version.
+- `complete_sync` and `complete_async` return the installed package's `CompleteResult`. Read candidate strings from
+  `result.completion.values` on both versions. The optional continuation hint is `result.completion.hasMore` on 1.x
+  and `result.completion.has_more` on 2.x. The `total` field can be absent on either version.
 - `auth_provider` on `MCPClient` takes an HTTPX auth object. mcp 2.x is built on `httpx2`, so on a 2.x install the SDK
   wraps an `httpx.Auth` instance in an adapter that drives it with `httpx2` requests and responses. Both `httpx.Auth`
   and `httpx2`-native auth objects work there. OAuth client credentials passed through the `auth` config are unaffected,
@@ -69,3 +72,39 @@ transports from `mcp` APIs yourself before passing them to `MCPClient`, that cod
 above apply to it. Follow the official guide at
 [modelcontextprotocol/python-sdk `docs/migration.md`](https://github.com/modelcontextprotocol/python-sdk/blob/main/docs/migration.md)
 for that part of the migration.
+
+## Completing prompt and resource arguments
+
+Use `complete_sync` or `await complete_async(...)` inside an active `MCPClient`
+session. The server supplies candidates without calling a model. Import reference
+types from the installed MCP package and pass URI templates without expanding or
+normalizing them.
+
+```python
+from mcp.types import ResourceTemplateReference
+from strands.tools.mcp import MCPClient
+
+# This server must provide completions for the referenced template.
+with MCPClient(url="http://127.0.0.1:8000/mcp") as client:
+    result = client.complete_sync(
+        ref=ResourceTemplateReference(
+            type="ref/resource", uri="github://repos/{owner}/{repo}"
+        ),
+        argument={"name": "repo", "value": "py"},
+        context_arguments={"owner": "modelcontextprotocol"},
+    )
+    print(result.completion.values)
+```
+
+For a prompt, use `PromptReference(type="ref/prompt", name="review")`. An empty
+argument value requests candidates for an empty prefix. `context_arguments`
+contains already resolved values, allowing one field's candidates to depend on
+another field. Omitting context is distinct from passing an empty dictionary.
+
+Both entry points preserve candidate ordering and optional result metadata.
+`hasMore` / `has_more` is a hint. Strands does not fetch
+additional candidates automatically. Empty candidates are a successful result.
+Unsupported completions and other server errors propagate as MCP errors instead
+of being converted into empty candidates. The async entry point supports caller
+cancellation and does not block the caller's event loop. Connection startup and
+shutdown still use the existing client lifecycle.
