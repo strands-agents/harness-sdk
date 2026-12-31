@@ -54,6 +54,8 @@ async function openChat(
         idleBackend({
           captureConversation: async () => saved,
           async *stream(prompt) {
+            await writeFile(join(root, 'notes.json'), prompt as string)
+            await new Promise((resolve) => setTimeout(resolve, 50))
             prompts.push(`${source}: ${prompt as string}`)
             yield { type: 'textDelta', text: 'answer' }
             return { stopReason: 'endTurn' }
@@ -102,7 +104,8 @@ async function openChat(
       await new Promise((resolve) => setTimeout(resolve, 500))
       expect(loads).toHaveLength(count)
     },
-    edit: (text: string): Promise<void> => writeFile(entrypoint, text),
+    type: (text: string): boolean => input.write(text),
+    edit: (text: string, file = 'agent.py'): Promise<void> => writeFile(join(root, file), text),
   }
 }
 
@@ -137,5 +140,17 @@ describe('the edits that reload an agent', () => {
     const chat = await openChat(({ number, root }) => writeFile(join(root, 'run.txt'), String(number)))
     await chat.settled(4)
     expect(chat.screen()).toContain('these files change each time it loads: run.txt')
+  })
+
+  it('reloads for a data file that the user saves, and not for one that the agent writes while it works', async () => {
+    const chat = await openChat(async () => {})
+    await chat.settled(1)
+    chat.type('hello')
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    chat.type('\r')
+    await vi.waitFor(() => expect(chat.prompts).toHaveLength(1), { timeout: 5000 })
+    await chat.settled(1)
+    await chat.edit('[]', 'orders.json')
+    await chat.settled(2)
   })
 })

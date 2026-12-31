@@ -17,6 +17,7 @@ const CODE_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '
 const INSTRUCTION_EXTENSIONS = ['.md', '.txt', '.j2', '.jinja', '.jinja2', '.prompt']
 const CONFIG_EXTENSIONS = ['.yaml', '.yml', '.toml', '.cedar']
 const SOURCE_EXTENSIONS = new Set([...CODE_EXTENSIONS, ...INSTRUCTION_EXTENSIONS, ...CONFIG_EXTENSIONS])
+const DATA_EXTENSIONS = new Set(['.json', '.csv', '.tsv', '.xml', '.html', '.sql', '.graphql'])
 const SETUP_FILES = new Set([...PREPARATION_INPUTS, 'Pipfile'])
 const TYPESCRIPT_CONFIG = /^tsconfig.*\.json$/u
 const RELOAD_DEBOUNCE_MS = 200
@@ -24,7 +25,7 @@ const MAX_COMPARED_BYTES = 4 * 1024 * 1024
 const MAX_EXTRA_LOADS = 3
 const MAX_SEARCHED_FOLDERS = 10_000
 
-/** Whether a change to this file reloads the agent, in `strands --agent` and in `strands dev`. */
+/** Whether each change to this file reloads the agent, in `strands --agent` and in `strands dev`. */
 export const isAgentSourceFile = (path: string): boolean => {
   const parts = path.split(/[\\/]/u).filter(Boolean)
   const name = parts.at(-1)
@@ -45,6 +46,11 @@ export const isAgentSourceFile = (path: string): boolean => {
     SETUP_FILES.has(name)
   )
 }
+
+/** Whether the agent can have read this file when it loaded. An agent can also write such files while it works. */
+const isDataFile = (path: string): boolean =>
+  DATA_EXTENSIONS.has(extname(path).toLowerCase()) &&
+  !path.split(/[\\/]/u).some((part) => part.startsWith('.') || WATCH_IGNORED_DIRECTORIES.has(part))
 
 /** Adds each folder that holds a source file, at any depth, and returns whether `folder` does. */
 const findSourceFolders = (
@@ -83,6 +89,7 @@ export class ProjectWatch {
   private _privatePaths: readonly string[] = []
   private _onChange: ((paths: readonly string[]) => void) | undefined
   private _onError: ((error: Error) => void) | undefined
+  private _dataCounts: (() => boolean) | undefined
 
   /** `sources` are files that the agent loads whatever their names are. */
   constructor(project: ImportedAgentProject, sources: readonly string[] = []) {
@@ -100,11 +107,14 @@ export class ProjectWatch {
     }
   }
 
+  /** `dataCounts` says, when a data file changes, whether that is a change to report. */
   listen(
     onChange: (paths: readonly string[]) => void,
     onError: (error: Error) => void,
-    privatePaths: readonly string[] = []
+    privatePaths: readonly string[] = [],
+    dataCounts?: () => boolean
   ): void {
+    this._dataCounts = dataCounts
     this._privatePaths = privatePaths.map((path) => resolve(this._root, path))
     this._onChange = onChange
     this._onError = onError
@@ -129,7 +139,11 @@ export class ProjectWatch {
 
   /** A change without a path can be a change of any file. */
   private _note(event: string, path = ''): void {
-    const file = path === '' || isAgentSourceFile(path) || this._sources.has(resolve(this._root, path))
+    const file =
+      path === '' ||
+      isAgentSourceFile(path) ||
+      this._sources.has(resolve(this._root, path)) ||
+      (isDataFile(path) && this._dataCounts?.() === true)
     if (!file && !(event === 'rename' && this._isMovedSourceFolder(normalize(path)))) return
     if (file) for (let folder = dirname(path); folder !== '.'; folder = dirname(folder)) this._folders.add(folder)
     this._changed.add(path)
@@ -164,9 +178,10 @@ export function watchAgentProject(
   onChange: (paths: readonly string[]) => void,
   onError: (error: Error) => void,
   privatePaths: readonly string[] = [],
-  started = new ProjectWatch(project)
+  started = new ProjectWatch(project),
+  dataCounts?: () => boolean
 ): () => void {
-  started.listen(onChange, onError, privatePaths)
+  started.listen(onChange, onError, privatePaths, dataCounts)
   return () => started.stop()
 }
 

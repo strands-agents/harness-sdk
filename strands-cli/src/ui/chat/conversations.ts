@@ -163,7 +163,9 @@ export class ConversationManager implements ChatControllerApi {
             this._openError('live reload unavailable', project.root, errorMessage(error))
           },
           privatePaths,
-          options.projectWatch
+          options.projectWatch,
+          // A change made while the agent works is most likely its own.
+          () => !this._reloadHeld && !this._working && !this._active.controller.getSnapshot().runtime.devWorkspace
         )
       : undefined
     if (watches) this._projectWatch = options.projectWatch
@@ -207,12 +209,7 @@ export class ConversationManager implements ChatControllerApi {
   }
 
   async captureConversations(): Promise<ChatConversations> {
-    if (
-      this._opening ||
-      [...this._conversations.values()].some(
-        ({ controller }) => controller.busy || controller.getSnapshot().tasks.some(isUnresolvedBackgroundTask)
-      )
-    ) {
+    if (this._working) {
       throw new Error('Finish or cancel running work in all conversations before applying setup changes.')
     }
     const entries: ChatConversations['entries'][number][] = []
@@ -812,6 +809,15 @@ export class ConversationManager implements ChatControllerApi {
     this._reloadProjectIfReady()
   }
 
+  private get _working(): boolean {
+    return (
+      this._opening !== undefined ||
+      [...this._conversations.values()].some(
+        ({ controller }) => controller.busy || controller.getSnapshot().tasks.some(isUnresolvedBackgroundTask)
+      )
+    )
+  }
+
   private _reloadProjectIfReady(): void {
     if (
       !this._projectReloadPending ||
@@ -819,10 +825,7 @@ export class ConversationManager implements ChatControllerApi {
       !this._reloadProject ||
       this._closed ||
       this._disposed ||
-      this._opening ||
-      [...this._conversations.values()].some(
-        ({ controller }) => controller.busy || controller.getSnapshot().tasks.some(isUnresolvedBackgroundTask)
-      )
+      this._working
     ) {
       return
     }

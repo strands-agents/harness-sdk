@@ -683,9 +683,9 @@ conversation; `/clear` starts fresh.
 
 In an open chat, the agent reloads when one of its source files changes: code, dependency manifests, instruction text
 and templates (such as `.md`, `.txt`, and `.jinja`), configuration (`.yaml`, `.yml`, `.toml`, `.env`), Cedar policies,
-MCP configuration, and everything in a `skills/` folder. Other files, such as logs and `.json` data, do not reload it;
-save the agent file to load new data. Files in dependency and build folders do not count, and in `.agent/` and
-`.strands/` only skills do.
+MCP configuration, and everything in a `skills/` folder. With `strands --agent`, a data file (such as `.json` or `.csv`)
+reloads it too, unless the file changes while the agent works. Other files, such as logs, do not. Files in dependency
+and build folders do not count, and in `.agent/` and `.strands/` only skills do.
 
 Run `strands --agent ./agent.zip` directly: the CLI extracts the project into its cache and installs its declared
 dependencies on first launch. For an existing source folder, install its dependencies (`npm install`, or create `.venv`
