@@ -630,29 +630,25 @@ mod tests {
         storage.delete("file/child").await.unwrap();
     }
 
-    /// The storage root with an `ns` directory, and an `outside` directory holding `secret.txt`
-    /// next to the root.
+    /// Each link the storage refuses, as (key, link below the root, its target in `outside`): one
+    /// at the key, one on a directory below the root.
     #[cfg(unix)]
-    fn setup_outside() -> (TempDir, PathBuf, PathBuf, LocalFileStorage) {
+    const LINKS: [(&str, &str, &str); 2] = [
+        ("ns/key.txt", "ns/key.txt", "secret.txt"),
+        ("ns/linked/secret.txt", "ns/linked", "."),
+    ];
+
+    /// A storage root with a link at `link` to `target` in an `outside` directory next to the
+    /// root, which holds `secret.txt`.
+    #[cfg(unix)]
+    fn setup_link(link: &str, target: &str) -> (TempDir, PathBuf, PathBuf, LocalFileStorage) {
         let (dir, base, storage) = setup();
         let outside = dir.path().join("outside");
         std::fs::create_dir_all(base.join("ns")).unwrap();
         std::fs::create_dir(&outside).unwrap();
         std::fs::write(outside.join("secret.txt"), "outside").unwrap();
+        std::os::unix::fs::symlink(outside.join(target), base.join(link)).unwrap();
         (dir, base, outside, storage)
-    }
-
-    /// Plants each kind of link in a fresh storage: one at the key, one on a directory below the
-    /// root. Returns the key that reaches through it.
-    #[cfg(unix)]
-    fn plant(case: usize, base: &Path, outside: &Path) -> &'static str {
-        let (key, target, link) = [
-            ("ns/key.txt", outside.join("secret.txt"), base.join("ns/key.txt")),
-            ("ns/linked/secret.txt", outside.to_path_buf(), base.join("ns/linked")),
-        ][case]
-            .clone();
-        std::os::unix::fs::symlink(target, link).unwrap();
-        key
     }
 
     #[cfg(unix)]
@@ -666,9 +662,8 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn refuses_to_read_through_a_symbolic_link_and_logs_it_once() {
-        for case in 0..2 {
-            let (_dir, base, outside, storage) = setup_outside();
-            let key = plant(case, &base, &outside);
+        for (key, link, target) in LINKS {
+            let (_dir, base, _outside, storage) = setup_link(link, target);
             let (logs, _guard) = crate::test_support::record_logs();
 
             let error = storage.read(key).await.unwrap_err();
@@ -689,9 +684,8 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn refuses_to_write_through_a_symbolic_link() {
-        for case in 0..2 {
-            let (_dir, base, outside, storage) = setup_outside();
-            let key = plant(case, &base, &outside);
+        for (key, link, target) in LINKS {
+            let (_dir, _base, outside, storage) = setup_link(link, target);
 
             let error = storage.write(key, b"stored").await.unwrap_err();
 
@@ -707,8 +701,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn refuses_a_namespace_whose_directory_is_the_link() {
-        let (_dir, base, outside, storage) = setup_outside();
-        plant(1, &base, &outside);
+        let (_dir, _base, outside, storage) = setup_link("ns/linked", ".");
         let namespaced = storage.namespace("ns").unwrap().namespace("linked").unwrap();
 
         namespaced.read("secret.txt").await.unwrap_err();
@@ -719,14 +712,13 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn refuses_to_delete_through_a_linked_directory() {
-        let (_dir, base, outside, storage) = setup_outside();
-        let key = plant(1, &base, &outside);
+        let (_dir, _base, outside, storage) = setup_link("ns/linked", ".");
 
-        let error = storage.delete(key).await.unwrap_err();
+        let error = storage.delete("ns/linked/secret.txt").await.unwrap_err();
 
         assert_eq!(
             error.to_string(),
-            format!("Refusing to delete '{key}' through a symbolic link in local storage")
+            "Refusing to delete 'ns/linked/secret.txt' through a symbolic link in local storage"
         );
         assert_eq!(names(&outside), ["secret.txt"]);
     }
