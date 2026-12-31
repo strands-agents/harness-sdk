@@ -1,8 +1,11 @@
 import pytest
 from pydantic import BaseModel
 
+from strands.agent.agent import Agent
+from strands.agent.agent_result import AgentResult
 from strands.hooks import AfterToolCallEvent, BeforeToolCallEvent
 from strands.interrupt import Interrupt
+from strands.telemetry.metrics import EventLoopMetrics
 from strands.tools.decorator import tool
 from strands.tools.executors import SequentialToolExecutor
 from strands.tools.structured_output._structured_output_context import StructuredOutputContext
@@ -173,3 +176,81 @@ async def test_sequential_executor_passes_structured_output_context(
     # Verify event was generated
     assert len(events) == 1
     assert events[0].tool_use_id == "1"
+
+
+def _fixed_agent_reply(text: str = "ok"):
+    async def reply(prompt, **kwargs):
+        yield {
+            "result": AgentResult(
+                stop_reason="end_turn",
+                message={"role": "assistant", "content": [{"text": text}]},
+                metrics=EventLoopMetrics(),
+                state=None,
+            )
+        }
+
+    return reply
+
+
+@pytest.mark.asyncio
+async def test_sequential_executor_same_agent_tool_runs_second_call(
+    executor, agent, tool_results, cycle_trace, cycle_span, invocation_state, alist
+):
+    # guards against SequentialToolExecutor rejecting a second call to the same Agent.as_tool() instance as busy (#7381)
+    child = Agent(name="worker", callback_handler=None)
+    child.stream_async = _fixed_agent_reply()
+    agent.tool_registry.register_tool(
+        child.as_tool(name="worker", description="Return a fixed response.", preserve_context=True)
+    )
+
+    tool_uses = [
+        {"name": "worker", "toolUseId": "first", "input": {"input": "hello"}},
+        {"name": "worker", "toolUseId": "second", "input": {"input": "hello"}},
+    ]
+    await alist(executor._execute(agent, tool_uses, tool_results, cycle_trace, cycle_span, invocation_state))
+
+    tru_results = [(result["toolUseId"], result["status"], result["content"]) for result in tool_results]
+    exp_results = [
+        ("first", "success", [{"text": "ok\n"}]),
+        ("second", "success", [{"text": "ok\n"}]),
+    ]
+    assert tru_results == exp_results
+
+
+@pytest.mark.asyncio
+async def test_sequential_executor_same_agent_tool_runs_second_call_after_error(
+    executor, agent, tool_results, cycle_trace, cycle_span, invocation_state, alist
+):
+    # guards against the agent-tool lock remaining held after an error result (#7381)
+    calls = 0
+
+    async def fail_then_ok(prompt, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("boom")
+        yield {
+            "result": AgentResult(
+                stop_reason="end_turn",
+                message={"role": "assistant", "content": [{"text": "ok"}]},
+                metrics=EventLoopMetrics(),
+                state=None,
+            )
+        }
+
+    child = Agent(name="worker", callback_handler=None)
+    child.stream_async = fail_then_ok
+    agent.tool_registry.register_tool(child.as_tool(name="worker", preserve_context=True))
+
+    tool_uses = [
+        {"name": "worker", "toolUseId": "first", "input": {"input": "hello"}},
+        {"name": "worker", "toolUseId": "second", "input": {"input": "hello"}},
+    ]
+    await alist(executor._execute(agent, tool_uses, tool_results, cycle_trace, cycle_span, invocation_state))
+
+    tru_results = [(result["toolUseId"], result["status"], result["content"]) for result in tool_results]
+    exp_results = [
+        ("first", "error", [{"text": "Agent error: boom"}]),
+        ("second", "success", [{"text": "ok\n"}]),
+    ]
+    assert tru_results == exp_results

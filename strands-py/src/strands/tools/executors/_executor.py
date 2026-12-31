@@ -733,6 +733,7 @@ async def _run_tool(
             invocation_context=ctx.invocation_context,
         )
     stream_kwargs = {**extra_kwargs, "_tool_context": tool_context} if tool_context is not None else extra_kwargs
+    # Result and interrupt returns leave this generator unexhausted; aclose runs its finally here.
     tool_stream: Any = None
     try:
         tool_stream = ctx.tool.stream(tool_use, ctx.invocation_state, **stream_kwargs)
