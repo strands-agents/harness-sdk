@@ -602,6 +602,49 @@ def test_config_loads_file_backed_mcp_config(tmp_path, monkeypatch):
     assert kwargs["mcp_servers"]["private"]["headers"]["Authorization"] == "Bearer secret"
 
 
+# https://github.com/strands-agents/harness-sdk/issues/7635; cwd placeholders expand before path resolution.
+@pytest.mark.parametrize("placeholder", ["${MCP_ROOT}", "${env:MCP_ROOT}"])
+@pytest.mark.parametrize(
+    ("kind", "expected"),
+    [
+        ("absolute", "tools"),
+        ("tilde", "home/tools"),
+        ("relative", "project/tools"),
+    ],
+)
+def test_config_expands_mcp_cwd_placeholders_before_resolving(tmp_path, monkeypatch, placeholder, kind, expected):
+    root = tmp_path.resolve()
+    base_dir = root / "project"
+    home_dir = root / "home"
+    monkeypatch.setenv("HOME", str(home_dir))
+    monkeypatch.setenv("USERPROFILE", str(home_dir))
+    env_values = {
+        "absolute": str(root / "tools"),
+        "tilde": "~/tools",
+        "relative": "tools",
+    }
+    monkeypatch.setenv("MCP_ROOT", env_values[kind])
+    config = define_harness_agent_config({"mcpServers": {"docs": {"command": "uvx", "cwd": placeholder}}})
+
+    kwargs = harness_agent_kwargs_from_config(config, base_dir)
+
+    assert kwargs["mcp_servers"]["docs"]["cwd"] == str(root / expected)
+
+
+# https://github.com/strands-agents/harness-sdk/issues/7635; file-backed cwd placeholders expand before path resolution.
+def test_config_expands_file_backed_mcp_cwd_placeholder_before_resolving(tmp_path, monkeypatch):
+    root = tmp_path.resolve()
+    base_dir = root / "project"
+    base_dir.mkdir()
+    monkeypatch.setenv("MCP_ROOT", str(root / "tools"))
+    (base_dir / "mcp.json").write_text('{"mcpServers":{"docs":{"command":"uvx","cwd":"${MCP_ROOT}/docs"}}}')
+    config = define_harness_agent_config({"mcpServers": "./mcp.json"})
+
+    kwargs = harness_agent_kwargs_from_config(config, base_dir)
+
+    assert kwargs["mcp_servers"]["docs"]["cwd"] == str(root / "tools" / "docs")
+
+
 def test_config_rejects_missing_module():
     with pytest.raises(ValueError, match="tools.0.module: Field required"):
         normalize_harness_agent_config({**DEFAULT_HARNESS_AGENT_CONFIG, "tools": [{"kind": "tool"}]})
