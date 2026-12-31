@@ -2144,6 +2144,42 @@ def test_format_request_messages_excludes_reasoning_content():
     assert tru_result == exp_result
 
 
+def test_format_request_messages_preserves_gpt_oss_reasoning_for_tool_calls():
+    """gpt-oss needs its reasoning back on assistant turns that call tools."""
+    messages = [
+        {
+            "role": "assistant",
+            "content": [
+                {"reasoningContent": {"reasoningText": {"text": "remember the word"}}},
+                {"toolUse": {"input": {}, "name": "write", "toolUseId": "c1"}},
+            ],
+        }
+    ]
+
+    gpt_oss = OpenAIModel.format_request_messages(messages, model_id="openai.gpt-oss-120b")
+    other = OpenAIModel.format_request_messages(messages, model_id="gpt-4o")
+
+    assert gpt_oss[0]["reasoning_content"] == "remember the word"
+    assert gpt_oss[0]["tool_calls"][0]["id"] == "c1"
+    assert "reasoning_content" not in other[0]
+
+
+def test_format_request_messages_does_not_preserve_gpt_oss_reasoning_without_tool_calls():
+    messages = [
+        {
+            "role": "assistant",
+            "content": [
+                {"reasoningContent": {"reasoningText": {"text": "thinking"}}},
+                {"text": "answer"},
+            ],
+        }
+    ]
+
+    formatted = OpenAIModel.format_request_messages(messages, model_id="openai.gpt-oss-120b")
+
+    assert "reasoning_content" not in formatted[0]
+
+
 def test_format_request_warns_once_for_reasoning_content_across_history(model, caplog):
     """Warns once per request regardless of how many messages carry reasoning (#4990)."""
     caplog.set_level(logging.WARNING, logger="strands.models.openai")

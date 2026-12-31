@@ -572,17 +572,35 @@ class OpenAIModel(Model):
         """
         formatted_messages = []
         skipped: Counter[str] = Counter()
+        # gpt-oss performs noticeably worse after a tool call when its own reasoning
+        # is removed from the assistant turn. Bedrock accepts the reasoning back as
+        # ``reasoning_content`` on the assistant message that carries tool_calls.
+        model_id = str(kwargs.get("model_id") or "").lower()
+        preserve_gpt_oss_reasoning = "gpt-oss" in model_id
 
         for message in messages:
             contents = message["content"]
+            reasoning_texts: list[str] = []
 
             # Filter out content blocks that shouldn't be formatted
             filtered_contents = []
             for content in contents:
                 if "reasoningContent" in content:
-                    skipped[
-                        "reasoningContent is not supported in multi-turn conversations with the Chat Completions API"
-                    ] += 1
+                    reasoning = content["reasoningContent"]
+                    reasoning_text = reasoning.get("text")
+                    if reasoning_text is None:
+                        reasoning_text = (reasoning.get("reasoningText") or {}).get("text")
+                    if (
+                        preserve_gpt_oss_reasoning
+                        and message.get("role") == "assistant"
+                        and isinstance(reasoning_text, str)
+                    ):
+                        reasoning_texts.append(reasoning_text)
+                    else:
+                        skipped[
+                            "reasoningContent is not supported in multi-turn conversations with the "
+                            "Chat Completions API"
+                        ] += 1
                     continue
                 if "toolResult" in content or "toolUse" in content:
                     continue
@@ -620,6 +638,11 @@ class OpenAIModel(Model):
                 "role": message["role"],
                 **({"content": formatted_contents} if formatted_contents else {}),
                 **({"tool_calls": formatted_tool_calls} if formatted_tool_calls else {}),
+                **(
+                    {"reasoning_content": "".join(reasoning_texts)}
+                    if preserve_gpt_oss_reasoning and formatted_tool_calls and reasoning_texts
+                    else {}
+                ),
             }
             formatted_messages.append(formatted_message)
 
@@ -647,7 +670,7 @@ class OpenAIModel(Model):
             An OpenAI compatible messages array.
         """
         formatted_messages = cls._format_system_messages(system_prompt, system_prompt_content=system_prompt_content)
-        formatted_messages.extend(cls._format_regular_messages(messages))
+        formatted_messages.extend(cls._format_regular_messages(messages, **kwargs))
 
         return [message for message in formatted_messages if "content" in message or "tool_calls" in message]
 
@@ -690,7 +713,10 @@ class OpenAIModel(Model):
 
         request = {
             "messages": self.format_request_messages(
-                messages, system_prompt, system_prompt_content=system_prompt_content
+                messages,
+                system_prompt,
+                system_prompt_content=system_prompt_content,
+                model_id=self.config["model_id"],
             ),
             "model": self.config["model_id"],
             "stream": stream,
