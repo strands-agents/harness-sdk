@@ -337,7 +337,7 @@ class SlidingWindowConversationManager(ConversationManager):
             return False
 
         def _image_placeholder(image_block: Any) -> str:
-            source: Any = image_block.get("source", {})
+            source = image_block.get("source") or {}
             media_type = image_block.get("format", "unknown")
             data = source.get("bytes", b"")
             return f"[image: {media_type}, {len(data) if data else 0} bytes]"
@@ -346,10 +346,10 @@ class SlidingWindowConversationManager(ConversationManager):
         changes_made = False
         new_content: list[ContentBlock] = []
 
-        for content in message.get("content", []):
+        for content in message.get("content") or []:
             if "toolResult" in content:
                 tool_result: Any = content["toolResult"]
-                tool_result_items = tool_result.get("content", [])
+                tool_result_items = tool_result.get("content") or []
                 new_items: list[ToolResultContent] = []
                 item_changed = False
 

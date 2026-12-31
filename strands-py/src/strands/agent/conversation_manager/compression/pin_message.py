@@ -97,8 +97,8 @@ def pin_message(messages: Messages, index: int) -> None:
         index: The index of the message to pin.
     """
     message = messages[index]
-    metadata = message.get("metadata", {})
-    custom = metadata.get("custom", {})
+    metadata = message.get("metadata") or {}
+    custom = metadata.get("custom") or {}
     custom["pinned"] = True
     metadata["custom"] = custom
     message["metadata"] = metadata

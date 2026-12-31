@@ -749,6 +749,58 @@ def test_boundary_text_in_tool_result_not_truncated():
     assert messages[0]["content"][0]["toolResult"]["content"][0]["text"] == boundary_text
 
 
+def test_truncate_tool_results_message_content_none():
+    """Explicit message content=None must not raise during truncation."""
+    manager = SlidingWindowConversationManager(window_size=10)
+    messages = [{"role": "user", "content": None}]
+
+    changed = manager._truncate_tool_results(messages, 0)
+
+    assert not changed
+    assert messages[0]["content"] is None
+
+
+def test_truncate_tool_results_tool_result_content_none():
+    """Explicit toolResult content=None must not raise during truncation."""
+    manager = SlidingWindowConversationManager(window_size=10)
+    messages = [
+        {
+            "role": "user",
+            "content": [{"toolResult": {"toolUseId": "1", "content": None, "status": "success"}}],
+        }
+    ]
+
+    changed = manager._truncate_tool_results(messages, 0)
+
+    assert not changed
+    assert messages[0]["content"][0]["toolResult"]["content"] is None
+
+
+def test_truncate_tool_results_image_source_none():
+    """Image blocks with source=None are replaced with a placeholder without raising."""
+    manager = SlidingWindowConversationManager(window_size=10)
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {
+                    "toolResult": {
+                        "toolUseId": "1",
+                        "content": [{"image": {"format": "png", "source": None}}],
+                        "status": "success",
+                    }
+                }
+            ],
+        }
+    ]
+
+    changed = manager._truncate_tool_results(messages, 0)
+
+    assert changed
+    tool_result_items = messages[0]["content"][0]["toolResult"]["content"]
+    assert any(isinstance(item, dict) and item.get("text") == "[image: png, 0 bytes]" for item in tool_result_items)
+
+
 # ==============================================================================
 # window_size=0 and negative window_size validation tests
 # ==============================================================================
