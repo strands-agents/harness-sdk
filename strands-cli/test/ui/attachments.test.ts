@@ -8,6 +8,7 @@ import type { LoadedFile } from '../../src/agent/types.js'
 import { ComposerMemory } from '../../src/ui/chat/composer-memory.js'
 import { ChatController } from '../../src/ui/chat/controller.js'
 import { splitArguments } from '../../src/terminal/arguments.js'
+import { readableText } from '../../src/terminal/composer.js'
 import { idleBackend } from '../fixtures/chat-backend.js'
 import { temporaryDirectory } from '../fixtures/tempdir.js'
 
@@ -135,6 +136,14 @@ describe('chat attachments', () => {
     await expect(loadAttachments(['frog.png'], root)).rejects.toThrow(
       'frog.png is not a PNG, JPEG, GIF, or WebP image.'
     )
+  })
+
+  it('gives an image a number that no image of an opened conversation has', async () => {
+    const root = await temporaryDirectory()
+    for (const name of ['a.png', 'b.png']) await writeFile(join(root, name), PNG)
+    const composer = new ComposerMemory()
+    composer.insertFiles(await loadAttachments(['a.png', 'b.png'], root), ['Compare [Image #1] and [Image #2]', 'Hi'])
+    expect(readableText(composer.editor.input).trim()).toBe('[Image #3] [Image #4]')
   })
 
   it('rejects unsupported binary files explicitly', async () => {

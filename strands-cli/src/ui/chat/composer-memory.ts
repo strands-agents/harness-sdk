@@ -52,24 +52,27 @@ export class ComposerMemory implements ComposerDraft {
     return attachments.length > 0 ? { text, attachments } : text
   }
 
-  /** Puts files at the cursor. One that the message already has is read again and keeps its marker. */
-  insertFiles(files: readonly LoadedFile[]): void {
+  /**
+   * Puts files at the cursor. One that the message already has is read again and keeps its marker. New images get
+   * numbers after those in `sent`, the messages of the conversation.
+   */
+  insertFiles(files: readonly LoadedFile[], sent: readonly string[] = []): void {
     const present = this.filesIn(this.editor.input)
     const paths = new Set(files.map(({ path }) => path))
     checkAttachmentLimits([...present.filter(({ path }) => !paths.has(path)), ...files])
     for (const file of files) {
-      const marker = present.find(({ path }) => path === file.path)?.marker ?? this._newMarker(file)
+      const marker = present.find(({ path }) => path === file.path)?.marker ?? this._newMarker(file, sent)
       this._files.set(marker, { ...file, marker })
       this.editor = insertFileMarker(this.editor, marker)
     }
   }
 
-  private _newMarker({ kind, name }: LoadedFile): string {
+  private _newMarker({ kind, name }: LoadedFile, sent: readonly string[]): string {
     if (kind === 'document') return fileMarker(this._files.size, name)
     const { history, draft, input } = this.editor
-    const kept = this.filesIn([...history, draft, input, this.editing?.draft.input].join(''))
-    const numbers = kept.map((file) => (file.kind === 'image' ? Number(/#(\d+)/u.exec(file.marker)?.[1]) : 0))
-    return fileMarker(this._files.size, `Image #${Math.max(0, ...numbers) + 1}`)
+    const texts = [...sent, ...history, draft, input, this.editing?.draft.input].join('\n')
+    const last = Math.max(0, ...Array.from(texts.matchAll(/\[Image #(\d+)\]/gu), ([, number]) => Number(number)))
+    return fileMarker(this._files.size, `Image #${last + 1}`)
   }
 
   questionOpened(): void {

@@ -128,6 +128,14 @@ function refusedFiles(input: ChatInput): string | undefined {
   }
 }
 
+/** The messages of the user in the conversation. */
+function sentMessages({ completedTurns, activeTurn }: ChatSnapshot): string[] {
+  return [...completedTurns, ...(activeTurn ? [activeTurn] : [])].flatMap(({ prompt, entries }) => [
+    prompt,
+    ...entries.flatMap((entry) => (entry.type === 'user' ? [entry.text] : [])),
+  ])
+}
+
 /** Adds input that no longer reaches the chat to the text in the box. */
 function insertUnread(editor: EditorState, { text, ...event }: PendingInput): EditorState {
   const key = event.kind === 'key' ? event.key : ({} as Key)
@@ -644,7 +652,7 @@ export function ChatApp({
         try {
           const loaded = await loadAttachments(paths, controllerRef.current.getSnapshot().runtime.cwd)
           if (work !== attachmentWorkRef.current) return
-          composer.insertFiles(loaded)
+          composer.insertFiles(loaded, sentMessages(controllerRef.current.getSnapshot()))
           setEditor(composer.editor)
         } catch (cause) {
           if (work === attachmentWorkRef.current) {
