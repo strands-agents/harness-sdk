@@ -201,12 +201,11 @@ function validateServer(path: string, name: string, value: Record<string, unknow
     ...(value.continueOnError !== undefined
       ? { continueOnError: booleanValue(value.continueOnError, path, name, 'continueOnError') }
       : { continueOnError: true }),
-    ...(value.startupTimeout !== undefined
-      ? { startupTimeout: positiveNumber(value.startupTimeout, path, name, 'startupTimeout') }
+    // Versions before 0.8 took any value for these two and did not use it, so a wrong one does not stop the start.
+    ...(typeof value.startupTimeout === 'number' && value.startupTimeout > 0
+      ? { startupTimeout: value.startupTimeout }
       : {}),
-    ...(value.autoReconnect !== undefined
-      ? { autoReconnect: booleanValue(value.autoReconnect, path, name, 'autoReconnect') }
-      : {}),
+    ...(typeof value.autoReconnect === 'boolean' ? { autoReconnect: value.autoReconnect } : {}),
     ...(toolFilters ? { toolFilters } : {}),
     ...(isRecord(tasksConfig)
       ? {

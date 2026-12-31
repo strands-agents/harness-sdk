@@ -1189,6 +1189,15 @@ describe('loadMcp', () => {
     }
   })
 
+  it('starts a server whose startupTimeout and autoReconnect are wrong, as versions before 0.8 did', async () => {
+    const path = join(await temporaryDirectory(), 'mcp.json')
+    const local = { command: 'node', startupTimeout: '30s', autoReconnect: 'yes' }
+    await writeFile(path, JSON.stringify({ mcpServers: { local } }))
+    const loaded = await loadMcp({ paths: [path] })
+    expect(stdioClientConfigs).toMatchObject([{ applicationName: 'local', startupTimeout: 120_000 }])
+    await loaded.dispose()
+  })
+
   it('reports the path for malformed configuration', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'strands-mcp-invalid-'))
     const path = join(directory, 'mcp.json')
