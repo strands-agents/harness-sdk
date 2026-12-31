@@ -884,8 +884,10 @@ permissions and symlink handling.
 
 `LocalFileStorage` on the host filesystem refuses to read or write a file when the
 file, or any directory between the storage root and the file, is a symlink; the root
-itself and the directories above it may be symlinks. A `LocalFileStorage` bound to a
-sandbox uses the sandbox's symlink handling.
+itself and the directories above it may be symlinks. The checks run before the file is
+opened, so they do not stop a process with write access inside the root that swaps in a
+link at that moment. A `LocalFileStorage` bound to a sandbox uses the sandbox's symlink
+handling.
 
 </Tab>
 </Tabs>
