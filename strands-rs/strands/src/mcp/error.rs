@@ -175,9 +175,9 @@ impl McpError {
 }
 
 // Errors a server sends when it no longer knows the session: INVALID_REQUEST (also with the sign
-// dropped) and -32001 from TypeScript SDK servers. -32001 is also a request timeout, whose message
-// matches no pattern.
-const SESSION_LOST_ERROR_CODES: [i32; 3] = [-32600, 32600, -32001];
+// dropped), -32001 from TypeScript SDK servers, and -32004 from AWS AgentCore Gateway. -32001 is
+// also a request timeout, whose message matches no pattern.
+const SESSION_LOST_ERROR_CODES: [i32; 4] = [-32600, 32600, -32001, -32004];
 const SESSION_LOST_ERROR_PATTERNS: [&str; 2] = ["session terminated", "session not found"];
 // The message given to a 404 for a request that carried a session id, so the check above does not
 // depend on how `rmcp` words it.
@@ -304,6 +304,7 @@ mod tests {
             (McpError::protocol(-32600, "Session terminated", None), true, true),
             (McpError::protocol(32600, "Session terminated", None), true, true),
             (McpError::protocol(-32001, "Session not found", None), true, true),
+            (McpError::protocol(-32004, "Session not found or expired", None), true, true),
             (
                 McpError::sdk(McpSdkErrorCode::NotConnected, "Not connected"),
                 true,

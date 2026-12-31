@@ -243,7 +243,11 @@ async fn retries_once_after_the_connection_drops_mid_call() {
 
 #[tokio::test(start_paused = true)]
 async fn replaces_a_session_the_server_no_longer_knows() {
-    for (code, message) in [(-32001, "Session not found"), (-32600, "Session terminated")] {
+    for (code, message) in [
+        (-32001, "Session not found"),
+        (-32004, "Session not found or expired"),
+        (-32600, "Session terminated"),
+    ] {
         let server = TestServer::new();
         server.script_calls([CallScript::Fail(code, message)]);
         let restartable = Restartable::new(server.clone());
