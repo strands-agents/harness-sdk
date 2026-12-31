@@ -37,6 +37,7 @@ from mcp import ClientSession, ListToolsResult, StdioServerParameters, stdio_cli
 from mcp.client.session import ElicitationFnT, ProgressFnT
 from mcp.client.sse import sse_client
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
+from mcp.types import AudioContent as MCPAudioContent
 from mcp.types import (
     BlobResourceContents,
     CancelledNotification,
@@ -54,6 +55,7 @@ from mcp.types import (
 from mcp.types import CallToolResult as MCPCallToolResult
 from mcp.types import EmbeddedResource as MCPEmbeddedResource
 from mcp.types import ImageContent as MCPImageContent
+from mcp.types import ResourceLink as MCPResourceLink
 from mcp.types import TextContent as MCPTextContent
 from pydantic import AnyUrl
 from typing_extensions import Protocol, TypedDict
@@ -2070,6 +2072,10 @@ class MCPClient(ToolProvider):
                 return None
 
             return None  # type: ignore[unreachable]  # Defensive: future MCP resource types
+        elif isinstance(content, (MCPResourceLink, MCPAudioContent)):
+            # No ToolResultContent block fits these, so pass them as json like the TypeScript SDK does.
+            self._log_debug_with_thread("mapping MCP %s content as json", content.type)
+            return {"json": content.model_dump(mode="json", by_alias=True, exclude_none=True)}
         else:
             self._log_debug_with_thread("unhandled content type: %s - dropping content", content.__class__.__name__)
             return None
