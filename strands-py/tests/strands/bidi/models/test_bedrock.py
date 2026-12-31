@@ -8,6 +8,7 @@ if sys.version_info < (3, 12):
 import asyncio
 import base64
 import concurrent.futures
+import gc
 import itertools
 import json
 import logging
@@ -18,7 +19,11 @@ import pytest_asyncio
 from aws_sdk_bedrock_runtime.config import AsyncBedrockRuntimeConfig
 from aws_sdk_bedrock_runtime.models import ModelTimeoutException, ValidationException
 from awscrt.exceptions import from_code
+from smithy_aws_event_stream.aio import AWSEventPublisher
+from smithy_core.aio.eventstream import DuplexEventStream
+from smithy_core.aio.types import AsyncBytesProvider
 from smithy_http.aio.crt import AWSCRTHTTPClient
+from smithy_json import JSONCodec
 
 import strands.bidi.agent.loop as loop_module
 import strands.bidi.models.bedrock as nova
@@ -1342,14 +1347,53 @@ async def test_stop(model, client):
 
 
 @pytest.mark.asyncio
-async def test_stop_clears_connection_when_close_fails(started_model, client, stream):
-    stream.close.side_effect = ConnectionError("already closed")
+@pytest.mark.parametrize("failing", ["prompt_end", "close"])
+async def test_stop_clears_connection_when_close_fails(started_model, client, stream, failing):
+    failing_call = stream.input_stream.send if failing == "prompt_end" else stream.close
+    failing_call.side_effect = ConnectionError("already closed")
     with pytest.raises(RuntimeError, match="already closed"):
         await started_model.stop()
 
+    stream.close.assert_awaited_once()
     client.close.assert_awaited_once()
     await started_model.start()
     assert len(client.streams) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("room", "responded"), [(0, True), (8, True), (8, False)], ids=["full-buffer", "partial-buffer", "no-response"]
+)
+async def test_stop_closes_a_stalled_connection(model, client, monkeypatch, room, responded):
+    monkeypatch.setattr(nova, "_STOP_TIMEOUT_S", 0.01)
+    body = AsyncBytesProvider(max_buffered_chunks=100)
+    output = asyncio.get_running_loop().create_future()
+    if responded:
+        output.set_result((None, Mock(close=AsyncMock())))
+    invoke = client.invoke_model_with_bidirectional_stream.side_effect
+
+    async def frozen_invoke(_operation):
+        publisher = AWSEventPublisher(payload_codec=JSONCodec(), async_writer=body)
+        return DuplexEventStream(input_stream=publisher, output_future=output)
+
+    client.invoke_model_with_bidirectional_stream.side_effect = frozen_invoke
+    await model.start()
+    body._max_buffered_chunks = len(body._data) + room
+    send = asyncio.create_task(model.send(AudioDelta("pcm", {"bytes": b"\x00\x00"})))
+    await asyncio.sleep(0)
+
+    loop_errors = []
+    asyncio.get_running_loop().set_exception_handler(lambda _, context: loop_errors.append(context["message"]))
+    await asyncio.wait_for(model.stop(), timeout=1)
+    assert {task for task in asyncio.all_tasks() if not task.done()} == {asyncio.current_task()}
+    await asyncio.wait_for(asyncio.gather(send, return_exceptions=True), timeout=1)
+    gc.collect()
+
+    assert loop_errors == []
+    client.close.assert_awaited_once()
+    client.invoke_model_with_bidirectional_stream.side_effect = invoke
+    await model.start()
+    await model.stop()
 
 
 @pytest.mark.asyncio
