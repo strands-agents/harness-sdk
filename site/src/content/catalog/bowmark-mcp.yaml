@@ -1,0 +1,8 @@
+name: Bowmark MCP
+description: Give Strands agents typed functions for specific websites, with live results, through a hosted MCP server.
+integrationType: tool
+languages:
+  python: {}
+github: https://github.com/bowmark-ai/skill
+docsUrl: https://bowmark.ai/docs/strands
+addedDate: 2026-12-26
