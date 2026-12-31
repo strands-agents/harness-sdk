@@ -23,6 +23,8 @@ What the patch changes, by file in `build/`:
   about 400 modules.
 - `dom.js`, `render-node-to-output.js`: the text of a node is wrapped and measured once until it changes
   (`node-text.js`).
+- `render-node-to-output.js`: nodes outside the box that clips them are not visited.
+- `reconciler.js`: the tree is searched for a `<Static>` only once there was one.
 - `output.js`: rows that did not change are not parsed again (`row-cache.js`), and text outside the viewport is skipped.
   The second is from [Ink #1043](https://github.com/vadimdemedes/ink/pull/1043), which is newer than 8.0.0.
 

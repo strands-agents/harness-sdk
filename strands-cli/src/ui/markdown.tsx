@@ -1,6 +1,15 @@
-import { createContext, memo, useContext, useRef, type ReactElement, type ReactNode } from 'react'
+import {
+  createContext,
+  memo,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactElement,
+  type ReactNode,
+} from 'react'
 import { URL } from 'node:url'
-import { Box, Transform } from '#ink'
+import { Box, measureElement, Transform, type DOMElement } from '#ink'
 import hexToAnsi256 from '#ink/ansi256'
 import chalk from 'chalk'
 import { marked, type Token, type Tokens } from 'marked'
@@ -103,7 +112,20 @@ function renderBlock(token: Token, key: string, context: BlockContext): ReactNod
       const list = token as Tokens.List
       return (
         <Box key={key} flexDirection="column">
-          {list.items.map((item, index) => renderListItem(list, item, index, `${key}-${index}`, context))}
+          {Array.from({ length: Math.ceil(list.items.length / LIST_PART) }, (_, part) => {
+            const start = part * LIST_PART
+            return (
+              <ListPart
+                key={`${key}-part-${part}`}
+                items={list.items.slice(start, start + LIST_PART)}
+                first={list.ordered ? Number(list.start) + start : undefined}
+                apart={start > 0 && isSpacious(list.items[start - 1]!)}
+                followed={start + LIST_PART < list.items.length}
+                width={width}
+                definitions={context.definitions}
+              />
+            )
+          })}
         </Box>
       )
     }
@@ -124,18 +146,63 @@ function renderBlock(token: Token, key: string, context: BlockContext): ReactNod
   }
 }
 
+/** A list that streams in only draws its last part again. */
+const LIST_PART = 25
+
+const ListPart = memo(
+  function ListPart({
+    items,
+    first,
+    apart,
+    followed,
+    ...context
+  }: {
+    items: readonly Tokens.ListItem[]
+    /** The number of the first item, in an ordered list. */
+    first: number | undefined
+    /** Whether a blank row sets the first item apart from the one before it. */
+    apart: boolean
+    followed: boolean
+  } & Omit<BlockContext, 'theme'>): ReactElement {
+    const theme = useTheme()
+    const ref = useRef<DOMElement>(null)
+    const layout = `${items.map(({ raw }) => raw).join('')}${apart}${context.width}`
+    const [measured, setMeasured] = useState<{ layout: string; height: number }>()
+    // Yoga measures a box without a height again whenever the box around it grows, however little of it changed.
+    const height = followed && measured?.layout === layout ? measured.height : undefined
+    useLayoutEffect(() => {
+      if (followed && ref.current) setMeasured({ layout, height: measureElement(ref.current).height })
+    }, [followed, layout])
+    return (
+      <Box ref={ref} flexDirection="column" flexShrink={0} {...(height === undefined ? {} : { height })}>
+        {items.map((item, index) => {
+          const marker = first === undefined ? '•' : `${first + index}.`
+          const spaced = index === 0 ? apart : isSpacious(items[index - 1]!)
+          return renderListItem(item, marker, spaced, `item-${index}`, { theme, ...context })
+        })}
+      </Box>
+    )
+  },
+  ({ items, ...previous }, { items: nextItems, ...next }) =>
+    items.length === nextItems.length &&
+    items.every((item, index) => item.raw === nextItems[index]!.raw) &&
+    previous.first === next.first &&
+    previous.apart === next.apart &&
+    previous.followed === next.followed &&
+    previous.width === next.width &&
+    previous.definitions === next.definitions
+)
+
 function renderListItem(
-  list: Tokens.List,
   item: Tokens.ListItem,
-  index: number,
+  bullet: string,
+  apart: boolean,
   key: string,
   context: BlockContext
 ): ReactElement {
-  const first = list.start === '' ? 1 : list.start
-  const marker = item.task ? (item.checked ? '[x]' : '[ ]') : list.ordered ? `${first + index}.` : '•'
-  const previous = list.items[index - 1]
+  const marker = item.task ? (item.checked ? '[x]' : '[ ]') : bullet
   return (
-    <Box key={key} marginTop={previous && isSpacious(previous) ? 1 : 0}>
+    <Box key={key} marginTop={apart ? 1 : 0}>
       <Box width={marker.length + 1} flexShrink={0}>
         <Text color={context.theme.accent}>{marker} </Text>
       </Box>

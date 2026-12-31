@@ -500,6 +500,42 @@
      // Mark closest Yoga node as dirty to measure text dimensions again
      const yogaNode = findClosestYogaNode(node);
      yogaNode?.markDirty();
+--- a/build/reconciler.js
++++ b/build/reconciler.js
+@@ -83,6 +83,8 @@
+         current = current.parentNode;
+     }
+ };
++// Whether a <Static> was ever created. The CLI has none, and the search for it visits every node.
++let hasStaticNode = false;
+ const findStaticNode = (node) => {
+     if (node.internal_static) {
+         return node;
+@@ -138,7 +140,7 @@
+     clearContainer: () => false,
+     resetAfterCommit(rootNode) {
+         // Save the <Static> reference from the committed tree so rendering can access it directly. createInstance also runs for abandoned transitions and must not replace the committed reference.
+-        const staticNode = findStaticNode(rootNode);
++        const staticNode = hasStaticNode ? findStaticNode(rootNode) : undefined;
+         rootNode.staticNode = staticNode;
+         if (staticNode !== rootNode.previousStaticNode) {
+             rootNode.isStaticDirty = true;
+@@ -201,6 +203,7 @@
+             }
+             if (key === 'internal_static') {
+                 node.internal_static = true;
++                hasStaticNode = true;
+                 continue;
+             }
+             setAttribute(node, key, value);
+@@ -284,6 +287,7 @@
+                 }
+                 if (key === 'internal_static') {
+                     node.internal_static = true;
++                    hasStaticNode = true;
+                     continue;
+                 }
+                 setAttribute(node, key, value);
 --- a/build/render-node-to-output.js
 +++ b/build/render-node-to-output.js
 @@ -1,9 +1,8 @@
@@ -513,7 +549,26 @@
  import renderBorder from './render-border.js';
  import renderBackground from './render-background.js';
  // If parent container is `<Box>`, text nodes will be treated as separate nodes in
-@@ -86,14 +85,8 @@
+@@ -69,7 +68,7 @@
+ };
+ // After nodes are laid out, render each to output object, which later gets rendered to terminal
+ const renderNodeToOutput = (node, output, options) => {
+-    const { offsetX = 0, offsetY = 0, transformers = [], skipStaticElements, } = options;
++    const { offsetX = 0, offsetY = 0, transformers = [], skipStaticElements, top = -Infinity, bottom = Infinity, } = options;
+     if (skipStaticElements && node.internal_static) {
+         return;
+     }
+@@ -80,26 +79,26 @@
+     // Left and top positions in Yoga are relative to their parent node
+     const x = offsetX + yogaNode.getComputedLeft();
+     const y = offsetY + yogaNode.getComputedTop();
++    // Outside the box that clips it.
++    if (y >= bottom || y + yogaNode.getComputedHeight() <= top) {
++        return;
++    }
+     // Transformers are functions that transform final text output of each component
+     // See Output class for logic that applies transformers
+     const newTransformers = typeof node.internal_transform === 'function'
          ? [node.internal_transform, ...transformers]
          : transformers;
      if (node.nodeName === 'ink-text') {
@@ -529,3 +584,29 @@
              text = applyPaddingToText(node, text);
              output.write(x, y, text, { transformers: newTransformers });
          }
+         return;
+     }
+     let isClipped = false;
++    let clipTop = top;
++    let clipBottom = bottom;
+     if (node.nodeName === 'ink-box') {
+         renderBackground(x, y, node, output);
+         renderBorder(x, y, node, output);
+@@ -123,6 +122,8 @@
+                     yogaNode.getComputedBorder(Yoga.EDGE_BOTTOM)
+                 : undefined;
+             output.clip({ x1, x2, y1, y2 });
++            clipTop = Math.max(top, y1 ?? top);
++            clipBottom = Math.min(bottom, y2 ?? bottom);
+             isClipped = true;
+         }
+     }
+@@ -135,6 +136,8 @@
+             offsetY: y - normalizeContentOffset(node.style.contentOffsetY),
+             transformers: newTransformers,
+             skipStaticElements,
++            top: clipTop,
++            bottom: clipBottom,
+         });
+     }
+     if (isClipped) {

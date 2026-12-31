@@ -1,10 +1,11 @@
-import { expect, it } from 'vitest'
+import { marked } from 'marked'
+import { expect, it, vi } from 'vitest'
 
 import '../../src/ui/markdown.js'
 import { parseMarkdown, type ParsedMarkdown } from '../../src/ui/markdown-parse.js'
 
 const PIECES =
-  '# Title\n|10) first\n\n\n10) second\n|text |more text\n|\n\n|\n\n|- item\n|  - nested\n|1. one\n|1|2. two\n|> quote\n|```ts\n|```\n|code()\n|**|`|    indented\n|---\n|===\n|[a]|[a]: http://a.b\n|<div>\n|</div>\n|<pre>\n|<a href="u">|http://c.d |┌──┐\n│ x │\n└──┘\n|  │\n|  v\n|\r\n|\\| a \\| b \\|\n|\\|---\\|---\\|\n|\\| 1 \\| 2 \\|\n'
+  '# Title\n|10) first\n\n\n10) second\n|text |more text\n|\n\n|\n\n|- item\n|  - nested\n|1. one\n|- a\n- b\n- c\n- d\n|7. a\n8. b\n9. c\n|- a\n\n- b\n\n- c\n\n|- [ ] a\n- [x] b\n- c\n|1|2. two\n|> quote\n|```ts\n|```\n|code()\n|**|`|    indented\n|---\n|===\n|[a]|[a]: http://a.b\n|<div>\n|</div>\n|<pre>\n|<a href="u">|http://c.d |┌──┐\n│ x │\n└──┘\n|  │\n|  v\n|\r\n|\\| a \\| b \\|\n|\\|---\\|---\\|\n|\\| 1 \\| 2 \\|\n'
     .split(/(?<!\\)\|/u)
     .map((piece) => piece.replaceAll('\\|', '|'))
 
@@ -29,4 +30,12 @@ it('parses a reply that streams in to the same blocks as the whole text at every
       expect(drawn(previous), JSON.stringify(source)).toBe(drawn(parseMarkdown(source)))
     }
   }
+})
+
+it('reads only the end of a long list again when it grows', () => {
+  const list = Array.from({ length: 500 }, (_, day) => `- Day ${day}\n`).join('')
+  const parsed = parseMarkdown(list)
+  const lexer = vi.spyOn(marked, 'lexer')
+  parseMarkdown(`${list}- Day 500`, parsed)
+  expect(lexer.mock.calls.flat().join('').length).toBeLessThan(100)
 })
