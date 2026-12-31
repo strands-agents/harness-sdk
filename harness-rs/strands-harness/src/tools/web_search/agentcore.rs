@@ -16,6 +16,7 @@ use aws_sdk_bedrockagentcore::config::http::HttpResponse;
 use aws_sdk_bedrockagentcore::error::{DisplayErrorContext, ProvideErrorMetadata, SdkError};
 use aws_sdk_bedrockagentcore::operation::invoke_web_search::builders::InvokeWebSearchFluentBuilder;
 use aws_sdk_bedrockagentcore::operation::invoke_web_search::{InvokeWebSearchError, InvokeWebSearchOutput};
+use aws_sdk_bedrockagentcore::primitives::DateTimeFormat;
 use futures::future::BoxFuture;
 use strands::tools::FunctionTool;
 use tokio::sync::OnceCell;
@@ -280,7 +281,12 @@ pub(crate) fn results(output: &InvokeWebSearchOutput) -> Vec<SearchResult> {
             let url = result.url().unwrap_or_default();
             let title = result.title().filter(|title| !title.is_empty()).unwrap_or(url);
             let snippet: String = one_line(result.text()).chars().take(SNIPPET_CHARS).collect();
-            SearchResult::new(title, url, snippet)
+            let mut search_result = SearchResult::new(title, url, snippet);
+            search_result.published_date = result
+                .published_at()
+                .and_then(|at| at.fmt(DateTimeFormat::DateTime).ok())
+                .and_then(|at| at.get(..10).map(str::to_owned));
+            search_result
         })
         .collect()
 }

@@ -131,6 +131,9 @@ pub struct SearchResult {
     pub url: String,
     /// A short excerpt; may be empty.
     pub snippet: String,
+    /// The publication date as `YYYY-MM-DD` (UTC), when the backend reports one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_date: Option<String>,
 }
 
 impl SearchResult {
@@ -140,6 +143,7 @@ impl SearchResult {
             title: title.into(),
             url: url.into(),
             snippet: snippet.into(),
+            published_date: None,
         }
     }
 }
@@ -221,8 +225,14 @@ fn format_results(results: &[SearchResult]) -> String {
     }
     let mut lines = vec!["Sources:".to_owned()];
     for (index, result) in results.iter().enumerate() {
+        let published = result
+            .published_date
+            .as_deref()
+            .filter(|date| !date.is_empty())
+            .map(|date| format!(" ({date})"))
+            .unwrap_or_default();
         lines.push(format!(
-            "{}. {} \u{2014} {}",
+            "{}. {} \u{2014} {}{published}",
             index + 1,
             one_line(&result.title),
             result.url

@@ -30,6 +30,8 @@ export interface SearchResult {
   title: string
   url: string
   snippet: string
+  /** The publication date as `YYYY-MM-DD` (UTC), when the backend reports one. */
+  publishedDate?: string
 }
 
 export type SearchBackend = (query: string, maxResults: number) => Promise<SearchResult[]>
@@ -198,6 +200,7 @@ export function agentCoreBackend(options: MakeAgentCoreWebSearchOptions = {}): S
       title: result.title || (result.url ?? ''),
       url: result.url ?? '',
       snippet: (result.text ?? '').replace(/\s+/g, ' ').trim().slice(0, SNIPPET_CHARS),
+      ...(result.publishedAt && { publishedDate: result.publishedAt.toISOString().slice(0, 10) }),
     }))
   }
 }
@@ -241,7 +244,8 @@ export function searchTool(backend: SearchBackend): Tool {
       const oneLine = (s: string): string => s.split(/\s+/).filter(Boolean).join(' ')
       const lines = ['Sources:']
       results.forEach((result, index) => {
-        lines.push(`${index + 1}. ${oneLine(result.title)} — ${result.url}`)
+        const published = result.publishedDate ? ` (${result.publishedDate})` : ''
+        lines.push(`${index + 1}. ${oneLine(result.title)} — ${result.url}${published}`)
         if (result.snippet) {
           lines.push(`   ${oneLine(result.snippet)}`)
         }

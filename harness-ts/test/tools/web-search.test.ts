@@ -185,6 +185,7 @@ describe('searchTool', () => {
       return [
         { title: 'A', url: 'https://a', snippet: 'alpha' },
         { title: 'B', url: 'https://b', snippet: '' },
+        { title: 'C', url: 'https://c', snippet: 'gamma', publishedDate: '2026-11-30' },
       ]
     }
     const tool = searchTool(backend)
@@ -195,7 +196,7 @@ describe('searchTool', () => {
     }
     expect(schema.required).toEqual(['query'])
     expect(await invoke(tool, { query: 'q', max_results: 50 })).toBe(
-      'Sources:\n1. A — https://a\n   alpha\n2. B — https://b'
+      'Sources:\n1. A — https://a\n   alpha\n2. B — https://b\n3. C — https://c (2026-11-30)\n   gamma'
     )
     await invoke(tool, { query: 'q', max_results: 0 })
     await invoke(tool, { query: 'q' })
@@ -256,6 +257,12 @@ describe('makeAgentCoreWebSearch', () => {
       results: [
         { title: 'Strands', url: 'https://strandsagents.com', text: 'Build   agents\nfast. ' + 'x'.repeat(600) },
         { url: 'https://untitled.example', text: 'no title' },
+        {
+          title: 'Dated',
+          url: 'https://dated.example',
+          text: 'news',
+          publishedAt: new Date('2026-11-30T23:30:00-05:00'),
+        },
       ],
     })
     const out = await invoke(makeAgentCoreWebSearch(), { query: 'strands agents', max_results: 50 })
@@ -267,7 +274,12 @@ describe('makeAgentCoreWebSearch', () => {
     expect(lines.slice(0, 2)).toEqual(['Sources:', '1. Strands — https://strandsagents.com'])
     expect(lines[2]!.startsWith('   Build agents fast. xxx')).toBe(true)
     expect(lines[2]!.length).toBe(3 + 500)
-    expect(lines.slice(3)).toEqual(['2. https://untitled.example — https://untitled.example', '   no title'])
+    expect(lines.slice(3)).toEqual([
+      '2. https://untitled.example — https://untitled.example',
+      '   no title',
+      '3. Dated — https://dated.example (2026-12-01)',
+      '   news',
+    ])
   })
 
   it('uses an explicit region and one client across searches', async () => {

@@ -10,7 +10,7 @@ use aws_credential_types::provider::{ProvideCredentials, SharedCredentialsProvid
 use aws_sdk_bedrockagentcore::config::http::HttpResponse;
 use aws_sdk_bedrockagentcore::error::SdkError;
 use aws_sdk_bedrockagentcore::operation::invoke_web_search::{InvokeWebSearchError, InvokeWebSearchOutput};
-use aws_sdk_bedrockagentcore::primitives::SdkBody;
+use aws_sdk_bedrockagentcore::primitives::{DateTime, DateTimeFormat, SdkBody};
 use aws_sdk_bedrockagentcore::types::WebSearchResult;
 use aws_sdk_bedrockagentcore::types::error::{AccessDeniedException, ResourceNotFoundException, ThrottlingException};
 use aws_smithy_runtime_api::http::StatusCode;
@@ -144,6 +144,17 @@ async fn calls_invoke_web_search_in_the_bedrock_region_and_formats_the_results()
                 .build()
                 .unwrap(),
         )
+        .results(
+            WebSearchResult::builder()
+                .title("Dated")
+                .url("https://dated.example")
+                .text("news")
+                .published_at(
+                    DateTime::from_str("2026-11-30T23:30:00-05:00", DateTimeFormat::DateTimeWithOffset).unwrap(),
+                )
+                .build()
+                .unwrap(),
+        )
         .build()
         .unwrap();
     let harnessed = scripted("us-east-2", vec![Ok(results(&output))]);
@@ -164,7 +175,9 @@ async fn calls_invoke_web_search_in_the_bedrock_region_and_formats_the_results()
         lines[3..],
         [
             "2. https://untitled.example \u{2014} https://untitled.example",
-            "   no title"
+            "   no title",
+            "3. Dated \u{2014} https://dated.example (2026-12-01)",
+            "   news"
         ]
     );
 }

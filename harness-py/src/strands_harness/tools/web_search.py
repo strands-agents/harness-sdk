@@ -18,7 +18,7 @@ import os
 import re
 import threading
 from collections.abc import Awaitable, Callable
-from datetime import timedelta
+from datetime import timedelta, timezone
 from typing import Any, TypedDict
 
 import boto3
@@ -27,6 +27,7 @@ from botocore.exceptions import ClientError, NoCredentialsError
 from strands.models.bedrock import DEFAULT_BEDROCK_REGION
 from strands.tools.decorator import tool
 from strands.tools.mcp import MCPClient
+from typing_extensions import NotRequired
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +45,8 @@ class SearchResult(TypedDict):
     title: str
     url: str
     snippet: str
+    published_date: NotRequired[str]
+    """The publication date as ``YYYY-MM-DD`` (UTC), when the backend reports one."""
 
 
 SearchBackend = Callable[[str, int], Awaitable[list[SearchResult]]]
@@ -178,14 +181,17 @@ def _agentcore_backend(
             else:
                 raise
             raise WebSearchError(_unavailable(state, lock, reason)) from exc
-        return [
-            {
+        results: list[SearchResult] = []
+        for result in response.get("results", []):
+            item: SearchResult = {
                 "title": result.get("title") or result.get("url", ""),
                 "url": result.get("url", ""),
                 "snippet": " ".join(result.get("text", "").split())[:_SNIPPET_CHARS],
             }
-            for result in response.get("results", [])
-        ]
+            if "publishedAt" in result:
+                item["published_date"] = result["publishedAt"].astimezone(timezone.utc).date().isoformat()
+            results.append(item)
+        return results
 
     async def search(query: str, max_results: int) -> list[SearchResult]:
         return await asyncio.to_thread(call, query, max_results)
@@ -239,7 +245,8 @@ def _search_tool(backend: SearchBackend) -> Any:
             return "No results."
         lines = ["Sources:"]
         for number, result in enumerate(results, 1):
-            lines.append(f"{number}. {' '.join(result['title'].split())} — {result['url']}")
+            published = f" ({result['published_date']})" if result.get("published_date") else ""
+            lines.append(f"{number}. {' '.join(result['title'].split())} — {result['url']}{published}")
             if result["snippet"]:
                 lines.append(f"   {' '.join(result['snippet'].split())}")
         return "\n".join(lines)
