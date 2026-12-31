@@ -637,7 +637,7 @@ mod tool_calling {
     /// Leading text, then each parallel call complete in its own chunk, keeps the text and every
     /// call ([#6803](https://github.com/strands-agents/harness-sdk/issues/6803)).
     #[tokio::test]
-    async fn keeps_text_and_every_complete_parallel_tool_call() {
+    async fn keeps_text_streamed_before_tool_calls() {
         let mut chunks = vec![role("assistant"), content("Checking the weather.")];
         for (index, city) in ["Seattle", "Paris", "Tokyo"].into_iter().enumerate() {
             chunks.push(tool_call(json!({
@@ -651,6 +651,7 @@ mod tool_calling {
         let (_, result) = aggregate(&chat_model(&MockClient::replying(chunks)), hi())
             .await
             .unwrap();
+        assert_eq!(result.stop_reason, StopReason::ToolUse);
         assert_eq!(
             serde_json::to_value(&result.message.content).unwrap(),
             json!([
@@ -1364,21 +1365,26 @@ mod media_blocks {
     }
 
     #[tokio::test]
-    async fn joins_json_tool_results_and_converts_reasoning_to_text() {
-        let (logs, _guard) = record_logs();
+    async fn serializes_json_tool_result_content_into_the_tool_message() {
         let result = ToolResultBlock::success(
             "tool-1",
             vec!["a".into(), crate::types::JsonBlock::new(json!({"b": 1})).into()],
         );
+        let messages = vec![Message::user("q"), user(vec![result.into()])];
+        let sent = sent_messages(request(messages)).await;
+        assert_eq!(
+            sent[1],
+            json!({"role": "tool", "tool_call_id": "tool-1", "content": "a\n{\"b\":1}"})
+        );
+    }
+
+    #[tokio::test]
+    async fn converts_reasoning_to_text_and_warns() {
+        let (logs, _guard) = record_logs();
         let reasoning = crate::types::ReasoningBlock::new().with_text("thinking");
-        let messages = vec![
-            Message::user("q"),
-            assistant(vec![reasoning.into(), text(" answer ")]),
-            user(vec![result.into()]),
-        ];
+        let messages = vec![Message::user("q"), assistant(vec![reasoning.into(), text(" answer ")])];
         let sent = sent_messages(request(messages)).await;
         assert_eq!(sent[1], json!({"role": "assistant", "content": "thinking answer"}));
-        assert_eq!(sent[2]["content"], "a\n{\"b\":1}");
         assert!(
             logs.text()
                 .contains("reasoning blocks not supported by openai | converting to text"),
