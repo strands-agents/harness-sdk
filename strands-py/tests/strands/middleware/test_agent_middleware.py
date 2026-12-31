@@ -8,11 +8,12 @@ import pytest
 from strands import Agent, Plugin
 from strands.hooks import AfterModelCallEvent, BeforeModelCallEvent
 from strands.middleware.stages import InvokeModelContext, InvokeModelResult, InvokeModelStage
-from strands.models._model_proxy import _latest_call_tools
+from strands.models import ModelCapabilities, ModelInfo
+from strands.models._model_proxy import _CallTools, _latest_call_tools
 from strands.types._events import ModelStopReason, TextStreamEvent
 from strands.types.streaming import Metrics, Usage
 from tests.fixtures.mock_hook_provider import MockHookProvider
-from tests.fixtures.mocked_model_provider import MockedModelProvider
+from tests.fixtures.mocked_model_provider import ConfiguredModelProvider, MockedModelProvider
 
 
 class PromptCapturingModel(MockedModelProvider):
@@ -181,7 +182,34 @@ def test_records_the_tool_specs_the_call_sent(agent):
     agent.add_middleware(InvokeModelStage, add_spec)
     agent("test")
 
-    assert _latest_call_tools(agent) == [shell, grep]
+    assert _latest_call_tools(agent) == _CallTools([shell, grep])
+
+
+def test_passes_the_deferred_tools_to_the_model_and_records_the_tools_it_received():
+    # A model that takes stubs would get the deferred spec as a stub.
+    model = ConfiguredModelProvider(
+        [{"role": "assistant", "content": [{"text": "Hello!"}]}],
+        model_info=ModelInfo(capabilities=ModelCapabilities(deferred_tool_loading="native")),
+    )
+    agent = Agent(model=model, callback_handler=None)
+    shell = {"name": "shell", "description": "Run a command", "inputSchema": {"json": {"type": "object"}}}
+    grep = {"name": "grep", "description": "Search files", "inputSchema": {"json": {"type": "object"}}}
+    deferred_tools = frozenset({"shell"})
+
+    async def defer_specs(context):
+        return replace(context, tool_specs=[shell], _deferred_tools=deferred_tools)
+
+    async def add_spec(context, next_fn):
+        async for event in next_fn(replace(context, tool_specs=[*context.tool_specs, grep])):
+            yield event
+
+    agent.add_middleware(InvokeModelStage.Input, defer_specs)
+    agent.add_middleware(InvokeModelStage, add_spec)
+    agent("test")
+
+    assert model.calls[0]["tool_specs"] == [shell, grep]
+    assert model.calls[0]["deferred_tools"] == deferred_tools
+    assert _latest_call_tools(agent) == _CallTools([shell, grep], deferred_tools)
 
 
 def test_string_system_prompt_reaches_model_as_both_forms():

@@ -58,6 +58,7 @@ from typing_extensions import TypedDict, deprecated
 
 from ...agent._agent_as_tool import _AgentAsTool
 from ...hooks.events import AfterToolCallEvent, BeforeModelCallEvent
+from ...models._tool_references import holds_tool_reference
 from ...plugins import Plugin, hook
 from ...storage import Storage
 from ...storage.storage import _NAMESPACED, _NamespacedStorage
@@ -503,6 +504,9 @@ class ContextOffloader(Plugin):
             return
 
         if self._include_retrieval_tool and event.tool_use.get("name") == self.retrieve_offloaded_content.tool_name:
+            return
+        # A tool reference is what keeps a loaded tool's schema in the model's context.
+        if holds_tool_reference(event.result):
             return
 
         # Never offload delegation tool results — they become the final user-facing answer

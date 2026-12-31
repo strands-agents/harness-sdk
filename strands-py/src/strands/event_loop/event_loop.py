@@ -1024,6 +1024,8 @@ def _make_invoke_model_terminal(
                         agent_metadata=agent._metadata,
                         structured_output_model=structured_output_model,
                         invocation_context=invocation_context,
+                        deferred_tools=ctx._deferred_tools,
+                        tool_search=ctx._tool_search,
                     )
                 ) as model_stream:
                     async for event in model_stream:

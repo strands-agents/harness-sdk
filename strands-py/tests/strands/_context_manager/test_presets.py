@@ -36,6 +36,7 @@ class TestResolvePreset:
             ("large_tool_offloading", "offload:truncate"),
             ("overflow_protection", "offload:drop"),
             ("stale_tool_cleanup", "offload:drop"),
+            ("deferred_tool_loading", "offload:defer"),
         ],
     )
     def test_resolves_a_preset_to_its_method(self, name, expected):

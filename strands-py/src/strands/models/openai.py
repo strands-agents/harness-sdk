@@ -584,7 +584,8 @@ class OpenAIModel(Model):
                         "reasoningContent is not supported in multi-turn conversations with the Chat Completions API"
                     ] += 1
                     continue
-                if "toolResult" in content or "toolUse" in content:
+                # Only the provider that ran a server tool reads it.
+                if "toolResult" in content or "toolUse" in content or "serverTool" in content:
                     continue
                 if _has_location_source(content):
                     skipped["Location sources are not supported by OpenAI | skipping content block"] += 1

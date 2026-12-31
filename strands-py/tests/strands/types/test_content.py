@@ -48,7 +48,7 @@ def test_restoring_messages_with_an_unrecognized_block_warns_once_naming_its_key
         {
             "role": "user",
             "content": [
-                {"toolResult": {"toolUseId": "t1", "status": "success", "content": [{"toolReference": {"id": "2"}}]}}
+                {"toolResult": {"toolUseId": "t1", "status": "success", "content": [{"futureContent": {"id": "2"}}]}}
             ],
         },
     ]
@@ -57,7 +57,7 @@ def test_restoring_messages_with_an_unrecognized_block_warns_once_naming_its_key
         _warn_unknown_blocks(messages)
 
     assert len(caplog.records) == 1
-    assert "block_keys=<futureBlock,toolReference>" in caplog.text
+    assert "block_keys=<futureBlock,futureContent>" in caplog.text
     assert "if a newer sdk version saved it, upgrade to use it" in caplog.text
 
 

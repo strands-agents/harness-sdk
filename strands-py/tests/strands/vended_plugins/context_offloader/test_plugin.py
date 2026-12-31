@@ -295,6 +295,37 @@ class TestContextOffloader:
         assert storage._store == {}
 
     @pytest.mark.asyncio
+    async def test_does_not_offload_tool_results_made_of_tool_references_which_keep_the_loaded_schemas_in_context(
+        self, plugin, storage, mock_agent
+    ):
+        mock_agent.model.count_tokens = AsyncMock(return_value=1000)
+        event = _make_event(mock_agent, [{"toolReference": {"name": "shell"}}], tool_name="load_tools")
+
+        await plugin._handle_tool_result(event)
+
+        assert event.result["content"] == [{"toolReference": {"name": "shell"}}]
+        assert storage._store == {}
+
+    @pytest.mark.asyncio
+    async def test_does_not_offload_a_tool_result_that_holds_a_tool_reference_among_other_content(
+        self, plugin, mock_agent
+    ):
+        content = [{"text": "a" * 2000}, {"toolReference": {"name": "shell"}}]
+        event = _make_event(mock_agent, content)
+
+        await plugin._handle_tool_result(event)
+
+        assert event.result["content"] == content
+
+    @pytest.mark.asyncio
+    async def test_offloads_a_load_tools_result_that_holds_text_like_any_other_tool_result(self, plugin, mock_agent):
+        event = _make_event(mock_agent, "a" * 2000, tool_name="load_tools")
+
+        await plugin._handle_tool_result(event)
+
+        assert event.result["content"][0]["text"].startswith("[Offloaded: ")
+
+    @pytest.mark.asyncio
     async def test_image_stored_and_placeholder_has_ref(self, plugin, storage, mock_agent):
         img_bytes = b"\x89PNG" + b"\x00" * 100
         content = [

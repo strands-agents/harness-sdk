@@ -97,8 +97,10 @@ def build_conditions(**supplied: int | float | str | None) -> OffloadConditions:
     return cast(OffloadConditions, {name: value for name, value in supplied.items() if value is not None})
 
 
-def parse_condition(name: str, raw: Any) -> ParsedCondition | None:
+def parse_condition(name: str, raw: Any, label: str | None = None) -> ParsedCondition | None:
     """Parse one condition value: a ``"N%"`` string or allowed number is a share, a whole number a count, None unset.
+
+    ``label`` is the name an error reports, for a condition that takes ``name``'s values under another name.
 
     Raises:
         ValueError: When the value is not accepted for the condition.
@@ -114,7 +116,7 @@ def parse_condition(name: str, raw: Any) -> ParsedCondition | None:
     if whole and not isinstance(raw, bool) and raw >= rule.min_count:
         return ParsedCondition(int(raw), False)
     shown = f'"{raw}"' if isinstance(raw, str) else raw
-    raise ValueError(f"{name}={shown} is invalid: expected {rule.expected}{_share_hint(rule, raw)}")
+    raise ValueError(f"{label or name}={shown} is invalid: expected {rule.expected}{_share_hint(rule, raw)}")
 
 
 def _share(rule: _ConditionRule, raw: Any) -> float | None:

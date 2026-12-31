@@ -12,7 +12,7 @@ import os
 import secrets
 import threading
 from collections import Counter
-from collections.abc import AsyncGenerator, Iterator, Mapping
+from collections.abc import AsyncGenerator, Collection, Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any, TypeVar, cast
 
@@ -21,6 +21,7 @@ import pydantic
 from google import genai
 from typing_extensions import Required, Unpack, override
 
+from ..tools._search_tools import ToolSearchMode
 from ..types.content import ContentBlock, ContentBlockStartToolUse, Messages, SystemContentBlock
 from ..types.event_loop import Usage
 from ..types.exceptions import (
@@ -721,6 +722,9 @@ class GeminiModel(Model):
         tool_specs: list[ToolSpec] | None = None,
         system_prompt: str | None = None,
         system_prompt_content: list[SystemContentBlock] | None = None,
+        *,
+        deferred_tools: Collection[str] = frozenset(),
+        tool_search: ToolSearchMode | None = None,
     ) -> int:
         """Count tokens using Gemini's native count_tokens API.
 
@@ -732,12 +736,21 @@ class GeminiModel(Model):
             tool_specs: List of tool specifications to include in the count.
             system_prompt: Plain string system prompt.
             system_prompt_content: Structured system prompt content blocks.
+            deferred_tools: Set by the SDK: names of the tools in ``tool_specs`` the request defers.
+            tool_search: Set by the SDK: how the request's deferred tools are searched.
 
         Returns:
             Total input token count.
         """
         if self.config.get("use_native_token_count") is not True:
-            return await super().count_tokens(messages, tool_specs, system_prompt, system_prompt_content)
+            return await super().count_tokens(
+                messages,
+                tool_specs,
+                system_prompt,
+                system_prompt_content,
+                deferred_tools=deferred_tools,
+                tool_search=tool_search,
+            )
 
         try:
             contents = list(self._format_request_content(messages))
@@ -759,6 +772,8 @@ class GeminiModel(Model):
                 tool_specs=tool_specs,
                 system_prompt=system_prompt,
                 system_prompt_content=system_prompt_content,
+                deferred_tools=deferred_tools,
+                tool_search=tool_search,
             )
             total_tokens += extra
 
@@ -774,7 +789,14 @@ class GeminiModel(Model):
                 self.config["model_id"],
                 e,
             )
-            return await super().count_tokens(messages, tool_specs, system_prompt, system_prompt_content)
+            return await super().count_tokens(
+                messages,
+                tool_specs,
+                system_prompt,
+                system_prompt_content,
+                deferred_tools=deferred_tools,
+                tool_search=tool_search,
+            )
 
     async def stream(
         self,

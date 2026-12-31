@@ -251,11 +251,31 @@ class TestModelInfo:
     def provider(self):
         return ConfigurableModel()
 
-    def test_knows_only_that_temporary_messages_are_off_without_a_model_id_and_unknown_stateful_reads_as_false(
+    def test_knows_only_that_temporary_messages_are_off_and_deferred_tools_go_as_stubs_without_a_model_id(
         self, provider
     ):
-        assert provider.model_info == ModelInfo(capabilities=ModelCapabilities(temporary_messages=False))
+        assert provider.model_info == ModelInfo(
+            capabilities=ModelCapabilities(temporary_messages=False, deferred_tool_loading="stubs")
+        )
         assert provider.stateful is False
+
+    @pytest.mark.parametrize(
+        ("model_id", "expected"),
+        [
+            ("us.anthropic.claude-sonnet-4-6", "stubs"),
+            ("some-gateway-model", "stubs"),
+            ("us.amazon.nova-pro-v1:0", "unsupported"),
+        ],
+        ids=[
+            "a model whose own API defers natively",
+            "a model the shared data does not list",
+            "a model the shared data says can not take stubs",
+        ],
+    )
+    def test_reports_deferred_tool_loading(self, provider, model_id, expected):
+        provider.update_config(model_id=model_id)
+
+        assert provider.model_info.capabilities.deferred_tool_loading == expected
 
     def test_resolves_facts_from_the_shared_model_info_by_model_id(self, provider):
         provider.update_config(model_id="us.anthropic.claude-sonnet-4-6")
@@ -271,7 +291,9 @@ class TestModelInfo:
     def test_treats_a_non_string_model_id_as_unknown(self, provider):
         provider.update_config(model_id=1234)
 
-        assert provider.model_info == ModelInfo(capabilities=ModelCapabilities(temporary_messages=False))
+        assert provider.model_info == ModelInfo(
+            capabilities=ModelCapabilities(temporary_messages=False, deferred_tool_loading="stubs")
+        )
         assert provider.stateful is False
 
     def test_lookup_treats_a_non_string_model_id_as_unknown(self):

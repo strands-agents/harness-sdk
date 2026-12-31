@@ -140,6 +140,10 @@ class OffloadTargetMatcher:
         tool_name = tool_name_map.get(tool_result["toolUseId"])
         if not tool_name:
             return False
+        return self.matches_tool(tool_name)
+
+    def matches_tool(self, tool_name: str) -> bool:
+        """Whether a ``list[str]`` target covers the tool with this name; any other target covers none."""
         if self._include is not None:
             return tool_name in self._include
         if self._exclude is not None:

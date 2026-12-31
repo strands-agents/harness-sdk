@@ -8,7 +8,7 @@ These types are modeled after the Bedrock API.
 from typing_extensions import NotRequired, TypedDict
 
 from .citations import CitationLocation
-from .content import ContentBlockStart, ReasoningProviderData, Role
+from .content import ContentBlockStart, ReasoningProviderData, Role, ServerToolBlock
 from .event_loop import Metrics, StopReason, Usage
 from .guardrails import Trace
 
@@ -123,12 +123,14 @@ class ContentBlockDelta(TypedDict, total=False):
         reasoningContent: Contains content regarding the reasoning that is carried out by the model.
         text: Text fragment being streamed.
         toolUse: Tool use input fragment being streamed.
+        serverTool: A whole server tool block, such as the provider's tool search call or result. Experimental.
     """
 
     reasoningContent: ReasoningContentBlockDelta
     text: str
     toolUse: ContentBlockDeltaToolUse
     citation: CitationsDelta
+    serverTool: ServerToolBlock
 
 
 class ContentBlockDeltaEvent(TypedDict, total=False):
