@@ -18,6 +18,8 @@ import type { ContentBlock } from '../../types/messages.js'
 import { formatMessages, mapChunkToEvents } from '../google/adapters.js'
 import type { GoogleStreamState } from '../google/types.js'
 import { ImageBlock, DocumentBlock, VideoBlock } from '../../types/media.js'
+import { SearchResultBlock } from '../../types/citations.js'
+import { logger } from '../../logging/logger.js'
 import { warnOnce } from '../../logging/warn-once.js'
 
 vi.mock('../../logging/warn-once.js', () => ({
@@ -1736,6 +1738,44 @@ describe('GoogleModel', () => {
       expect(resultPart.functionResponse.response).toEqual({ output: [{ $ref: 'notes.txt' }] })
       expect(resultPart.functionResponse.parts).toEqual([
         { inlineData: { data: 'SGVsbG8=', mimeType: 'text/plain', displayName: 'notes.txt' } },
+      ])
+    })
+
+    it('skips a search result in a user message and a tool result with a warning', () => {
+      using warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      const searchResult = new SearchResultBlock({
+        source: 'https://example.com/kb/returns',
+        title: 'Return policy',
+        content: [{ text: 'Opened items can be returned within 14 days.' }],
+      })
+      const messages = [
+        new Message({
+          role: 'assistant',
+          content: [new ToolUseBlock({ toolUseId: 'test-id', name: 'search', input: {} })],
+        }),
+        new Message({
+          role: 'user',
+          content: [
+            new ToolResultBlock({
+              toolUseId: 'test-id',
+              status: 'success',
+              content: [new TextBlock('found'), searchResult],
+            }),
+            new TextBlock('hello'),
+            searchResult,
+          ],
+        }),
+      ]
+
+      const contents = formatMessages(messages)
+
+      expect(contents.slice(1).flatMap((content) => content.parts)).toEqual([
+        { functionResponse: { id: 'test-id', name: 'search', response: { output: [{ text: 'found' }] } } },
+        { text: 'hello' },
+      ])
+      expect(warnSpy.mock.calls).toEqual([
+        ['block_type=<searchResultBlock> | search results not supported in gemini tool results, skipping'],
+        ['block_type=<searchResultBlock> | search results not supported by gemini, skipping'],
       ])
     })
 

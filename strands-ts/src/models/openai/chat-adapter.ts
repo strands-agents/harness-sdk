@@ -480,6 +480,8 @@ function splitToolResultMedia(
       )
     } else if (c.type === 'videoBlock') {
       logger.warn('block_type=<videoBlock> | videos not supported in openai tool results, skipping')
+    } else if (c.type === 'searchResultBlock') {
+      logger.warn('block_type=<searchResultBlock> | search results not supported in openai tool results, skipping')
     }
   }
 

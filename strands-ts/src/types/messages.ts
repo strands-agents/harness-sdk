@@ -2,8 +2,8 @@ import type { JSONValue, Serialized, MaybeSerializedInput, JSONSerializable } fr
 import { deepCopy, omitUndefined } from './json.js'
 import type { AudioBlockData, ImageBlockData, VideoBlockData, DocumentBlockData } from './media.js'
 import { AudioBlock, ImageBlock, VideoBlock, DocumentBlock, encodeBase64, decodeBase64 } from './media.js'
-import type { CitationsBlockData } from './citations.js'
-import { CitationsBlock } from './citations.js'
+import type { CitationsBlockData, SearchResultBlockData } from './citations.js'
+import { CitationsBlock, SearchResultBlock } from './citations.js'
 import type { Usage, Metrics } from '../models/streaming.js'
 import { logger } from '../logging/logger.js'
 
@@ -194,7 +194,7 @@ export type Role = 'user' | 'assistant'
 
 /**
  * A block of content within a message.
- * Content blocks can contain text, tool usage requests, tool results, reasoning content, cache points, guard content, citations, text the app injects, or media (audio, image, video, document).
+ * Content blocks can contain text, tool usage requests, tool results, reasoning content, cache points, guard content, citations, search results, text the app injects, or media (audio, image, video, document).
  *
  * This is a discriminated union where the object key determines the content format.
  *
@@ -220,6 +220,7 @@ export type ContentBlockData =
   | { injected: InjectedBlockData }
   | { summary: SummaryBlockData }
   | { serverTool: ServerToolBlockData }
+  | { searchResult: SearchResultBlockData }
 
 export type ContentBlock =
   | TextBlock
@@ -236,6 +237,7 @@ export type ContentBlock =
   | InjectedBlock
   | SummaryBlock
   | ServerToolBlock
+  | SearchResultBlock
   | UnknownBlock
 
 /**
@@ -497,7 +499,7 @@ export class ToolUseBlock implements ToolUseBlockData, JSONSerializable<{ toolUs
 
 /**
  * Content within a tool result.
- * Can be text, structured JSON data, media blocks (image, video, document), or a tool reference.
+ * Can be text, structured JSON data, media blocks (image, video, document), a tool reference, or a search result.
  *
  * This is a discriminated union where the object key determines the content format.
  */
@@ -508,9 +510,17 @@ export type ToolResultContentData =
   | { video: VideoBlockData }
   | { document: DocumentBlockData }
   | { toolReference: ToolReferenceBlockData }
+  | { searchResult: SearchResultBlockData }
 
 export type ToolResultContent =
-  TextBlock | JsonBlock | ImageBlock | VideoBlock | DocumentBlock | ToolReferenceBlock | UnknownBlock
+  | TextBlock
+  | JsonBlock
+  | ImageBlock
+  | VideoBlock
+  | DocumentBlock
+  | ToolReferenceBlock
+  | SearchResultBlock
+  | UnknownBlock
 
 /**
  * Data for a tool reference block.
@@ -713,6 +723,7 @@ function parseToolResultContent(data: ToolResultContentData, onUnknown: OnUnknow
   if ('video' in data) return VideoBlock.fromJSON(data as { video: VideoBlockData })
   if ('document' in data) return DocumentBlock.fromJSON(data as { document: DocumentBlockData })
   if ('toolReference' in data) return ToolReferenceBlock.fromJSON(data)
+  if ('searchResult' in data) return SearchResultBlock.fromJSON(data)
   return onUnknown(data, 'ToolResultContentData')
 }
 
@@ -1612,6 +1623,8 @@ function parseContentBlock(data: ContentBlockData, onUnknown: OnUnknown): Conten
     return SummaryBlock.fromJSON(data)
   } else if ('serverTool' in data) {
     return ServerToolBlock.fromJSON(data)
+  } else if ('searchResult' in data) {
+    return SearchResultBlock.fromJSON(data)
   }
   return onUnknown(data, 'ContentBlockData')
 }

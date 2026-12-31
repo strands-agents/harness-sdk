@@ -126,10 +126,11 @@ export type {
   CitationLocation,
   CitationSourceContent,
   CitationGeneratedContent,
+  SearchResultBlockData,
 } from './types/citations.js'
 
 // Citation class
-export { CitationsBlock } from './types/citations.js'
+export { CitationsBlock, SearchResultBlock } from './types/citations.js'
 
 // Media classes
 export { S3Location, AudioBlock, ImageBlock, VideoBlock, DocumentBlock } from './types/media.js'

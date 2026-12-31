@@ -10,8 +10,10 @@ import {
   AudioBlock,
   DocumentBlock,
   ImageBlock,
+  SearchResultBlock,
+  tool,
 } from '@strands-agents/sdk'
-import type { SystemContentBlock, ModelRedactionEvent } from '@strands-agents/sdk'
+import type { CitationsBlock, SystemContentBlock, ModelRedactionEvent } from '@strands-agents/sdk'
 
 import { collectIterator } from '$/sdk/__fixtures__/model-test-helpers.js'
 import { bedrock } from '../__fixtures__/model-providers.js'
@@ -26,6 +28,7 @@ import {
   ListGuardrailsCommand,
 } from '@aws-sdk/client-bedrock'
 import { inject } from 'vitest'
+import { z } from 'zod'
 
 const CACHING_MODEL_ID = 'us.anthropic.claude-sonnet-4-5-20250929-v1:0'
 const AUDIO_UNSUPPORTED_MESSAGE = 'Model does not support audio modality'
@@ -455,6 +458,49 @@ describe.skipIf(bedrock.skip)('BedrockModel Integration Tests', () => {
       )
       expect(toolResultMessage).toBeDefined()
     }, 30000)
+  })
+
+  describe('Search result citations', () => {
+    const returnsSource = 'https://example.com/kb/returns'
+
+    it.each([
+      { mode: 'streaming', stream: true },
+      { mode: 'non-streaming', stream: false },
+    ])(
+      'cites a search result a tool returns and replays the citation, $mode',
+      async ({ stream }) => {
+        const searchKnowledgeBase = tool({
+          name: 'searchKnowledgeBase',
+          description: 'Search the company knowledge base.',
+          inputSchema: z.object({ query: z.string() }),
+          callback: () =>
+            new SearchResultBlock({
+              source: returnsSource,
+              title: 'Return policy',
+              content: [{ text: 'Opened items can be returned within 14 days for store credit.' }],
+              citations: { enabled: true },
+            }),
+        })
+        const agent = new Agent({
+          model: bedrock.createModel({ stream }),
+          tools: [searchKnowledgeBase],
+          printer: false,
+        })
+
+        const result = await agent.invoke(
+          'Can I return an opened item? Search the knowledge base and cite what you find.'
+        )
+
+        const sources = result.lastMessage.content
+          .filter((block): block is CitationsBlock => block.type === 'citationsBlock')
+          .flatMap((block) => block.citations.map((citation) => citation.source))
+        expect(sources).toContain(returnsSource)
+
+        // The follow-up replays the citation, which Bedrock rejects without its source
+        await agent.invoke('Summarize that in one sentence.')
+      },
+      60000
+    )
   })
 
   describe('Guardrails', () => {

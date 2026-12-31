@@ -136,6 +136,10 @@ function formatContentBlock(block: ContentBlock, toolUseIdToName: Map<string, st
       logger.warn('block_type=<guardContentBlock> | guard content not supported by gemini, skipping')
       return []
 
+    case 'searchResultBlock':
+      logger.warn('block_type=<searchResultBlock> | search results not supported by gemini, skipping')
+      return []
+
     default:
       return []
   }
@@ -340,6 +344,9 @@ function formatToolResultBlock(block: ToolResultBlock, toolUseIdToName: Map<stri
       }
       case 'videoBlock':
         logger.warn('block_type=<videoBlock> | videos not supported in gemini tool results, skipping')
+        break
+      case 'searchResultBlock':
+        logger.warn('block_type=<searchResultBlock> | search results not supported in gemini tool results, skipping')
         break
     }
   }

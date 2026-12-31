@@ -15,7 +15,7 @@ import {
   ToolUseBlock,
 } from '../types/messages.js'
 import { AudioBlock, DocumentBlock, ImageBlock, VideoBlock } from '../types/media.js'
-import { CitationsBlock } from '../types/citations.js'
+import { CitationsBlock, SearchResultBlock } from '../types/citations.js'
 import type { ContentBlock, ToolResultContent } from '../types/messages.js'
 
 /**
@@ -26,6 +26,9 @@ function toInputBlocks(block: ContentBlock | ToolResultContent): ContentBlock[] 
   if (block instanceof TextBlock || block instanceof ImageBlock || block instanceof DocumentBlock) return [block]
   if (block instanceof JsonBlock) return [new TextBlock(JSON.stringify(block.json, null, 2))]
   if (block instanceof CitationsBlock) return block.content.map((content) => new TextBlock(content.text))
+  if (block instanceof SearchResultBlock) {
+    return [new TextBlock(`[search result: ${block.title} (${block.source})]`), ...block.content]
+  }
   if (block instanceof GuardContentBlock) {
     return [new TextBlock(block.text ? block.text.text : '[image omitted]')]
   }

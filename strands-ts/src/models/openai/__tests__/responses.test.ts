@@ -20,7 +20,7 @@ import {
   UnknownBlock,
 } from '../../../types/messages.js'
 import { ImageBlock, DocumentBlock } from '../../../types/media.js'
-import { CitationsBlock } from '../../../types/citations.js'
+import { CitationsBlock, SearchResultBlock } from '../../../types/citations.js'
 import { StateStore } from '../../../state-store.js'
 import { logger } from '../../../logging/logger.js'
 import type { DocumentFormat } from '../../../mime.js'
@@ -812,6 +812,43 @@ describe("OpenAIModel (api: 'responses')", () => {
             { type: 'input_text', text: 'after' },
           ],
         },
+      ])
+    })
+
+    it('skips a search result in a user message and a tool result with a warning', async () => {
+      using warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      const searchResult = new SearchResultBlock({
+        source: 'https://example.com/kb/returns',
+        title: 'Return policy',
+        content: [{ text: 'Opened items can be returned within 14 days.' }],
+      })
+
+      const req = await runOnce({}, [
+        new Message({
+          role: 'assistant',
+          content: [new ToolUseBlock({ name: 'search', toolUseId: 'tu1', input: {} })],
+        }),
+        new Message({
+          role: 'user',
+          content: [
+            new ToolResultBlock({
+              toolUseId: 'tu1',
+              status: 'success',
+              content: [new TextBlock('done'), searchResult],
+            }),
+            new TextBlock('hello'),
+            searchResult,
+          ],
+        }),
+      ])
+
+      expect(req.input.slice(1)).toEqual([
+        { type: 'function_call_output', call_id: 'tu1', output: 'done' },
+        { role: 'user', content: [{ type: 'input_text', text: 'hello' }] },
+      ])
+      expect(warnSpy.mock.calls).toEqual([
+        ['block_type=<searchResultBlock> | unsupported tool result content type for responses api'],
+        ['block_type=<searchResultBlock> | unsupported content type in responses api message formatting | skipping'],
       ])
     })
 

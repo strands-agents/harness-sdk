@@ -2,8 +2,9 @@ import { describe, it, expect, vi } from 'vitest'
 import { ContextOffloader } from '../plugin.js'
 import { InMemoryStorage } from '../storage.js'
 import { AfterToolCallEvent, BeforeModelCallEvent } from '../../../hooks/events.js'
-import { TextBlock, JsonBlock, ToolReferenceBlock, ToolResultBlock } from '../../../types/messages.js'
+import { TextBlock, JsonBlock, Message, ToolReferenceBlock, ToolResultBlock } from '../../../types/messages.js'
 import { ImageBlock, VideoBlock, DocumentBlock } from '../../../types/media.js'
+import { SearchResultBlock } from '../../../types/citations.js'
 import { createMockAgent, invokeTrackedHook } from '../../../__fixtures__/agent-helpers.js'
 import { collectGenerator } from '../../../__fixtures__/model-test-helpers.js'
 import { createMockContext } from '../../../__fixtures__/tool-helpers.js'
@@ -12,6 +13,7 @@ import { AgentMetrics } from '../../../telemetry/meter.js'
 import { withDefaultLocale } from '../../../__fixtures__/locale-helpers.js'
 
 const mockModel = new MockMessageModel()
+const searchResultData = { source: 'https://example.com/kb', title: 'Returns', content: [{ text: 'x'.repeat(4000) }] }
 
 function makeMockAgent() {
   return createMockAgent({ extra: { model: mockModel } as never })
@@ -25,6 +27,7 @@ function makeEvent(
     | typeof VideoBlock
     | typeof DocumentBlock
     | typeof ToolReferenceBlock
+    | typeof SearchResultBlock
   >[],
   overrides?: { status?: 'success' | 'error'; toolName?: string }
 ) {
@@ -147,6 +150,30 @@ describe('ContextOffloader', () => {
       await invokeTrackedHook(agent, event)
 
       expect(event.result.content).toEqual([new ToolReferenceBlock({ name: 'shell' })])
+    })
+
+    it.each([
+      ['built in code', () => new SearchResultBlock(searchResultData)],
+      [
+        'restored from saved data',
+        () =>
+          Message.fromJSON({ role: 'user', content: [{ searchResult: searchResultData }] })
+            .content[0] as SearchResultBlock,
+      ],
+    ])('leaves a tool result that holds search results in context, %s', async (_how, createBlock) => {
+      const storage = new InMemoryStorage()
+      const storeSpy = vi.spyOn(storage, 'store')
+      const plugin = new ContextOffloader({ storage, maxResultTokens: 10, previewTokens: 5 })
+      const agent = createMockAgent()
+      plugin.initAgent(agent)
+      const content = [createBlock(), createBlock()]
+      const event = makeEvent(content)
+      vi.spyOn(event.agent.model, 'countTokens').mockResolvedValue(1000)
+
+      await invokeTrackedHook(agent, event)
+
+      expect(event.result.content).toBe(content)
+      expect(storeSpy).not.toHaveBeenCalled()
     })
 
     it('does not offload a tool result that holds a tool reference among other content', async () => {

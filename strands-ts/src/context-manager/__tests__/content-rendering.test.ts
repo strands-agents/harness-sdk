@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { flattenMessagesToContent, toolResultToContentBlocks } from '../content-rendering.js'
 import { AudioBlock, ImageBlock, VideoBlock } from '../../types/media.js'
-import { CitationsBlock } from '../../types/citations.js'
+import { CitationsBlock, SearchResultBlock } from '../../types/citations.js'
 import {
   CachePointBlock,
   GuardContentBlock,
@@ -179,5 +179,18 @@ describe('toolResultToContentBlocks', () => {
     expect(
       toolResultToContentBlocks([new TextBlock('plain text'), new JsonBlock({ json: { key: 'value', count: 42 } })])
     ).toEqual([new TextBlock('plain text'), new TextBlock('{\n  "key": "value",\n  "count": 42\n}')])
+  })
+
+  it('renders a search result as its title, source, and text', () => {
+    const searchResult = new SearchResultBlock({
+      source: 'https://example.com/returns',
+      title: 'Returns',
+      content: [{ text: 'Opened items: 14 days.' }],
+    })
+
+    expect(toolResultToContentBlocks([searchResult])).toEqual([
+      new TextBlock('[search result: Returns (https://example.com/returns)]'),
+      new TextBlock('Opened items: 14 days.'),
+    ])
   })
 })

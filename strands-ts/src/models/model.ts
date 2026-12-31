@@ -13,7 +13,7 @@ import {
   ToolUseBlock,
 } from '../types/messages.js'
 import { CitationsBlock } from '../types/citations.js'
-import type { Citation, CitationGeneratedContent } from '../types/citations.js'
+import type { Citation, CitationGeneratedContent, SearchResultBlock } from '../types/citations.js'
 import type { StateStore } from '../state-store.js'
 import type { ToolChoice, ToolSpec } from '../tools/types.js'
 import type { AgentMetadata } from '../agent/agent-metadata.js'
@@ -1053,6 +1053,8 @@ function estimateContentBlockTokens(block: ContentBlock): number {
           total += heuristicText(item.text)
         } else if (item.type === 'jsonBlock') {
           total += heuristicJson(item.json)
+        } else if (item.type === 'searchResultBlock') {
+          total += estimateSearchResultTokens(item)
         }
       }
       break
@@ -1076,11 +1078,22 @@ function estimateContentBlockTokens(block: ContentBlock): number {
     case 'serverToolBlock':
       total += heuristicJson(block.providerData.data)
       break
+    case 'searchResultBlock':
+      total += estimateSearchResultTokens(block)
+      break
     default:
       break
   }
 
   return total
+}
+
+/** Counts the source, title, and text of a search result. */
+function estimateSearchResultTokens(block: SearchResultBlock): number {
+  return [block.source, block.title, ...block.content.map((item) => item.text)].reduce(
+    (total, text) => total + heuristicText(text),
+    0
+  )
 }
 
 /**
