@@ -1064,14 +1064,25 @@ class Graph(MultiAgentBase):
                 try:
                     # Apply timeout to the entire streaming process if configured
                     if self.node_timeout is not None:
+                        # A TimeoutError raised by the node itself, as opposed to the deadline below.
+                        node_error: BaseException | None = None
 
                         async def stream_node() -> None:
-                            async for event in self._execute_node(node, invocation_state):
-                                await event_queue.put(event)
+                            nonlocal node_error
+                            try:
+                                async for event in self._execute_node(node, invocation_state):
+                                    await event_queue.put(event)
+                            except (TimeoutError, asyncio.TimeoutError) as error:
+                                # On Python 3.11+ asyncio.TimeoutError is the builtin TimeoutError, so
+                                # record that the node raised it before wait_for passes it on.
+                                node_error = error
+                                raise
 
                         try:
                             await asyncio.wait_for(stream_node(), timeout=self.node_timeout)
                         except asyncio.TimeoutError:
+                            if node_error is not None:
+                                raise
                             batch_failed.set()
                             # Handle timeout and send exception through queue
                             timeout_exc = await self._handle_node_timeout(node, event_queue)
