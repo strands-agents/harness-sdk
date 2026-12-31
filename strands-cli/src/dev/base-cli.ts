@@ -120,8 +120,13 @@ export const refreshBaseCliView = async (workspace: DevWorkspace, snapshot: CliC
     await writeAgentProject(input.profile, input.language, input.skills, generated, input.baseDir, false, 'directory')
     const { wanted, changed } = await syncView(generated, workspace.root, await readManifest(workspace))
     await writeManifest(workspace, wanted)
-    if (changed.some((file) => DEPENDENCY_FILES.has(file)))
+    if (changed.some((file) => DEPENDENCY_FILES.has(file))) {
+      // A lockfile of the dependencies before makes `npm ci` fail, here and in an older version that opens this view.
+      const lockfile = join(workspace.root, 'package-lock.json')
+      await rm(lockfile, { force: true })
       await installProjectDependencies(importAgentProject(workspace.root))
+      await rm(lockfile, { force: true })
+    }
     return changed.length > 0
   } finally {
     await rm(staging, { recursive: true, force: true })

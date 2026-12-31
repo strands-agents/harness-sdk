@@ -136,6 +136,22 @@ describe('refreshBaseCliView', () => {
     expect(await readFile(join(workspace.root, 'package.json'), 'utf8')).not.toBe(before)
     expect(install).toHaveBeenCalledExactlyOnceWith(workspace.root, 'typescript')
   })
+
+  it('shouldNotKeepALockfileOfOtherDependencies', async () => {
+    const { path, workspace, install } = await baseCli()
+    const lockfile = join(workspace.root, 'package-lock.json')
+    await writeFile(lockfile, 'before')
+    await writeFile(path, profileToml('Answer briefly.').replace(MODEL, 'openai/gpt-5.4'))
+    install.mockImplementation(async () => {
+      await expect(stat(lockfile)).rejects.toThrow('ENOENT')
+      await writeFile(lockfile, 'after')
+    })
+
+    await refreshBaseCliView(workspace, await snapshotOf(path))
+
+    expect(install).toHaveBeenCalledOnce()
+    await expect(stat(lockfile)).rejects.toThrow('ENOENT')
+  })
 })
 
 describe('saveBaseCliChoices', () => {
