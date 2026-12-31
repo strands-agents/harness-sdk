@@ -205,6 +205,7 @@ interface PendingPeerSubmission {
 interface TurnOrigin {
   source?: ChatTurn['source']
   peers?: readonly PendingPeerSubmission[]
+  behind?: PendingPeerSubmission | undefined
   sent?: ChatInputWithAttachments
   skills?: readonly string[]
   /** The turn of another caller: a failure leaves what it received in the history. */
@@ -225,6 +226,8 @@ interface TurnExecution {
   steered?: boolean
   /** The peer messages given to the model in this turn. */
   peers: PendingPeerSubmission[]
+  /** The older message that they went ahead of. */
+  behind?: PendingPeerSubmission | undefined
   workingWord?: string
   runInOrder?: RunInOrder
 }
@@ -325,6 +328,8 @@ export class ChatController implements ChatControllerApi {
   private _queuedPanelOpen = false
   /** The peer messages wait for a newer one or for a turn that works, because their last turn failed. */
   private _peersHeld = false
+  /** The deliveries that follow a failed one, so that a message that is always rejected does not hold the others. */
+  private _peerGroups: PendingPeerSubmission[][] = []
   /** The credentials failed. The failed message and those behind it wait until the user sends them. */
   private _queueHeld = false
   private _runtime: ChatRuntimeInfo
@@ -983,9 +988,10 @@ export class ChatController implements ChatControllerApi {
   /** Delivers the waiting peer messages, up to the batch limit, in one turn. */
   private async _runPeerMessages(): Promise<void> {
     const waiting = this._pendingPeers()
+    const group = this._peerGroups.shift()?.filter((peer) => waiting.includes(peer)) ?? []
     // One message can be the reason that its batch fails, so a message that failed twice goes alone.
     const suspect = waiting.findIndex(({ failures }) => failures >= 2)
-    const together = suspect < 0 ? waiting : waiting.slice(0, Math.max(suspect, 1))
+    const together = group.length > 0 ? group : suspect < 0 ? waiting : waiting.slice(0, Math.max(suspect, 1))
     const peers = together.slice(0, peerBatchSize(together.map(({ message }) => message)))
     this._removePending(peers)
     if (peers.length === 0 || !this._backend.streamPeer) return
@@ -993,6 +999,7 @@ export class ChatController implements ChatControllerApi {
     await this._runStream(messages[0]!.body, this._backend.streamPeer(...messages), 'model', {
       source: 'peer',
       peers,
+      behind: waiting[waiting.indexOf(peers[0]!) - 1],
     })
   }
 
@@ -1022,8 +1029,9 @@ export class ChatController implements ChatControllerApi {
     this._pendingSubmissions.splice(first < 0 ? this._pendingSubmissions.length : first, 0, submission)
   }
 
-  private _insertBeforePeers(submissions: readonly PendingSubmission[]): void {
-    const first = this._pendingSubmissions.findIndex((pending) => pending.kind === 'peer')
+  private _insertBeforePeers(submissions: readonly PendingSubmission[], behind?: PendingPeerSubmission): void {
+    const older = behind ? this._pendingSubmissions.indexOf(behind) : -1
+    const first = older < 0 ? this._pendingSubmissions.findIndex((pending) => pending.kind === 'peer') : older + 1
     this._pendingSubmissions.splice(first < 0 ? this._pendingSubmissions.length : first, 0, ...submissions)
   }
 
@@ -1034,12 +1042,25 @@ export class ChatController implements ChatControllerApi {
     this._pendingSubmissions.unshift({ kind: 'user', id, input, steered: true, resolve: () => {} })
   }
 
+  /** Each message of the failed turn alone, then those that were not sent yet. After three failures in a row, all wait. */
+  private _groupsAfterFailure(peers: readonly PendingPeerSubmission[], error: unknown): PendingPeerSubmission[][] {
+    const last = this._completedTurns.slice(-2)
+    const outage = last.length === 2 && last.every(({ status }) => status === 'error')
+    if (outage || isModelCredentialFailure(errorMessage(error))) return []
+    const unsent = this._pendingPeers().filter(({ failures }) => failures === 0)
+    const rest = this._peerGroups.length > 0 ? this._peerGroups : [unsent]
+    return [...(peers.length > 1 ? peers.map((peer) => [peer]) : []), ...rest].filter((group) => group.length > 0)
+  }
+
   /** The backend rolled the failed turn back, so the model no longer has the peer messages of that turn. */
-  private _returnFailedPeers({ peers }: TurnExecution): void {
+  private _returnFailedPeers({ peers, behind }: TurnExecution): void {
     if (peers.length === 0 || this._closed) return
     const dropped = peers.filter(({ failures }) => failures >= MAX_PEER_DELIVERY_ATTEMPTS)
-    this._insertBeforePeers(peers.filter((peer) => !dropped.includes(peer)))
-    this._peersHeld = dropped.length === 0
+    this._insertBeforePeers(
+      peers.filter((peer) => !dropped.includes(peer)),
+      behind
+    )
+    this._peersHeld = dropped.length === 0 && this._peerGroups.length === 0
     if (dropped.length === 0) return
     const senders = [...new Set(dropped.map(({ message }) => message.from.name))].join(', ')
     this._addNotice(
@@ -1067,7 +1088,7 @@ export class ChatController implements ChatControllerApi {
     prompt: string,
     source: AsyncGenerator<ChatEvent, ChatRunResult, undefined>,
     mode: 'model' | 'shell',
-    { source: turnSource, peers = [], sent, skills, followed = false }: TurnOrigin = {}
+    { source: turnSource, peers = [], behind, sent, skills, followed = false }: TurnOrigin = {}
   ): Promise<ChatTurn> {
     const turnId = `turn-${this._nextTurn++}`
     const [firstPeer, ...laterPeers] = peers
@@ -1082,6 +1103,7 @@ export class ChatController implements ChatControllerApi {
       presentationAbort,
       ...(sent ? { sent } : {}),
       peers: [...peers],
+      behind,
       // The status line of a turn with a source names the source instead.
       ...(turnSource ? {} : { workingWord: this._nextWorkingWord() }),
     }
@@ -1137,7 +1159,7 @@ export class ChatController implements ChatControllerApi {
       projector.finish(next.value)
       if (mode === 'model' && next.value.stopReason !== 'cancelled') this._peersHeld = this._queueHeld = false
       if (next.value.inputDropped) {
-        this._insertBeforePeers(execution.peers)
+        this._insertBeforePeers(execution.peers, behind)
         if (execution.steered && sent) this._sendAgain(turnId, sent)
       }
       if (next.value.context || Object.keys(turnContext).length > 0) {
@@ -1153,7 +1175,9 @@ export class ChatController implements ChatControllerApi {
       const counts = execution.phase === 'running' && this._completedTurns.at(-1)?.status !== 'error'
       const kept = followed || error instanceof InputKeptError
       execution.peers = kept ? [] : execution.peers.map((p) => ({ ...p, failures: p.failures + Number(counts) }))
-      const retries = execution.peers.some(({ failures }) => failures < MAX_PEER_DELIVERY_ATTEMPTS)
+      if (turnSource === 'peer') this._peerGroups = this._groupsAfterFailure(execution.peers, error)
+      const retries =
+        this._peerGroups.length === 0 && execution.peers.some(({ failures }) => failures < MAX_PEER_DELIVERY_ATTEMPTS)
       const again = error instanceof InputKeptError ? CONTINUE : sent
       const recovery =
         mode === 'shell' ? undefined : this._failureRecoveryHint(error, again) + (retries ? `\n${PEER_RETRY_HINT}` : '')

@@ -153,6 +153,23 @@ describe('peer message delivery', () => {
     await controller.dispose()
   })
 
+  it.each([
+    ['is the oldest', ['bad', '1', '2']],
+    ['is in the middle', ['1', 'bad', '2']],
+    ['is the newest', ['1', '2', 'bad']],
+  ])('delivers the others without a turn of the user when the one that is always rejected %s', async (_, bodies) => {
+    const { target, controller } = setup(false)
+    const reject = (turn: string | string[]): 'complete' | Error =>
+      turn.includes('A: bad') ? new Error('rejected') : 'complete'
+    void controller.submit('zero')
+    for (const body of bodies) controller.enqueuePeerMessage(from('A', body), true)
+    await target.settleAll(reject)
+
+    const delivered = target.turns.filter((turn) => Array.isArray(turn) && reject(turn) === 'complete')
+    expect(delivered.flat()).toEqual(['A: 1', 'A: 2'])
+    await controller.dispose()
+  })
+
   it('does not send messages again when a failed turn left them in the history', async () => {
     const { target, controller } = setup(false)
     controller.enqueuePeerMessage(from('A', '1'), true)
@@ -181,6 +198,7 @@ describe('peer message delivery', () => {
     const { target, controller } = setup(false)
     controller.enqueuePeerMessage(from('A', '1'), true)
     controller.enqueuePeerMessage(from('B', '2'), true)
+    await target.settle(new Error('rejected'))
     await target.settle(new Error('rejected'))
     Object.assign(target, { captureConversation: async () => ({}) })
     const { peerMessages } = await controller.captureConversation()
