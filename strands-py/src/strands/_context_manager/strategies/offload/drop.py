@@ -17,6 +17,7 @@ from .target import OffloadTarget, media_kind
 if TYPE_CHECKING:
     from ....agent.agent import Agent
     from ....agent.invocation_context import InvocationContext
+    from ...archive import Archive
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +52,7 @@ class DropStrategy(BaseOffloadStrategy):
         agent: Agent,
         tool_name: str | None,
         invocation_context: InvocationContext | None = None,
+        archive: Archive | None = None,
     ) -> tuple[str, list[ToolResultContent]] | None:
         logger.debug("tracking_id=<%s> | dropped block from context window", message.get("tracking_id"))
         return format_dropped(tokens, media_kind(block)), []

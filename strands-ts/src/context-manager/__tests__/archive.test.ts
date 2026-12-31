@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { Archive, formatArchiveKey, parseArchiveKey } from '../archive.js'
 import { InMemoryStorage } from '../../storage/in-memory-storage.js'
-import { Message, TextBlock, ToolResultBlock, OffloadedBlock } from '../../types/messages.js'
+import { JsonBlock, Message, TextBlock, ToolResultBlock, OffloadedBlock } from '../../types/messages.js'
 import { ImageBlock } from '../../types/media.js'
 import { logger } from '../../logging/logger.js'
 
@@ -304,6 +304,84 @@ describe('Archive', () => {
       // The stale second block survives the failed delete, so the failure stays visible in the logs.
       expect(await archive.takeSnapshot()).toStrictEqual({ msg_0: { text: 'redacted' }, msg_1: { text: 'second' } })
       expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('failed to delete archived blocks'))
+    })
+  })
+
+  describe('large strings are split out as raw text (#4741)', () => {
+    const BIG = Array.from({ length: 2000 }, (_, i) => `line ${i + 1}`).join('\n')
+    const toolResultMessage = (content: (TextBlock | JsonBlock)[]) =>
+      new Message({ role: 'user', content: [new ToolResultBlock({ toolUseId: 'tu', status: 'success', content })] })
+
+    it('stores a large field as raw text and a marker in the parent', async () => {
+      const storage = new InMemoryStorage()
+      const archive = new Archive(storage, 'test-session', 'test-agent')
+      await archive.storeMessage(
+        toolResultMessage([new TextBlock(JSON.stringify({ output: BIG, error: '', exit_code: 0 }))])
+      )
+
+      const raw = await storage.read('context/test-session/scopes/agent/test-agent/fields/tu_0/output')
+      expect(new TextDecoder().decode(raw!)).toBe(BIG)
+      expect((await archive.retrieve('fields/tu_0/output'))!.data).toBe(BIG)
+      const parent = (await archive.retrieve('tu_0'))!.data as { text: string }
+      expect(JSON.parse(parent.text)).toEqual({
+        output: '[ref: fields/tu_0/output (2,000 lines, 18,892 chars)]',
+        error: '',
+        exit_code: 0,
+      })
+    })
+
+    it('ensureArchived writes field entries and references the tool result by id', async () => {
+      const archive = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
+      const message = toolResultMessage([
+        new TextBlock('small'),
+        new JsonBlock({ json: { output: BIG, exit_code: 0 } }),
+      ])
+      expect(await archive.ensureArchived(message.content[0]!, message, 0)).toBe('tu')
+      expect((await archive.list()).sort()).toEqual(['fields/tu_1/output', 'tu_0', 'tu_1'])
+      expect(await archive.keysOf('tu')).toEqual(['tu_0', 'tu_1'])
+    })
+
+    it('stores the block unsplit when a field write fails', async () => {
+      const storage = new InMemoryStorage()
+      const originalWrite = storage.write.bind(storage)
+      storage.write = async (key: string, data: Uint8Array) => {
+        if (key.endsWith('/text')) throw new Error('quota')
+        await originalWrite(key, data)
+      }
+      const archive = new Archive(storage, 'test-session', 'test-agent')
+      await archive.storeMessage(toolResultMessage([new TextBlock(BIG)]))
+      expect((await archive.retrieve('tu_0'))!.data).toEqual({ text: BIG })
+    })
+
+    it('stores small results as before', async () => {
+      const archive = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
+      await archive.storeMessage(toolResultMessage([new JsonBlock({ json: { output: 'ok', exit_code: 0 } })]))
+      expect((await archive.retrieve('tu_0'))!.data).toEqual({ json: { output: 'ok', exit_code: 0 } })
+      expect(await archive.list()).toEqual(['tu_0'])
+    })
+
+    it('round-trips raw field entries through snapshots', async () => {
+      const archive = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
+      await archive.storeMessage(toolResultMessage([new JsonBlock({ json: { output: BIG, exit_code: 1 } })]))
+      const snapshot = await archive.takeSnapshot()
+      expect(snapshot['fields/tu_0/output']).toBe(BIG)
+
+      const restored = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
+      await restored.loadSnapshot(snapshot)
+      expect((await restored.retrieve('fields/tu_0/output'))!.data).toBe(BIG)
+      expect((await restored.retrieve('tu_0'))!.data).toEqual((await archive.retrieve('tu_0'))!.data)
+    })
+
+    it('redaction deletes the split fields', async () => {
+      const archive = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
+      const message = toolResultMessage([new TextBlock(BIG)])
+      await archive.storeMessage(message)
+
+      const ownerIds = archive.ownerIdsOf(message)
+      const redacted = new ToolResultBlock({ toolUseId: 'tu', status: 'success', content: [new TextBlock('redacted')] })
+      await archive.redactMessage(new Message({ role: 'user', content: [redacted] }), ownerIds)
+
+      expect(await archive.takeSnapshot()).toStrictEqual({ tu_0: { text: 'redacted' } })
     })
   })
 })

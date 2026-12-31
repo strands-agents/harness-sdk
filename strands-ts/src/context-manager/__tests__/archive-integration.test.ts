@@ -68,9 +68,10 @@ describe('ContextManager tool registration', () => {
 
     const archive = contextManager.archive!
     const keys = await archive.list()
-    expect(keys.length).toBe(1)
-    const retrieved = await archive.retrieve(keys[0]!)
-    expect((retrieved!.data as { text: string }).text).toBe(largeText)
+    // Large text is split out: a marker parent plus the raw text under a field ref (#4741).
+    expect(keys).toHaveLength(2)
+    const fieldKey = keys.find((key) => key.startsWith('fields/'))!
+    expect((await archive.retrieve(fieldKey))!.data).toBe(largeText)
   })
 })
 
@@ -111,11 +112,10 @@ describe('Offload strategies with archive', () => {
       expect(acted).toBe(true)
 
       const keys = await archive.list()
-      expect(keys.length).toBe(1)
-
-      const retrieved = await archive.retrieve(keys[0]!)
-      expect(retrieved).not.toBeNull()
-      expect((retrieved!.data as { text: string }).text).toBe(largeText)
+      // Large text is split out: a marker parent plus the raw text under a field ref (#4741).
+      expect(keys).toHaveLength(2)
+      const fieldKey = keys.find((key) => key.startsWith('fields/'))!
+      expect((await archive.retrieve(fieldKey))!.data).toBe(largeText)
     })
 
     it('leaves an OffloadedBlock referencing the tool result in the truncated preview', async () => {
@@ -162,6 +162,33 @@ describe('Offload strategies with archive', () => {
       )
     })
 
+    it.each([100, 750, 2000])('every field ref in the preview resolves (previewTokens=%i)', async (previewTokens) => {
+      // The archive and the preview split at one shared threshold, whatever the preview budget is (#4741).
+      const archive = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
+      const content = [
+        new TextBlock(JSON.stringify({ output: 'a'.repeat(3500), exit_code: 0 })), // below the split threshold
+        new TextBlock(JSON.stringify({ output: Array(100).fill('b'.repeat(80)).join('\n'), exit_code: 1 })), // above it
+      ]
+      const messages = [
+        new Message({
+          role: 'user',
+          content: [new ToolResultBlock({ toolUseId: 'tu-1', status: 'success', content })],
+        }),
+      ]
+      await archiveAll(archive, messages)
+
+      await Offload.truncate('toolResults', { previewTokens }).apply(makeContext(messages, { archive }))
+
+      const text = ((messages[0]!.content[0] as ToolResultBlock).content[0] as TextBlock).text
+      expect(new Set(text.match(/fields\/[^\s\],]+/g))).toEqual(new Set(['fields/tu-1_1/output']))
+      expect(text.endsWith('[refs: fields/tu-1_1/output] [ref: tu-1]')).toBe(true)
+      const span = await invokeRetrievalTool(createRetrievalTool(archive), {
+        reference: 'fields/tu-1_1/output',
+        line_range: { start: 100, end: 100 },
+      })
+      expect(span).toBe(`[Lines 100-100 of 100]\n\n  100| ${'b'.repeat(80)}`)
+    })
+
     it('lets a later strategy act on an already truncated result and keeps its reference resolvable', async () => {
       const archive = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
       const original = 'x'.repeat(20000)
@@ -173,16 +200,20 @@ describe('Offload strategies with archive', () => {
       const actedAgain = await Offload.drop('toolResults').apply(context)
 
       expect(actedAgain).toBe(true)
-      // The preview is ~32 tokens, so the marker reports the 5,000 the truncate placeholder stood for as well.
+      // The preview is ~40 tokens, so the marker reports the 5,000 the truncate placeholder stood for as well.
       expect((messages[0]!.content[0] as ToolResultBlock).content).toEqual([
         new OffloadedBlock({
-          text: '[Dropped: ~5,032 tokens] [ref: tool-123]',
+          text: '[Dropped: ~5,040 tokens] [ref: tool-123]',
           method: 'drop',
           ref: 'tool-123',
-          tokens: 5032,
+          tokens: 5040,
         }),
       ])
-      expect(await invokeRetrievalTool(createRetrievalTool(archive), { reference: 'tool-123' })).toEqual(
+      const retrievalTool = createRetrievalTool(archive)
+      expect(await invokeRetrievalTool(retrievalTool, { reference: 'tool-123' })).toEqual(
+        new TextBlock('[ref: fields/tool-123_0/text (1 lines, 20,000 chars)]')
+      )
+      expect(await invokeRetrievalTool(retrievalTool, { reference: 'fields/tool-123_0/text' })).toEqual(
         new TextBlock(original)
       )
     })
@@ -215,10 +246,10 @@ describe('Offload strategies with archive', () => {
       expect(acted).toBe(true)
 
       const keys = await archive.list()
-      expect(keys.length).toBe(1)
-
-      const retrieved = await archive.retrieve(keys[0]!)
-      expect((retrieved!.data as { text: string }).text).toBe(largeText)
+      // Large text is split out: a marker parent plus the raw text under a field ref (#4741).
+      expect(keys).toHaveLength(2)
+      const fieldKey = keys.find((key) => key.startsWith('fields/'))!
+      expect((await archive.retrieve(fieldKey))!.data).toBe(largeText)
     })
 
     it('leaves an OffloadedBlock referencing the tool result as the drop marker', async () => {
@@ -417,10 +448,14 @@ describe('Offload strategies with archive', () => {
         })
       )
       expect((marker as TextBlock).text).toMatch(/^\[Dropped: ~[\d,]+ tokens\] \[ref: tool-1\]$/)
-      expect(await invokeRetrievalTool(createRetrievalTool(archive, 1_000_000), { reference: 'tool-1' })).toEqual([
-        new TextBlock('first '.repeat(2000)),
+      const retrievalTool = createRetrievalTool(archive, 1_000_000)
+      expect(await invokeRetrievalTool(retrievalTool, { reference: 'tool-1' })).toEqual([
+        new TextBlock('[ref: fields/tool-1_0/text (1 lines, 12,000 chars)]'),
         new TextBlock('second'),
       ])
+      expect(await invokeRetrievalTool(retrievalTool, { reference: 'fields/tool-1_0/text' })).toEqual(
+        new TextBlock('first '.repeat(2000))
+      )
     })
 
     it('archives a block not yet stored under its current key before replacing it', async () => {
@@ -429,7 +464,10 @@ describe('Offload strategies with archive', () => {
 
       await Offload.drop('toolResults').apply(makeContext(messages, { archive }))
 
-      expect(await archive.takeSnapshot()).toStrictEqual({ 'tool-1_0': { text: 'x'.repeat(20000) } })
+      expect(await archive.takeSnapshot()).toStrictEqual({
+        'tool-1_0': { text: '[ref: fields/tool-1_0/text (1 lines, 20,000 chars)]' },
+        'fields/tool-1_0/text': 'x'.repeat(20000),
+      })
     })
 
     // Truncate keeps the oldest message within its preview budget, so its elided run starts one message later.
@@ -558,10 +596,10 @@ describe('Offload strategies with archive', () => {
       await archive.storeMessage(message)
 
       const keys = await archive.list()
-      expect(keys.length).toBe(1)
-      const retrieved = await archive.retrieve(keys[0]!)
-      expect(retrieved).not.toBeNull()
-      expect((retrieved!.data as { text: string }).text).toBe(largeText)
+      // Large text is split out: a marker parent plus the raw text under a field ref (#4741).
+      expect(keys).toHaveLength(2)
+      const fieldKey = keys.find((key) => key.startsWith('fields/'))!
+      expect((await archive.retrieve(fieldKey))!.data).toBe(largeText)
     })
 
     it('persists text blocks from assistant messages on arrival', async () => {

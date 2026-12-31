@@ -314,7 +314,7 @@ class BaseOffloadStrategy(ABC):
             tokens = measured + carried_tokens([block])
 
             tool_name = tool_name_map.get(block["toolResult"]["toolUseId"]) if is_tool_result_block(block) else None
-            replaced = await self._replace_block(block, tokens, message, agent, tool_name, invocation_context)
+            replaced = await self._replace_block(block, tokens, message, agent, tool_name, invocation_context, archive)
             if replaced is None:
                 continue
 
@@ -352,6 +352,7 @@ class BaseOffloadStrategy(ABC):
         agent: Agent,
         tool_name: str | None,
         invocation_context: InvocationContext | None = None,
+        archive: Archive | None = None,
     ) -> tuple[str, list[ToolResultContent]] | None:
         """The text this block is replaced with and the tool result items kept beside it, or None to skip it."""
         ...

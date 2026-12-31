@@ -3,7 +3,7 @@ import { createRetrievalTool, RETRIEVAL_TOOL_NAME } from '../retrieval-tool.js'
 import { Archive } from '../archive.js'
 import { InMemoryStorage } from '../../storage/in-memory-storage.js'
 import { ImageBlock } from '../../types/media.js'
-import { JsonBlock, TextBlock, ToolResultBlock } from '../../types/messages.js'
+import { JsonBlock, Message, TextBlock, ToolResultBlock } from '../../types/messages.js'
 import type { JSONValue } from '../../types/json.js'
 import { collectGenerator } from '../../__fixtures__/model-test-helpers.js'
 import { createMockContext } from '../../__fixtures__/tool-helpers.js'
@@ -378,6 +378,38 @@ describe('retrieval tool', () => {
 
       expect(result.status).toBe('error')
       expect((result.content[0] as TextBlock).text).toContain('must be <= line_range.end')
+    })
+  })
+
+  describe('split-out fields (#4741)', () => {
+    const output = Array.from({ length: 2000 }, (_, i) => `line ${i + 1}`).join('\n')
+
+    async function archiveToolResult(payload: Record<string, unknown>): Promise<Archive> {
+      const archive = new Archive(new InMemoryStorage(), 'test-session', 'test-agent')
+      const content = [new TextBlock(JSON.stringify(payload))]
+      await archive.storeMessage(
+        new Message({ role: 'user', content: [new ToolResultBlock({ toolUseId: 'tu', status: 'success', content })] })
+      )
+      return archive
+    }
+
+    it('retrieves a field as raw text so pattern and line_range index real lines', async () => {
+      const retrievalTool = createRetrievalTool(await archiveToolResult({ output, error: '', exit_code: 0 }))
+
+      expect(await invoke(retrievalTool, { reference: 'fields/tu_0/output' })).toEqual(new TextBlock(output))
+      const found = (await invoke(retrievalTool, { reference: 'fields/tu_0/output', pattern: '^line 861$' })) as string
+      expect(found).toContain('> 861| line 861')
+      const span = await invoke(retrievalTool, {
+        reference: 'fields/tu_0/output',
+        line_range: { start: 861, end: 862 },
+      })
+      expect(span).toBe('[Lines 861-862 of 2000]\n\n  861| line 861\n  862| line 862')
+    })
+
+    it('does not resolve a field ref as an id', async () => {
+      const retrievalTool = createRetrievalTool(await archiveToolResult({ output, output_1: 'other '.repeat(1000) }))
+
+      expect(await invoke(retrievalTool, { reference: 'fields/tu_0/output' })).toEqual(new TextBlock(output))
     })
   })
 })
