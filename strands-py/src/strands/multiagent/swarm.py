@@ -504,6 +504,12 @@ class Swarm(MultiAgentBase):
             # Initialize swarm state with configuration
             initial_node = self._initial_node()
 
+            # The swarm-owned shared context outlives a single call, and stream_async re-aliases it
+            # onto the fresh state below, so clear it here or one run's handoff context leaks into
+            # the next run's prompts and grows with every call. Only a resumed run (the branch
+            # above) carries context over on purpose.
+            self.shared_context.context = {}
+
             self.state = SwarmState(
                 current_node=initial_node,
                 task=task,
