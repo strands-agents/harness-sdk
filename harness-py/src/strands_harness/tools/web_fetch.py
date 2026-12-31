@@ -71,7 +71,8 @@ def _image_alt(match: re.Match[str]) -> str:
 
 
 def _html_to_text(html: str) -> str:
-    html = re.sub(r"(?is)<(script|style)\b.*?</\1>", " ", html)
+    # An end tag may carry whitespace or attributes before its ">" (HTML tokenizer: ``</script >``).
+    html = re.sub(r"(?is)<(script|style)\b.*?</\1(?=[\s/>])[^>]*>", " ", html)
     html = _IMG_TAG.sub(_image_alt, html)
     # An unclosed "<" ends at the next "<", keeping the strip linear.
     text = re.sub(r"<[^<>]*(?:>|(?=<)|$)", " ", html)

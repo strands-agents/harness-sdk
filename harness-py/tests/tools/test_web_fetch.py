@@ -24,6 +24,17 @@ def test_html_to_text_strips_tags_and_scripts():
     assert web_fetch_module._html_to_text(html) == "Hello world"
 
 
+def test_html_to_text_strips_scripts_whose_end_tag_has_whitespace():
+    html = "<p>Hi</p><script>var a=1;</script >\n<style>.a{}</style\n><script>b()</script\tx><p>Bye</p>"
+    assert web_fetch_module._html_to_text(html) == "Hi \n Bye"
+
+
+def test_html_to_text_needs_a_real_end_tag_to_close_a_script():
+    # "</scripts>" is not "</script>", so the block runs on to the real end tag.
+    html = "<script>a='</scripts>';</script><p>Hi</p>"
+    assert web_fetch_module._html_to_text(html) == "Hi"
+
+
 def test_html_to_text_keeps_image_alt_text():
     # Capability tables put the answer in an image's alt text: a cell is
     # "supported" or "not-supported" and the tag is the only thing carrying it.
