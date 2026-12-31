@@ -52,7 +52,8 @@ describe('shell', () => {
   it('is stateless: state does not persist across calls', { timeout: 30_000 }, async () => {
     // Probed directly so the probe is bounded by this test's timeout, not `shellOf`'s own.
     const { stdout } = await agent.sandbox.execute(SHELL_PROBE)
-    const powershell = ['Desktop', 'Core'].includes(stdout.trim())
+    const [edition] = stdout.trim().split('|')
+    const powershell = ['Desktop', 'Core'].includes(edition ?? '')
     const set = await invoke({ command: powershell ? "$env:STRANDS_CLI_TEST = '42'" : 'export STRANDS_CLI_TEST=42' })
     expect(set).toMatchObject({ exit_code: 0 })
     const result = await invoke({
