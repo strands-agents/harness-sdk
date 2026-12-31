@@ -11,7 +11,6 @@ if not TYPE_CHECKING and sys.version_info < (3, 12):
 
 import asyncio
 import base64
-import contextlib
 import json
 import logging
 from collections.abc import AsyncGenerator, Iterator
@@ -733,10 +732,12 @@ class BedrockNovaSonicModel(BidiModel, AudioCapable, Restartable):
             )
         finally:
             if not closing.done():
-                # Unsent data never drains, so drop it, which fails the close and any send() still waiting.
+                # Unsent data never drains, so drop it, which fails any send() still waiting. The close can also be
+                # waiting for Nova's first response, which the abort doesn't end, and the client closes the connection
+                # next anyway.
                 await self._abort_stream(stream)
-                with contextlib.suppress(Exception):
-                    await closing
+                closing.cancel()
+                await asyncio.gather(closing, return_exceptions=True)
 
     @staticmethod
     async def _abort_stream(stream: DuplexEventStream) -> None:

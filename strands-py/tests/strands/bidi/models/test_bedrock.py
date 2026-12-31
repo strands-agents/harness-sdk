@@ -20,6 +20,7 @@ from aws_sdk_bedrock_runtime.config import AsyncBedrockRuntimeConfig
 from aws_sdk_bedrock_runtime.models import ModelTimeoutException, ValidationException
 from awscrt.exceptions import from_code
 from smithy_aws_event_stream.aio import AWSEventPublisher
+from smithy_core.aio.eventstream import DuplexEventStream
 from smithy_core.aio.types import AsyncBytesProvider
 from smithy_http.aio.crt import AWSCRTHTTPClient
 from smithy_json import JSONCodec
@@ -1360,17 +1361,20 @@ async def test_stop_clears_connection_when_close_fails(started_model, client, st
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("room", [0, 8], ids=["full-buffer", "partial-buffer"])
-async def test_stop_closes_a_stalled_connection(model, client, monkeypatch, room):
+@pytest.mark.parametrize(
+    ("room", "responded"), [(0, True), (8, True), (8, False)], ids=["full-buffer", "partial-buffer", "no-response"]
+)
+async def test_stop_closes_a_stalled_connection(model, client, monkeypatch, room, responded):
     monkeypatch.setattr(nova, "_STOP_TIMEOUT_S", 0.01)
     body = AsyncBytesProvider(max_buffered_chunks=100)
+    output = asyncio.get_running_loop().create_future()
+    if responded:
+        output.set_result((None, Mock(close=AsyncMock())))
     invoke = client.invoke_model_with_bidirectional_stream.side_effect
 
-    async def frozen_invoke(operation):
-        stream = await invoke(operation)
-        stream.input_stream = AWSEventPublisher(payload_codec=JSONCodec(), async_writer=body)
-        stream.close.side_effect = stream.input_stream.close
-        return stream
+    async def frozen_invoke(_operation):
+        publisher = AWSEventPublisher(payload_codec=JSONCodec(), async_writer=body)
+        return DuplexEventStream(input_stream=publisher, output_future=output)
 
     client.invoke_model_with_bidirectional_stream.side_effect = frozen_invoke
     await model.start()
@@ -1381,6 +1385,7 @@ async def test_stop_closes_a_stalled_connection(model, client, monkeypatch, room
     loop_errors = []
     asyncio.get_running_loop().set_exception_handler(lambda _, context: loop_errors.append(context["message"]))
     await asyncio.wait_for(model.stop(), timeout=1)
+    assert {task for task in asyncio.all_tasks() if not task.done()} == {asyncio.current_task()}
     await asyncio.wait_for(asyncio.gather(send, return_exceptions=True), timeout=1)
     gc.collect()
 
