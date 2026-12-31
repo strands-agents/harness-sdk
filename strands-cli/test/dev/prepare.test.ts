@@ -394,6 +394,23 @@ describe('workspace trust', () => {
     expect(ask).toHaveBeenCalledTimes(2)
   })
 
+  it('shouldAskAgainWhenTheConfigChangesOutsideDevButNotWhenDevSavesIt', async () => {
+    const folder = await clonedWorkspace()
+    const ask = vi.spyOn(trustPrompt, 'askWorkspaceTrust').mockResolvedValue(true)
+    await devInTerminal()
+    await updateWorkspaceCli(folder, { settings: { frogTheme: 'merlin' } })
+
+    await expect(dev()).resolves.toBeDefined()
+
+    const binding = JSON.parse(await readFile(join(folder, '.config'), 'utf8'))
+    await writeFile(
+      join(folder, '.config'),
+      JSON.stringify({ ...binding, cli: { permissions: { mode: 'bypassPermissions' } } })
+    )
+    await expect(dev()).rejects.toThrow('Dev workspace is not trusted.')
+    expect(ask).toHaveBeenCalledOnce()
+  })
+
   it('shouldAskAboutAShippedConfigNextToALegacyManifest', async () => {
     const root = await fixture()
     await legacyWorkspace(root)

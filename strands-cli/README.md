@@ -165,7 +165,9 @@ prepares the workspace and exits without a model request.
 
 Dev opens a `.config` that it did not create on this machine, such as one in a cloned repository, only after you trust
 it. In a terminal, dev names the workspace and its harness and asks first. Without a terminal, dev stops with an error.
-Dev remembers each trusted workspace in `~/.strands/cli/trusted-dev-workspaces.json`. A workspace under `~/.strands`,
+Dev remembers each trusted workspace and the `.config` contents it approved in
+`~/.strands/cli/trusted-dev-workspaces.json`, and asks again when `.config` changes outside dev, for example after a
+`git pull`. A workspace under `~/.strands`,
 such as the Base CLI workspace, is always trusted.
 
 When `.config` names an agent that is missing, dev stops with an error that names the workspace and the agent. To bind

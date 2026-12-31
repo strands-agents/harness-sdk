@@ -3,7 +3,7 @@ import { link, lstat, mkdir, mkdtemp, open, realpath, rm, rmdir, unlink } from '
 import type { FileHandle } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep, win32 } from 'node:path'
 
-import { trustDevWorkspace } from '../config/trust.js'
+import { isDevWorkspaceTrusted, trustDevWorkspace } from '../config/trust.js'
 import { canonicalParentPath, containsPath, expandHome } from '../paths.js'
 import { assertPortablePathComponent } from '../project/packaging.js'
 import { isRecord } from '../values.js'
@@ -357,7 +357,7 @@ export async function bindWorkspace(directory: string, binding: WorkspaceBinding
       await temporaryDirectory.close()
     }
     await appendIgnore(ignorePath, ignoreDetails, ignore)
-    await trustDevWorkspace(root)
+    await trustDevWorkspace(root, contents)
     complete = true
     return workspace
   } finally {
@@ -441,14 +441,18 @@ function validateBinding(value: unknown, path: string): WorkspaceBinding {
 export async function updateWorkspaceCli(directory: string, cli: Record<string, unknown>): Promise<void> {
   const root = await canonicalParentPath(directory)
   const path = join(root, '.config')
+  let previous = ''
+  let next = ''
   await editFile(root, path, (contents) => {
     if (Buffer.byteLength(contents) > MAX_CONFIG_BYTES)
       throw new Error(`File exceeds ${MAX_CONFIG_BYTES} bytes: ${path}`)
     const { cli: _previous, ...binding } = parseBinding(contents, path)
-    const next = `${JSON.stringify(Object.keys(cli).length ? { ...binding, cli } : binding, null, 2)}\n`
+    previous = contents
+    next = `${JSON.stringify(Object.keys(cli).length ? { ...binding, cli } : binding, null, 2)}\n`
     if (Buffer.byteLength(next) > MAX_CONFIG_BYTES) throw new Error(`Binding exceeds 65536 bytes: ${path}`)
     return next
   })
+  if (await isDevWorkspaceTrusted(root, previous)) await trustDevWorkspace(root, next)
 }
 
 async function resolveBinding(directory: string, binding: WorkspaceBinding): Promise<BoundWorkspace> {

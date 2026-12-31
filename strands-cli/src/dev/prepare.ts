@@ -521,14 +521,16 @@ const confirmWorkspaceTrust = async (
   screen: StartupScreen | undefined
 ): Promise<void> => {
   // Only the user writes under ~/.strands, which holds the Base CLI workspace.
-  if (containsPath(canonicalPath(strandsUserPath()), directory) || (await isDevWorkspaceTrusted(directory))) return
+  if (containsPath(canonicalPath(strandsUserPath()), directory)) return
+  const contents = await readFile(join(directory, '.config'))
+  if (await isDevWorkspaceTrusted(directory, contents)) return
   if (!screen)
     throw workspaceNotTrusted(directory, 'strands dev has no record of creating it, and asking needs a terminal.')
   const { askWorkspaceTrust } = await import('./workspace-trust.js')
   const trusted = await askWorkspaceTrust(screen, directory, entrypoint)
   screen.signal.throwIfAborted()
   if (!trusted) throw workspaceNotTrusted(directory, 'You did not trust it.')
-  await trustDevWorkspace(directory)
+  await trustDevWorkspace(directory, contents)
 }
 
 const undoOnFailure = async <Result>(claims: FolderClaims, work: () => Promise<Result>): Promise<Result> => {
