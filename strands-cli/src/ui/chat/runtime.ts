@@ -462,6 +462,7 @@ export async function createPythonChat(
       configurationSource: () => configurationSource(config.snapshot().profile, project),
     })
     backend.onAppearance = (input): Promise<string> => controller.changeAppearance(input)
+    for (const text of backend.missingServers) controller.notify('error', text)
     controller.subscribe(() => {
       const change = controller.busy ? undefined : backend.takeReloadRequest()
       if (change) requestSetup(change)

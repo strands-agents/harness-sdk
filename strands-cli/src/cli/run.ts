@@ -231,6 +231,7 @@ async function runConsole(
       const options = await pythonInvocationOptions(args, process.cwd(), settings, mcp)
       const backend = await PythonBackend.open(project, config, options)
       started = true
+      for (const text of backend.missingServers) process.stderr.write(`${text}\n`)
       if (args.continueSession && backend.messages.length === 0) process.stderr.write(`${NOTHING_TO_CONTINUE}\n`)
       await runPythonConsole(backend, request, mode === 'plain')
       return

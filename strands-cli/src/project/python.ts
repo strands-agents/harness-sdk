@@ -82,9 +82,13 @@ interface PythonState {
   skills: SkillInfo[]
   privatePaths: string[] | null
   turnedOffState?: DevStateManager[]
+  /** What to tell the user about each MCP server that did not start. */
+  missingServers: string[]
 }
 
 type WorkerMessage =
+  /** An MCP server starts, and can take this long. */
+  | { type: 'starting'; seconds: number }
   | { type: 'ready'; state: PythonState }
   | { type: 'event'; event: ChatEvent }
   | {
@@ -150,6 +154,7 @@ export class PythonBackend implements ChatBackend {
   private _disposed = false
   /** What the agent printed since it last began or ended some work. Older output does not tell why it stopped. */
   private _diagnostics = ''
+  private _loadingTimeout: NodeJS.Timeout | undefined
   private _cancelTimeout: NodeJS.Timeout | undefined
   /** The open questions of the worker, each of which stands for the agent that asks. */
   private readonly _questions = new Map<string, object>()
@@ -175,7 +180,9 @@ export class PythonBackend implements ChatBackend {
           !message ||
           typeof message !== 'object' ||
           !('type' in message) ||
-          !['ready', 'event', 'authorize', 'withdraw', 'result', 'error', 'tool'].includes(String(message.type))
+          !['starting', 'ready', 'event', 'authorize', 'withdraw', 'result', 'error', 'tool'].includes(
+            String(message.type)
+          )
         ) {
           throw new Error('Unexpected Python message')
         }
@@ -186,6 +193,10 @@ export class PythonBackend implements ChatBackend {
         const received = message as WorkerMessage
         if (received.type === 'authorize') {
           void this._answer(received)
+          return
+        }
+        if (received.type === 'starting') {
+          if (this._loadingTimeout) this._limitLoading(received.seconds)
           return
         }
         if (received.type === 'withdraw') {
@@ -257,10 +268,7 @@ export class PythonBackend implements ChatBackend {
     for (const server of Object.values(options.mcpServers ?? {})) {
       if (isRecord(server)) serverSeconds += Number(server.startup_timeout ?? 0)
     }
-    const timeout = setTimeout(
-      () => backend._fail(new Error('Python agent loading timed out.')),
-      60_000 + serverSeconds * 1000
-    )
+    backend._limitLoading(serverSeconds)
     try {
       signal?.throwIfAborted()
       await backend._request({
@@ -275,7 +283,8 @@ export class PythonBackend implements ChatBackend {
       await backend.dispose()
       throw error
     } finally {
-      clearTimeout(timeout)
+      clearTimeout(backend._loadingTimeout)
+      backend._loadingTimeout = undefined
       signal?.removeEventListener('abort', cancel)
     }
   }
@@ -303,6 +312,9 @@ export class PythonBackend implements ChatBackend {
   }
   get privatePaths(): readonly string[] | null {
     return this._state.privatePaths
+  }
+  get missingServers(): readonly string[] {
+    return this._state.missingServers
   }
   get turnedOffState(): readonly DevStateManager[] {
     return this._state.turnedOffState ?? []
@@ -672,6 +684,14 @@ export class PythonBackend implements ChatBackend {
       `${JSON.stringify(message, (_key, value: unknown) =>
         value instanceof Uint8Array ? { $bytes: Buffer.from(value).toString('base64') } : value
       )}\n`
+    )
+  }
+
+  private _limitLoading(serverSeconds: number): void {
+    clearTimeout(this._loadingTimeout)
+    this._loadingTimeout = setTimeout(
+      () => this._fail(new Error('Python agent loading timed out.')),
+      60_000 + serverSeconds * 1000
     )
   }
 

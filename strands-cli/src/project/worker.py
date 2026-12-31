@@ -3,7 +3,9 @@
 import ast
 import asyncio
 import base64
+import concurrent.futures
 import contextlib
+import contextvars
 import datetime
 import functools
 import hashlib
@@ -89,6 +91,10 @@ APPROVED_CALL = "_strands_cli_approved_call"
 main_agents = weakref.WeakSet()
 # For each agent, the last decision about each tool call id: whether it may run, the call, and whether an intervention asked.
 judged_calls = weakref.WeakKeyDictionary()
+# For each MCP client whose server did not start, what to tell the user.
+missing_servers = weakref.WeakKeyDictionary()
+# How long after its start limit a server can take to list its tools or to close.
+MCP_GRACE_SECONDS = 5
 COMPACT_PRESERVE_RECENT_MESSAGES = 2
 SESSION_FOLDER_FILE = "cli-folder.json"
 MAX_SAFE_INTEGER = 9_007_199_254_740_991
@@ -517,6 +523,55 @@ def renew_aws_credentials():
         return self._credentials
 
     Session.get_credentials = renewed
+
+
+def limit_mcp_start():
+    """The SDK waits without end for a server that never answers, also after its start limit."""
+    build, load_tools = MCPClient.__init__, MCPClient.load_tools
+    parameters = inspect.signature(build)
+    limits = weakref.WeakKeyDictionary()
+    silent = weakref.WeakSet()
+
+    @functools.wraps(build)
+    def build_limited(self, *args, **kwargs):
+        build(self, *args, **kwargs)
+        arguments = parameters.bind(self, *args, **kwargs)
+        arguments.apply_defaults()
+        limits[self] = arguments.arguments["startup_timeout"]
+
+    @functools.wraps(load_tools)
+    async def load_limited(self, **kwargs):
+        if self in silent:
+            return []
+        limit = limits[self]
+        send({"type": "starting", "seconds": limit})
+        loaded = concurrent.futures.Future()
+        context = contextvars.copy_context()
+
+        def load():
+            try:
+                loaded.set_result(context.run(asyncio.run, load_tools(self, **kwargs)))
+            except BaseException as error:
+                loaded.set_exception(error)
+
+        threading.Thread(target=load, daemon=True).start()
+        server = f'The MCP server "{self.client_name}"' if self.client_name else "An MCP server"
+        try:
+            tools = loaded.result(limit + MCP_GRACE_SECONDS)
+        except concurrent.futures.TimeoutError:
+            failure = f"{server} did not start within {limit:g} seconds"
+            if not self.continue_on_error:
+                raise RuntimeError(f"{failure}.") from None
+            silent.add(self)
+            tools = []
+        else:
+            failure = f"{server} could not be reached" if self.connection_failed else None
+        if failure:
+            missing_servers[self] = f"{failure}. The agent runs without its tools."
+        return tools
+
+    MCPClient.__init__ = build_limited
+    MCPClient.load_tools = load_limited
 
 
 async def call_host(name, tool_input):
@@ -1277,6 +1332,7 @@ class Runtime:
             "messages": display_messages(self.agent),
             "privatePaths": agent_private_paths(self.agent),
             "turnedOffState": self.turned_off_state,
+            "missingServers": list(missing_servers.values()),
             "tools": [
                 {"name": spec["name"], "description": spec.get("description", "")}
                 for spec in self.agent.tool_registry.get_all_tool_specs()
@@ -1747,6 +1803,7 @@ async def main():
     dev_root = Path(sys.argv[3]).resolve() if len(sys.argv) > 3 else None
     ask_in_every_agent()
     renew_aws_credentials()
+    limit_mcp_start()
     module = load_project(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), dev_root)
     command = json.loads(await asyncio.to_thread(commands.readline))
     global interactive

@@ -269,6 +269,17 @@ ${(name === 'memory store'
     expect(delays).toContain(150_000)
   })
 
+  it('loads without an MCP server that starts but never answers, and says so', { timeout: 30_000 }, async () => {
+    const silent = '{"command": sys.executable, "args": ["-c", "import sys; sys.stdin.read()"], "startup_timeout": 1}'
+    const backend = await open(
+      `import sys\n${factorySource.replace('= create_agent()', `= create_agent(mcp_servers={"pond": ${silent}})`)}`
+    )
+    expect(backend.missingServers).toEqual([
+      'The MCP server "pond" did not start within 1 seconds. The agent runs without its tools.',
+    ])
+    expect(await runTurn(backend)).toMatchObject({ stopReason: 'end_turn' })
+  })
+
   it('keeps the session of a custom manager when a stopped agent is cleared', { timeout: 30_000 }, async () => {
     const source = `from strands.session import SnapshotSessionManager
 from strands.storage import LocalFileStorage

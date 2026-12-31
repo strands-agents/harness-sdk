@@ -781,7 +781,8 @@ own files stops startup; a problem in another tool's file skips that server or f
 servers run with their stderr discarded, so server diagnostics never print over the terminal UI.
 
 A server with a `command` has 120 seconds to start, one with a `url` has 60, and any server of a Python agent has 30.
-Set `startupTimeout`, in milliseconds, to change this.
+Set `startupTimeout`, in milliseconds, to change this. A Python agent waits for its servers before it takes a message,
+then runs without those that did not start and names them in the chat.
 
 Set `"autoReconnect": true` for a streamable HTTP server that drops its session, for example when it restarts. The tool
 call that finds the session gone is then sent again and can run twice, so leave this off for tools that are not safe to
