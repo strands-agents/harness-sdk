@@ -40,6 +40,7 @@ import {
   removeFileMarker,
   restorePrompt,
   submitEditor,
+  withoutFileMarkers,
   type EditorState,
 } from '../../terminal/composer.js'
 import { isNewlineKey } from '../../terminal/keyboard.js'
@@ -740,6 +741,11 @@ export function ChatApp({
   )
   const dispatchPrompt = useCallback(
     (prompt: string): void => {
+      // The files are names in the text, so they have left the message box with it.
+      if (!editingQueuedPromptId && /^\/file\s+clear$/i.test(withoutFileMarkers(prompt).trim())) {
+        attachmentWorkRef.current = { pending: Promise.resolve() }
+        return
+      }
       const added = addedFiles(prompt, controller.getSnapshot().runtime.cwd)
       if (added) {
         restoreMessage(added.before)

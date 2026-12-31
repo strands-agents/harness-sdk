@@ -919,9 +919,10 @@ current argument token.
 
 Drag files into the message box, or paste their paths, to attach images, supported documents, and UTF-8 text files.
 Each file appears in your sentence as `[Image #1]` or `[notes.md]`, and the model gets it at that place. Delete this
-name, or click the ✕ below the preview, to remove the file. `/file` opens the native macOS or Windows file picker, or
-takes one or more quoted paths. `/file <paths>` also works at the end of a message that you have started, and adds the
-files there. In a line that starts with `!` or a built-in command, a dropped file is only its path.
+name, or click the ✕ below the preview, to remove the file; `/file clear` removes all files. `/file` opens the native
+macOS or Windows file picker, or takes one or more quoted paths. `/file <paths>` also works at the end of a message that
+you have started, and adds the files there. In a line that starts with `!` or a built-in command, a dropped file is only
+its path.
 
 `/help` groups **Controls**, **Commands**, and **Available tools** in a searchable panel. Select a control or tool for
 its full text, drag to copy, and press Esc to return. Tool names and descriptions come from the active backend;

@@ -60,6 +60,10 @@ export function fileMarkers(text: string): string[] {
   return [...new Set(text.match(FILE_MARKER))]
 }
 
+export function withoutFileMarkers(text: string): string {
+  return text.replace(FILE_MARKER, '')
+}
+
 /** Invisible after a slash, and one character with it for the editor: the name behind it runs nothing. */
 const PLAIN_NAME = '\ufe0e'
 

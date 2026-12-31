@@ -164,6 +164,22 @@ describe('/file', () => {
     }
   })
 
+  it('removes all files with /file clear, before or after their names', async () => {
+    const root = await temporaryDirectory('strands-file-command-')
+    await writeFile(join(root, 'one.txt'), 'one')
+    const { controller, input, frame, instance, stream } = await mount(root)
+    for (const place of ['', '\u0001']) {
+      await send(input, instance, '/file one.txt')
+      await vi.waitFor(() => expect(frame()).toContain('one.txt'))
+      input.write(place)
+      await instance.waitUntilRenderFlush()
+      await send(input, instance, '/file clear')
+      await vi.waitFor(() => expect(frame()).not.toContain('one.txt'))
+    }
+    expect(controller.getSnapshot().panel).toBeUndefined()
+    expect(stream).not.toHaveBeenCalled()
+  })
+
   it('removes the file focused with Tab, or with Backspace after its marker', async () => {
     const root = await temporaryDirectory('strands-file-command-')
     for (const name of ['one', 'two']) await writeFile(join(root, `${name}.txt`), name)
