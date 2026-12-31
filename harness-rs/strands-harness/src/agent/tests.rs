@@ -908,6 +908,25 @@ async fn refuses_a_session_folder_that_is_a_symbolic_link_before_anything_is_sta
     assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn refuses_a_session_folder_reached_through_a_link_under_the_working_directory() {
+    let cwd = std::env::current_dir().unwrap();
+    let root = tempfile::tempdir_in(&cwd).unwrap();
+    let name = root.path().file_name().unwrap().to_str().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(outside.path(), root.path().join("link")).unwrap();
+    let dir = format!("./{name}/link/sessions");
+    let message = rejection(with_session(SessionConfig::builder().id("linked").dir(&dir).build())).await;
+    assert_eq!(
+        message,
+        format!(
+            "Refusing to use session folder {name}/link/sessions/linked: {} is a symbolic link.",
+            cwd.join(name).join("link").display()
+        )
+    );
+}
+
 #[tokio::test]
 async fn sanitizes_the_session_id() {
     let dir = tempfile::tempdir().unwrap();

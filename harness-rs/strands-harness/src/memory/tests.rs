@@ -89,6 +89,27 @@ fn builds_a_memory_manager_over_a_writable_file_memory_store_named_memory() {
     resolve_memory(options(dir.path()), &offline_env()).unwrap();
 }
 
+#[cfg(all(unix, feature = "bedrock"))]
+#[test]
+fn refuses_a_memory_folder_reached_through_a_link_under_the_working_directory() {
+    let cwd = std::env::current_dir().unwrap();
+    let root = tempfile::tempdir_in(&cwd).unwrap();
+    let name = root.path().file_name().unwrap().to_str().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(outside.path(), root.path().join("link")).unwrap();
+    let dir = format!("./{name}/link/memory");
+    let Err(error) = resolve_memory(options(Path::new(&dir)), &offline_env()) else {
+        panic!("expected an error");
+    };
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "Refusing to use memory folder {dir}: {} is a symbolic link.",
+            cwd.join(name).join("link").display()
+        )
+    );
+}
+
 #[cfg(feature = "bedrock")]
 #[test]
 fn exposes_search_memory_but_no_add_memory_tool() {
