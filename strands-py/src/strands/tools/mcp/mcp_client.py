@@ -3019,7 +3019,7 @@ def _load_servers_mapping(config: str | dict[str, Any]) -> dict[str, Any]:
         path = Path(file_path).expanduser()
         if not path.exists():
             raise FileNotFoundError(f"MCP configuration file not found: {file_path}")
-        config_dict = json.loads(path.read_text())
+        config_dict = json.loads(path.read_text(encoding="utf-8"))
     elif isinstance(config, dict):
         config_dict = config
     else:

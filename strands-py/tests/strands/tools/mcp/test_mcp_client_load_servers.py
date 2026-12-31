@@ -269,6 +269,36 @@ def test_malformed_json_raises(mock_client, transports, tmp_path):
         MCPClient.load_servers(str(cfg))
 
 
+def test_config_file_read_as_utf8_not_locale_encoding(mock_client, transports, tmp_path, monkeypatch):
+    """Regression for #7581: config files must be read as UTF-8, never the locale encoding."""
+    import pathlib
+
+    cfg = tmp_path / "mcp.json"
+    cfg.write_text(json.dumps({"srv": {"command": "node"}}), encoding="utf-8")
+    seen: list[dict[str, str]] = []
+    original_read_text = pathlib.Path.read_text
+
+    def spy(self, *args, **kwargs):
+        seen.append(kwargs)
+        return original_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(pathlib.Path, "read_text", spy)
+    MCPClient.load_servers(str(cfg))
+    assert seen, "config file was not read through Path.read_text"
+    assert seen[0].get("encoding") == "utf-8"
+
+
+def test_non_ascii_config_survives_round_trip(mock_client, transports, tmp_path):
+    """Non-ASCII server names and args parse identically regardless of the locale encoding."""
+    cfg = tmp_path / "mcp.json"
+    cfg.write_text(
+        json.dumps({"srv-é中": {"command": "node", "args": ["—-flag"]}}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    MCPClient.load_servers(str(cfg))
+    assert mock_client[0][1]["application_name"] == "srv-é中"
+
+
 # Error Case Tests
 
 
