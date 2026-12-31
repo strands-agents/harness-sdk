@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Turn the long tables in the parity maps and divergence logs into markdown sections.
+"""Turn the long tables in the divergence logs into markdown sections.
 
 Usage:
     python3 .github/scripts/md-tables-to-sections.py [--check] [FILE ...]
@@ -58,10 +58,7 @@ class Layout:
     level: int = 3  # the heading level of each row
 
 
-PARITY = Layout(("TS spec", "Rust tests", "Ported / total", "Gaps"), "TS spec", wrapper="## Spec files")
 LAYOUTS = {
-    "strands-rs/docs/PARITY.md": PARITY,
-    "harness-rs/docs/PARITY.md": PARITY,
     "strands-rs/docs/DIVERGENCES.md": Layout(
         ("Area", "Topic", "Difference", "Reason", "Wire impact"), "Topic", group="Area"
     ),
