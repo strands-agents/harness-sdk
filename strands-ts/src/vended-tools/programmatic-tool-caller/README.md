@@ -67,7 +67,9 @@ const caller = makeProgrammaticToolCaller({
 
 - Each tool is an `async` function taking keyword arguments: `result = await read(path="/etc/hosts")`.
   `asyncio.gather(...)` runs calls concurrently, at most 10 at a time
-- A result that is structured content or JSON text arrives parsed as a dict or list; anything else arrives as a string
+- Nothing is pre-imported: the code imports `asyncio`, `json`, `re`, and any other module itself
+- A tool call returns the result value, not a `{status, content}` envelope: structured content or JSON text arrives
+  parsed as a dict or list; anything else arrives as a string
 - A failing tool raises `RuntimeError`
 - A tool whose name is not a valid Python identifier (`fetch-url`) is also available with those characters replaced by
   underscores (`fetch_url`)

@@ -46,7 +46,7 @@ type MontyModule = typeof import('@pydantic/monty')
 // is bounded separately by `timeoutMs`. Suspensions are host round trips: a sequentially awaited
 // tool call costs two, a gathered one about one, so this is roughly 500 sequential calls per run.
 // Exported for tests, which lower the duration to exercise the limit quickly.
-export const LIMITS = { maxDurationSecs: 60, maxMemory: 256 * 1024 * 1024, maxSuspensions: 1_000 }
+export const LIMITS = { maxFeedDurationSecs: 60, maxMemory: 256 * 1024 * 1024, maxSuspensions: 1_000 }
 
 // Inner tool calls in flight at once per run: `asyncio.gather` over a big list must not fan out
 // unbounded against the same agent (a model turn is naturally bounded by its handful of tool_use blocks).
@@ -68,12 +68,15 @@ const DEFAULT_TIMEOUT_MS = 900_000
 
 const PY_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/
 
+// The sandbox limits stated here hold across this package's Monty dependency range; re-check them when it moves.
 export const DEFAULT_PROGRAMMATIC_TOOL_CALLER_DESCRIPTION =
   "Execute Python code that orchestrates the agent's other tools, each exposed as an async function " +
   'taking keyword arguments -- always `await` them, e.g. `result = await read(path="/etc/hosts")`. ' +
-  'The code runs in an async context, so `await` and `asyncio.gather(...)` work without boilerplate. ' +
-  'A tool result that is structured content or JSON text (an object or array) arrives parsed, as a ' +
-  'dict/list; anything else arrives as a string. A tool that fails raises RuntimeError, which you can ' +
+  'Top-level `await` works, so no `async def main()` or `asyncio.run(...)` is needed. Nothing is ' +
+  'pre-imported: write `import asyncio`, `import json`, `import re` (or any other module) before using it. ' +
+  'A tool call returns the result value itself, never a `{status, content}` envelope, so do not index ' +
+  "`['content']`: a result that is structured content or JSON text (an object or array) arrives parsed, " +
+  'as a dict/list; anything else arrives as a str. A tool that fails raises RuntimeError, which you can ' +
   'catch. ' +
   "Only text sent to `print()` is returned to you: a tool's return value stays in the code's local " +
   'scope unless you print it. A tool whose name is not a valid Python identifier (for example ' +
@@ -81,7 +84,10 @@ export const DEFAULT_PROGRAMMATIC_TOOL_CALLER_DESCRIPTION =
   '(`fetch_url`, `ns_fetch`). The code runs in a sandboxed Python subset: `asyncio`, `json`, `re`, ' +
   '`math`, `datetime`, `collections`, `itertools`, `functools`, `dataclasses`, `typing`, `base64` ' +
   "are importable; filesystem, network, and subprocess access do not exist -- use the agent's tools " +
-  'for those. Generators (`yield`), class inheritance, `match`, and `del` are not supported. Use this ' +
+  'for those; other standard-library modules may be missing (for example `difflib`, `string`, `heapq`). ' +
+  'Generators (`yield`), class inheritance, and `del` are not supported. `asyncio.gather` takes ' +
+  'positional arguments only (no `return_exceptions`; catch errors inside each coroutine instead), and ' +
+  '`re` has no `subn`. Use this ' +
   'to chain, loop over, filter, or parallelize tool calls in a single turn instead of one tool call ' +
   'per model round-trip, keeping large intermediate results out of the conversation.'
 
@@ -525,7 +531,7 @@ export function makeProgrammaticToolCaller(options: MakeProgrammaticToolCallerOp
         const { monty, inProcess } = await loadMonty()
         const { Monty, MontyError, MontyRuntimeError, MontySyntaxError } = monty
         const limits = inProcess
-          ? { ...LIMITS, maxDurationSecs: Math.min(LIMITS.maxDurationSecs, WASM_MAX_DURATION_SECS) }
+          ? { ...LIMITS, maxFeedDurationSecs: Math.min(LIMITS.maxFeedDurationSecs, WASM_MAX_DURATION_SECS) }
           : LIMITS
         const pool = await Monty.create()
         try {
