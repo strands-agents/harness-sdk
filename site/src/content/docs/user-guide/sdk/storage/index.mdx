@@ -207,10 +207,11 @@ Each key becomes a file under a base directory. Writes are atomic
 
 In Python and TypeScript, on a POSIX host filesystem, the directories it creates from the
 base directory down and the files it writes are accessible to the owner only (`0o700`
-and `0o600`). Reading or writing a key whose file is a symbolic link raises a
-`StorageError`, and so does reading, writing or deleting through a directory between
-the base directory and the file that is one; the base directory itself may be a link.
-A key that is not a regular file, such as a named pipe, is not read. The directory
+and `0o600`). In every language, reading or writing a key whose file is a symbolic link
+raises a `StorageError`, and so does reading, writing or deleting through a directory
+between the base directory and the file that is one; the base directory itself may be a
+link. In Python and TypeScript, a key that is not a regular file, such as a named pipe,
+is not read. The directory
 checks run before the file is opened, so they do not stop a process that can write
 inside the base directory and swaps in a link at that moment. An existing directory
 keeps its permissions, and an existing file becomes `0o600` when it is next written. On

@@ -26,6 +26,7 @@ use strands::vended_memory_stores::file_memory_store::{
 
 use crate::defaults::DEFAULT_MEMORY_DIR;
 use crate::env::Env;
+use crate::folders::refuse_linked_folder;
 use crate::models::resolve_web_fetch_model;
 
 /// Store name, surfaced as the `source` attribute on each injected `<memory>` entry.
@@ -73,6 +74,7 @@ pub(crate) fn default_store(
     env: &Env,
 ) -> strands::Result<(FileMemoryStore, Option<Arc<dyn Model>>)> {
     let dir = options.dir.as_deref().unwrap_or(Path::new(DEFAULT_MEMORY_DIR));
+    refuse_linked_folder("memory", dir, dir)?;
     let storage = LocalFileStorage::new(dir).namespace("")?;
     let model = if options.read_only {
         None
