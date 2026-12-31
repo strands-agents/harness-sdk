@@ -702,6 +702,10 @@ intentionally not exported. Machine-discovered MCP servers and skills are not pa
 The CLI does not store provider secrets. Setup detects credentials from the process environment, explicitly selected env
 files, AWS profiles, and other credential sources supported by the provider SDK.
 
+Setup and model lists send `LITELLM_API_KEY` only to a proxy address set in `LITELLM_BASE_URL`; the default local
+address is asked for models without it. If you have a key and no `LITELLM_BASE_URL`, setup asks you to confirm the proxy
+address and saves it with your provider settings.
+
 Workspace, saved-profile, and imported-project `.env` and `.env.local` files are not loaded automatically. Select
 trusted files explicitly, in precedence order: `strands --env-file .env --env-file .env.local`. This also loads custom
 environment variables used by agent code or MCP configuration. `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` in

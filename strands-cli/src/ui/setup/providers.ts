@@ -22,6 +22,7 @@ import {
   type ProviderModelDiscovery,
 } from '../../model/discovery.js'
 import { webSearchFallback, withoutProfileTool } from '../../agent/tools.js'
+import { LITELLM_DEFAULT_BASE_URL } from '../../model/environment.js'
 import { missingProviderPackage } from '../../model/packages.js'
 import { effortForModel, profileEffort } from '../../model/selection.js'
 import { type SelectOption, type SetupDraft } from './steps.js'
@@ -45,6 +46,8 @@ interface ProviderField {
   label: string
   placeholder: string
   selector?: 'aws-region' | 'aws-profile'
+  /** The text an edit starts from when the field has no value yet. */
+  suggestion?: string
 }
 
 const AWS_FIELDS: readonly ProviderField[] = [
@@ -52,6 +55,27 @@ const AWS_FIELDS: readonly ProviderField[] = [
   providerField('AWS_PROFILE', 'AWS profile', 'Default credential chain', 'aws-profile'),
   providerField('AWS_BEARER_TOKEN_BEDROCK', 'Bedrock API token', 'Set AWS_BEARER_TOKEN_BEDROCK'),
 ]
+
+const LITELLM_KEY_FIELD = providerField('LITELLM_API_KEY', 'Enter API Key', 'Enter API key')
+const LITELLM_ADDRESS_FIELD: ProviderField = {
+  ...providerField('LITELLM_BASE_URL', 'Proxy address', LITELLM_DEFAULT_BASE_URL),
+  suggestion: LITELLM_DEFAULT_BASE_URL,
+}
+
+/**
+ * The key is asked for when the proxy wants one. The address is asked for when a key waits on it, because the key is
+ * sent only to an address set in `LITELLM_BASE_URL`, and when the address saved by setup does not answer.
+ */
+export function liteLlmSetupFields(
+  environment: DetectedProviderEnvironment,
+  discovery: LiteLlmDiscovery | undefined
+): readonly ProviderField[] {
+  const address = environment.LITELLM_BASE_URL
+  if (discovery?.authenticationRequired) {
+    return environment.LITELLM_API_KEY && !address ? [LITELLM_KEY_FIELD, LITELLM_ADDRESS_FIELD] : [LITELLM_KEY_FIELD]
+  }
+  return discovery?.reachable === false && address?.source === 'config' ? [LITELLM_ADDRESS_FIELD] : []
+}
 
 export const PROVIDERS: Readonly<
   Record<
@@ -80,7 +104,7 @@ export const PROVIDERS: Readonly<
     fields: [],
   },
   litellm: {
-    fields: [providerField('LITELLM_API_KEY', 'Enter API Key', 'Enter API key')],
+    fields: [LITELLM_KEY_FIELD],
   },
 }
 
@@ -293,9 +317,7 @@ New shell exports require restarting strands.`,
           { label: 'LiteLLM', value: 'Found', status: 'success' },
           { label: 'Models', value: 'Authentication required', status: 'warning' },
         ],
-        warning: environment.LITELLM_API_KEY
-          ? 'Update LITELLM_API_KEY below, then choose Refresh.'
-          : 'Enter LITELLM_API_KEY below, then choose Refresh.',
+        warning: liteLlmAuthenticationWarning(environment),
       }
     }
     if (litellm.status !== undefined && (litellm.status < 200 || litellm.status >= 300)) {
@@ -438,6 +460,15 @@ function shellProfileHint(shell = process.env.SHELL): string {
     return '~/.config/fish/config.fish'
   }
   return 'your shell profile'
+}
+
+function liteLlmAuthenticationWarning(environment: DetectedProviderEnvironment): string {
+  if (!environment.LITELLM_API_KEY) {
+    return 'Enter LITELLM_API_KEY below, then choose Refresh.'
+  }
+  return environment.LITELLM_BASE_URL
+    ? 'Update LITELLM_API_KEY below, then choose Refresh.'
+    : 'Confirm the proxy address below to use LITELLM_API_KEY with it.'
 }
 
 function selectOptions(

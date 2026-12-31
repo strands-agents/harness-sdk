@@ -25,6 +25,9 @@ export const PROVIDER_ENVIRONMENT_KEYS = [
   'LITELLM_MODEL',
 ] as const
 
+/** Where a LiteLLM proxy is looked for when `LITELLM_BASE_URL` is not set. */
+export const LITELLM_DEFAULT_BASE_URL = 'http://127.0.0.1:4000'
+
 export type ProviderEnvironmentKey = (typeof PROVIDER_ENVIRONMENT_KEYS)[number]
 export const PROVIDER_CREDENTIAL_KEYS: readonly ProviderEnvironmentKey[] = [
   'AWS_ACCESS_KEY_ID',

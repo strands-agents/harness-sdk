@@ -193,6 +193,72 @@ describe('LiteLLM proxy discovery', () => {
     })
   })
 
+  it('asks the default local address for models without LITELLM_API_KEY', async () => {
+    const fetch = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new globalThis.Response(JSON.stringify({ data: [{ id: 'openai/gpt-4o', name: 'GPT-4o' }] })))
+
+    await discoverLiteLlm({ LITELLM_API_KEY: { value: 'fake-litellm-key-0001', source: 'process' } })
+
+    expect(fetch.mock.calls[0]?.[0]).toBe('http://127.0.0.1:4000/v1/models')
+    expect(fetch.mock.calls[0]?.[1]?.headers).toEqual({})
+  })
+
+  it.each([401, 403])(
+    'still requests setup when the default local address answers %s to a keyless request',
+    async (status) => {
+      const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new globalThis.Response(null, { status }))
+
+      await expect(
+        discoverLiteLlm({ LITELLM_API_KEY: { value: 'fake-litellm-key-0001', source: 'process' } })
+      ).resolves.toEqual({ reachable: true, authenticationRequired: true, models: [], status })
+      expect(fetch.mock.calls[0]?.[1]?.headers).toEqual({})
+    }
+  )
+
+  it.each(['process', 'config', '.env'] as const)(
+    'sends LITELLM_API_KEY to a LITELLM_BASE_URL set in %s',
+    async (source) => {
+      const fetch = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(new globalThis.Response(JSON.stringify({ data: [{ id: 'openai/gpt-4o', name: 'GPT-4o' }] })))
+
+      await discoverLiteLlm({
+        LITELLM_BASE_URL: { value: 'http://127.0.0.1:4000', source },
+        LITELLM_API_KEY: { value: 'fake-litellm-key-0001', source: 'process' },
+      })
+
+      expect(fetch.mock.calls[0]?.[0]).toBe('http://127.0.0.1:4000/v1/models')
+      expect(fetch.mock.calls[0]?.[1]?.headers).toEqual({ authorization: 'Bearer fake-litellm-key-0001' })
+    }
+  )
+
+  it('lists models from the default local address without LITELLM_API_KEY', async () => {
+    const fetch = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new globalThis.Response(JSON.stringify({ data: [{ id: 'openai/gpt-4o', name: 'GPT-4o' }] })))
+
+    await expect(
+      discoverProviderModels('litellm', { LITELLM_API_KEY: { value: 'fake-litellm-key-0001', source: 'process' } })
+    ).resolves.toEqual({ models: [{ id: 'openai/gpt-4o', name: 'GPT-4o' }], available: true })
+    expect(fetch.mock.calls[0]?.[0]).toBe('http://127.0.0.1:4000/v1/models')
+    expect(fetch.mock.calls[0]?.[1]?.headers).toEqual({})
+  })
+
+  it('lists models from a LITELLM_BASE_URL with LITELLM_API_KEY', async () => {
+    const fetch = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new globalThis.Response(JSON.stringify({ data: [{ id: 'openai/gpt-4o', name: 'GPT-4o' }] })))
+
+    await discoverProviderModels('litellm', {
+      LITELLM_BASE_URL: { value: 'https://proxy.example', source: 'config' },
+      LITELLM_API_KEY: { value: 'fake-litellm-key-0001', source: 'process' },
+    })
+
+    expect(fetch.mock.calls[0]?.[0]).toBe('https://proxy.example/v1/models')
+    expect(fetch.mock.calls[0]?.[1]?.headers).toEqual({ authorization: 'Bearer fake-litellm-key-0001' })
+  })
+
   it('reports an unavailable proxy without treating the URL as missing configuration', async () => {
     vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('connection refused'))
 

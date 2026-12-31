@@ -359,14 +359,18 @@ describe('setup provider credentials', () => {
     vi.unstubAllEnvs()
   })
 
-  it('asks for a LiteLLM key only when the proxy requests authentication', () => {
-    const environment = { LITELLM_API_KEY: { value: 'rejected', source: 'process' as const } }
-    const rows = rowsForStep(
+  const liteLlmRows = (
+    environment: DetectedProviderEnvironment,
+    discovery: Parameters<typeof rowsForStep>[13],
+    configured: Parameters<typeof rowsForStep>[4] = {},
+    setEditing: Parameters<typeof rowsForStep>[12] = () => {}
+  ): ReturnType<typeof rowsForStep> =>
+    rowsForStep(
       1,
       'quickstart',
       quickstartDraft('litellm/test-model'),
       '',
-      {},
+      configured,
       environment,
       'litellm',
       [],
@@ -374,15 +378,76 @@ describe('setup provider credentials', () => {
       undefined,
       () => {},
       () => {},
-      () => {},
-      { reachable: true, authenticationRequired: true, models: [], status: 401 }
+      setEditing,
+      discovery
     )
+  const authenticationRequired = { reachable: true, authenticationRequired: true, models: [], status: 401 }
+
+  it('asks for a LiteLLM key only when the proxy requests authentication', () => {
+    const rows = liteLlmRows({}, authenticationRequired)
+
+    expect(rows.find((row) => row.id === 'litellm:LITELLM_API_KEY')).toMatchObject({ input: true })
+    expect(rows.some((row) => row.field === 'LITELLM_BASE_URL')).toBe(false)
+    expect(liteLlmRows({}, { reachable: true, authenticationRequired: false, models: [] }).length).toBe(rows.length - 1)
+  })
+
+  it('asks for a new LiteLLM key when the proxy at LITELLM_BASE_URL rejects it', () => {
+    const environment = {
+      LITELLM_API_KEY: { value: 'fake-litellm-key-0001', source: 'process' as const },
+      LITELLM_BASE_URL: { value: 'https://proxy.example', source: 'process' as const },
+    }
+    const rows = liteLlmRows(environment, authenticationRequired)
 
     expect(rows.find((row) => row.id === 'litellm:LITELLM_API_KEY')).toMatchObject({
       input: true,
       description: 'Rejected · environment',
     })
     expect(rows.some((row) => row.field === 'LITELLM_BASE_URL')).toBe(false)
+    expect(
+      providerAssessment('litellm', environment, { profiles: [], regions: [] }, undefined, authenticationRequired)
+    ).toMatchObject({ warning: 'Update LITELLM_API_KEY below, then choose Refresh.' })
+  })
+
+  it('asks to confirm the LiteLLM proxy address when a key is set without LITELLM_BASE_URL', () => {
+    const environment = { LITELLM_API_KEY: { value: 'fake-litellm-key-0001', source: 'process' as const } }
+    const setEditing = vi.fn()
+    const rows = liteLlmRows(environment, authenticationRequired, {}, setEditing)
+
+    expect(rows.find((row) => row.id === 'litellm:LITELLM_API_KEY')).toMatchObject({
+      input: false,
+      description: 'Detected · environment',
+    })
+    const address = rows.find((row) => row.id === 'litellm:LITELLM_BASE_URL')
+    expect(address).toMatchObject({ label: 'Proxy address', input: true, description: 'http://127.0.0.1:4000' })
+    address?.activate()
+    expect(setEditing).toHaveBeenCalledWith({ field: 'LITELLM_BASE_URL', value: 'http://127.0.0.1:4000' })
+    expect(
+      providerAssessment('litellm', environment, { profiles: [], regions: [] }, undefined, authenticationRequired)
+    ).toMatchObject({ warning: 'Confirm the proxy address below to use LITELLM_API_KEY with it.' })
+  })
+
+  it('uses the confirmed LiteLLM proxy address as LITELLM_BASE_URL', () => {
+    const detected = { LITELLM_API_KEY: { value: 'fake-litellm-key-0001', source: 'process' as const } }
+    const configured = { LITELLM_BASE_URL: 'http://127.0.0.1:4000' }
+
+    expect(effectiveProviderEnvironment(configured, detected).LITELLM_BASE_URL).toEqual({
+      value: 'http://127.0.0.1:4000',
+      source: 'config',
+    })
+    const ready = { reachable: true, authenticationRequired: false, models: [{ id: 'm', name: 'M' }], status: 200 }
+    expect(liteLlmRows(detected, ready, configured).some((row) => row.field?.startsWith('LITELLM_'))).toBe(false)
+  })
+
+  it('lets a LiteLLM proxy address saved by setup be corrected when it does not answer', () => {
+    const configured = { LITELLM_BASE_URL: 'http://127.0.0.1:4001' }
+    const unreachable = { reachable: false, authenticationRequired: false, models: [] }
+    const setEditing = vi.fn()
+
+    liteLlmRows({}, unreachable, configured, setEditing)
+      .find((row) => row.id === 'litellm:LITELLM_BASE_URL')
+      ?.activate()
+    expect(setEditing).toHaveBeenCalledWith({ field: 'LITELLM_BASE_URL', value: 'http://127.0.0.1:4001' })
+    expect(liteLlmRows({}, unreachable).some((row) => row.field === 'LITELLM_BASE_URL')).toBe(false)
   })
 
   it('hides credential fields after detecting an API key', () => {
