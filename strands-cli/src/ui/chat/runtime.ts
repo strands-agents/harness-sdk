@@ -895,8 +895,8 @@ function providerAccess(
   agent: () => { profile: HarnessAgentConfig } | { agentProject: string },
   conversationId?: string
 ): Required<Pick<ChatControllerOptions, 'awsProfile' | 'credentials'>> {
-  const reload = (providerEnvironment: ProviderEnvironment): void =>
-    requestSetup({ ...agent(), providerEnvironment, ...(conversationId ? { conversationId } : {}) })
+  const reload = (providerEnvironment: ProviderEnvironment, awsProfileChosen = false): void =>
+    requestSetup({ ...agent(), providerEnvironment, awsProfileChosen, ...(conversationId ? { conversationId } : {}) })
   const credentials = {
     awsFromShell: (): boolean => {
       const { AWS_ACCESS_KEY_ID, AWS_BEARER_TOKEN_BEDROCK } = config.providerEnvironment()
@@ -911,7 +911,8 @@ function providerAccess(
   const awsProfile: ReturnType<typeof providerAccess>['awsProfile'] = {
     get: (): ReturnType<NonNullable<ChatControllerOptions['awsProfile']>['get']> => {
       const environment = config.providerEnvironment()
-      const value = config.configuredProviderEnvironment().AWS_PROFILE ?? ''
+      const keysInUse = config.keepsAccessKeys() && environment.AWS_ACCESS_KEY_ID !== undefined
+      const value = keysInUse ? '' : (config.configuredProviderEnvironment().AWS_PROFILE ?? '')
       const aws = discoverAwsConfiguration({
         AWS_CONFIG_FILE: environment.AWS_CONFIG_FILE?.value,
         AWS_SHARED_CREDENTIALS_FILE: environment.AWS_SHARED_CREDENTIALS_FILE?.value,
@@ -933,7 +934,7 @@ function providerAccess(
       const providerEnvironment = config.configuredProviderEnvironment()
       if (profile) providerEnvironment.AWS_PROFILE = profile
       else delete providerEnvironment.AWS_PROFILE
-      reload(providerEnvironment)
+      reload(providerEnvironment, true)
     },
   }
   return { awsProfile, credentials }

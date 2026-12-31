@@ -937,6 +937,7 @@ describe('interactive runtime lifecycle', () => {
         value: `aws-profile:select:${selected}`,
       })
       expect(requestSetup).toHaveBeenCalledExactlyOnceWith({
+        awsProfileChosen: true,
         providerEnvironment: { AWS_PROFILE: selected },
         profile: runtimeProfile,
         conversationId: 'agent-1',

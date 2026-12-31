@@ -791,6 +791,34 @@ describe('CliConfigStore', () => {
     expect(await readFile(path, 'utf8')).not.toContain('shell-token')
   })
 
+  it('shouldKeepTheExportedKeysBesideAProfileOfAnEarlierVersionUntilTheUserChoosesIt', async () => {
+    const path = join(await temporaryDirectory(), 'cli.toml')
+    await writeFile(path, stringify({ providers: { enabled: ['bedrock'], environment: { AWS_PROFILE: 'work' } } }))
+    vi.stubEnv('AWS_PROFILE', undefined)
+    vi.stubEnv('AWS_ACCESS_KEY_ID', 'made-up-id')
+    vi.stubEnv('AWS_BEARER_TOKEN_BEDROCK', 'shell-token')
+    const applied = (config: CliConfigStore): unknown[] => {
+      config.applyProviderEnvironment()
+      const { AWS_PROFILE, AWS_ACCESS_KEY_ID, AWS_BEARER_TOKEN_BEDROCK } = process.env
+      const values = [AWS_PROFILE, AWS_ACCESS_KEY_ID, AWS_BEARER_TOKEN_BEDROCK]
+      applyProviderEnvironmentValues({})
+      return values
+    }
+    const config = await CliConfigStore.load(path)
+    expect(applied(config)).toEqual(['work', 'made-up-id', undefined])
+    expect(config.providerEnvironment().AWS_ACCESS_KEY_ID?.source).toBe('process')
+
+    const before = configurationFromStore(config)
+    await config.saveSetup({ ...before, permissionMode: 'bypassPermissions' })
+    await config.saveProviderEnvironment({ AWS_PROFILE: 'other' }, { persist: false })
+    await config.saveSetup(before)
+    expect(applied(await CliConfigStore.load(path))).toEqual(['work', 'made-up-id', undefined])
+
+    await config.saveProviderEnvironment({ AWS_PROFILE: 'work' }, { awsProfileChosen: true })
+    expect(applied(config)).toEqual(['work', undefined, undefined])
+    expect(applied(await CliConfigStore.load(path))).toEqual(['work', undefined, undefined])
+  })
+
   it.each(['', ...(process.platform === 'win32' ? [] : [' '])])(
     'resolves and persists AWS file selectors with suffix %j',
     async (suffix) => {

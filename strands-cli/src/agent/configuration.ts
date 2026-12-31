@@ -37,6 +37,8 @@ export type SetupChange = {
   onFailure?: (message: string) => Promise<void>
   /** Replaces the saved provider environment, and nothing else of what is saved. */
   providerEnvironment?: ProviderEnvironment
+  /** Whether the user chose the AWS profile in `providerEnvironment` now, which can be the one that is saved. */
+  awsProfileChosen?: boolean
 } & (
   | { configuration: SetupConfiguration; profile?: never; agentProject?: string }
   | { configuration?: never; profile: HarnessAgentConfig; agentProject?: never }
@@ -55,6 +57,7 @@ export function configurationFromStore(config: CliConfigStore): SetupConfigurati
     permissionMode: snapshot.permissions.mode,
     allowedTools: snapshot.permissions.allow,
     providerEnvironment: config.configuredProviderEnvironment(),
+    exclusiveAwsProfile: config.exclusiveAwsProfile() ?? null,
     settings: snapshot.settings,
   }
 }

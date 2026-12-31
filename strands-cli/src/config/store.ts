@@ -99,6 +99,8 @@ export interface SetupConfiguration {
   permissionMode: PermissionMode
   allowedTools?: readonly string[]
   providerEnvironment: ProviderEnvironment
+  /** The AWS profile that replaces access keys of the shell, or null for none. By default, one that is new here. */
+  exclusiveAwsProfile?: string | null
   settings?: Partial<ChatSettings>
 }
 
@@ -213,6 +215,7 @@ interface LayeredValues {
   permissions: PermissionConfig
   providers: readonly ProviderId[]
   providerEnvironment: ProviderEnvironment
+  exclusiveAwsProfile: string | undefined
 }
 
 export class CliConfigStore {
@@ -222,6 +225,8 @@ export class CliConfigStore {
   private _writeQueue = Promise.resolve()
   private _layer: { target: ConfigLayer; base: LayeredValues } | undefined
   private _diskDocument: ConfigDocument
+  /** The AWS profile that replaces exported access keys. A profile that an earlier version saved does not. */
+  private _exclusiveAwsProfile: string | undefined
 
   private constructor(
     private readonly _path: string,
@@ -239,6 +244,7 @@ export class CliConfigStore {
       _document.profileBaseDir === undefined
         ? undefined
         : requiredPath(_document.profileBaseDir, `Invalid CLI config at ${_path}: profileBaseDir`)
+    this._exclusiveAwsProfile = parseExclusiveAwsProfile(_document.providers)
   }
 
   static async load(path = userConfigPath(), options: { persist?: boolean } = {}): Promise<CliConfigStore> {
@@ -288,7 +294,11 @@ export class CliConfigStore {
       'in-memory',
       {
         onboarding: { version: onboardingVersion },
-        providers: { enabled: providers, environment: providerEnvironment },
+        providers: {
+          enabled: providers,
+          environment: providerEnvironment,
+          exclusiveAwsProfile: providerEnvironment.AWS_PROFILE,
+        },
         profile,
         profileBaseDir: setup.profileBaseDir,
         permissions: resolvedPermissions,
@@ -357,7 +367,12 @@ export class CliConfigStore {
   }
 
   providerEnvironment(stored: ProviderEnvironment = this._providerEnvironment): DetectedProviderEnvironment {
-    const environment = detectEnvironment(this._environmentFiles, stored, this._sessionProviderEnvironment)
+    const environment = detectEnvironment(
+      this._environmentFiles,
+      stored,
+      this._sessionProviderEnvironment,
+      stored.AWS_PROFILE === this._providerEnvironment.AWS_PROFILE && this.keepsAccessKeys()
+    )
     return Object.fromEntries(
       PROVIDER_ENVIRONMENT_KEYS.flatMap((key) => (environment[key] ? [[key, environment[key]]] : []))
     )
@@ -372,8 +387,18 @@ export class CliConfigStore {
     return [...this._environmentFiles]
   }
 
+  exclusiveAwsProfile(): string | undefined {
+    return this._exclusiveAwsProfile
+  }
+
   configuredProviderEnvironment(): ProviderEnvironment {
     return { ...this._providerEnvironment }
+  }
+
+  /** Whether access keys of the shell stay beside the saved AWS profile, as in the version that saved it. */
+  keepsAccessKeys(): boolean {
+    const { AWS_PROFILE } = this._providerEnvironment
+    return AWS_PROFILE !== undefined && AWS_PROFILE !== this._exclusiveAwsProfile
   }
 
   setSessionProviderCredential(key: ProviderEnvironmentKey, value: string): void {
@@ -392,7 +417,8 @@ export class CliConfigStore {
       {
         ...this._sessionProviderEnvironment,
         ...(this._providerEnvironment.AWS_PROFILE ? { AWS_PROFILE: this._providerEnvironment.AWS_PROFILE } : {}),
-      }
+      },
+      this.keepsAccessKeys()
     )
   }
 
@@ -409,7 +435,12 @@ export class CliConfigStore {
 
   private _detectedEnvironment(): [string, DetectedProviderEnvironmentValue][] {
     return Object.entries(
-      detectEnvironment(this._environmentFiles, this._providerEnvironment, this._sessionProviderEnvironment)
+      detectEnvironment(
+        this._environmentFiles,
+        this._providerEnvironment,
+        this._sessionProviderEnvironment,
+        this.keepsAccessKeys()
+      )
     ).flatMap(([key, detected]) => (detected ? [[key, detected]] : []))
   }
 
@@ -435,11 +466,20 @@ export class CliConfigStore {
         : uniqueSorted(configuration.allowedTools.map(normalizeToolName))
     return this._enqueueWrite(async () => {
       const settings = parseSettings({ ...this._settings, ...configuration.settings })
+      const exclusiveAwsProfile =
+        configuration.exclusiveAwsProfile === undefined
+          ? this._exclusiveAwsProfileWith(providerEnvironment)
+          : (configuration.exclusiveAwsProfile ?? undefined)
       const document = {
         ...this._document,
         agentProject: options.agentProject,
         onboarding: { ...recordOf(this._document.onboarding), version: onboardingVersion },
-        providers: { ...recordOf(this._document.providers), enabled: [...providers], environment: providerEnvironment },
+        providers: {
+          ...recordOf(this._document.providers),
+          enabled: [...providers],
+          environment: providerEnvironment,
+          exclusiveAwsProfile,
+        },
         profile: { ...recordOf(this._document.profile), ...globalThis.structuredClone(profile) },
         profileBaseDir: configuration.profileBaseDir === undefined ? this._profileBaseDir : profileBaseDir,
         permissions: {
@@ -456,6 +496,7 @@ export class CliConfigStore {
             settings,
             providers,
             providerEnvironment,
+            exclusiveAwsProfile,
             permissions: { ...this._permissions, mode: configuration.permissionMode, allow: allowedTools },
           },
           (saved) => ({
@@ -470,6 +511,7 @@ export class CliConfigStore {
       this._onboardingVersion = onboardingVersion
       this._providers = providers
       this._providerEnvironment = providerEnvironment
+      this._exclusiveAwsProfile = exclusiveAwsProfile
       this._profile = profile
       this._profileBaseDir = document.profileBaseDir
       this._permissions = { ...this._permissions, mode: configuration.permissionMode, allow: allowedTools }
@@ -477,19 +519,34 @@ export class CliConfigStore {
     })
   }
 
-  saveProviderEnvironment(values: ProviderEnvironment, { persist = true } = {}): Promise<void> {
+  saveProviderEnvironment(
+    values: ProviderEnvironment,
+    { persist = true, awsProfileChosen = false } = {}
+  ): Promise<void> {
     const environment = normalizeStoredProviderEnvironment(values)
     return this._enqueueWrite(async () => {
-      const document = { ...this._document, providers: { ...recordOf(this._document.providers), environment } }
+      const exclusiveAwsProfile = awsProfileChosen
+        ? environment.AWS_PROFILE
+        : this._exclusiveAwsProfileWith(environment)
+      const document = {
+        ...this._document,
+        providers: { ...recordOf(this._document.providers), environment, exclusiveAwsProfile },
+      }
       if (persist) {
-        await this._save(document, { providerEnvironment: environment }, (saved) => ({
+        await this._save(document, { providerEnvironment: environment, exclusiveAwsProfile }, (saved) => ({
           ...saved,
           providers: { enabled: [...this._providers], ...recordOf(saved.providers) },
         }))
       }
       this._document = document
       this._providerEnvironment = environment
+      this._exclusiveAwsProfile = exclusiveAwsProfile
     })
+  }
+
+  private _exclusiveAwsProfileWith({ AWS_PROFILE }: ProviderEnvironment): string | undefined {
+    const kept = AWS_PROFILE === this._providerEnvironment.AWS_PROFILE
+    return kept && AWS_PROFILE !== this._exclusiveAwsProfile ? undefined : AWS_PROFILE
   }
 
   async saveProfile(value: HarnessAgentConfig): Promise<void> {
@@ -630,6 +687,7 @@ export class CliConfigStore {
       this._permissions = values.permissions
       this._providers = values.providers
       this._providerEnvironment = values.providerEnvironment
+      this._exclusiveAwsProfile = values.exclusiveAwsProfile
       this._layer = target ? { target, base } : undefined
     })
   }
@@ -640,6 +698,7 @@ export class CliConfigStore {
       permissions: this._permissions,
       providers: this._providers,
       providerEnvironment: this._providerEnvironment,
+      exclusiveAwsProfile: this._exclusiveAwsProfile,
     }
   }
 
@@ -730,6 +789,7 @@ export class CliConfigStore {
       document.profileBaseDir === undefined
         ? undefined
         : requiredPath(document.profileBaseDir, `Invalid CLI config at ${this._path}: profileBaseDir`)
+    this._exclusiveAwsProfile = parseExclusiveAwsProfile(document.providers)
   }
 
   private _enqueueWrite(write: () => Promise<void>): Promise<void> {
@@ -782,6 +842,8 @@ function layeredValues(base: LayeredValues, saved: unknown, source: string): Lay
     providers: providers?.enabled === undefined ? base.providers : parseProviders(providers, source),
     providerEnvironment:
       providers?.environment === undefined ? base.providerEnvironment : parseProviderEnvironment(providers, source),
+    exclusiveAwsProfile:
+      providers?.environment === undefined ? base.exclusiveAwsProfile : parseExclusiveAwsProfile(providers),
   }
 }
 
@@ -792,7 +854,10 @@ function layerSections(current: LayeredValues, base: LayeredValues): Record<stri
     )
   )
   const enabled = !isDeepStrictEqual(current.providers, base.providers)
-  const environment = !isDeepStrictEqual(current.providerEnvironment, base.providerEnvironment)
+  const { exclusiveAwsProfile } = current
+  const environment =
+    exclusiveAwsProfile !== base.exclusiveAwsProfile ||
+    !isDeepStrictEqual(current.providerEnvironment, base.providerEnvironment)
   const { mode, allow, deny } = current.permissions
   return {
     ...(Object.keys(settings).length ? { settings } : {}),
@@ -803,7 +868,12 @@ function layerSections(current: LayeredValues, base: LayeredValues): Record<stri
       ? {
           providers: {
             ...(enabled ? { enabled: [...current.providers] } : {}),
-            ...(environment ? { environment: { ...current.providerEnvironment } } : {}),
+            ...(environment
+              ? {
+                  environment: { ...current.providerEnvironment },
+                  ...(exclusiveAwsProfile ? { exclusiveAwsProfile } : {}),
+                }
+              : {}),
           },
         }
       : {}),
@@ -925,6 +995,11 @@ function parseProviders(value: unknown, path: string): readonly ProviderId[] {
   } catch (error) {
     throw new Error(`Invalid CLI config at ${path}: ${errorMessage(error)}`, { cause: error })
   }
+}
+
+const parseExclusiveAwsProfile = (providers: unknown): string | undefined => {
+  const { exclusiveAwsProfile } = recordOf(providers)
+  return typeof exclusiveAwsProfile === 'string' ? exclusiveAwsProfile : undefined
 }
 
 function parseProviderEnvironment(value: unknown, path: string): ProviderEnvironment {

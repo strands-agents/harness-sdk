@@ -280,7 +280,8 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
         // The factory reads this store; keep the saved definition intact until it succeeds.
         await config.saveSetup(launch.configuration, { agentProject: launch.agentProject, persist: false })
       }
-      if (environment) await config!.saveProviderEnvironment(environment, { persist: false })
+      const awsProfileChosen = launch?.awsProfileChosen ?? false
+      if (environment) await config!.saveProviderEnvironment(environment, { persist: false, awsProfileChosen })
       replacement = await controllerFactory!(
         startupAbort.signal,
         (change) => setupBridge.request(change),
@@ -293,8 +294,8 @@ export async function runInkChat(source: ChatControllerSource, options: RunInkCh
         await config!.saveSetup(launch.configuration, { agentProject: launch.agentProject })
       } else if (environment) {
         // Only the environment files can have changed, and then there is nothing to save.
-        if (!isDeepStrictEqual(environment, previousConfiguration?.providerEnvironment)) {
-          await config!.saveProviderEnvironment(environment)
+        if (awsProfileChosen || !isDeepStrictEqual(environment, previousConfiguration?.providerEnvironment)) {
+          await config!.saveProviderEnvironment(environment, { awsProfileChosen })
         }
       } else if (launch?.profile) {
         if (!config) throw new Error('Configuration is unavailable.')
