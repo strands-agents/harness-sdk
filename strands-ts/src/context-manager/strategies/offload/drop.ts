@@ -9,7 +9,7 @@ import { Message, ToolResultBlock } from '../../../types/messages.js'
 import type { ContentBlock } from '../../../types/messages.js'
 import type { LocalAgent } from '../../../types/agent.js'
 import type { ContextState } from '../../types.js'
-import { formatDropped, formatDroppedMessages } from '../../placeholder.js'
+import { carriedRefs, formatDropped, formatDroppedMessages } from '../../placeholder.js'
 import { placeholderFor, removeMessages } from '../../message-trimming.js'
 import { BaseOffloadStrategy } from './base.js'
 import type { OffloadConditions } from './conditions.js'
@@ -38,7 +38,14 @@ export class DropStrategy extends BaseOffloadStrategy {
     archiveRef: string | undefined
   ): Promise<ContentBlock | null> {
     logger.debug(`trackingId=<${message.trackingId}>, block=<${block.type}> | dropped block from context window`)
-    const placeholder = this._placeholder(formatDropped(tokens, mediaKind(block)), archiveRef, tokens)
+    // Drop is the one method that replaces a tool result already holding a placeholder, so it carries that one's
+    // references rather than burying them in the entry this content is archived under.
+    const placeholder = this._placeholder(
+      formatDropped(tokens, mediaKind(block)),
+      archiveRef,
+      tokens,
+      carriedRefs([block])
+    )
     return block instanceof ToolResultBlock ? block.with({ content: [placeholder] }) : placeholder
   }
 }

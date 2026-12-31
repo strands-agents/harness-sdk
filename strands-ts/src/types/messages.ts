@@ -310,6 +310,12 @@ export interface OffloadedBlockData extends TextBlockData {
   ref?: string
 
   /**
+   * References of the placeholders this one replaced, oldest first, so the content behind them stays addressable
+   * rather than reachable only through the archive entry this placeholder's own content was written to.
+   */
+  priorRefs?: readonly string[]
+
+  /**
    * Size of the content this placeholder stands for, in tokens, including any placeholder it replaced; absent when
    * the token count could not measure it.
    */
@@ -336,6 +342,11 @@ export class OffloadedBlock extends TextBlock implements OffloadedBlockData {
   readonly ref?: string
 
   /**
+   * References of the placeholders this one replaced, oldest first, so the content behind them stays addressable.
+   */
+  readonly priorRefs?: readonly string[]
+
+  /**
    * Size of the content this placeholder stands for, in tokens, including any placeholder it replaced; absent when
    * the token count could not measure it.
    */
@@ -345,6 +356,7 @@ export class OffloadedBlock extends TextBlock implements OffloadedBlockData {
     super(data.text)
     this.method = data.method
     if (data.ref !== undefined) this.ref = data.ref
+    if (data.priorRefs !== undefined && data.priorRefs.length > 0) this.priorRefs = data.priorRefs
     if (data.tokens !== undefined) this.tokens = data.tokens
   }
 
@@ -361,6 +373,7 @@ export class OffloadedBlock extends TextBlock implements OffloadedBlockData {
       offloaded: {
         method: this.method,
         ...(this.ref !== undefined && { ref: this.ref }),
+        ...(this.priorRefs !== undefined && { priorRefs: this.priorRefs }),
         ...(this.tokens !== undefined && { tokens: this.tokens }),
       },
     }

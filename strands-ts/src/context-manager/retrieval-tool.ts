@@ -23,6 +23,7 @@ import type {
   ContentBlock,
   ContentBlockData,
   MessageData,
+  OffloadedBlock,
   ToolResultContent,
   ToolResultContentData,
 } from '../types/messages.js'
@@ -30,7 +31,7 @@ import type { JSONValue } from '../types/json.js'
 import type { Tool } from '../tools/tool.js'
 import type { Archive } from './archive.js'
 import { flattenMessagesToContent } from './content-rendering.js'
-import { isOffloaded } from './placeholder.js'
+import { isOffloaded, refsOf } from './placeholder.js'
 
 /** What an archive entry holds: one stored block, or the messages removed together. */
 type ArchiveEntry = ToolResultContent | ContentBlock | Message[]
@@ -72,6 +73,9 @@ export function createRetrievalTool(archive: Archive, maxResultTokens?: number):
       'When content is offloaded (truncated, dropped, or summarized), the original is ' +
       'persisted and the placeholder left in its place ends in "[ref: <id>]". Pass that ' +
       '<id> as the reference to access the original content.\n\n' +
+      'A placeholder that replaced earlier placeholders also lists their ids as "[earlier refs: <id>, <id>]", ' +
+      'oldest first. Those references reach the content behind each round of compression, so pass one of them to ' +
+      'read detail the summaries above it left out.\n\n' +
       'Options:\n' +
       '  - pattern: regex/keyword to find matching lines with context\n' +
       '  - line_range: { start, end } to read a specific span\n' +
@@ -93,8 +97,9 @@ export function createRetrievalTool(archive: Archive, maxResultTokens?: number):
             'If that is what you passed, the content is unavailable — do not retry.'
         )
       }
-      if (entries.some(isOffloaded)) {
-        throw new Error(`original content for reference ${reference} is no longer available — do not retry.`)
+      const offloadedAgain = entries.filter(isOffloaded)
+      if (offloadedAgain.length > 0) {
+        throw new Error(offloadedAgainMessage(reference, offloadedAgain))
       }
       if (entries.some((entry) => entry instanceof AudioBlock)) {
         throw new Error(`content for reference ${reference} is audio, which a tool result cannot carry`)
@@ -103,6 +108,19 @@ export function createRetrievalTool(archive: Archive, maxResultTokens?: number):
       return searchEntries(entries, input, maxChars)
     },
   })
+}
+
+/**
+ * The error for a reference whose content was offloaded again: terminal when the placeholder it resolved to carries
+ * nothing, and otherwise the references it carries, since those are where that content is now reachable.
+ */
+function offloadedAgainMessage(reference: string, placeholders: readonly OffloadedBlock[]): string {
+  const onward = [...new Set(placeholders.flatMap(refsOf))].filter((ref) => ref !== reference)
+  if (onward.length === 0) return `original content for reference ${reference} is no longer available — do not retry.`
+  return (
+    `content for reference ${reference} was offloaded again. ` +
+    `It is reachable under ${onward.join(' or ')} — retrieve one of those instead.`
+  )
 }
 
 /**

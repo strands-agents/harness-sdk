@@ -20,25 +20,43 @@ export const SUMMARY_FOLLOWS_NEXT_USER_MESSAGE =
   '[Summarized: earlier messages, the summary follows the next user message]'
 
 /**
- * The block that stands in for offloaded content: the preview, followed by the archive reference
- * when the original is retrievable.
+ * How many replaced references a placeholder carries. Compressing a run that already holds placeholders appends
+ * theirs, so a long run accumulates one per compression; the oldest are kept, since their content is the most
+ * compressed and the least recoverable from what is left in the window.
+ */
+const MAX_PRIOR_REFS = 20
+
+/**
+ * The block that stands in for offloaded content: the preview, the references of the placeholders it replaced, and
+ * then the archive reference the original is retrievable under.
+ *
+ * Its own reference comes last so the text ends in `[ref: <id>]`, which is the form the retrieval tool tells the
+ * model to read an id from.
  *
  * @param method - Offload method that replaced the content
  * @param preview - Text that stands in for the original
  * @param archiveRef - Reference the original is retrievable under, or undefined when it was not archived
  * @param tokens - Size of the content it stands for, when the token count measured it
+ * @param priorRefs - References of the placeholders this one replaced, oldest first
  * @internal
  */
 export function offloadPlaceholder(
   method: OffloadMethod,
   preview: string,
   archiveRef: string | undefined,
-  tokens = 0
+  tokens = 0,
+  priorRefs: readonly string[] = []
 ): OffloadedBlock {
+  // A prior reference equal to this placeholder's own says nothing extra: a tool result offloaded twice keeps being
+  // referenced by its `toolUseId`.
+  const kept = [...new Set(priorRefs)].filter((ref) => ref !== archiveRef).slice(0, MAX_PRIOR_REFS)
+  const earlier = kept.length > 0 ? ` [earlier refs: ${kept.join(', ')}]` : ''
+  const own = archiveRef === undefined ? '' : ` [ref: ${archiveRef}]`
   return new OffloadedBlock({
-    text: archiveRef === undefined ? preview : `${preview} [ref: ${archiveRef}]`,
+    text: `${preview}${earlier}${own}`,
     method,
     ...(archiveRef !== undefined && { ref: archiveRef }),
+    ...(kept.length > 0 && { priorRefs: kept }),
     ...(tokens > 0 && { tokens }),
   })
 }
@@ -62,6 +80,29 @@ export function carriedTokens(blocks: readonly ContentBlock[]): number {
   return blocks
     .flatMap((block): unknown[] => (block instanceof ToolResultBlock ? block.content : [block]))
     .reduce<number>((total, block) => total + (isOffloaded(block) ? (block.tokens ?? 0) : 0), 0)
+}
+
+/**
+ * Every reference a placeholder reaches content under, oldest first: the ones it carried forward and then its own.
+ *
+ * @internal
+ */
+export function refsOf(placeholder: OffloadedBlock): string[] {
+  return [...(placeholder.priorRefs ?? []), ...(placeholder.ref === undefined ? [] : [placeholder.ref])]
+}
+
+/**
+ * The references the placeholders among `blocks` stand for, oldest first, including ones inside a tool result, so
+ * replacing a placeholder keeps the content behind it addressable rather than reachable only through the entry the
+ * replacement is written to.
+ *
+ * @internal
+ */
+export function carriedRefs(blocks: readonly ContentBlock[]): string[] {
+  return blocks
+    .flatMap((block): unknown[] => (block instanceof ToolResultBlock ? block.content : [block]))
+    .filter(isOffloaded)
+    .flatMap(refsOf)
 }
 
 /**

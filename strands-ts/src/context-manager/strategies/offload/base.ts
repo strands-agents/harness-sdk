@@ -197,9 +197,17 @@ export abstract class BaseOffloadStrategy implements OffloadStrategy {
     return removable.filter((_message, index) => sizes[index]! > threshold)
   }
 
-  /** The placeholder this strategy leaves for a block it replaced, recording the tokens it stands for. */
-  protected _placeholder(preview: string, archiveRef: string | undefined, tokens: number): OffloadedBlock {
-    return offloadPlaceholder(this._method, preview, archiveRef, tokens)
+  /**
+   * The placeholder this strategy leaves for a block it replaced, recording the tokens it stands for and the
+   * references of any placeholder it replaced.
+   */
+  protected _placeholder(
+    preview: string,
+    archiveRef: string | undefined,
+    tokens: number,
+    priorRefs: readonly string[] = []
+  ): OffloadedBlock {
+    return offloadPlaceholder(this._method, preview, archiveRef, tokens, priorRefs)
   }
 
   /** Whether a block in `message` is content this strategy may replace. */

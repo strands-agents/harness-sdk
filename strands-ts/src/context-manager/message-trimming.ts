@@ -8,7 +8,7 @@
 import { logger } from '../logging/logger.js'
 import { Message, ToolResultBlock, ToolUseBlock } from '../types/messages.js'
 import type { ContentBlock, MessageMetadata, OffloadMethod, TextBlock } from '../types/messages.js'
-import { carriedTokens, offloadPlaceholder, SUMMARY_FOLLOWS_NEXT_USER_MESSAGE } from './placeholder.js'
+import { carriedRefs, carriedTokens, offloadPlaceholder, SUMMARY_FOLLOWS_NEXT_USER_MESSAGE } from './placeholder.js'
 import type { Archive } from './archive.js'
 import type { Model } from '../models/model.js'
 
@@ -219,7 +219,8 @@ async function removeRun(
     }
     start += 1
   }
-  insertMarker(messages, start, offloadPlaceholder(method, placeholder.text, archiveRef, placeholder.tokens))
+  const priorRefs = carriedRefs(removed.flatMap((message) => message.content))
+  insertMarker(messages, start, offloadPlaceholder(method, placeholder.text, archiveRef, placeholder.tokens, priorRefs))
   return true
 }
 
