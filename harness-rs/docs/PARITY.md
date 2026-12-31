@@ -158,8 +158,9 @@ Tool specs are also checked byte for byte against the TS-written `strands-rs/con
 
 ### `memory.test.ts`
 
-- Rust tests: `memory/tests.rs`, `agent/tests.rs` (`create_harness_memory`)
-- Ported / total: 17 / 19
+- Rust tests: `memory/tests.rs`, `agent/tests.rs` (`create_harness_memory`), `folders/tests.rs` (the link case, with the
+  working directory passed in)
+- Ported / total: 18 / 20
 - Gaps:
   - "leaves the injection trigger at the SDK default" (the manager's injection config is private; the harness passes
     none); "honors a custom memory dir" through `create_harness` (the store is private;
@@ -206,8 +207,9 @@ Tool specs are also checked byte for byte against the TS-written `strands-rs/con
 
 ### `agent.test.ts`
 
-- Rust tests: `agent/tests.rs`, `agent/tests/connected_mcp_delegates.rs`
-- Ported / total: 96 / 110
+- Rust tests: `agent/tests.rs`, `agent/tests/connected_mcp_delegates.rs`, `folders/tests.rs` (the session folder
+  reached through a link in the working directory)
+- Ported / total: 98 / 111
 - Gaps:
   - TS reads the built agent's private fields; Rust asserts the `AgentConfig` `assemble` resolves and builds the agent
     where the behaviour shows (sandbox tool cleanup, session snapshots, archive retrieval).
@@ -225,8 +227,9 @@ Tool specs are also checked byte for byte against the TS-written `strands-rs/con
     on a BedrockModel instance from AgentCore, taking nothing from the model", "serves web_search from AgentCore for an
     AnthropicModel on a Bedrock client" and "serves web_search on an all-Bedrock ModelRouter and names the router when
     it cannot", whose second half is `names_a_model_router_when_it_cannot_serve_web_search`.
-  - Not ported yet: "is private when %s", "refuses a session folder that is a symbolic link before anything is
-    stashed"
+  - Not ported yet: "is private when %s"
+  - The link refusal is an error from `create_harness`, since Rust has no lazy `initialize`; the working-directory case
+    passes the working directory to `refuse_linked_folder_in` instead of changing the process's
 
 ### `integration/e2e.test.ts`
 
