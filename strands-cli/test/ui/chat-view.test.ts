@@ -2447,8 +2447,7 @@ describe('ChatView', () => {
 
     expect(output).toContain('Sessions')
     expect(output).toContain('Search sessions')
-    expect(output).toContain(width >= 80 ? '› Current work' : '› Cu')
-    expect(output).toContain('dir')
+    expect(output).toContain('› Current work')
     if (width >= 80) {
       expect(output).toContain('Directories')
       expect(output).toMatch(width >= 120 ? /dir {2,}# messages {2,}time/u : /dir {2,}msgs {2,}time/u)
@@ -2468,6 +2467,20 @@ describe('ChatView', () => {
     expect(output).not.toContain('Viewing sessions')
     expect(lines.every((line) => stringWidth(line) <= width)).toBe(true)
     expect(lines.at(-1)).toContain('/settings')
+  })
+
+  it.each([60, 80, 120])('shows the whole ids of /sessions at %s columns', (width) => {
+    const ids = ['20261231t032214-0123abcde', '20261231t032214-0123abcdf']
+    const columns = ['strands-harness', '12', '12/31 03:22 GMT+5:45']
+    const rows = ids.map((id) => ({ label: id, description: '', columns, filter: 'directory:workspace', value: id }))
+    const filters = [{ id: 'all', label: 'All' }]
+    const panel: ChatPanel = { id: 'sessions', kind: 'sessions', title: 'sessions', searchable: true, filters, rows }
+    const output = sanitizeTerminalText(
+      renderView({ snapshot: snapshot({ panel }), panelRows: rows, terminalWidth: width, terminalHeight: 24 })
+    )
+    for (const id of ids) expect(output).toContain(id)
+    if (width >= 80) expect(output).toMatch(/12 {2,}12\/31 03:22 GMT\+5:45/u)
+    if (width >= 120) expect(output).toContain('strands-harness  12')
   })
 
   it('does not render session table headings while sessions load', () => {

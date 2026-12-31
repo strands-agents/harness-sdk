@@ -478,11 +478,7 @@ async function main() {
         ['/permissions', ['Permissions', 'Search tools', 'Ask', 'Bypass', 'Custom', 'Custom to edit'], undefined],
         ['/voice', ['Off', 'On', 'Speaker', 'Nova', 'OpenAI', 'Nova 2.5 Sonic', 'tiffany', 'Enter next'], '› Provider'],
         ['/export', ['Export Lifecycle Fixture', 'Python', 'TypeScript'], undefined],
-        [
-          '/sessions ',
-          ['Directories', 'Sessions', 'Search sessions', '# messages', 'Fixture Session'],
-          '› Fixture Session',
-        ],
+        ['/sessions ', ['Directories', 'Sessions', 'Search sessions', 'msgs', 'Fixture Session'], '› Fixture Session'],
       ]) {
         const start = transcript.length
         terminal.write(command)
