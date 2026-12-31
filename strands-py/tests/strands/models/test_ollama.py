@@ -800,6 +800,65 @@ async def test_stream_with_tool_calls(ollama_client, model, agenerator, alist):
     ollama_client.chat.assert_called_once_with(**expected_request)
 
 
+@pytest.mark.parametrize(
+    ("same_chunk", "done_reason", "expected_stop_reason"),
+    [
+        (False, "length", "max_tokens"),
+        (True, "length", "max_tokens"),
+        (False, "stop", "tool_use"),
+        (False, None, "tool_use"),
+    ],
+    ids=[
+        "multi_chunk_length",
+        "single_chunk_length",
+        "multi_chunk_stop",
+        "multi_chunk_none",
+    ],
+)
+@pytest.mark.asyncio
+async def test_stream_tool_call_stop_reason(
+    ollama_client, model, agenerator, alist, same_chunk, done_reason, expected_stop_reason
+):
+    """A turn cut off by done_reason='length' reports max_tokens even when a tool call was emitted."""
+    mock_tool_call = unittest.mock.Mock()
+    mock_tool_call.function.name = "calculator"
+    mock_tool_call.function.arguments = {"expression": "2+2"}
+
+    if same_chunk:
+        final_event = unittest.mock.Mock()
+        final_event.message.tool_calls = [mock_tool_call]
+        final_event.message.content = ""
+        final_event.message.thinking = None
+        final_event.done_reason = done_reason
+        final_event.eval_count = 15
+        final_event.prompt_eval_count = 8
+        final_event.total_duration = 2000000
+        events = [final_event]
+    else:
+        tool_event = unittest.mock.Mock()
+        tool_event.message.tool_calls = [mock_tool_call]
+        tool_event.message.content = ""
+        tool_event.message.thinking = None
+        tool_event.done_reason = None
+
+        final_event = unittest.mock.Mock()
+        final_event.message.tool_calls = None
+        final_event.message.content = '<tool_call>{"name": "calculator", "arguments": {"expression": "3+'
+        final_event.message.thinking = None
+        final_event.done_reason = done_reason
+        final_event.eval_count = 15
+        final_event.prompt_eval_count = 8
+        final_event.total_duration = 2000000
+        events = [tool_event, final_event]
+
+    ollama_client.chat = unittest.mock.AsyncMock(return_value=agenerator(events))
+
+    chunks = await alist(model.stream([{"role": "user", "content": [{"text": "Calculate 2+2 and 3+3"}]}]))
+    assert [chunk["messageStop"] for chunk in chunks if "messageStop" in chunk] == [
+        {"stopReason": expected_stop_reason}
+    ]
+
+
 @pytest.mark.asyncio
 async def test_structured_output(ollama_client, model, test_output_model_cls, alist):
     messages = [{"role": "user", "content": [{"text": "Generate a person"}]}]
