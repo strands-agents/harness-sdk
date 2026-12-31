@@ -184,16 +184,21 @@ _KNOWN_TOOL_RESULT_CONTENT_KEYS: frozenset[str] = frozenset(ToolResultContent.__
 """The keys a tool result's item may carry. An item keyed only as a content block is left to the provider."""
 
 
-def _is_unknown_block(block: Mapping[str, Any], *, in_tool_result: bool = False) -> bool:
+def _is_unknown_block(block: Any, *, in_tool_result: bool = False) -> bool:
     """Whether a block carries no key this version's content block types declare, so a newer version wrote it.
 
     Args:
-        block: The content block, or an item of a tool result's content.
+        block: The content block, or an item of a tool result's content. Typed loosely because
+            older versions saved some tool results as raw text, which violates the block shape.
         in_tool_result: Whether the block is an item of a tool result's content.
 
     Returns:
-        True when no key of the block is known.
+        True when no key of the block is known. A non-mapping item, such as the raw string or dict
+        an older version saved as a tool result's content, has no block keys to compare and is not
+        unknown: it stays in history and in model requests instead of crashing or being dropped.
     """
+    if not isinstance(block, Mapping):
+        return False
     known = _KNOWN_TOOL_RESULT_CONTENT_KEYS if in_tool_result else _KNOWN_CONTENT_BLOCK_KEYS
     return not block.keys() & known
 

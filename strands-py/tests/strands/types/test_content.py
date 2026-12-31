@@ -68,3 +68,41 @@ def test_restoring_messages_this_version_recognizes_does_not_warn(caplog):
         _warn_unknown_blocks(messages)
 
     assert caplog.records == []
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["<h1>Hello</h1>", {"status": 200}, ["<h1>Hi</h1>"]],
+    ids=["raw_string", "dict", "list_of_strings"],
+)
+def test_restoring_a_tool_result_saved_as_legacy_raw_content_does_not_crash_or_warn(caplog, content):
+    """#7564: older versions saved some tool results as raw text; restoring them must pass the
+    legacy content through instead of iterating its characters or keys as if they were blocks."""
+    messages = [{"role": "user", "content": [{"toolResult": {"toolUseId": "t1", "status": 200, "content": content}}]}]
+
+    with caplog.at_level(logging.WARNING, logger="strands.types.content"):
+        _warn_unknown_blocks(messages)
+
+    assert caplog.records == []
+
+
+def test_a_legacy_string_item_does_not_mask_a_genuinely_unknown_tool_result_item(caplog):
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {
+                    "toolResult": {
+                        "toolUseId": "t1",
+                        "status": 200,
+                        "content": ["<h1>Hi</h1>", {"toolReference": {"name": "calculator"}}],
+                    }
+                }
+            ],
+        }
+    ]
+
+    with caplog.at_level(logging.WARNING, logger="strands.types.content"):
+        _warn_unknown_blocks(messages)
+
+    assert "block_keys=<toolReference>" in caplog.text
