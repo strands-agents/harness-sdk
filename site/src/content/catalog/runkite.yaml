@@ -1,0 +1,8 @@
+name: Runkite
+description: Check each Python tool call against self-hosted Runkite policies and wait for human approval when required before executing the tool.
+integrationType: integration
+languages:
+  python: {}
+github: https://github.com/getrunkite/runkite
+docsUrl: https://github.com/getrunkite/runkite/blob/f4ad9e19503f48555e17176cd3c3db4951fb4945/examples/governance_strands/README.md
+addedDate: 2026-12-29
