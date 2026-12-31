@@ -13,6 +13,7 @@ import warnings
 from pathlib import Path
 from typing import TYPE_CHECKING, overload
 
+from ..sandbox.not_a_sandbox_local_environment import NotASandboxLocalEnvironment
 from ..types.exceptions import StorageError
 from .search.keyword import KeywordSearchStrategy
 from .storage import _NAMESPACED, _normalize_key, _normalize_prefix
@@ -148,7 +149,8 @@ class LocalFileStorage:
         """Return a copy bound to the given sandbox.
 
         Preserves the search strategy if it is sandbox-safe. Drops it with a
-        warning if the strategy requires host filesystem access.
+        warning if the strategy requires host filesystem access. Unbound storage
+        returns itself for a ``NotASandboxLocalEnvironment``, keeping its host checks.
 
         Args:
             sandbox: Sandbox to bind to.
@@ -156,7 +158,7 @@ class LocalFileStorage:
         Returns:
             A LocalFileStorage instance bound to the sandbox.
         """
-        if self._sandbox is sandbox:
+        if self._sandbox is sandbox or (self._sandbox is None and isinstance(sandbox, NotASandboxLocalEnvironment)):
             return self
         strategy = self._search_strategy
         if strategy is not None and getattr(strategy, "requires_host_fs", False):
@@ -314,7 +316,8 @@ class LocalFileStorage:
             Matching keys sorted ascending.
 
         Raises:
-            StorageError: If the listing fails.
+            StorageError: If a directory between the storage root and the prefix is a symbolic link, or the
+                listing fails.
         """
         prefix = _normalize_prefix(query)
 
@@ -403,13 +406,15 @@ class LocalFileStorage:
 
         narrow_dir = base
         if prefix:
-            parts = prefix.rstrip("/").split("/")
+            parts = prefix.split("/")
             for part in parts[:-1]:
                 candidate = narrow_dir / part
                 if candidate.is_dir():
                     narrow_dir = candidate
                 else:
                     break
+        if _has_link_below(self._root_dir, str(narrow_dir)):
+            raise StorageError(f"Refusing to list '{prefix}' through a symbolic link in local storage")
 
         keys: builtins.list[str] = []
         if not narrow_dir.exists():

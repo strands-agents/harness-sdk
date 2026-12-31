@@ -4,6 +4,7 @@ import { QmdSearchStrategy } from '../search/qmd.js'
 import type { SearchStrategy } from '../search/types.js'
 import { NotASandboxLocalEnvironment } from '../../sandbox/not-a-sandbox-local-environment.js'
 import { SandboxPathNotFoundError } from '../../sandbox/errors.js'
+import { defaultSandbox } from '../../sandbox/default.js'
 import { logger } from '../../logging/logger.js'
 import { chmod, lstat, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -266,6 +267,21 @@ describe('LocalFileStorage', () => {
         expect(await readFile(join(outsideDir, 'secret.txt'), 'utf8')).toBe('outside')
       })
 
+      it.each([
+        ['a link at the first segment', 'linked', 'linked/s'],
+        ['a link at the first segment, directory prefix', 'linked', 'linked/'],
+        ['a link at a deeper segment', 'ns/linked', 'ns/linked/s'],
+        ['a link at a deeper segment, directory prefix', 'ns/linked', 'ns/linked/sub/'],
+      ])('refuses to list through %s', async (_, link, prefix) => {
+        await mkdir(join(outsideDir, 'sub'))
+        await symlink(outsideDir, join(rootDir, link))
+
+        await expect(storage.list(prefix)).rejects.toMatchObject({
+          name: 'StorageError',
+          message: `Refusing to list '${prefix}' through a symbolic link in local storage`,
+        })
+      })
+
       it('refuses a namespace whose directory is the link', async () => {
         vi.spyOn(logger, 'warn').mockImplementation(() => {})
         await plantLinkedDirectory()
@@ -273,7 +289,23 @@ describe('LocalFileStorage', () => {
 
         await expect(namespaced.read('secret.txt')).rejects.toMatchObject({ name: 'StorageError' })
         await expect(namespaced.write('pwn.txt', data)).rejects.toMatchObject({ name: 'StorageError' })
+        await expect(namespaced.list('')).rejects.toMatchObject({ name: 'StorageError' })
         expect(await readdir(outsideDir)).toEqual(['secret.txt'])
+      })
+
+      it('keeps the checks when bound to the default host sandbox', async () => {
+        vi.spyOn(logger, 'warn').mockImplementation(() => {})
+        await plantLinkedDirectory()
+        const namespaced = storage.namespace('ns/linked')
+
+        expect(storage.forSandbox(defaultSandbox.get())).toBe(storage)
+        expect(namespaced.forSandbox(defaultSandbox.get())).toBe(namespaced)
+        await expect(storage.forSandbox(defaultSandbox.get()).list('ns/linked/')).rejects.toMatchObject({
+          name: 'StorageError',
+        })
+        await expect(namespaced.forSandbox(defaultSandbox.get()).read('secret.txt')).rejects.toMatchObject({
+          name: 'StorageError',
+        })
       })
 
       it('refuses to delete through a linked directory', async () => {
@@ -293,6 +325,7 @@ describe('LocalFileStorage', () => {
       await linked.write('a/key.txt', data)
 
       expect(await linked.read('a/key.txt')).toEqual(data)
+      expect(await linked.list('a/')).toEqual(['a/key.txt'])
       expect(await readFile(join(realDir, 'a', 'key.txt'), 'utf8')).toBe('stored')
     })
 

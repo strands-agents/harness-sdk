@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from strands.sandbox.not_a_sandbox_local_environment import NotASandboxLocalEnvironment
 from strands.storage import LocalFileStorage, local_file_storage
 from strands.types.exceptions import StorageError
 
@@ -630,6 +631,53 @@ async def test_namespace_refuses_linked_directory(root_dir, outside_dir):
 
 @posix_only
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("link", "prefix"),
+    [("linked", "linked/s"), ("linked", "linked/"), ("ns/linked", "ns/linked/s"), ("ns/linked", "ns/linked/sub/")],
+    ids=["first segment", "first segment directory", "deeper segment", "deeper segment directory"],
+)
+async def test_list_refuses_linked_directory(root_dir, outside_dir, link, prefix):
+    os.makedirs(f"{root_dir}/ns", mode=0o700)
+    os.chmod(root_dir, 0o700)
+    os.makedirs(f"{outside_dir}/sub")
+    os.symlink(outside_dir, f"{root_dir}/{link}")
+
+    with pytest.raises(StorageError, match="Refusing to list .* through a symbolic link"):
+        await LocalFileStorage(root_dir).list(prefix)
+
+
+@posix_only
+@pytest.mark.asyncio
+async def test_namespace_list_refuses_linked_directory(root_dir, outside_dir):
+    os.makedirs(f"{root_dir}/ns", mode=0o700)
+    os.chmod(root_dir, 0o700)
+    os.symlink(outside_dir, f"{root_dir}/ns/linked")
+    namespaced = LocalFileStorage(root_dir).namespace("ns/linked")
+
+    with pytest.raises(StorageError, match="through a symbolic link"):
+        await namespaced.list("")
+
+
+@posix_only
+@pytest.mark.asyncio
+async def test_storage_bound_to_host_environment_keeps_link_checks(root_dir, outside_dir):
+    os.makedirs(f"{root_dir}/ns", mode=0o700)
+    os.chmod(root_dir, 0o700)
+    os.symlink(outside_dir, f"{root_dir}/ns/linked")
+    host = NotASandboxLocalEnvironment()
+    storage = LocalFileStorage(root_dir)
+    namespaced = storage.namespace("ns/linked")
+
+    assert storage.for_sandbox(host) is storage
+    assert namespaced.for_sandbox(host) is namespaced
+    with pytest.raises(StorageError, match="through a symbolic link"):
+        await storage.for_sandbox(host).list("ns/linked/")
+    with pytest.raises(StorageError, match="through a symbolic link"):
+        await namespaced.for_sandbox(host).read("secret.txt")
+
+
+@posix_only
+@pytest.mark.asyncio
 async def test_delete_refuses_linked_directory_and_removes_link_at_key(root_dir, outside_dir):
     os.makedirs(f"{root_dir}/ns", mode=0o700)
     os.chmod(root_dir, 0o700)
@@ -686,6 +734,7 @@ async def test_write_and_read_through_root_that_is_symbolic_link(tmp_path):
     await storage.write("a/key.txt", b"stored")
 
     assert await storage.read("a/key.txt") == b"stored"
+    assert await storage.list("a/") == ["a/key.txt"]
     assert (tmp_path / "real" / "a" / "key.txt").read_bytes() == b"stored"
 
 
