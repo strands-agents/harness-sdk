@@ -525,7 +525,10 @@ const confirmWorkspaceTrust = async (
   const contents = await readFile(join(directory, '.config'))
   if (await isDevWorkspaceTrusted(directory, contents)) return
   if (!screen)
-    throw workspaceNotTrusted(directory, 'strands dev has no record of creating it, and asking needs a terminal.')
+    throw workspaceNotTrusted(
+      directory,
+      'Its .config is new or changed since strands dev last created or trusted it, and asking needs a terminal.'
+    )
   const { askWorkspaceTrust } = await import('./workspace-trust.js')
   const trusted = await askWorkspaceTrust(screen, directory, entrypoint)
   screen.signal.throwIfAborted()
