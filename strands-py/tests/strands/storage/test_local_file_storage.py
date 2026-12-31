@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from strands.sandbox.not_a_sandbox_local_environment import NotASandboxLocalEnvironment
 from strands.storage import LocalFileStorage, local_file_storage
 from strands.types.exceptions import StorageError
 
@@ -351,6 +352,14 @@ class TestLocalFileStorage:
         with pytest.raises(ValueError, match="requires host filesystem access"):
             LocalFileStorage(str(tmp_path), sandbox=sandbox, search_strategy=strategy)
 
+    def test_host_environment_keeps_host_fs_strategy(self, tmp_path):
+        strategy = MagicMock()
+        strategy.requires_host_fs = True
+        host = NotASandboxLocalEnvironment()
+
+        assert LocalFileStorage(str(tmp_path), search_strategy=strategy).for_sandbox(host)._search_strategy is strategy
+        assert LocalFileStorage(str(tmp_path), sandbox=host, search_strategy=strategy)._search_strategy is strategy
+
     def test_for_sandbox_drops_host_fs_strategy_with_warning(self, tmp_path):
         import warnings
 
@@ -628,6 +637,63 @@ async def test_namespace_refuses_linked_directory(root_dir, outside_dir):
     assert os.listdir(outside_dir) == ["secret.txt"]
 
 
+# Regression: https://github.com/strands-agents/harness-sdk/issues/7644
+@posix_only
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("link", "prefix"),
+    [
+        ("linked", "linked/s"),
+        ("linked", "linked/"),
+        ("ns/linked", "ns/linked/s"),
+        ("ns/linked", "ns/linked/sub/"),
+        ("dangling", "dangling/s"),
+    ],
+    ids=["first segment", "first segment directory", "deeper segment", "deeper segment directory", "dangling"],
+)
+async def test_list_refuses_linked_directory(root_dir, outside_dir, link, prefix):
+    os.makedirs(f"{root_dir}/ns", mode=0o700)
+    os.chmod(root_dir, 0o700)
+    os.makedirs(f"{outside_dir}/sub")
+    os.symlink(f"{outside_dir}/missing" if link == "dangling" else outside_dir, f"{root_dir}/{link}")
+
+    with pytest.raises(StorageError, match="Refusing to list .* through a symbolic link"):
+        await LocalFileStorage(root_dir).list(prefix)
+
+
+@posix_only
+@pytest.mark.asyncio
+async def test_namespace_list_refuses_linked_directory(root_dir, outside_dir):
+    os.makedirs(f"{root_dir}/ns", mode=0o700)
+    os.chmod(root_dir, 0o700)
+    os.symlink(outside_dir, f"{root_dir}/ns/linked")
+    namespaced = LocalFileStorage(root_dir).namespace("ns/linked")
+
+    with pytest.raises(StorageError, match="through a symbolic link"):
+        await namespaced.list("")
+
+
+@posix_only
+@pytest.mark.asyncio
+async def test_storage_bound_to_host_environment_keeps_link_checks(root_dir, outside_dir):
+    os.makedirs(f"{root_dir}/ns", mode=0o700)
+    os.chmod(root_dir, 0o700)
+    os.symlink(outside_dir, f"{root_dir}/ns/linked")
+    host = NotASandboxLocalEnvironment()
+    storage = LocalFileStorage(root_dir)
+    namespaced = storage.namespace("ns/linked")
+
+    assert storage.for_sandbox(host) is storage
+    assert namespaced.for_sandbox(host) is namespaced
+    assert storage.for_sandbox(type("Subclass", (NotASandboxLocalEnvironment,), {})()) is not storage
+    with pytest.raises(StorageError, match="through a symbolic link"):
+        await storage.for_sandbox(host).list("ns/linked/")
+    with pytest.raises(StorageError, match="through a symbolic link"):
+        await namespaced.for_sandbox(host).read("secret.txt")
+    with pytest.raises(StorageError, match="through a symbolic link"):
+        await LocalFileStorage(root_dir, sandbox=host).list("ns/linked/")
+
+
 @posix_only
 @pytest.mark.asyncio
 async def test_delete_refuses_linked_directory_and_removes_link_at_key(root_dir, outside_dir):
@@ -686,6 +752,7 @@ async def test_write_and_read_through_root_that_is_symbolic_link(tmp_path):
     await storage.write("a/key.txt", b"stored")
 
     assert await storage.read("a/key.txt") == b"stored"
+    assert await storage.list("a/") == ["a/key.txt"]
     assert (tmp_path / "real" / "a" / "key.txt").read_bytes() == b"stored"
 
 

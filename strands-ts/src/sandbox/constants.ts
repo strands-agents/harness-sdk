@@ -26,3 +26,11 @@ export const ENV_KEY_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]*$/
 export function shellQuote(value: string): string {
   return "'" + value.replace(/'/g, "'\\''") + "'"
 }
+
+/**
+ * Brand on {@link NotASandboxLocalEnvironment}, so browser-safe code can recognise the host
+ * environment without importing it. Subclasses do not carry it.
+ *
+ * @internal
+ */
+export const HOST_ENVIRONMENT = Symbol.for('strands.hostEnvironment')
