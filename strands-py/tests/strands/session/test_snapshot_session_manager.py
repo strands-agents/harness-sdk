@@ -1533,6 +1533,28 @@ class TestSnapshotArchiveIntegration:
         assert "archive" not in snapshot_data["data"]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("checkpoint_before_first_turn", [False, True])
+    async def test_restore_snapshot_rewinds_inline_archive_on_same_agent(self, storage, checkpoint_before_first_turn):
+        """Restoring an earlier checkpoint on the same agent drops later turns from the inline archive."""
+        context_manager = ContextManager(archive={"storage": InMemoryStorage()})
+        manager = SnapshotSessionManager("s1", storage=storage, save_latest_on="trigger")
+        model = MockedModelProvider([{"role": "assistant", "content": [{"text": t}]} for t in ("ok-A", "ok-B")])
+        agent = Agent(model=model, session_manager=manager, context_manager=context_manager, agent_id="a1")
+
+        if checkpoint_before_first_turn:
+            checkpoint = await manager.save_snapshot(agent, is_latest=False)
+            before = await context_manager.archive.take_snapshot()
+            agent("task-A")
+        else:
+            agent("task-A")
+            checkpoint = await manager.save_snapshot(agent, is_latest=False)
+            before = await context_manager.archive.take_snapshot()
+            agent("task-B")
+
+        assert await manager.restore_snapshot(agent, snapshot_id=checkpoint)
+        assert await context_manager.archive.take_snapshot() == before
+
+    @pytest.mark.asyncio
     async def test_restore_reads_inline_entries_from_the_pre_rename_key(self, storage):
         """A snapshot written under ``stash`` holds the only copy of its offloaded originals."""
         snapshot = Snapshot(

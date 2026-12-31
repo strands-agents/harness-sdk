@@ -455,6 +455,37 @@ class TestLoadSnapshot:
         await new_archive.load_snapshot(snapshot)
         assert await new_archive.retrieve("tool-1_0") == {"text": "original"}
 
+    @pytest.mark.asyncio
+    async def test_replaces_stale_entries_on_agent_scoped_archive(self, archive):
+        await archive.store("turn-1", 0, json.dumps({"text": "a"}).encode("utf-8"))
+        await archive.store("turn-2", 0, json.dumps({"text": "b"}).encode("utf-8"))
+
+        await archive.load_snapshot({"turn-1_0": {"text": "a"}})
+
+        assert await archive.take_snapshot() == {"turn-1_0": {"text": "a"}}
+
+    @pytest.mark.asyncio
+    async def test_clears_agent_scoped_archive_when_snapshot_empty(self, archive):
+        await archive.store("turn-1", 0, json.dumps({"text": "a"}).encode("utf-8"))
+
+        await archive.load_snapshot({})
+
+        assert await archive.take_snapshot() == {}
+
+    @pytest.mark.asyncio
+    async def test_preserves_other_entries_on_caller_scoped_shared_view(self):
+        storage = InMemoryStorage()
+        shared_view = storage.namespace("team")
+        archive = Archive(shared_view, "sess-1", "agent-a", custom_archive_namespace=True)
+        await shared_view.write("other-session_0", json.dumps({"text": "keep"}).encode("utf-8"))
+
+        await archive.load_snapshot({"turn-1_0": {"text": "restored"}})
+
+        assert await archive.take_snapshot() == {
+            "other-session_0": {"text": "keep"},
+            "turn-1_0": {"text": "restored"},
+        }
+
 
 class TestClear:
     """Tests for clear — deleting all entries in the agent namespace."""

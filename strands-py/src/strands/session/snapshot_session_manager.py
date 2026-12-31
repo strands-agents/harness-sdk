@@ -737,12 +737,22 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
         # the deprecated names: an immutable snapshot is never rewritten, so a pre-rename checkpoint keeps the old
         # key forever and no resume can migrate it forward.
         archive_data = snapshot.data.get("archive") or snapshot.data.get("stash")
-        if archive_data is None:
-            return
 
         context_manager = agent.context_manager
         archive = context_manager._archive_for(agent) if context_manager is not None else None
         if archive is None:
+            return
+
+        if archive_data is None:
+            # An empty ephemeral archive is omitted on save; clear stale turns on same-agent restore.
+            if not archive.is_durable:
+                try:
+                    await archive.load_snapshot({})
+                except Exception:
+                    logger.warning(
+                        "session_id=<%s> | failed to restore archive data from snapshot, continuing without archive",
+                        self.session_id,
+                    )
             return
 
         try:
