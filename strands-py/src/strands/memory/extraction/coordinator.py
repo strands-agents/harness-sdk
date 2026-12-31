@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from opentelemetry import trace as trace_api
 from opentelemetry.trace import SpanContext
 
-from ..._async import track_run_async_task
+from ..._async import track_run_async_task, wait_for_tasks
 from ...agent.invocation_context import InvocationContext, _create_auxiliary_invocation_context
 from ...models.model import Model
 from ...telemetry.tracer import get_tracer
@@ -164,9 +164,10 @@ class ExtractionCoordinator:
         link_context: SpanContext | None = None,
         invocation_context: InvocationContext | None = None,
     ) -> None:
-        """Run this store's save after its previous one completes."""
+        """Run this store's save after its previous one ends, whatever its outcome."""
         if previous is not None:
-            await previous
+            # Awaiting the task directly would re-raise its cancellation here, and in every save queued after this one.
+            await wait_for_tasks({previous})
         await self._extract(store, link_context, invocation_context)
 
     @staticmethod
@@ -221,7 +222,8 @@ class ExtractionCoordinator:
     ) -> None:
         """Save the store's messages newer than its high-water mark.
 
-        On failure the mark is rolled back so the batch retries next time.
+        The mark moves only once the save succeeds, so a batch whose save fails or is
+        cancelled stays buffered and retries next time.
         """
         mark = self._marks.get(id(store), -1)
         fresh = [buffered for buffered in self._pending if buffered.seq > mark]
@@ -229,10 +231,6 @@ class ExtractionCoordinator:
             return
 
         config = self._configs[id(store)]
-
-        # Mark saved before saving so a queued save won't pick these up again;
-        # rolled back below on failure.
-        self._marks[id(store)] = fresh[-1].seq
 
         filtered = self._filter_messages(fresh, config.filter)
 
@@ -255,9 +253,10 @@ class ExtractionCoordinator:
                 # leaves backoff state untouched.
                 self._consecutive_failures[id(store)] = 0
                 self._backoff_counters.pop(id(store), None)
+            self._marks[id(store)] = fresh[-1].seq
         except Exception as error:  # noqa: BLE001 - saving must never break the agent loop.
             write_error = error
-            self._on_save_failed(store, mark, error)
+            self._on_save_failed(store, error)
         finally:
             self._trim()
 
@@ -339,16 +338,14 @@ class ExtractionCoordinator:
         """Return the content block's kind (its single key), or ``""`` if empty."""
         return next(iter(block.keys()), "")
 
-    def _on_save_failed(self, store: MemoryStore, mark_before_save: int, error: BaseException) -> None:
+    def _on_save_failed(self, store: MemoryStore, error: BaseException) -> None:
         """Handle a failed save.
 
-        Rolls the mark back so the messages retry next time. After
-        :data:`SAVE_FAILURES_BEFORE_BACKOFF` consecutive failures the store
+        After :data:`SAVE_FAILURES_BEFORE_BACKOFF` consecutive failures the store
         enters backoff and logs an error; before that it logs a warning.
         """
         failures = self._consecutive_failures.get(id(store), 0) + 1
         self._consecutive_failures[id(store)] = failures
-        self._marks[id(store)] = mark_before_save
         reason = str(error)
 
         if failures >= SAVE_FAILURES_BEFORE_BACKOFF:
