@@ -148,6 +148,7 @@ export class PythonBackend implements ChatBackend {
   private _running = false
   private _reloadRequested = false
   private _disposed = false
+  /** What the agent printed since it last began or ended some work. Older output does not tell why it stopped. */
   private _diagnostics = ''
   private _cancelTimeout: NodeJS.Timeout | undefined
   /** The open questions of the worker, each of which stands for the agent that asks. */
@@ -193,6 +194,7 @@ export class PythonBackend implements ChatBackend {
           return
         }
         if ('state' in received && received.state) this._keepMedia(received.state.media)
+        if (received.type !== 'event') this._diagnostics = ''
         this._messages.push(received)
         this._wake?.()
       } catch {
@@ -319,6 +321,7 @@ export class PythonBackend implements ChatBackend {
   async *stream(prompt: string | ContentBlockData[]): AsyncGenerator<ChatEvent, ChatRunResult, undefined> {
     if (this._running) throw new Error('The Python agent is busy.')
     this._running = true
+    this._diagnostics = ''
     let completed = false
     try {
       this._send({ type: 'prompt', prompt })

@@ -237,6 +237,7 @@ class TypescriptConnection {
   private readonly _peers = new Map<string, { id: string; value: PeerEndpointInfo }>()
   private readonly _namespace = randomUUID()
   private _sequence = 0
+  /** What the agent printed since its last turn began or ended. Older output does not tell why it stopped. */
   private _diagnostics = ''
   private _failure: Error | undefined
   /** The conversation as it was when the agent last answered. */
@@ -324,6 +325,7 @@ class TypescriptConnection {
   ): Promise<TypescriptCalls[Operation]['result']> {
     if (this._failure) return Promise.reject(this._failure)
     if (this._disposal) return Promise.reject(new Error('TypeScript agent is closing.'))
+    if (operation === 'start') this._diagnostics = ''
     const id = ++this._sequence
     return new Promise((resolve, reject) => {
       this._pending.set(id, {
@@ -363,6 +365,7 @@ class TypescriptConnection {
       } else {
         if (pending.operation === 'next') {
           const result = message.result as TypescriptCalls['next']['result']
+          if (result.done) this._diagnostics = ''
           if (result.done && result.value.usageId !== undefined) {
             const id = result.value.usageId
             const receipt: UsageReceipt = { settled: false, value: undefined, listeners: new Set() }

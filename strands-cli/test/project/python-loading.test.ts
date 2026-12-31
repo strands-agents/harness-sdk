@@ -213,7 +213,8 @@ ${(name === 'memory store'
 
   it('reloads and clears an agent whose process has stopped', { timeout: 60_000 }, async () => {
     const entrypoint = join(root, 'agent.py')
-    await writeFile(entrypoint, factorySource.replace('"session": False', '"session": {"dir": "sessions"}'))
+    const source = factorySource.replace('"session": False', '"session": {"dir": "sessions"}')
+    await writeFile(entrypoint, `${source}\nprint("loaded 3 frogs")\n`)
     const requestSetup = vi.fn()
     const config = CliConfigStore.memory()
     await config.setPermissionMode('bypassPermissions')
@@ -229,7 +230,7 @@ ${(name === 'memory store'
       const closed = once(child, 'close')
       child.kill('SIGKILL')
       await closed
-      expect(chat.getSnapshot().notices.at(-1)?.text).toContain('Python agent exited')
+      expect(chat.getSnapshot().notices.at(-1)?.text).toMatch(/^Python agent exited \(SIGKILL\)\.\s*(\n|$)/u)
     }
     const messages = async (chat: ConversationManager): Promise<unknown> =>
       (await chat.captureConversations()).entries[0]!.conversation.snapshot.data.messages

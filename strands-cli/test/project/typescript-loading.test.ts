@@ -772,6 +772,7 @@ export const agent = await createHarness({ ...${JSON.stringify(defaults)}, effor
       project().entrypoint,
       `import { createHarness } from '@strands-agents/harness'
 import { ScriptedToolModel } from ${SCRIPTED_MODEL}
+console.error('loaded 3 frogs')
 const model = new ScriptedToolModel(() => {
   console.error('missing DATABASE_URL')
   process.exit(3)
