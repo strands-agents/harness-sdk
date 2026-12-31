@@ -187,7 +187,7 @@ def _reminded_calls(plugin: Todos, invocations: list[list[str]]) -> list[bool]:
         for name in tool_names:
             tool_use = {
                 "toolUseId": f"t{len(responses)}",
-                "name": name,
+                "name": "todo_write" if name == "failed_todo_write" else name,
                 "input": {"todos": todos} if name == "todo_write" else {},
             }
             responses.append({"role": "assistant", "content": [{"toolUse": tool_use}]})
@@ -222,6 +222,12 @@ def _reminded_calls(plugin: Todos, invocations: list[list[str]]) -> list[bool]:
             [["todo_write", *["work"] * 11]],
             [*[False] * 11, True, False],
             id="the default interval is 10",
+        ),
+        pytest.param(
+            Todos(reminder_interval=2),
+            [["todo_write", "work", "failed_todo_write", "work"]],
+            [False, False, False, True, False],
+            id="a failed todo_write does not restart the count",
         ),
         pytest.param(
             Todos(reminder_interval=3),
