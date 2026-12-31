@@ -37,6 +37,10 @@ describe('getContextWindowLimit', () => {
     expect(getContextWindowLimit('mistral.mistral-large-2402-v1:0')).toBe(32_000)
     expect(getContextWindowLimit('us.mistral.mistral-large-3-675b-instruct')).toBe(256_000)
     expect(getContextWindowLimit('global.mistral.mistral-large-3-675b-instruct')).toBe(256_000)
+    expect(getContextWindowLimit('mistral-5-flash')).toBe(1_048_576)
+    expect(getContextWindowLimit('mistral-5-0-flash')).toBe(1_048_576)
+    expect(getContextWindowLimit('mistral-5-nano')).toBe(1_048_576)
+    expect(getContextWindowLimit('mistral-5-0-nano')).toBe(1_048_576)
     // Bedrock Google Gemma
     expect(getContextWindowLimit('google.gemma-4-31b')).toBe(256_000)
     expect(getContextWindowLimit('google.gemma-4-26b-a4b')).toBe(256_000)
