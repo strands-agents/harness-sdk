@@ -942,3 +942,24 @@ async def test_structured_output_leaves_a_caller_http_client_open(model_id, mess
     await alist(model.structured_output(Person, messages))
 
     assert not http_client.is_closed
+
+
+def test_format_request_messages_sends_search_results_as_text(model):
+    search_result = {
+        "searchResult": {
+            "source": "https://example.com/returns",
+            "title": "Returns",
+            "content": [{"text": "Opened items: 14 days."}],
+            "citations": {"enabled": True},
+        }
+    }
+    tool_result = {"toolResult": {"toolUseId": "t1", "status": "success", "content": [search_result]}}
+    messages = [{"role": "user", "content": [tool_result, search_result]}]
+
+    tru_messages = model._format_request_messages(messages)
+    text = "Source: https://example.com/returns\nTitle: Returns\nOpened items: 14 days."
+    exp_messages = [
+        {"role": "tool", "tool_call_id": "t1", "content": [{"text": text, "type": "text"}]},
+        {"role": "user", "content": [{"text": text, "type": "text"}]},
+    ]
+    assert tru_messages == exp_messages
