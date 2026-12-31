@@ -17,6 +17,7 @@ import {
   type ProviderEnvironmentKey,
 } from '../../config/store.js'
 import { type AwsConfigurationDiscovery, type LiteLlmDiscovery, type OllamaDiscovery } from '../../model/discovery.js'
+import { liteLlmBaseUrl } from '../../model/environment.js'
 import { effortOptions, profileEffort, effortDisplayLabel, effortForModel } from '../../model/selection.js'
 import {
   builtinToolChoices,
@@ -243,7 +244,7 @@ export function rowsForStep(
           selectedProvider === 'litellm' &&
           field.key === 'LITELLM_API_KEY' &&
           liteLlmDiscovery?.authenticationRequired === true &&
-          environment.LITELLM_BASE_URL !== undefined
+          liteLlmBaseUrl(environment) !== undefined
         const rejectedCredential = rejectedLiteLlmKey || (selectedProvider === credentialRejectedProvider && credential)
         const validatingCredential = selectedProvider === credentialValidationProvider && credential
         const editable = !credential || !detected || rejectedCredential
@@ -269,7 +270,7 @@ export function rowsForStep(
           field: field.key,
           ...(selectOptions ? { selectOptions } : {}),
           activate: editable
-            ? edit(field.key, configured ?? (rejectedCredential ? '' : (detected?.value ?? field.suggestion ?? '')))
+            ? edit(field.key, configured ?? (rejectedCredential ? '' : detected?.value || field.suggestion || ''))
             : noop,
         }
       })

@@ -17,6 +17,7 @@ import { canonicalPermissionRule } from '../agent/permission-rules.js'
 import {
   applyProviderEnvironmentValues,
   detectEnvironment,
+  liteLlmBaseUrl,
   PROVIDER_CREDENTIAL_KEYS,
   PROVIDER_ENVIRONMENT_KEYS,
   type DetectedProviderEnvironment,
@@ -324,13 +325,15 @@ export class CliConfigStore {
   }
 
   applyProviderEnvironment(): void {
+    const detected = detectEnvironment(
+      this._environmentFiles,
+      this._providerEnvironment,
+      this._sessionProviderEnvironment
+    )
     applyProviderEnvironmentValues(
-      Object.fromEntries(
-        Object.entries(
-          detectEnvironment(this._environmentFiles, this._providerEnvironment, this._sessionProviderEnvironment)
-        ).flatMap(([key, detected]) => (detected ? [[key, detected.value]] : []))
-      ),
-      Boolean(this._providerEnvironment.AWS_PROFILE)
+      Object.fromEntries(Object.entries(detected).flatMap(([key, value]) => (value ? [[key, value.value]] : []))),
+      Boolean(this._providerEnvironment.AWS_PROFILE),
+      Boolean(detected.LITELLM_API_KEY?.value) && !liteLlmBaseUrl(detected)
     )
   }
 

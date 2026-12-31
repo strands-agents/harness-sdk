@@ -45,6 +45,24 @@ export type ProviderEnvironmentSource =
   'process' | 'session' | 'config' | '.env.local' | '.env' | 'env-file' | 'aws-profile'
 
 const appliedEnvironment = new Map<string, { original: string | undefined; value: string | undefined }>()
+let liteLlmKeyHeldBack = false
+
+/** The proxy address set in `LITELLM_BASE_URL`, if any. `LITELLM_API_KEY` is used only with an address set here. */
+export function liteLlmBaseUrl(environment: {
+  LITELLM_BASE_URL?: DetectedProviderEnvironmentValue | undefined
+}): string | undefined {
+  return environment.LITELLM_BASE_URL?.value.trim() || undefined
+}
+
+/** Fails a `litellm/` model whose `LITELLM_API_KEY` is kept out of the chat because no proxy address is set. */
+export function requireLiteLlmAddress(model: unknown): void {
+  if (liteLlmKeyHeldBack && typeof model === 'string' && model.startsWith('litellm/')) {
+    throw new Error(
+      'LITELLM_API_KEY is set, but LITELLM_BASE_URL is not. Set LITELLM_BASE_URL to your proxy address, ' +
+        'or run strands --setup and confirm the address.'
+    )
+  }
+}
 
 function processEnvironmentValue(key: string): string | undefined {
   return Object.hasOwn(process.env, key) ? process.env[key] : undefined
@@ -52,7 +70,8 @@ function processEnvironmentValue(key: string): string | undefined {
 
 export function applyProviderEnvironmentValues(
   environment: Readonly<Record<string, string>>,
-  useAwsProfile = false
+  useAwsProfile = false,
+  holdBackLiteLlmKey = false
 ): void {
   for (const [key, applied] of appliedEnvironment) {
     if (processEnvironmentValue(key) === applied.value) {
@@ -74,6 +93,16 @@ export function applyProviderEnvironmentValues(
   if (useAwsProfile) {
     const key = 'AWS_BEARER_TOKEN_BEDROCK'
     appliedEnvironment.set(key, { original: processEnvironmentValue(key), value: undefined })
+    delete process.env[key]
+  }
+  liteLlmKeyHeldBack = holdBackLiteLlmKey
+  if (holdBackLiteLlmKey) {
+    const key = 'LITELLM_API_KEY'
+    const applied = appliedEnvironment.get(key)
+    appliedEnvironment.set(key, {
+      original: applied ? applied.original : processEnvironmentValue(key),
+      value: undefined,
+    })
     delete process.env[key]
   }
 }

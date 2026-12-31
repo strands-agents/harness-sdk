@@ -9,7 +9,7 @@ import type { ProviderId } from '../config/store.js'
 import { sanitizeTerminalText } from '../terminal/text.js'
 import { isRecord } from '../values.js'
 import { awsClientConfiguration, listBedrockModels, MODEL_DISCOVERY_TIMEOUT_MS } from './bedrock.js'
-import { LITELLM_DEFAULT_BASE_URL, type DetectedProviderEnvironment } from './environment.js'
+import { liteLlmBaseUrl, LITELLM_DEFAULT_BASE_URL, type DetectedProviderEnvironment } from './environment.js'
 import { modelDisplayName } from './metadata.js'
 
 export { discoverAwsConfiguration, type AwsConfigurationDiscovery } from './aws-config.js'
@@ -72,7 +72,7 @@ export async function discoverOllama(host: string): Promise<OllamaDiscovery> {
 
 /** `LITELLM_API_KEY` goes only to an address set in `LITELLM_BASE_URL`; the default address is asked without it. */
 function liteLlmEndpoint(environment: DetectedProviderEnvironment): { baseUrl: string; apiKey: string | undefined } {
-  const baseUrl = environment.LITELLM_BASE_URL?.value.trim()
+  const baseUrl = liteLlmBaseUrl(environment)
   return baseUrl
     ? { baseUrl, apiKey: environment.LITELLM_API_KEY?.value }
     : { baseUrl: LITELLM_DEFAULT_BASE_URL, apiKey: undefined }

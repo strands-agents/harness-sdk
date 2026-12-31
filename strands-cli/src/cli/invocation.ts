@@ -11,6 +11,7 @@ import { resolve } from 'node:path'
 
 import type { ResolvedMcpConfig } from '../config/trust.js'
 import { requireBedrockRegion } from '../model/aws-config.js'
+import { requireLiteLlmAddress } from '../model/environment.js'
 import { importAgentProject, type ImportedAgentProject } from '../project/import.js'
 import type { AgentFactory } from '../project/typescript.js'
 import { isRecord } from '../values.js'
@@ -57,6 +58,7 @@ export async function invocationAgentForRun(
       ? (await import('../dev/runtime.js')).isolateDevState(configured, args.dev.workspace)
       : { options: configured, turnedOff: [] }
     requireBedrockRegion(options.model)
+    requireLiteLlmAddress(options.model)
     return {
       options,
       buildAgent: authored.createAgent,
@@ -68,6 +70,7 @@ export async function invocationAgentForRun(
   const profile = agentConfig(args, snapshot.profile)
   config.applyProviderEnvironment()
   requireBedrockRegion(profile.model)
+  requireLiteLlmAddress(profile.model)
   const options = {
     ...(await harnessAgentOptionsFromConfig(profile, baseDir)),
     printer: false,

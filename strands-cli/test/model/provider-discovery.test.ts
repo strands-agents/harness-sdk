@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { BedrockClient } from '@aws-sdk/client-bedrock'
 import { applyProviderEnvironmentValues, CliConfigStore } from '../../src/config/store.js'
 import { discoverAwsCredentials, discoverLiteLlm, discoverProviderModels } from '../../src/model/discovery.js'
+import { liteLlmBaseUrl } from '../../src/model/environment.js'
+import { liteLlmSetupFields, providerAssessment } from '../../src/ui/setup/providers.js'
 
 afterEach(() => {
   applyProviderEnvironmentValues({})
@@ -200,8 +202,10 @@ describe('LiteLLM proxy discovery', () => {
 
     await discoverLiteLlm({ LITELLM_API_KEY: { value: 'fake-litellm-key-0001', source: 'process' } })
 
-    expect(fetch.mock.calls[0]?.[0]).toBe('http://127.0.0.1:4000/v1/models')
-    expect(fetch.mock.calls[0]?.[1]?.headers).toEqual({})
+    expect(fetch).toHaveBeenCalledExactlyOnceWith('http://127.0.0.1:4000/v1/models', {
+      headers: {},
+      signal: expect.any(AbortSignal),
+    })
   })
 
   it.each([401, 403])(
@@ -212,7 +216,10 @@ describe('LiteLLM proxy discovery', () => {
       await expect(
         discoverLiteLlm({ LITELLM_API_KEY: { value: 'fake-litellm-key-0001', source: 'process' } })
       ).resolves.toEqual({ reachable: true, authenticationRequired: true, models: [], status })
-      expect(fetch.mock.calls[0]?.[1]?.headers).toEqual({})
+      expect(fetch).toHaveBeenCalledExactlyOnceWith('http://127.0.0.1:4000/v1/models', {
+        headers: {},
+        signal: expect.any(AbortSignal),
+      })
     }
   )
 
@@ -228,8 +235,10 @@ describe('LiteLLM proxy discovery', () => {
         LITELLM_API_KEY: { value: 'fake-litellm-key-0001', source: 'process' },
       })
 
-      expect(fetch.mock.calls[0]?.[0]).toBe('http://127.0.0.1:4000/v1/models')
-      expect(fetch.mock.calls[0]?.[1]?.headers).toEqual({ authorization: 'Bearer fake-litellm-key-0001' })
+      expect(fetch).toHaveBeenCalledExactlyOnceWith('http://127.0.0.1:4000/v1/models', {
+        headers: { authorization: 'Bearer fake-litellm-key-0001' },
+        signal: expect.any(AbortSignal),
+      })
     }
   )
 
@@ -241,8 +250,10 @@ describe('LiteLLM proxy discovery', () => {
     await expect(
       discoverProviderModels('litellm', { LITELLM_API_KEY: { value: 'fake-litellm-key-0001', source: 'process' } })
     ).resolves.toEqual({ models: [{ id: 'openai/gpt-4o', name: 'GPT-4o' }], available: true })
-    expect(fetch.mock.calls[0]?.[0]).toBe('http://127.0.0.1:4000/v1/models')
-    expect(fetch.mock.calls[0]?.[1]?.headers).toEqual({})
+    expect(fetch).toHaveBeenCalledExactlyOnceWith('http://127.0.0.1:4000/v1/models', {
+      headers: {},
+      signal: expect.any(AbortSignal),
+    })
   })
 
   it('lists models from a LITELLM_BASE_URL with LITELLM_API_KEY', async () => {
@@ -255,8 +266,42 @@ describe('LiteLLM proxy discovery', () => {
       LITELLM_API_KEY: { value: 'fake-litellm-key-0001', source: 'process' },
     })
 
-    expect(fetch.mock.calls[0]?.[0]).toBe('https://proxy.example/v1/models')
-    expect(fetch.mock.calls[0]?.[1]?.headers).toEqual({ authorization: 'Bearer fake-litellm-key-0001' })
+    expect(fetch).toHaveBeenCalledExactlyOnceWith('https://proxy.example/v1/models', {
+      headers: { authorization: 'Bearer fake-litellm-key-0001' },
+      signal: expect.any(AbortSignal),
+    })
+  })
+
+  it.each(['', '" "'])('treats a LITELLM_BASE_URL=%s line in a selected env file as no address', async (blank) => {
+    const directory = await mkdtemp(join(tmpdir(), 'strands-litellm-'))
+    try {
+      vi.stubEnv('LITELLM_BASE_URL', undefined)
+      vi.stubEnv('LITELLM_API_KEY', undefined)
+      await writeFile(
+        join(directory, 'proxy.env'),
+        `LITELLM_BASE_URL=${blank}\nLITELLM_API_KEY=fake-litellm-key-0001\n`
+      )
+      const config = CliConfigStore.memory()
+      config.useEnvironmentFiles([join(directory, 'proxy.env')])
+      const environment = config.providerEnvironment()
+      const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new globalThis.Response(null, { status: 401 }))
+
+      expect(liteLlmBaseUrl(environment)).toBeUndefined()
+      const discovery = await discoverLiteLlm(environment)
+      expect(fetch).toHaveBeenCalledExactlyOnceWith('http://127.0.0.1:4000/v1/models', {
+        headers: {},
+        signal: expect.any(AbortSignal),
+      })
+      expect(
+        providerAssessment('litellm', environment, { profiles: [], regions: [] }, undefined, discovery)
+      ).toMatchObject({ warning: 'Confirm the proxy address below to use LITELLM_API_KEY with it.' })
+      expect(liteLlmSetupFields(environment, discovery).map((field) => field.key)).toEqual([
+        'LITELLM_API_KEY',
+        'LITELLM_BASE_URL',
+      ])
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
   })
 
   it('reports an unavailable proxy without treating the URL as missing configuration', async () => {

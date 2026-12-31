@@ -13,6 +13,7 @@ import { type ContextOffloadThreshold } from '../config/settings.js'
 import { type ProfileEffort, type RuntimeConfig } from '../config/store.js'
 import { inspectWorkspaceMcp, isWorkspaceMcpTrusted } from '../config/trust.js'
 import { requireBedrockRegion } from '../model/aws-config.js'
+import { requireLiteLlmAddress } from '../model/environment.js'
 import { discoverContextWindow, discoverProviderModels } from '../model/discovery.js'
 import { rethrowWithProviderHint } from '../model/packages.js'
 import { AgentModelRuntime } from '../model/runtime.js'
@@ -180,6 +181,7 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
       ? agentOptions
       : withContextOffloadThreshold(agentOptions, launchSettings.contextOffloadThreshold)
     requireBedrockRegion(resolvedAgentOptions.model)
+    requireLiteLlmAddress(resolvedAgentOptions.model)
     let skills: AgentSkills | undefined
     let skillsExtended = false
     const prepareOptions = (configured: HarnessAgentOptions): HarnessAgentOptions => {
