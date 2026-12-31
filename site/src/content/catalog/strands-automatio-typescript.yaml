@@ -1,0 +1,10 @@
+name: "@automatio-ai/strands"
+description: Hands a task to a separate Automatio agent, or searches the web, reads a page and takes a screenshot of a page through the Automatio API.
+integrationType: tool
+maintainedBy: partner
+languages:
+  typescript:
+    package: "@automatio-ai/strands"
+github: https://github.com/automatio-co/automatio-js
+docsUrl: https://github.com/automatio-co/automatio-js/tree/main/packages/strands#readme
+addedDate: 2026-12-30

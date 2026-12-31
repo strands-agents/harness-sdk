@@ -1,0 +1,10 @@
+name: strands-automatio
+description: Hands a task to a separate Automatio agent, or searches the web, reads a page and takes a screenshot of a page through the Automatio API.
+integrationType: tool
+maintainedBy: partner
+languages:
+  python:
+    package: strands-automatio
+github: https://github.com/automatio-co/automatio-python
+docsUrl: https://github.com/automatio-co/automatio-python/tree/main/packages/strands#readme
+addedDate: 2026-12-30
