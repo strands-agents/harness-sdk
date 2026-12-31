@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { dirname, join } from 'node:path'
 
 import { expandHome, isMissingPathError } from '../paths.js'
 import { errorMessage } from '../terminal/text.js'
@@ -55,7 +55,7 @@ export async function readHarness(path: string): Promise<HarnessDefinition | und
     if (!isRecord(value)) throw new Error('expected an object of harness options')
     const { baseDir, ...profile } = value
     if (baseDir === undefined) return { profile }
-    if (typeof baseDir !== 'string' || !isAbsolute(baseDir)) throw new Error('baseDir must be an absolute path')
+    if (typeof baseDir !== 'string' || !baseDir) throw new Error('baseDir must be a path')
     return { profile, profileBaseDir: baseDir }
   } catch (error) {
     throw new Error(`Invalid harness at ${path}: ${errorMessage(error)}`, { cause: error })
@@ -64,8 +64,8 @@ export async function readHarness(path: string): Promise<HarnessDefinition | und
 
 export async function writeHarness(path: string, { profile, profileBaseDir }: HarnessDefinition): Promise<void> {
   await mkdir(dirname(path), { recursive: true, mode: 0o700 })
-  // An older config can hold a relative folder, which started from the folder that the CLI ran in.
-  const baseDir = typeof profileBaseDir === 'string' ? resolve(expandHome(profileBaseDir)) : undefined
+  // A relative folder stays relative: it starts from the folder that the CLI runs in.
+  const baseDir = typeof profileBaseDir === 'string' ? expandHome(profileBaseDir) : undefined
   await writePrivateFile(path, `${JSON.stringify({ ...(isRecord(profile) ? profile : {}), baseDir }, null, 2)}\n`)
 }
 

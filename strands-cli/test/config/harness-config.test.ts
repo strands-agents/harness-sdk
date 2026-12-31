@@ -143,12 +143,15 @@ describe('moving the profile out of cli.toml', () => {
     expect(await files(root)).toEqual(saved)
   })
 
-  it('shouldMoveARelativeBaseFolderAsAnAbsoluteOneThatLoads', async () => {
-    const { path, definition } = await home(CLI_TOML.replace('/work/agents/release', '~/agents'))
+  it.each([
+    ['agents', 'agents'],
+    ['~/agents', join(homedir(), 'agents')],
+  ])('shouldMoveTheBaseFolder %s as %s and load it again', async (written, moved) => {
+    const { path, definition } = await home(CLI_TOML.replace('/work/agents/release', written))
     await CliConfigStore.load(path)
 
-    expect((await definition()).baseDir).toBe(join(homedir(), 'agents'))
-    expect((await CliConfigStore.load(path)).snapshot().profileBaseDir).toBe(join(homedir(), 'agents'))
+    expect((await definition()).baseDir).toBe(moved)
+    expect((await CliConfigStore.load(path)).snapshot().profileBaseDir).toBe(moved)
   })
 
   it.skipIf(process.platform === 'win32')('shouldKeepEveryFileReadableOnlyByTheUser', async () => {
@@ -435,7 +438,7 @@ describe('a saved harness', () => {
 
   it.each([
     ['{"name": "Rel', 'Invalid harness at'],
-    ['{"baseDir": "agents"}', 'baseDir must be an absolute path'],
+    ['{"baseDir": ""}', 'baseDir must be a path'],
   ])('shouldNotReplaceTheUnreadableHarness %s', async (text, message) => {
     const { config, path, harness } = await saved()
     await writeFile(harness(), text)
