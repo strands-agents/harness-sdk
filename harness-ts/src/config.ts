@@ -558,7 +558,7 @@ function mcpServerMap(value: Record<string, unknown> | string, baseDir: string):
   if (typeof servers === 'string') {
     let loaded: unknown
     try {
-      loaded = JSON.parse(readFileSync(resolve(baseDir, servers), 'utf8')) as unknown
+      loaded = JSON.parse(readFileSync(resolvePath(servers, baseDir), 'utf8')) as unknown
     } catch (error) {
       throw new Error(`MCP config ${JSON.stringify(value)} must be valid JSON.`, { cause: error })
     }
