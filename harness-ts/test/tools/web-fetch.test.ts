@@ -121,6 +121,15 @@ describe('web_fetch', () => {
     expect(prompt).not.toContain('<script>')
   })
 
+  it('strips scripts and styles whose end tag has whitespace or attributes', async () => {
+    const sandbox = new FakeSandbox({
+      body: "<p>Hi</p><script>var a=1;</script >\n<style>.a{}</style\n><script>b('</scripts>')</script\tx><p>Bye</p>",
+      contentType: 'text/html',
+    })
+    const tool = makeWebFetch({ model })
+    expect(await invoke(tool, { url: 'https://example.com' }, sandbox)).toBe('Hi \n Bye')
+  })
+
   it('runs curl in the agent sandbox with the URL quoted and globbing off, then removes the body file', async () => {
     const sandbox = new FakeSandbox({ body: 'body', contentType: 'text/plain' })
     const tool = makeWebFetch({ model })

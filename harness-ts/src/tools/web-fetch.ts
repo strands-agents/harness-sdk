@@ -41,7 +41,7 @@ const SUMMARIZER_PROMPT =
 
 function htmlToText(html: string): string {
   return html
-    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1(?=[\s/>])[^>]*>/gi, ' ')
     .replace(/<[^>]+>/g, ' ')
     .replace(/[ \t]+/g, ' ')
     .replace(/\n\s*\n\s*\n+/g, '\n\n')
