@@ -11,6 +11,23 @@ import { BeforeModelCallEvent } from '../../hooks/index.js'
 import { tool } from '../../tools/tool-factory.js'
 import { z } from 'zod'
 
+const blockingTool = (): { slow: ReturnType<typeof tool>; started: Promise<void>; release: () => void } => {
+  let markStarted!: () => void
+  let release!: () => void
+  const started = new Promise<void>((resolve) => (markStarted = resolve))
+  const released = new Promise<void>((resolve) => (release = resolve))
+  const slow = tool({
+    name: 'slow',
+    description: 'Block until released.',
+    callback: async () => {
+      markStarted()
+      await released
+      return 'ok'
+    },
+  })
+  return { slow, started, release }
+}
+
 describe('ToolCaller', () => {
   describe('basic tool calling via .invoke()', () => {
     it('calls a tool by name and returns the result', async () => {
@@ -301,48 +318,52 @@ describe('ToolCaller', () => {
   })
 
   describe('concurrency protection', () => {
-    it('throws ConcurrentInvocationError when agent is invoking and recording is enabled', async () => {
-      const tool = createMockTool(
-        'slow-tool',
-        () =>
-          new ToolResultBlock({
-            toolUseId: 'test-id',
-            status: 'success',
-            content: [new TextBlock('done')],
-          })
-      )
-      const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'Hello' })
-      const agent = new Agent({ model, tools: [tool] })
+    it.each(['throw', 'unsafeReentrant'] as const)(
+      'checks recorded direct calls against a running invocation in %s mode',
+      async (concurrentInvocationMode) => {
+        const quick = createMockTool('quick', () => 'ok')
+        const agent = new Agent({ model: new MockMessageModel(), tools: [quick], concurrentInvocationMode })
+        for await (const _event of agent.stream('First')) {
+          const recorded = agent.tool.quick!.invoke()
+          if (concurrentInvocationMode === 'throw') {
+            await expect(recorded).rejects.toThrow(ConcurrentInvocationError)
+          } else {
+            expect((await recorded).status).toBe('success')
+            expect(agent.messages).toHaveLength(3)
+          }
+          expect((await agent.tool.quick!.invoke({}, { recordDirectToolCall: false })).status).toBe('success')
+          break
+        }
+      }
+    )
 
-      // Simulate the agent being in the middle of an invocation by mocking isInvoking
-      Object.defineProperty(agent, 'isInvoking', { get: () => true })
-
-      await expect(agent.tool.slow_tool!.invoke()).rejects.toThrow(ConcurrentInvocationError)
-      await expect(agent.tool.slow_tool!.invoke()).rejects.toThrow(
-        'Direct tool call cannot be made while the agent is in the middle of an invocation'
-      )
-    })
-
-    it('allows direct tool call during invocation when recordDirectToolCall is false', async () => {
-      const tool = createMockTool(
-        'quick-tool',
-        () =>
-          new ToolResultBlock({
-            toolUseId: 'test-id',
-            status: 'success',
-            content: [new TextBlock('ok')],
-          })
-      )
-      const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'Hello' })
-      const agent = new Agent({ model, tools: [tool] })
-
-      // Simulate the agent being in the middle of an invocation
-      Object.defineProperty(agent, 'isInvoking', { get: () => true })
-
-      // Should NOT throw when recording is disabled
-      const result = await agent.tool.quick_tool!.invoke({}, { recordDirectToolCall: false })
-      expect(result.status).toBe('success')
-    })
+    it.each(['throw', 'unsafeReentrant'] as const)(
+      'holds the recorded tool call lock until completion in %s mode',
+      async (concurrentInvocationMode) => {
+        const { slow, started, release } = blockingTool()
+        const quick = createMockTool('quick', () => 'ok')
+        const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'done' })
+        const agent = new Agent({ model, tools: [slow, quick], concurrentInvocationMode, printer: false })
+        const first = agent.tool.slow!.invoke()
+        await started
+        try {
+          expect(agent.isInvoking).toBe(false)
+          await expect(agent.tool.quick!.invoke()).rejects.toThrow(ConcurrentInvocationError)
+          expect((await agent.tool.quick!.invoke({}, { recordDirectToolCall: false })).status).toBe('success')
+          if (concurrentInvocationMode === 'throw') {
+            await expect(agent.invoke('Other')).rejects.toThrow(ConcurrentInvocationError)
+          } else {
+            expect((await agent.invoke('Other')).stopReason).toBe('endTurn')
+            await expect(agent.tool.quick!.invoke()).rejects.toThrow(ConcurrentInvocationError)
+          }
+        } finally {
+          release()
+          await first
+        }
+        await expect(agent.tool.missing!.invoke()).rejects.toThrow()
+        expect((await agent.tool.quick!.invoke()).status).toBe('success')
+      }
+    )
 
     it('isInvoking is false on a fresh agent', () => {
       const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'Hello' })
@@ -667,23 +688,6 @@ describe('cancellation of direct tool calls', () => {
     },
   })
 
-  const blockingTool = (): { slow: ReturnType<typeof tool>; started: Promise<void>; release: () => void } => {
-    let markStarted!: () => void
-    let release!: () => void
-    const started = new Promise<void>((resolve) => (markStarted = resolve))
-    const released = new Promise<void>((resolve) => (release = resolve))
-    const slow = tool({
-      name: 'slow',
-      description: 'Block until released.',
-      callback: async () => {
-        markStarted()
-        await released
-        return 'ok'
-      },
-    })
-    return { slow, started, release }
-  }
-
   it('clears cancel state a direct stop call sets, so the next invocation runs to completion', async () => {
     const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'hello' })
     const agent = new Agent({ model, tools: [stop], printer: false })
@@ -781,6 +785,11 @@ describe('cancellation of direct tool calls', () => {
   it.each([
     { name: 'plain', cancel: (agent: Agent): unknown => agent.cancel() },
     {
+      name: 'plain (unsafeReentrant)',
+      mode: 'unsafeReentrant' as const,
+      cancel: (agent: Agent): unknown => agent.cancel(),
+    },
+    {
       name: 'deferred',
       cancel: (agent: Agent): unknown => agent.cancel({ message: 'm', afterCurrentTools: true }),
     },
@@ -789,13 +798,18 @@ describe('cancellation of direct tool calls', () => {
       name: 'stop tool',
       cancel: (agent: Agent): unknown => agent.tool.stop!.invoke({ message: 'bye' }, { recordDirectToolCall: false }),
     },
-  ])('drops a $name cancel issued during a direct tool call when an invocation starts', async ({ cancel }) => {
+  ])('drops a $name cancel issued during a direct tool call when an invocation starts', async ({ cancel, mode }) => {
     const { slow, started, release } = blockingTool()
     const work = createMockTool('work', () => 'ok')
     const model = new MockMessageModel()
       .addTurn({ type: 'toolUseBlock', name: 'work', toolUseId: 't1', input: {} })
       .addTurn({ type: 'textBlock', text: 'done' })
-    const agent = new Agent({ model, tools: [slow, work, stop], printer: false })
+    const agent = new Agent({
+      model,
+      tools: [slow, work, stop],
+      printer: false,
+      concurrentInvocationMode: mode ?? 'throw',
+    })
     const directCall = agent.tool.slow!.invoke({}, { recordDirectToolCall: false })
     await started
 
@@ -831,26 +845,30 @@ describe('cancellation of direct tool calls', () => {
     expect(agent.cancelSignal.aborted).toBe(false)
   })
 
-  it('stops counting a .stream() direct call that the caller breaks out of', async () => {
-    const streamer = {
-      name: 'streamer',
-      description: 'Yields two events.',
-      toolSpec: { name: 'streamer', description: 'Yields two events.', inputSchema: { type: 'object' as const } },
-      async *stream(): AsyncGenerator<ToolStreamEvent, ToolResultBlock, undefined> {
-        yield new ToolStreamEvent({ data: 'step 1' })
-        yield new ToolStreamEvent({ data: 'step 2' })
-        return new ToolResultBlock({ toolUseId: 'id', status: 'success', content: [new TextBlock('done')] })
-      },
-    }
-    const agent = new Agent({ model: new MockMessageModel(), tools: [streamer], printer: false })
+  it.each([true, false])(
+    'releases an abandoned direct stream with recordDirectToolCall=%s',
+    async (recordDirectToolCall) => {
+      const streamer = {
+        name: 'streamer',
+        description: 'Yields two events.',
+        toolSpec: { name: 'streamer', description: 'Yields two events.', inputSchema: { type: 'object' as const } },
+        async *stream(): AsyncGenerator<ToolStreamEvent, ToolResultBlock, undefined> {
+          yield new ToolStreamEvent({ data: 'step 1' })
+          yield new ToolStreamEvent({ data: 'step 2' })
+          return new ToolResultBlock({ toolUseId: 'id', status: 'success', content: [new TextBlock('done')] })
+        },
+      }
+      const agent = new Agent({ model: new MockMessageModel(), tools: [streamer], printer: false })
 
-    for await (const _event of agent.tool.streamer!.stream({}, { recordDirectToolCall: false })) {
-      break
-    }
+      for await (const _event of agent.tool.streamer!.stream({}, { recordDirectToolCall })) {
+        break
+      }
 
-    agent.cancel()
-    expect(agent.cancelSignal.aborted).toBe(false)
-  })
+      agent.cancel()
+      expect(agent.cancelSignal.aborted).toBe(false)
+      expect((await agent.tool.streamer!.invoke()).status).toBe('success')
+    }
+  )
 
   it('keeps a cancel for a direct call that is still running when another one ends', async () => {
     const { slow, started, release } = blockingTool()

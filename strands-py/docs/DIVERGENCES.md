@@ -7,6 +7,14 @@ so in the PR, and remove the entry in the same change.
 
 Python-native differences that the porting rules call for are in [PORTING.md](./PORTING.md), not here.
 
+## Agent invocations
+
+### Idempotency tokens
+
+Python uses `==` to match an in-flight token, including a class's custom `__eq__`. JavaScript has no equivalent operator
+overload. TypeScript compares custom class instances by identity. Use a string ID or plain data for the same behavior
+in both SDKs. Tokens live only on the running agent. [#7159](https://github.com/strands-agents/harness-sdk/pull/7159)
+
 ## Snapshots
 
 ### `session` preset

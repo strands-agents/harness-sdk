@@ -101,7 +101,7 @@ export class JsonValidationError extends Error {
  * Error thrown when attempting to invoke an agent that is already processing an invocation.
  *
  * This error indicates that invoke() or stream() was called while the agent is already
- * executing. Agents can only process one invocation at a time to prevent state corruption.
+ * executing in the default concurrency mode.
  */
 export class ConcurrentInvocationError extends Error {
   /**
@@ -112,6 +112,14 @@ export class ConcurrentInvocationError extends Error {
   constructor(message: string) {
     super(message)
     this.name = 'ConcurrentInvocationError'
+  }
+}
+
+/** A matching in-flight request ended before it produced a result for its retries. */
+export class IdempotencyAbortedError extends Error {
+  constructor() {
+    super('The original invocation ended before producing a result.')
+    this.name = 'IdempotencyAbortedError'
   }
 }
 
