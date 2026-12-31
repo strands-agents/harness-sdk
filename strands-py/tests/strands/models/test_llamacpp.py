@@ -1552,3 +1552,37 @@ async def test_structured_output_without_params_leaves_config_without_params():
         assert "params" not in model.config
     finally:
         await model.client.aclose()
+
+
+def test_format_request_sends_citations_content_as_text():
+    """Regression test for https://github.com/strands-agents/harness-sdk/issues/7230."""
+    messages = [
+        {"role": "user", "content": [{"text": "What does the contract say about renewal?"}]},
+        {
+            "role": "assistant",
+            "content": [
+                {
+                    "citationsContent": {
+                        "citations": [
+                            {
+                                "title": "contract.pdf",
+                                "location": {"documentChar": {"documentIndex": 0, "start": 10, "end": 52}},
+                                "sourceContent": [{"text": "renews automatically every 12 months"}],
+                            }
+                        ],
+                        "content": [{"text": "It renews every 12 months."}],
+                    }
+                }
+            ],
+        },
+    ]
+
+    model = LlamaCppModel()
+
+    tru_messages = model._format_request(messages)["messages"]
+    exp_messages = [
+        {"role": "user", "content": [{"text": "What does the contract say about renewal?", "type": "text"}]},
+        {"role": "assistant", "content": [{"text": "It renews every 12 months.", "type": "text"}]},
+    ]
+
+    assert tru_messages == exp_messages

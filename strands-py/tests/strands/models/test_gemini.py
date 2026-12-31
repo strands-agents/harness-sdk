@@ -2610,3 +2610,40 @@ async def test_stream_cancel_between_chunks_closes_the_response(gemini_client, m
         {"contentBlockDelta": {"delta": {"text": "hi"}}},
     ]
     assert closed.is_set()
+
+
+@pytest.mark.asyncio
+async def test_stream_request_sends_citations_content_as_text(gemini_client, model, model_id):
+    """Regression test for https://github.com/strands-agents/harness-sdk/issues/7230."""
+    messages = [
+        {"role": "user", "content": [{"text": "What does the contract say about renewal?"}]},
+        {
+            "role": "assistant",
+            "content": [
+                {
+                    "citationsContent": {
+                        "citations": [
+                            {
+                                "title": "contract.pdf",
+                                "location": {"documentChar": {"documentIndex": 0, "start": 10, "end": 52}},
+                                "sourceContent": [{"text": "renews automatically every 12 months"}],
+                            }
+                        ],
+                        "content": [{"text": "It renews every 12 months."}],
+                    }
+                }
+            ],
+        },
+    ]
+
+    await anext(model.stream(messages))
+
+    exp_request = {
+        "config": {},
+        "contents": [
+            {"parts": [{"text": "What does the contract say about renewal?"}], "role": "user"},
+            {"parts": [{"text": "It renews every 12 months."}], "role": "model"},
+        ],
+        "model": model_id,
+    }
+    gemini_client.aio.models.generate_content_stream.assert_called_with(**exp_request)

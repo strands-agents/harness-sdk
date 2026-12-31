@@ -25,6 +25,7 @@ from ..types.streaming import StreamEvent, Usage
 from ..types.tools import ToolChoice, ToolResult, ToolSpec, ToolUse
 from ._model_info import SERVER_SIDE_SUMMARY_OFF, ModelInfo
 from ._validation import (
+    _citations_as_text,
     _has_location_source,
     _log_skipped_blocks,
     validate_config_keys,
@@ -140,6 +141,7 @@ class LlamaAPIModel(Model):
         Raises:
             TypeError: If the content block type cannot be converted to a LlamaAPI-compatible format.
         """
+        content = _citations_as_text(content)
         if "image" in content:
             mime_type = mimetypes.types_map.get(f".{content['image']['format']}", "application/octet-stream")
             image_data = base64.b64encode(content["image"]["source"]["bytes"]).decode("utf-8")

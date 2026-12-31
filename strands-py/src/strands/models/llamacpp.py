@@ -34,6 +34,7 @@ from ..types.tools import ToolChoice, ToolSpec
 from ._model_info import SERVER_SIDE_SUMMARY_OFF, ModelInfo
 from ._native_output import with_schema_instructions
 from ._validation import (
+    _citations_as_text,
     _has_location_source,
     _log_skipped_blocks,
     validate_config_keys,
@@ -371,7 +372,7 @@ class LlamaCppModel(Model):
                 if _has_location_source(content):
                     skipped["Location sources are not supported by llama.cpp | skipping content block"] += 1
                     continue
-                filtered_contents.append(content)
+                filtered_contents.append(_citations_as_text(content))
 
             formatted_contents = [self._format_message_content(content) for content in filtered_contents]
             formatted_tool_calls = [

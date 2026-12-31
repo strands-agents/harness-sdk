@@ -22,6 +22,7 @@ from ..types.streaming import StreamEvent
 from ..types.tools import ToolChoice, ToolResult, ToolSpec, ToolUse
 from ._model_info import SERVER_SIDE_SUMMARY_OFF, ModelInfo
 from ._validation import (
+    _citations_as_text,
     _has_location_source,
     _log_skipped_blocks,
     validate_config_keys,
@@ -161,7 +162,7 @@ class WriterModel(Model):
             raise TypeError(f"content_type=<{next(iter(content))}> | unsupported type")
 
         return [
-            _format_content_vision(content)
+            _format_content_vision(_citations_as_text(content))
             for content in contents
             if not any(block_type in content for block_type in ["toolResult", "toolUse", "reasoningContent"])
         ]

@@ -2032,3 +2032,35 @@ def test_format_request_anthropic_strategy_on_gateways_follows_the_named_model(
 
     assert ("cache_control" in json.dumps(request)) is exp_points
     assert ("prompt_cache_key" in request) is exp_key
+
+
+def test_format_request_messages_sends_citations_content_as_text():
+    """Regression test for https://github.com/strands-agents/harness-sdk/issues/7230."""
+    messages = [
+        {"role": "user", "content": [{"text": "What does the contract say about renewal?"}]},
+        {
+            "role": "assistant",
+            "content": [
+                {
+                    "citationsContent": {
+                        "citations": [
+                            {
+                                "title": "contract.pdf",
+                                "location": {"documentChar": {"documentIndex": 0, "start": 10, "end": 52}},
+                                "sourceContent": [{"text": "renews automatically every 12 months"}],
+                            }
+                        ],
+                        "content": [{"text": "It renews every 12 months."}],
+                    }
+                }
+            ],
+        },
+    ]
+
+    tru_messages = LiteLLMModel.format_request_messages(messages)
+    exp_messages = [
+        {"role": "user", "content": [{"text": "What does the contract say about renewal?", "type": "text"}]},
+        {"role": "assistant", "content": [{"text": "It renews every 12 months.", "type": "text"}]},
+    ]
+
+    assert tru_messages == exp_messages
