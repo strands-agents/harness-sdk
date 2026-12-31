@@ -600,6 +600,79 @@ def test_validate_tool_spec_with_ref_property():
     assert "description" not in props["ref_field"]
 
 
+@pytest.mark.parametrize("schema_type", ["string", "array", "integer", "number", "boolean", "null", ["object", "null"]])
+@pytest.mark.parametrize("wrapped", [True, False], ids=["json_wrapped", "direct"])
+def test_validate_tool_spec_rejects_non_object_input_schema_type(schema_type, wrapped):
+    """Test that validate_tool_spec rejects an inputSchema whose top-level type is not 'object'.
+
+    Model provider tool-calling APIs and MCP require an object schema at the root, so the spec must
+    fail here and be left unmodified rather than reaching the provider.
+    """
+    json_schema = {"type": schema_type}
+    tool_spec = {
+        "name": "test_tool",
+        "description": "A test tool",
+        "inputSchema": {"json": json_schema} if wrapped else json_schema,
+    }
+    exp_tool_spec = copy.deepcopy(tool_spec)
+
+    registry = ToolRegistry()
+    with pytest.raises(ValueError) as err:
+        registry.validate_tool_spec(tool_spec)
+
+    tru_message = str(err.value)
+    exp_message = f"Tool inputSchema type must be 'object', got {schema_type!r}"
+    assert tru_message == exp_message
+    assert tool_spec == exp_tool_spec
+
+
+@pytest.mark.parametrize("wrapped", [True, False], ids=["json_wrapped", "direct"])
+def test_validate_tool_spec_defaults_omitted_input_schema_type_to_object(wrapped):
+    """Test that validate_tool_spec treats an inputSchema without a top-level type as an object schema."""
+    json_schema = {"properties": {"count": {"type": "integer"}}}
+    tool_spec = {
+        "name": "test_tool",
+        "description": "A test tool",
+        "inputSchema": {"json": json_schema} if wrapped else json_schema,
+    }
+
+    registry = ToolRegistry()
+    registry.validate_tool_spec(tool_spec)
+
+    tru_schema = tool_spec["inputSchema"]["json"]
+    exp_schema = {
+        "type": "object",
+        "properties": {"count": {"type": "integer", "description": "Property count"}},
+        "required": [],
+    }
+    assert tru_schema == exp_schema
+
+
+def test_get_all_tools_config_skips_tool_with_non_object_input_schema_type(caplog):
+    """A tool whose inputSchema has a non-object top-level type is left out of the tool config."""
+    malformed_tool = PythonAgentTool(
+        tool_name="malformed_tool",
+        tool_spec={
+            "name": "malformed_tool",
+            "description": "tool whose inputSchema is not an object schema",
+            "inputSchema": {"json": {"type": "string"}},
+        },
+        tool_func=lambda: None,
+    )
+    valid_tool = strands.tool(lambda a: a, name="valid_tool")
+
+    tool_registry = ToolRegistry()
+    tool_registry.register_tool(malformed_tool)
+    tool_registry.register_tool(valid_tool)
+
+    with caplog.at_level(logging.WARNING):
+        tool_config = tool_registry.get_all_tools_config()
+
+    assert "malformed_tool" not in tool_config
+    assert "valid_tool" in tool_config
+    assert "malformed_tool" in caplog.text
+
+
 @pytest.mark.parametrize("registration", ["regular", "dynamic", "temporary", "missing"])
 def test_remove_updates_both_registries(registration):
     registry = ToolRegistry()
