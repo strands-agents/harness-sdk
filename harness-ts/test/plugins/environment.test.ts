@@ -1,5 +1,5 @@
 import type { ExecutionResult, FileInfo, LocalAgent, Plugin, Sandbox } from '@strands-agents/sdk'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -142,6 +142,27 @@ describe('EnvironmentContext', () => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  it.each(['CLAUDE.md', '../private.md'])(
+    'reads a linked AGENTS.md only when it stays inside the working directory (%s)',
+    async (target) => {
+      const cwd = process.cwd()
+      const root = mkdtempSync(join(tmpdir(), 'harness-env-link-'))
+      mkdirSync(join(root, 'project'))
+      writeFileSync(join(root, 'project', 'CLAUDE.md'), 'project notes')
+      writeFileSync(join(root, 'private.md'), 'private notes')
+      symlinkSync(target, join(root, 'project', 'AGENTS.md'))
+      process.chdir(join(root, 'project'))
+      try {
+        const out = await renderEnvironment(await createHarness({ builtinPlugins: [] }), {})
+        expect(out.includes('notes'), out).toBe(target === 'CLAUDE.md' && !out.includes('Shell: PowerShell'))
+      } finally {
+        process.chdir(cwd)
+        rmSync(root, { recursive: true, force: true })
+      }
+    },
+    30_000
+  )
 
   it('reaches nested AGENTS.md within the depth limit', async () => {
     const sandbox = new FakeSandbox({ 'AGENTS.md': 'x' }, repoTree())

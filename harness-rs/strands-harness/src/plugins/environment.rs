@@ -10,7 +10,9 @@
 //! sandbox. Discovery (the directory walk, platform and working directory) runs once per agent;
 //! only the date is recomputed each turn. `AGENTS.md` contents are injected verbatim: repo docs
 //! are trusted, the same files the agent's `read` tool already surfaces. Only `<system-reminder>`
-//! tags in them are escaped, so the file cannot end the injected block early.
+//! tags in them are escaped, so the file cannot end the injected block early. A linked
+//! `AGENTS.md` is read only when it stays inside the working directory, since a cloned project
+//! could link it to any file.
 
 use std::sync::Arc;
 
@@ -51,6 +53,15 @@ const README_FILE: &str = "README.md";
 
 /// `$IsLinux`/`$IsMacOS` are unset on Windows PowerShell 5.1.
 const PWSH_PLATFORM_PROBE: &str = "if ($IsLinux -or $IsMacOS) { uname -s } else { 'Windows' }";
+
+/// Prints when `AGENTS.md` is not a link, or is one that stays inside the working directory.
+const AGENTS_MD_PROBE: &str =
+    r#"if [ -L AGENTS.md ]; then case "$(realpath AGENTS.md)" in "$(pwd -P)"/*) ;; *) exit 1 ;; esac; fi; echo inside"#;
+
+/// The built-in sandboxes run Windows PowerShell 5.1 (`powershell.exe`), which can't resolve a
+/// link's target, so a PowerShell sandbox skips any linked `AGENTS.md`.
+const PWSH_AGENTS_MD_PROBE: &str =
+    "if ((Get-Item -Force -LiteralPath AGENTS.md -ErrorAction Ignore).LinkType) { exit 1 }; 'inside'";
 
 /// What discovery found, once per agent.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -180,7 +191,16 @@ async fn gather(sandbox: &Arc<dyn Sandbox>) -> Gathered {
     };
     let platform = probe(sandbox.as_ref(), platform_probe).await;
     let cwd = probe(sandbox.as_ref(), "echo \"$PWD\"").await;
-    let agents_md = read_capped(sandbox.as_ref(), AGENTS_FILE).await;
+    let agents_md_probe = if shell == Some(SandboxShell::PowerShell) {
+        PWSH_AGENTS_MD_PROBE
+    } else {
+        AGENTS_MD_PROBE
+    };
+    let agents_md = if probe(sandbox.as_ref(), agents_md_probe).await.is_some() {
+        read_capped(sandbox.as_ref(), AGENTS_FILE).await
+    } else {
+        None
+    };
     let mut found = Found::default();
     visit(sandbox.as_ref(), String::new(), 0, &mut found).await;
     Gathered {

@@ -3,6 +3,7 @@
 import re
 import sys
 
+import pytest
 from strands.sandbox.types import ExecutionResult, FileInfo
 
 from strands_harness import create_harness
@@ -117,6 +118,18 @@ async def test_render_reports_the_real_working_directory_from_the_local_sandbox(
         assert re.match(r"^Windows$" if "Shell: PowerShell" in out else r"^(MINGW|MSYS|CYGWIN)", platform), out
     else:
         assert platform == ("Darwin" if sys.platform == "darwin" else "Linux"), out
+
+
+@pytest.mark.parametrize("target", ["CLAUDE.md", "../private.md"])
+async def test_reads_a_linked_agents_md_only_when_it_stays_inside_the_working_directory(monkeypatch, tmp_path, target):
+    (tmp_path / "project").mkdir()
+    (tmp_path / "project" / "CLAUDE.md").write_text("project notes")
+    (tmp_path / "private.md").write_text("private notes")
+    (tmp_path / "project" / "AGENTS.md").symlink_to(target)
+    monkeypatch.chdir(tmp_path / "project")
+    out = await env._render(create_harness(builtin_plugins=[]), {})
+    assert out is not None
+    assert ("notes" in out) == (target == "CLAUDE.md" and "Shell: PowerShell" not in out), out
 
 
 async def test_depth_limit_stops_the_walk():
