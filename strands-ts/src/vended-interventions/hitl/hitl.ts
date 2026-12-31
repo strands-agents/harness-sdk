@@ -1,6 +1,8 @@
 import { InterventionHandler } from '../../interventions/handler.js'
 import { confirm, deny, proceed, defaultEvaluate } from '../../interventions/actions.js'
 import { logger } from '../../logging/logger.js'
+import { sanitizeTerminalLabel, sanitizeTerminalText } from '../../terminal-text.js'
+import { isValidToolName } from '../../tools/tool.js'
 import { createDecisionModelRiskClassifier, createLlmRiskClassifier } from './classifier.js'
 import type {
   ClassifierResult,
@@ -230,10 +232,13 @@ export class HumanInTheLoop extends InterventionHandler {
     if (!classifierResult.requiresHumanInTheLoop) {
       return proceed()
     }
+    if (!isValidToolName(toolName)) {
+      return deny('Tool call denied: the tool name contains characters that are not allowed.')
+    }
 
     const reason = classifierResult.reason ? ` — ${classifierResult.reason}` : ''
     const input = JSON.stringify(event.toolUse.input)
-    const prompt = `Approve "${toolName}"${reason}?\n  Input: ${input}`
+    const prompt = sanitizeTerminalText(`Approve "${toolName}"${reason}?\n  Input: ${input}`)
 
     const isNegated = this._allowedTools.has(`!${toolName}`)
 
@@ -303,14 +308,19 @@ export class HumanInTheLoop extends InterventionHandler {
       try {
         const result = await this._classifier(event)
         if (typeof result?.requiresHumanInTheLoop !== 'boolean') {
-          logger.warn(`tool=<${toolName}> | classifier returned malformed result, defaulting to approval required`)
+          logger.warn(
+            `tool=<${sanitizeTerminalLabel(toolName)}> | classifier returned malformed result, defaulting to approval required`
+          )
           this._classifiedVerdicts.set(toolUseId, true)
           return { requiresHumanInTheLoop: true }
         }
         this._classifiedVerdicts.set(toolUseId, result.requiresHumanInTheLoop)
         return result
       } catch (error) {
-        logger.warn(`tool=<${toolName}> | classifier failed, defaulting to approval required`, error)
+        logger.warn(
+          `tool=<${sanitizeTerminalLabel(toolName)}> | classifier failed, defaulting to approval required`,
+          error
+        )
         this._classifiedVerdicts.set(toolUseId, true)
         return { requiresHumanInTheLoop: true }
       }
