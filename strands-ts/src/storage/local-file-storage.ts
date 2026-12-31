@@ -200,6 +200,7 @@ export class LocalFileStorage implements Storage {
     if (sandbox && strategy && !isSandboxSafe(strategy)) {
       throw new Error(`${strategy.constructor.name} requires host filesystem access and cannot be used with a sandbox`)
     }
+    if (sandbox && isDefaultSandbox(sandbox)) sandbox = undefined
     this._baseDir = baseDir.replace(/\/{2,}/g, '/').replace(/(.)\/$/, '$1')
     this._rootDir = this._baseDir
     this._sandbox = sandbox

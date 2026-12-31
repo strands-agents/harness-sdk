@@ -208,15 +208,15 @@ Each key becomes a file under a base directory. Writes are atomic
 In Python and TypeScript, on a POSIX host filesystem, the directories it creates from the
 base directory down and the files it writes are accessible to the owner only (`0o700`
 and `0o600`). Reading or writing a key whose file is a symbolic link raises a
-`StorageError`, and so does reading, writing or deleting through a directory between
+`StorageError`, and so does reading, writing, deleting or listing through a directory between
 the base directory and the file that is one; the base directory itself may be a link.
 A key that is not a regular file, such as a named pipe, is not read. The directory
 checks run before the file is opened, so they do not stop a process that can write
 inside the base directory and swaps in a link at that moment. An existing directory
 keeps its permissions, and an existing file becomes `0o600` when it is next written. On
 the first write, an existing base directory that group or others can access is reported:
-a `UserWarning` in Python, a logged warning in TypeScript. When bound to a sandbox, permissions and
-symbolic links are handled by the sandbox.
+a `UserWarning` in Python, a logged warning in TypeScript. When bound to a sandbox other than the default host
+environment, permissions and symbolic links are handled by the sandbox.
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
@@ -254,7 +254,8 @@ You can also bind a sandbox after construction with <Syntax
   ts="forSandbox(sandbox)"
   rs="for_sandbox(sandbox)"
 />,
-which returns a new instance routed through the sandbox.
+which returns a new instance routed through the sandbox. In Python and TypeScript, unbound
+storage given the default host environment returns itself and keeps its checks.
 
 ### S3Storage
 

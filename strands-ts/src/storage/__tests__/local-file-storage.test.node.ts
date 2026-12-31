@@ -267,6 +267,7 @@ describe('LocalFileStorage', () => {
         expect(await readFile(join(outsideDir, 'secret.txt'), 'utf8')).toBe('outside')
       })
 
+      // Regression: https://github.com/strands-agents/harness-sdk/issues/7644
       it.each([
         ['a link at the first segment', 'linked', 'linked/s'],
         ['a link at the first segment, directory prefix', 'linked', 'linked/'],
@@ -304,6 +305,9 @@ describe('LocalFileStorage', () => {
           name: 'StorageError',
         })
         await expect(namespaced.forSandbox(defaultSandbox.get()).read('secret.txt')).rejects.toMatchObject({
+          name: 'StorageError',
+        })
+        await expect(new LocalFileStorage(rootDir, defaultSandbox.get()).list('ns/linked/')).rejects.toMatchObject({
           name: 'StorageError',
         })
       })

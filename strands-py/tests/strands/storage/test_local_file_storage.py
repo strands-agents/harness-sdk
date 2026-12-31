@@ -629,18 +629,25 @@ async def test_namespace_refuses_linked_directory(root_dir, outside_dir):
     assert os.listdir(outside_dir) == ["secret.txt"]
 
 
+# Regression: https://github.com/strands-agents/harness-sdk/issues/7644
 @posix_only
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("link", "prefix"),
-    [("linked", "linked/s"), ("linked", "linked/"), ("ns/linked", "ns/linked/s"), ("ns/linked", "ns/linked/sub/")],
-    ids=["first segment", "first segment directory", "deeper segment", "deeper segment directory"],
+    [
+        ("linked", "linked/s"),
+        ("linked", "linked/"),
+        ("ns/linked", "ns/linked/s"),
+        ("ns/linked", "ns/linked/sub/"),
+        ("dangling", "dangling/s"),
+    ],
+    ids=["first segment", "first segment directory", "deeper segment", "deeper segment directory", "dangling"],
 )
 async def test_list_refuses_linked_directory(root_dir, outside_dir, link, prefix):
     os.makedirs(f"{root_dir}/ns", mode=0o700)
     os.chmod(root_dir, 0o700)
     os.makedirs(f"{outside_dir}/sub")
-    os.symlink(outside_dir, f"{root_dir}/{link}")
+    os.symlink(f"{outside_dir}/missing" if link == "dangling" else outside_dir, f"{root_dir}/{link}")
 
     with pytest.raises(StorageError, match="Refusing to list .* through a symbolic link"):
         await LocalFileStorage(root_dir).list(prefix)
@@ -670,10 +677,13 @@ async def test_storage_bound_to_host_environment_keeps_link_checks(root_dir, out
 
     assert storage.for_sandbox(host) is storage
     assert namespaced.for_sandbox(host) is namespaced
+    assert storage.for_sandbox(type("Subclass", (NotASandboxLocalEnvironment,), {})()) is not storage
     with pytest.raises(StorageError, match="through a symbolic link"):
         await storage.for_sandbox(host).list("ns/linked/")
     with pytest.raises(StorageError, match="through a symbolic link"):
         await namespaced.for_sandbox(host).read("secret.txt")
+    with pytest.raises(StorageError, match="through a symbolic link"):
+        await LocalFileStorage(root_dir, sandbox=host).list("ns/linked/")
 
 
 @posix_only

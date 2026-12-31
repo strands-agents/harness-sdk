@@ -132,6 +132,8 @@ class LocalFileStorage:
             raise ValueError(
                 f"{type(search_strategy).__name__} requires host filesystem access and cannot be used with a sandbox"
             )
+        if type(sandbox) is NotASandboxLocalEnvironment:
+            sandbox = None
         self._base_dir = os.path.normpath(base_dir)
         # Base directory of the storage this instance was namespaced from, or its own.
         self._root_dir = self._base_dir
@@ -158,7 +160,7 @@ class LocalFileStorage:
         Returns:
             A LocalFileStorage instance bound to the sandbox.
         """
-        if self._sandbox is sandbox or (self._sandbox is None and isinstance(sandbox, NotASandboxLocalEnvironment)):
+        if self._sandbox is sandbox or (self._sandbox is None and type(sandbox) is NotASandboxLocalEnvironment):
             return self
         strategy = self._search_strategy
         if strategy is not None and getattr(strategy, "requires_host_fs", False):
@@ -406,14 +408,14 @@ class LocalFileStorage:
 
         narrow_dir = base
         if prefix:
-            parts = prefix.split("/")
+            parts = prefix.rstrip("/").split("/")
             for part in parts[:-1]:
                 candidate = narrow_dir / part
                 if candidate.is_dir():
                     narrow_dir = candidate
                 else:
                     break
-        if _has_link_below(self._root_dir, str(narrow_dir)):
+        if _has_link_below(self._root_dir, os.path.join(self._base_dir, prefix.rpartition("/")[0])):
             raise StorageError(f"Refusing to list '{prefix}' through a symbolic link in local storage")
 
         keys: builtins.list[str] = []
