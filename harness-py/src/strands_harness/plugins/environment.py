@@ -45,6 +45,11 @@ _DISCOVERED_FILES = ("AGENTS.md", "README.md")
 # Platform probe for a PowerShell sandbox: ``$IsLinux``/``$IsMacOS`` are unset ($null) on Windows PowerShell 5.1.
 _PWSH_PLATFORM_PROBE = "if ($IsLinux -or $IsMacOS) { uname -s } else { 'Windows' }"
 
+_POSIX_SH_LINE = (
+    "Shell: sh, not bash (the shell tool runs commands in POSIX sh, so bash syntax such as `source`, "
+    "`{1..5}`, `[[ ]]` and `${var:0:2}` fails; run such a command with `bash -c '...'` if bash is installed)"
+)
+
 # A tag written in AGENTS.md would end the injected block early, so it is escaped as the subagent tool escapes
 # ``<parent_context>``.
 _REMINDER_TAG = re.compile(r"<(/?)system-reminder>")
@@ -89,6 +94,8 @@ async def _render(agent: Agent, memo: dict[str, Any]) -> str | None:
         env.append(f"Platform: {platform}")
     if shell == "powershell":
         env.append("Shell: PowerShell (the shell tool runs commands in it, not sh)")
+    elif shell == "sh":
+        env.append(_POSIX_SH_LINE)
     env.append(f"Date: {date.today().isoformat()}")
     if cwd:
         env.append(f"Working directory: {cwd}")

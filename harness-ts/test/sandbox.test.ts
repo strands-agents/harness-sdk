@@ -28,6 +28,15 @@ describe('shellOf', () => {
 
   it('treats an empty expansion as sh', async () => {
     expect(await shellOf(sandboxAnswering({ exitCode: 0, stdout: '\n' }))).toBe('sh')
+    expect(await shellOf(sandboxAnswering({ exitCode: 0, stdout: '|\n' }))).toBe('sh')
+  })
+
+  it('recognises bash by its version', async () => {
+    expect(await shellOf(sandboxAnswering({ exitCode: 0, stdout: '|5.2.15(1)-release\n' }))).toBe('bash')
+  })
+
+  it('recognises PowerShell when the probe line has the separator', async () => {
+    expect(await shellOf(sandboxAnswering({ exitCode: 0, stdout: 'Core|\r\n' }))).toBe('powershell')
   })
 
   it('does not cache a failed probe', async () => {

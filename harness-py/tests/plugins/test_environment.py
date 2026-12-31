@@ -55,6 +55,13 @@ class _PowerShellSandbox(_FakeSandbox):
         return ExecutionResult(exit_code=0, stdout=f"{self._cwd}\r\n", stderr="")
 
 
+class _BashSandbox(_FakeSandbox):
+    async def execute(self, command: str, **kwargs: object) -> ExecutionResult:
+        if command == _SHELL_PROBE:
+            return ExecutionResult(exit_code=0, stdout="|5.2.15(1)-release\n", stderr="")
+        return await super().execute(command, **kwargs)
+
+
 class _FakeAgent:
     def __init__(self, sandbox: _FakeSandbox):
         self.sandbox = sandbox
@@ -157,8 +164,15 @@ async def test_pwsh_sandbox_is_asked_for_its_platform_instead_of_assuming_window
     assert "Shell: PowerShell" in out
 
 
-async def test_sh_sandbox_adds_no_shell_line():
+async def test_posix_sh_sandbox_is_told_it_is_not_bash():
     out = await env._render(_FakeAgent(_FakeSandbox({}, {".": []})), {})
+    assert "Platform: Linux" in out
+    assert "Shell: sh, not bash" in out
+    assert "bash -c" in out
+
+
+async def test_bash_sandbox_adds_no_shell_line():
+    out = await env._render(_FakeAgent(_BashSandbox({}, {".": []})), {})
     assert "Platform: Linux" in out
     assert "Shell:" not in out
 
