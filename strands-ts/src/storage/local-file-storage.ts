@@ -1,11 +1,11 @@
 import type { Sandbox } from '../sandbox/base.js'
 import type { SearchStrategy } from './search/types.js'
-import type { Storage, StorageSearchResult } from './storage.js'
+import type { Storage, StorageSearchOptions, StorageSearchResult } from './storage.js'
 
 import { StorageError } from '../errors.js'
 import { logger } from '../logging/logger.js'
 import { warnOnce } from '../logging/warn-once.js'
-import { NAMESPACED, normalizeKey, normalizePrefix } from './storage.js'
+import { NAMESPACED, normalizeKey, normalizePrefix, searchWithStrategy } from './storage.js'
 import { KeywordSearchStrategy } from './search/keyword.js'
 
 /**
@@ -182,7 +182,7 @@ export class LocalFileStorage implements Storage {
       strategy = sandboxOrConfig.searchStrategy
     }
     // The overloads reject this at compile time; this check covers JavaScript callers and casts.
-    if (sandbox && strategy && !isSandboxSafe(strategy)) {
+    if (sandbox && strategy !== undefined && !isSandboxSafe(strategy)) {
       throw new Error(`${strategy.constructor.name} requires host filesystem access and cannot be used with a sandbox`)
     }
     this._baseDir = baseDir.replace(/\/{2,}/g, '/').replace(/(.)\/$/, '$1')
@@ -458,13 +458,14 @@ export class LocalFileStorage implements Storage {
    * to keyword token-overlap scoring.
    *
    * @param query - Natural-language search query
+   * @param options - Narrows the search to a key prefix
    * @returns All matches with relevance scores, ranked best-first
    */
-  async search(query: string): Promise<StorageSearchResult[]> {
+  async search(query: string, options?: StorageSearchOptions): Promise<StorageSearchResult[]> {
     if (this._searchStrategy) {
-      return this._searchStrategy.search(this, query)
+      return searchWithStrategy(this, this._searchStrategy, query, options)
     }
-    return KeywordSearchStrategy.search(this, query)
+    return searchWithStrategy(this, KeywordSearchStrategy, query, options)
   }
 
   /**

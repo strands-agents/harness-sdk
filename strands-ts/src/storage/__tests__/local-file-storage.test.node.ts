@@ -427,7 +427,21 @@ describe('LocalFileStorage', () => {
       await configured.write('a.txt', new Uint8Array([1]))
       expect(strategy.index).toHaveBeenCalledWith(configured, 'a.txt', new Uint8Array([1]))
       expect(await configured.search('query')).toEqual([{ key: 'hit.txt', score: 1 }])
-      expect(strategy.search).toHaveBeenCalledWith(configured, 'query')
+      expect(strategy.search).toHaveBeenCalledWith(configured, 'query', undefined)
+    })
+
+    it('drops results outside the prefix from a strategy that ignores it', async () => {
+      const strategy = fakeStrategy()
+      strategy.search.mockResolvedValue([
+        { key: 'notes/a.txt', score: 1 },
+        { key: 'logs/b.txt', score: 1 },
+      ])
+      const configured = new LocalFileStorage(baseDir, { searchStrategy: strategy })
+
+      const results = await configured.search('query', { prefix: '/notes//' })
+
+      expect(strategy.search).toHaveBeenCalledWith(configured, 'query', { prefix: 'notes/' })
+      expect(results).toEqual([{ key: 'notes/a.txt', score: 1 }])
     })
 
     it('routes I/O through a sandbox from config', async () => {

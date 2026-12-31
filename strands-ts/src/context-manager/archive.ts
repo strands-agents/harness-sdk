@@ -9,6 +9,7 @@
  */
 
 import { EPHEMERAL, NAMESPACED, namespace as namespaceStorage, type Storage } from '../storage/storage.js'
+import type { StorageSearchResult } from '../storage/storage.js'
 import { Message, ToolResultBlock } from '../types/messages.js'
 import type { ContentBlock } from '../types/messages.js'
 import type { JSONValue } from '../types/json.js'
@@ -59,6 +60,11 @@ export function parseArchiveKey(key: string): ArchiveKey | null {
   return { id: key.slice(0, separator), index: Number(index) }
 }
 
+/** The archive root for one agent's slice of one session. */
+function archivePrefix(sessionId: string, agentId: string): string {
+  return `${ARCHIVE_PREFIX}/${sessionId}/scopes/agent/${agentId}`
+}
+
 /**
  * Use a caller-scoped view as the exact archive root when allowed; otherwise namespace per session and agent.
  *
@@ -72,7 +78,7 @@ function resolveArchiveNamespace(
   customArchiveNamespace: boolean
 ): Storage {
   if (customArchiveNamespace && NAMESPACED in storage) return storage
-  return namespaceStorage(storage, `${ARCHIVE_PREFIX}/${sessionId}/scopes/agent/${agentId}`)
+  return namespaceStorage(storage, archivePrefix(sessionId, agentId))
 }
 
 /**
@@ -92,7 +98,8 @@ export class Archive {
   constructor(storage: Storage, sessionId: string, agentId: string, options?: { customArchiveNamespace?: boolean }) {
     this._baseStorage = storage
     this._sessionId = sessionId
-    this._storage = resolveArchiveNamespace(storage, sessionId, agentId, options?.customArchiveNamespace ?? false)
+    const custom = options?.customArchiveNamespace ?? false
+    this._storage = resolveArchiveNamespace(storage, sessionId, agentId, custom)
     this.storageTypeName = storage.constructor.name || 'unknown'
   }
 
@@ -270,6 +277,28 @@ export class Archive {
    */
   async list(prefix = ''): Promise<string[]> {
     return this._storage.list(prefix)
+  }
+
+  /**
+   * The archive keys the backing storage's search strategy ranks for `query`, best-first, or null when
+   * there is no strategy to ask or it could not answer.
+   *
+   * Scored by whichever strategy the storage is configured with — BM25, vector similarity — over the
+   * archive alone: the archive root pushes its prefix into the backend's own `search`, so a strategy
+   * narrows the scan or index it already holds for that backend instead of being handed an instance per
+   * archive. Returns null rather than throwing so a strategy that fails leaves the caller a complete, if
+   * lexically scored, scan to fall back to; an empty array means the strategy answered and nothing
+   * matched.
+   */
+  async search(query: string): Promise<StorageSearchResult[] | null> {
+    const storage = this._storage
+    if (!storage.search) return null
+    try {
+      return await storage.search(query)
+    } catch (error) {
+      logger.warn(`storage=<${this.storageTypeName}>, error=<${error}> | archive search strategy failed`)
+      return null
+    }
   }
 
   /**
