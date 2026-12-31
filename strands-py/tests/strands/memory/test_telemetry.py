@@ -8,6 +8,7 @@ patches ``get_tracer`` at the call site so it can assert which span methods fire
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -72,6 +73,32 @@ def mock_tracer():
     tracer.start_memory_inject_span.return_value = MagicMock(name="inject_span")
     with patch("strands.memory.memory_manager.get_tracer", return_value=tracer):
         yield tracer
+
+
+@pytest.mark.parametrize("operation", ["search", "add"])
+async def test_caller_cancellation_ends_memory_span_once(mock_tracer, operation):
+    store = _store("personal", writable=True)
+    started = asyncio.Event()
+
+    async def block(*args):
+        started.set()
+        await asyncio.Future()
+
+    getattr(store, operation).side_effect = block
+    manager = MemoryManager(stores=[store], injection=False)
+    task = asyncio.create_task(getattr(manager, operation)("preferences"))
+    await asyncio.wait_for(started.wait(), timeout=5)
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    span = getattr(mock_tracer, f"start_memory_{operation}_span").return_value
+    mock_tracer.end_span_with_cancellation.assert_called_once()
+    ended_span, cancellation = mock_tracer.end_span_with_cancellation.call_args.args
+    assert ended_span is span
+    assert isinstance(cancellation, asyncio.CancelledError)
+    getattr(mock_tracer, f"end_memory_{operation}_span").assert_not_called()
 
 
 async def test_search_records_span(mock_tracer):
