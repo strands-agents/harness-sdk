@@ -190,6 +190,27 @@ def test_durable_tracking_id_survives_snapshot_round_trip():
     assert fresh_agent.messages[0]["tracking_id"] == "durable-1"
 
 
+def test_round_trip_restores_a_tool_result_saved_as_a_raw_string():
+    """#7564: the unrecognized-block check must not crash on tool results older versions saved as
+    raw text - a string, a dict, or a list holding strings - so those sessions still reopen."""
+    messages = [
+        {"role": "user", "content": [{"text": "Fetch the page."}]},
+        {"role": "assistant", "content": [{"toolUse": {"toolUseId": "t1", "name": "fetch", "input": {}}}]},
+        {
+            "role": "user",
+            "content": [{"toolResult": {"toolUseId": "t1", "status": 200, "content": "<h1>Hello</h1>"}}],
+        },
+        {"role": "assistant", "content": [{"text": "It says hello."}]},
+    ]
+    agent = _make_agent(messages=messages)
+    snapshot = agent.take_snapshot(preset="session")
+
+    fresh_agent = _make_agent()
+    fresh_agent.load_snapshot(snapshot)
+
+    assert fresh_agent.messages == messages
+
+
 @pytest.mark.parametrize("omitted_field", list(ALL_SNAPSHOT_FIELDS))
 def test_missing_fields_leave_agent_unchanged(omitted_field):
     agent = _make_agent(

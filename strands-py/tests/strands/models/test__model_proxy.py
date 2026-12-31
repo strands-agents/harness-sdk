@@ -440,3 +440,19 @@ def test_prepare_passes_messages_without_an_unrecognized_block_through_as_they_a
     sent, _ = ModelProxy(model)._prepare(messages)
 
     assert sent is messages
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["<h1>Hello</h1>", {"status": 200}, ["<h1>Hi</h1>", {"text": "done"}]],
+    ids=["raw_string", "dict", "list_holding_strings"],
+)
+def test_prepare_passes_a_legacy_raw_tool_result_content_through_unchanged(model, content):
+    """#7564: a tool result older versions saved as raw text stays in the request instead of
+    crashing the unknown-block scan mid-turn."""
+    tool_result = {"toolUseId": "tool-1", "status": 200, "content": content}
+    messages = [user({"toolResult": tool_result})]
+
+    sent, _ = ModelProxy(model)._prepare(messages)
+
+    assert sent is messages
