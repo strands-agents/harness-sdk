@@ -125,6 +125,8 @@ describe('BackgroundAgentActivityStore', () => {
     const child = {
       messages: [],
       addHook() {},
+      addMiddleware() {},
+      cancelSignal: new AbortController().signal,
     } as unknown as LocalAgent
     const originalStream = async function* (): AsyncGenerator<ToolStreamEvent, ToolResultBlock, undefined> {
       steering.observeAgent(child)

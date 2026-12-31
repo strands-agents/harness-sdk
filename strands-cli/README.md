@@ -564,18 +564,20 @@ strands --acp-server                         # serve ACP on stdin/stdout
 When stdin is piped, its complete contents become the request only when no positional request was given. In plain mode,
 type `exit` or `quit`; in Ink, use `/exit`. Ctrl-D exits either interactive mode, except while editing a queued message.
 In Ink, Ctrl-C cancels an active turn or exits with status 130 when idle. The composer stays editable during a turn:
-Enter queues a follow-up, and Escape interrupts without discarding the current draft. Use Alt+↑/↓ or click Edit to edit
-a queued message. Enter saves and Esc restores your draft. Click Delete, or press Ctrl+D while editing, to remove it.
-Saving empty text deletes a message. Tab and Shift+Tab focus the queue's Edit, Steer, Delete,
-and reorder buttons; Enter activates the focused button and Esc returns to your draft. Steer redirects the running turn,
-or interrupts it and runs that queued message next when live steering is unavailable. Prefix an Ink input with `!` to
-run a shell command directly in the active workspace without invoking the model, for example `!git status`. Each command
-runs once through the agent's shell sandbox while the full-screen UI remains open, and its output is rendered inline
-without compact summarization. Ctrl-C cancels the active command without exiting the CLI. Output past the inline safety
-limit is saved to a file whose path is shown inline. Interactive shell sessions and prompts are not supported.
+Enter queues a follow-up. Escape stops the running work without discarding the current draft, and sends the first queued
+message right away if there is one. Steer does the same for the message you choose: Tab reaches the queue, ↑/↓ picks a
+message, ←/→ an action (Steer, Edit, Delete, or a new place), Enter runs it, and Esc returns to your draft. With the
+mouse, point at a message to see its actions. Alt+↑/↓ also opens a queued message for editing: Enter saves, Esc restores
+your draft, and Ctrl+D removes it. Saving empty text deletes a message.
+
+Prefix an Ink input with `!` to run a shell command directly in the active workspace without invoking the model, for
+example `!git status`. Each command runs once through the agent's shell sandbox while the full-screen UI remains open,
+and its output is rendered inline without compact summarization. Ctrl-C cancels the active command without exiting the
+CLI. Output past the inline safety limit is saved to a file whose path is shown inline. Interactive shell sessions and
+prompts are not supported.
 
 In Ink, Shift+Enter adds a line; where the terminal cannot report it, use Ctrl+J. Escape before a response appears also
-returns the message you sent to the prompt.
+returns the message you sent to the prompt, unless another message waits.
 
 ## Options
 

@@ -1590,6 +1590,53 @@ describe('ChatController', () => {
     ])
   })
 
+  /** An agent that takes no text while it works, as in Python. Its first turn runs until it is cancelled. */
+  function busyController(result: Partial<ChatRunResult> = {}) {
+    const prompts: string[] = []
+    let stop!: () => void
+    const stopped = new Promise<void>((resolve) => (stop = resolve))
+    const target = backend(async function* (prompt) {
+      prompts.push(prompt)
+      yield { type: 'textDelta', text: 'Working.' }
+      if (prompts.length > 1) return { stopReason: 'endTurn' }
+      await stopped
+      return { stopReason: 'cancelled', ...result }
+    })
+    target.cancel = vi.fn(stop)
+    const controller = new ChatController(target)
+    void controller.submit('first')
+    for (const text of ['one', 'two', 'three']) void controller.submit(text)
+    return { controller, prompts, target }
+  }
+
+  it('sends the first waiting message on Esc, once, and keeps the order of the others', async () => {
+    const { controller, prompts, target } = busyController()
+    await vi.waitFor(() => expect(prompts).toEqual(['first']))
+    expect(controller.cancelAndRecall()).toBeUndefined()
+    await vi.waitFor(() => expect(controller.busy).toBe(false))
+    expect(target.cancel).toHaveBeenCalledOnce()
+    expect(prompts).toEqual(['first', 'one', 'two', 'three'])
+  })
+
+  it('sends two messages that are steered one after the other in that order', async () => {
+    const { controller, prompts } = busyController()
+    await vi.waitFor(() => expect(prompts).toEqual(['first']))
+    const [, two, three] = controller.getSnapshot().queuedPrompts
+    controller.steerQueued(three!.id)
+    controller.steerQueued(two!.id)
+    await vi.waitFor(() => expect(controller.busy).toBe(false))
+    expect(prompts).toEqual(['first', 'three', 'two', 'one'])
+  })
+
+  it('sends the message of a turn again when steering cut it off before the agent took it', async () => {
+    const { controller, prompts } = busyController({ inputDropped: true })
+    await vi.waitFor(() => expect(prompts).toEqual(['first']))
+    controller.steerQueued()
+    await vi.waitFor(() => expect(controller.busy).toBe(false))
+    expect(prompts).toEqual(['first', 'first', 'one', 'two', 'three'])
+    expect(controller.getSnapshot().completedTurns.map((turn) => turn.prompt)).toEqual(['first', 'one', 'two', 'three'])
+  })
+
   it.each(['direct', 'queued'])('injects %s steering into a running turn without cancelling it', async (source) => {
     let release!: () => void
     const gate = new Promise<void>((resolve) => {
@@ -1838,64 +1885,69 @@ describe('ChatController', () => {
     expect(controller.getSnapshot()).toMatchObject({ status: 'closed', exitCode: 0 })
   })
 
-  it.each([false, true])(
-    'sends a message whose credentials failed once more on request (reload=%s)',
-    async (reload) => {
-      const marker = fileMarker(0, 'Image #1')
-      const text = `first ${marker}`
-      const image = {
-        marker,
-        path: '/tmp/image.png',
-        name: 'image.png',
-        size: 1,
-        kind: 'image' as const,
-        content: { image: { format: 'png' as const, source: { bytes: new Uint8Array([0]) } } },
-      }
-      const prompts: unknown[] = []
-      let fail!: () => void
-      const controller = new ChatController(
-        idleBackend({
-          async *stream(prompt) {
-            prompts.push(prompt)
-            yield* []
-            if (prompts.length > 1) return { stopReason: 'endTurn' }
-            await new Promise<void>((resolve) => (fail = resolve))
-            throw new Error('The security token included in the request is expired')
-          },
-        }),
-        { credentials: { awsFromShell: () => false, reloadChanged: () => reload } }
-      )
-      const failed = controller.submit({ text, attachments: [image] })
-      void controller.submit('second')
-      await vi.waitFor(() => expect(fail).toBeDefined())
-      fail()
-      await failed
-
-      expect(controller.busy).toBe(false)
-      expect(controller.getSnapshot()).toMatchObject({
-        queueHeld: true,
-        queuedPrompts: [{ prompt: text }, { prompt: 'second' }],
-      })
-      expect(prompts).toHaveLength(1)
-
-      controller.sendHeld()
-      controller.sendHeld()
-      if (reload) {
-        expect(controller.takeUnsent().map(({ input }) => input)).toMatchObject([
-          { text, attachments: [image] },
-          { text: 'second' },
-        ])
-      } else {
-        await vi.waitFor(() => expect(prompts).toHaveLength(3))
-        await vi.waitFor(() => expect(controller.busy).toBe(false))
-        expect(prompts[1]).toEqual(prompts[0])
-        expect(prompts[2]).toBe('second')
-        expect(controller.getSnapshot().queuedPrompts).toEqual([])
-      }
-      expect(prompts).toHaveLength(reload ? 1 : 3)
-      await controller.dispose()
+  it.each([
+    [false, 'Enter'],
+    [true, 'Enter'],
+    [false, 'Steer'],
+    [true, 'Steer'],
+  ])('sends a message whose credentials failed once more on request (reload=%s, %s)', async (reload, request) => {
+    const marker = fileMarker(0, 'Image #1')
+    const text = `first ${marker}`
+    const image = {
+      marker,
+      path: '/tmp/image.png',
+      name: 'image.png',
+      size: 1,
+      kind: 'image' as const,
+      content: { image: { format: 'png' as const, source: { bytes: new Uint8Array([0]) } } },
     }
-  )
+    const prompts: unknown[] = []
+    let fail!: () => void
+    const controller = new ChatController(
+      idleBackend({
+        async *stream(prompt) {
+          prompts.push(prompt)
+          yield* []
+          if (prompts.length > 1) return { stopReason: 'endTurn' }
+          await new Promise<void>((resolve) => (fail = resolve))
+          throw new Error('The security token included in the request is expired')
+        },
+      }),
+      { credentials: { awsFromShell: () => false, reloadChanged: () => reload } }
+    )
+    const failed = controller.submit({ text, attachments: [image] })
+    void controller.submit('second')
+    await vi.waitFor(() => expect(fail).toBeDefined())
+    fail()
+    await failed
+
+    expect(controller.busy).toBe(false)
+    expect(controller.getSnapshot()).toMatchObject({
+      queueHeld: true,
+      queuedPrompts: [{ prompt: text }, { prompt: 'second' }],
+    })
+    expect(prompts).toHaveLength(1)
+
+    if (request === 'Steer') controller.steerQueued()
+    else {
+      controller.sendHeld()
+      controller.sendHeld()
+    }
+    if (reload) {
+      expect(controller.takeUnsent().map(({ input }) => input)).toMatchObject([
+        { text, attachments: [image] },
+        { text: 'second' },
+      ])
+    } else {
+      await vi.waitFor(() => expect(prompts).toHaveLength(3))
+      await vi.waitFor(() => expect(controller.busy).toBe(false))
+      expect(prompts[1]).toEqual(prompts[0])
+      expect(prompts[2]).toBe('second')
+      expect(controller.getSnapshot().queuedPrompts).toEqual([])
+    }
+    expect(prompts).toHaveLength(reload ? 1 : 3)
+    await controller.dispose()
+  })
 
   it('sends what waits since the credentials failed before a new message', async () => {
     const prompts: unknown[] = []

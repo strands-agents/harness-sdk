@@ -202,8 +202,12 @@ export class StrandsChatBackend implements ChatBackend {
   }
 
   queueSteering(input: SteeringInput, onConsumed: () => void): boolean {
-    this._steering?.observeAgent(this._runtime.agent)
-    return this._steering?.enqueue(this._runtime.agent, input, onConsumed) ?? false
+    const { agent } = this._runtime
+    this._steering?.observeAgent(agent)
+    if (!this._steering?.enqueue(agent, input, onConsumed)) return false
+    // The user does not wait for the end of a long answer or tool. Other agents do.
+    if (typeof input === 'string') this._steering.deliverNow(agent)
+    return true
   }
 
   drainSteering(): SteeringInput[] {
@@ -514,7 +518,8 @@ export class StrandsChatBackend implements ChatBackend {
   cancel(): void {
     this._shell.cancel()
     this._permissions?.cancelAll(this._runtime.agent)
-    this._runtime.cancel()
+    if (this._steering) this._steering.cancel(this._runtime.agent)
+    else this._runtime.cancel()
   }
 
   async dispose(): Promise<void> {

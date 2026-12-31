@@ -95,11 +95,16 @@ export class TurnProjector {
     appendUser(this._turn, this._entryId(), text, peer)
   }
 
+  /** Shows the running tools as cancelled, not as failed, when a message of the user cuts them off. */
+  cancelTools(): void {
+    this._settleRunningTools('cancelled')
+  }
+
   markCancelled(): void {
     this.setResponseDelayed(false)
     this._finishTiming()
     this._turn.status = 'cancelled'
-    this._settleRunningTools('cancelled')
+    this.cancelTools()
   }
 
   setUsage(usage: TokenUsage): void {
@@ -258,6 +263,7 @@ export class TurnProjector {
   private _finishTool(event: Extract<ChatEvent, { type: 'toolResult' }>): void {
     const toolUseId = sanitizeTerminalText(event.toolUseId)
     const tool = this._findTool(toolUseId) ?? this._missingTool(toolUseId, 'tool')
+    if (tool.status === 'cancelled' && event.status === 'error') return
     this._replace(tool, {
       ...tool,
       status: event.status,

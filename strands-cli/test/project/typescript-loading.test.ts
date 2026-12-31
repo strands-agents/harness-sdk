@@ -1274,9 +1274,10 @@ await agent.invoke('startup request')
           }),
         ])
         const consumed = vi.fn()
-        expect(backend.queueSteering('redirect', consumed)).toBe(true)
+        const peerMessage = { from: { id: 'agent-2', name: 'Reviewer' }, body: 'Tests pass.' }
+        // Text of the user cuts the answer off, so only the message of another agent waits.
+        expect(backend.queueSteering(ending === 'drained' ? peerMessage : 'redirect', consumed)).toBe(true)
         if (ending === 'consumed') {
-          const peerMessage = { from: { id: 'agent-2', name: 'Reviewer' }, body: 'Tests pass.' }
           expect(backend.queueSteering(peerMessage, consumed)).toBe(true)
           response.end('ready')
           await running
@@ -1285,7 +1286,7 @@ await agent.invoke('startup request')
           const { messages } = await backend.captureFork()
           expect(messages.flatMap(({ metadata }) => readPeerMessageMetadata(metadata?.custom))).toEqual([peerMessage])
         } else if (ending === 'drained') {
-          expect(await backend.drainSteering()).toEqual(['redirect'])
+          expect(await backend.drainSteering()).toEqual([peerMessage])
           backend.cancel()
           response.end('ready')
           await running

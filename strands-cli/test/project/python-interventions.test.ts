@@ -458,4 +458,29 @@ class Asks(Plugin):
     ])
     await expectUsable(chat)
   })
+
+  it('keeps the part of an answer that the user has read when the turn is cut off', async () => {
+    const setup = `
+import asyncio, json
+
+class Slow(SourceReloadModel):
+    async def stream(self, messages, *args, **kwargs):
+        with open("messages.json", "w") as log:
+            json.dump(messages, log)
+        if len(messages) == 1:
+            yield {"messageStart": {"role": "assistant"}}
+            yield {"contentBlockDelta": {"delta": {"text": "Half an answer"}}}
+            await asyncio.sleep(30)
+        async for event in super().stream(messages, *args, **kwargs):
+            yield event
+`
+    const { backend, send } = await open(source('None', { setup, model: 'Slow()' }))
+    for await (const event of backend.stream('first')) if (event.type === 'textDelta') backend.cancel()
+    await send({ describe: 'status' })
+    expect(JSON.parse(readFileSync(join(root, 'messages.json'), 'utf8'))).toMatchObject([
+      { role: 'user', content: [{ text: 'first' }] },
+      { role: 'assistant', content: [{ text: 'Half an answer\n\n[Cancelled by user]' }] },
+      { role: 'user' },
+    ])
+  })
 })

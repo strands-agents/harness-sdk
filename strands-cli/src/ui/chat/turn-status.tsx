@@ -79,10 +79,13 @@ function peerNames(turn: ChatTurn): string {
 /** The line above the message box. It owns its spinner, so that a tick draws this line and not the conversation. */
 export function TurnStatusLine({
   snapshot,
+  inQueue,
   width,
   rows,
 }: {
-  snapshot: ActivitySnapshot & Pick<ChatSnapshot, 'parentAgent' | 'settings'>
+  snapshot: ActivitySnapshot & Pick<ChatSnapshot, 'parentAgent' | 'settings' | 'queuedPrompts' | 'queueHeld'>
+  /** Whether the keys act on a waiting message, so that Esc goes back to the draft. */
+  inQueue: boolean
   width: number
   rows: number
 }): ReactElement {
@@ -91,8 +94,11 @@ export function TurnStatusLine({
   const { animated, interruptible } = TURN_ACTIVITY[activity ?? 'working']
   const spinner = useSpinner(activity !== undefined && animated, snapshot.settings.animations)
   const text = activity ? `${animated ? spinner : PAUSED_MARKER} ${activityLabel(activity, snapshot)}` : ''
-  const interruptKey = snapshot.parentAgent ? 'ctrl+c' : 'esc'
-  const longHint = ` (${interruptKey} to interrupt)`
+  const interruptKey = snapshot.parentAgent && !inQueue ? 'ctrl+c' : 'esc'
+  const sendsNext =
+    !snapshot.parentAgent && !snapshot.queueHeld && snapshot.queuedPrompts.some(({ source }) => source !== 'peer')
+  const effect = inQueue ? 'go back to your draft' : sendsNext ? 'send the next message now' : 'interrupt'
+  const longHint = ` (${interruptKey} to ${effect})`
   const hint = stringWidth(text + longHint) <= width - 2 ? longHint : ` (${interruptKey})`
   const recovery = '/exit to close, then resume.'
   const longRecovery = `No response for 30s. ${recovery}`

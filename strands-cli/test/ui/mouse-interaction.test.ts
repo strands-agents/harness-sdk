@@ -780,10 +780,13 @@ describe('TUI mouse input', () => {
       await instance.waitUntilRenderFlush()
       const queuedPrompt = controller.getSnapshot().queuedPrompts[0]!
 
+      const row = findText(frame(), '↳')
+      input.write(mouseInputSequence(35, row.column, row.row, 'M'))
+      await vi.waitFor(() => expect(frame()[row.row]).toContain('Edit'))
       const edit = findText(frame(), 'Edit')
       input.write(mouseInputSequence(0, edit.column, edit.row, 'M'))
       input.write(mouseInputSequence(3, edit.column, edit.row, 'm'))
-      await vi.waitFor(() => expect(frame().join('\n')).toContain('· editing'))
+      await vi.waitFor(() => expect(frame().join('\n')).toContain('editing ·'))
 
       if (!skillName) {
         input.write('\u007f'.repeat(original.length))
@@ -799,11 +802,11 @@ describe('TUI mouse input', () => {
       }
       await vi.waitFor(() => {
         const visible = frame().join('\n')
-        expect(visible).not.toContain('· editing')
+        expect(visible).not.toContain('editing ·')
         expect(controller.getSnapshot().queuedPrompts).toEqual([{ ...queuedPrompt, prompt: replacement }])
         if (!skillName) {
           expect(visible.match(/rewritten guidance/gu)).toHaveLength(1)
-          expect(visible).toContain('Queued · rewritten guidance')
+          expect(visible).toContain('↳ rewritten guidance')
         }
       })
       expect(writes.join('')).not.toContain('/review\u001b[31m')
@@ -877,11 +880,11 @@ describe('TUI mouse input', () => {
     })
     const running = controller.submit('first')
     const queued: ReturnType<ChatController['submit']>[] = []
-    const clickOnRow = (rowText: string, button: string): void => {
-      const lines = frame()
-      const row = findText(lines, rowText).row
-      const column = lines[row]!.lastIndexOf(button)
-      expect(column).toBeGreaterThanOrEqual(0)
+    const clickOnRow = async (rowText: string, button: string): Promise<void> => {
+      const { row, column: textColumn } = findText(frame(), rowText)
+      input.write(mouseInputSequence(35, textColumn, row, 'M'))
+      await vi.waitFor(() => expect(frame()[row]).toContain(button))
+      const column = frame()[row]!.lastIndexOf(button)
       input.write(mouseInputSequence(0, column, row, 'M'))
       input.write(mouseInputSequence(3, column, row, 'm'))
     }
@@ -892,31 +895,30 @@ describe('TUI mouse input', () => {
       await vi.waitFor(() => expect(frame().join('\n')).toContain('Keep draft'))
       input.write('\u001b[Z')
       await vi.waitFor(() => expect(frame().join('\n')).toContain('Work item 40'))
-      expect(frame().join('\n')).toContain('›Delete')
+      expect(frame()[findText(frame(), 'Work item 40').row]).toContain('›Steer')
       input.write('\u001b')
       await vi.waitFor(() => expect(frame().join('\n')).toContain('Keep draft'))
       input.write('\t')
-      await vi.waitFor(() => expect(frame().join('\n')).toContain('Queued 1/40'))
-      expect(frame().join('\n')).toContain('›↓')
+      await vi.waitFor(() => expect(frame().join('\n')).toContain('›Steer'))
+      expect(frame()[findText(frame(), '›Steer').row]).toMatch(/Work item 1 /u)
       input.write('\u001b')
       await vi.waitFor(() => expect(frame().join('\n')).toContain('Keep draft'))
-      const status = findText(frame(), 'Queued 1/40')
+      const status = findText(frame(), 'Work item 1')
       for (let index = 0; index < 20; index++) {
         input.write(mouseInputSequence(65, status.column, status.row, 'M'))
       }
       await vi.waitFor(() => expect(frame().join('\n')).toContain('Work item 40'))
       expect(frame().join('\n')).toContain('Keep draft')
-      const lastRow = findText(frame(), 'Work item 40').row
-      const editColumn = frame()[lastRow]!.lastIndexOf('Edit')
-      input.write(mouseInputSequence(0, editColumn, status.row - 2, 'M'))
-      input.write(mouseInputSequence(3, editColumn, status.row - 2, 'm'))
+      // A message that is scrolled out of view takes no click.
+      input.write(mouseInputSequence(0, status.column, status.row - 2, 'M'))
+      input.write(mouseInputSequence(3, status.column, status.row - 2, 'm'))
       await instance.waitUntilRenderFlush()
-      expect(frame().join('\n')).not.toContain('· editing')
+      expect(frame().join('\n')).not.toContain('›Steer')
       expect(frame().join('\n')).toContain('Keep draft')
-      clickOnRow('Work item 40', '↑')
+      await clickOnRow('Work item 40', '↑')
       await vi.waitFor(() => expect(controller.getSnapshot().queuedPrompts[38]?.prompt).toBe('Work item 40'))
       await instance.waitUntilRenderFlush()
-      clickOnRow('Work item 40', 'Edit')
+      await clickOnRow('Work item 40', 'Edit')
       await vi.waitFor(() => expect(frame().join('\n')).toContain('editing · Ctrl+D delete'))
       input.write('\u007f'.repeat('Work item 40'.length) + 'Revised item')
       await instance.waitUntilRenderFlush()
@@ -933,7 +935,7 @@ describe('TUI mouse input', () => {
       for (const prompt of controller.getSnapshot().queuedPrompts.slice(0, -2)) {
         controller.removeQueuedPrompt(prompt.id)
       }
-      await vi.waitFor(() => expect(frame().join('\n')).toContain('Queued 1/2'))
+      await vi.waitFor(() => expect(frame().join('\n')).toContain('↳ Revised item'))
       expect(frame().join('\n')).not.toContain('hidden ·')
       expect(frame().join('\n')).toContain('Revised item')
       release()

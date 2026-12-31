@@ -1,14 +1,19 @@
 import {
   AfterInvocationEvent,
+  AfterModelCallEvent,
+  ExecuteToolStage,
   InterventionActions,
   InterventionHandler,
   Message,
+  ModelStreamUpdateEvent,
   TextBlock,
   tool,
+  ToolResultBlock,
   type BeforeModelCallEvent,
   type Agent,
   type JSONValue,
   type LocalAgent,
+  type MiddlewareHandlerOf,
   type Plugin,
 } from '@strands-agents/sdk'
 import { AsyncLocalStorage } from 'node:async_hooks'
@@ -482,6 +487,9 @@ interface SteeringUpdate {
   onConsumed?: () => void
 }
 
+/** How long a cancelled tool has to stop and report what it did. */
+const TOOL_STOP_MS = 300
+
 export class LiveSteering extends InterventionHandler {
   readonly name = 'strands:user-message'
 
@@ -489,6 +497,8 @@ export class LiveSteering extends InterventionHandler {
   private readonly _observed = new WeakSet<object>()
   /** The ended pass that continues only because updates wait for its agent. */
   private readonly _continued = new WeakMap<object, AfterInvocationEvent>()
+  /** The text of the model call that runs. An agent has one from its first model call to the end of the pass. */
+  private readonly _answers = new WeakMap<object, string>()
   constructor(private readonly _onAgentObserved?: (agent: LocalAgent) => (() => void) | undefined) {
     super()
   }
@@ -502,6 +512,17 @@ export class LiveSteering extends InterventionHandler {
     updates.push({ input: normalized, ...(onConsumed ? { onConsumed } : {}) })
     this._updates.set(agent, updates)
     return true
+  }
+
+  /** Cuts off the running answer or tool, so that the updates go out now. A pass without a model call takes them anyway. */
+  deliverNow(agent: Agent): void {
+    if (this._answers.has(agent)) this.cancel(agent)
+  }
+
+  /** The SDK drops an answer that is cut off, so the part that the user has read goes in as its last message. */
+  cancel(agent: Agent): void {
+    const answer = this._answers.get(agent)?.trimEnd()
+    agent.cancel(answer ? { message: `${answer}\n\n[Cancelled by user]` } : {})
   }
 
   drain(agent: LocalAgent): SteeringInput[] {
@@ -519,7 +540,15 @@ export class LiveSteering extends InterventionHandler {
     }
     this._observed.add(agent)
     const closeObservedAgent = this._onAgentObserved?.(agent)
+    agent.addMiddleware(ExecuteToolStage, stopWithTurn)
+    agent.addHook(ModelStreamUpdateEvent, ({ event }) => {
+      if (event.type === 'modelContentBlockDeltaEvent' && event.delta.type === 'textDelta') {
+        this._answers.set(agent, (this._answers.get(agent) ?? '') + event.delta.text)
+      }
+    })
+    agent.addHook(AfterModelCallEvent, () => void this._answers.set(agent, ''))
     agent.addHook(AfterInvocationEvent, (event) => {
+      this._answers.delete(agent)
       if (event.resume === undefined && (this._updates.get(event.agent)?.length ?? 0) > 0) {
         // The next pass takes the updates before its model call. As resume input, the SDK would merge them into a
         // background result that is delivered at the same time and drop their sender metadata.
@@ -538,6 +567,9 @@ export class LiveSteering extends InterventionHandler {
     event: BeforeModelCallEvent
   ): ReturnType<typeof InterventionActions.transform | typeof InterventionActions.proceed> {
     this._continued.delete(event.agent)
+    // This call is cut off before it starts, so the pass that follows takes the updates.
+    if (event.agent.cancelSignal.aborted) return InterventionActions.proceed()
+    this._answers.set(event.agent, '')
     const updates = this._take(event.agent)
     if (updates.length === 0) {
       return InterventionActions.proceed()
@@ -561,6 +593,27 @@ export class LiveSteering extends InterventionHandler {
       updates.filter((update) => later.has(update))
     )
     return updates.filter((update) => !later.has(update))
+  }
+}
+
+/** A tool that ignores the cancel would hold the turn until it ends, so the turn goes on without it. */
+const stopWithTurn: MiddlewareHandlerOf<typeof ExecuteToolStage> = async function* (context, next) {
+  const { cancelSignal, toolUse } = context
+  const left = new Promise<undefined>((resolve) => {
+    const leave = (): void => void setTimeout(() => resolve(undefined), TOOL_STOP_MS)
+    if (cancelSignal.aborted) leave()
+    else cancelSignal.addEventListener('abort', leave, { once: true })
+  })
+  const run = next(context)
+  while (true) {
+    const step = await Promise.race([run.next(), left])
+    if (!step) {
+      const text = 'Cancelled by user. The tool did not stop, so it may still finish its work.'
+      const content = [new TextBlock(text)]
+      return { result: new ToolResultBlock({ toolUseId: toolUse.toolUseId, status: 'error', content }) }
+    }
+    if (step.done) return step.value
+    yield step.value
   }
 }
 

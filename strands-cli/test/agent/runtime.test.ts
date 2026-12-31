@@ -2222,7 +2222,9 @@ function fakeSubagent(getSteering: () => LiveSteering, capture: (child: LocalAge
     stream: async function* (): AsyncGenerator<ToolStreamEvent, ToolResultBlock, undefined> {
       const child = {
         messages: [],
+        cancelSignal: new AbortController().signal,
         addHook: vi.fn(() => () => {}),
+        addMiddleware: vi.fn(),
       } as unknown as LocalAgent
       capture(child)
       getSteering().observeAgent(child)

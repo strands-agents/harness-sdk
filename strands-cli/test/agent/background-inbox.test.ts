@@ -1,4 +1,4 @@
-import type { BeforeModelCallEvent, InvokeArgs, LocalAgent } from '@strands-agents/sdk'
+import { AfterInvocationEvent, type BeforeModelCallEvent, type InvokeArgs, type LocalAgent } from '@strands-agents/sdk'
 import { describe, expect, it, vi } from 'vitest'
 
 import { BackgroundAgentInbox } from '../../src/agent/messaging.js'
@@ -65,8 +65,10 @@ describe('BackgroundAgentInbox', () => {
     const callbacks: ((event: FinalEvent) => void)[] = []
     const child = {
       messages: [],
-      addHook: vi.fn((_event, callback: (event: FinalEvent) => void) => {
-        callbacks.push(callback)
+      cancelSignal: new AbortController().signal,
+      addMiddleware: vi.fn(),
+      addHook: vi.fn((event, callback: (event: FinalEvent) => void) => {
+        if (event === AfterInvocationEvent) callbacks.push(callback)
         return () => {}
       }),
     } as unknown as LocalAgent

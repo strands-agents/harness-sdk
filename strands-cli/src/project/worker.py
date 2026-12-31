@@ -1306,6 +1306,14 @@ class Runtime:
         }
         return {key: value for key, value in context.items() if value is not None}
 
+    async def close_cancelled(self, answer):
+        """The SDK drops an answer that is cut off, so the part that the user has read goes in as its last message."""
+        messages = self.agent.messages
+        if messages[-1]["role"] == "user":
+            text = f"{answer.rstrip()}\n\n[Cancelled by user]" if answer.strip() else "Cancelled by user"
+            messages.append({"role": "assistant", "content": [{"text": text}]})
+            await self.save()
+
     async def turn(self, prompt):
         cancelled.clear()
         self.reload_requested = False
@@ -1319,6 +1327,7 @@ class Runtime:
             return
         snapshot = self.agent.take_snapshot(preset="session")
         history = list(self.agent.messages)
+        answer = ""
         usage_before = dict(self.agent.event_loop_metrics.accumulated_usage)
         emitted_tool_results = set()
         try:
@@ -1326,9 +1335,12 @@ class Runtime:
                 result = None
                 async for event in self.agent.stream_async(prompt, cancel_signal=cancelled):
                     if isinstance(event.get("data"), str):
+                        answer += event["data"]
                         emit({"type": "textDelta", "text": event["data"]})
                     if event.get("reasoningText"):
                         emit({"type": "reasoningDelta", "text": event["reasoningText"]})
+                    if "message" in event:
+                        answer = ""
                     tool_results = [event["tool_result"]] if event.get("tool_result") else []
                     for block in event.get("message", {}).get("content", []):
                         if "toolUse" in block:
@@ -1396,7 +1408,13 @@ class Runtime:
                     approved = await ask_client(interrupt.id, interrupt.name, interrupt.reason)
                     prompt.append({"interruptResponse": {"interruptId": interrupt.id, "response": approved}})
         except asyncio.CancelledError:
-            self.result({"stopReason": "cancelled"})
+            known = {id(message) for message in history}
+            taken = any(id(message) not in known for message in self.agent.messages)
+            if taken:
+                # A second cancel must not take the place of the result.
+                with contextlib.suppress(asyncio.CancelledError):
+                    await self.close_cancelled(answer)
+            self.result({"stopReason": "cancelled", "inputDropped": not taken})
         except Exception as error:
             RenewedCredentials.failures += 1
             known = {id(message) for message in history}

@@ -18,7 +18,7 @@ const CONTROLS = [
   [
     'Queued message actions',
     'Tab / Shift+Tab',
-    'Focus a queue button with Tab or Shift+Tab; Enter edits, steers, deletes, or reorders. Esc returns to your draft. Steer redirects running work, interrupting it first when live steering is unavailable.',
+    'Tab reaches the messages that wait: ↑↓ picks one, ←→ an action, Enter runs it, and Esc returns to your draft. With the mouse, point at a message. Steer stops the running work and sends the message now.',
   ],
   [
     'Edit queued messages',
@@ -28,7 +28,7 @@ const CONTROLS = [
   [
     'Interrupt or exit',
     'Esc / Ctrl+C',
-    'Esc interrupts running work when no panel is open. If no response has appeared yet, your message returns to the prompt with its files, above anything you typed since. Ctrl+C or Ctrl+D cancels busy work, or exits when idle.',
+    'Esc interrupts running work when no panel is open. If messages wait, the first one goes out right away. Otherwise, if no response has appeared yet, your message returns to the prompt with its files, above anything you typed since. Ctrl+C or Ctrl+D cancels busy work, or exits when idle.',
   ],
   [
     'Browse commands',

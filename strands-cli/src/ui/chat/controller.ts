@@ -190,6 +190,8 @@ interface PendingUserSubmission {
   id: string
   input: ChatInputWithAttachments
   resolve: (turn: ChatTurn | undefined) => void
+  /** Goes before the messages that wait for their turn. */
+  steered?: boolean
 }
 
 interface PendingPeerSubmission {
@@ -215,9 +217,12 @@ type SteeringDrain = { projector: TurnProjector; pending?: Promise<void> }
 
 interface TurnExecution {
   phase: 'running' | 'interrupting'
+  mode: 'model' | 'shell'
   projector: TurnProjector
   presentationAbort: AbortController
   sent?: ChatInputWithAttachments
+  /** Another message cut the turn off, so its own input goes out again if the agent did not take it. */
+  steered?: boolean
   /** The peer messages given to the model in this turn. */
   peers: PendingPeerSubmission[]
   workingWord?: string
@@ -794,28 +799,33 @@ export class ChatController implements ChatControllerApi {
       return undefined
     }
     const pending = this._enqueueSubmission(prompt, true)
-    if (!this._steeringDrain) {
-      this.cancel()
-    }
+    this._cutOff()
     return pending
+  }
+
+  /** Ends the turn for a steered message, which starts as soon as the agent has stopped. */
+  private _cutOff(): void {
+    if (this._steeringDrain) return
+    if (this._execution) this._execution.steered = true
+    this.cancel()
   }
 
   steerQueued(id = this._pendingSubmissions.find((pending) => pending.kind === 'user')?.id): boolean {
     const pending = this._queuedPrompt(id)
     if (!pending || this._closed) return false
-    this._queueHeld = false
     const { text, attachments } = pending.input
     const runs = isCommand(text) || this._skillsIn(text).length > 0
-    const steered = attachments.length === 0 && !runs && this._queueLiveSteering(readableText(text))
+    const live = attachments.length === 0 && !runs && this._queueLiveSteering(readableText(text))
     this._removePending([pending])
-    if (steered) {
+    if (live) {
       pending.resolve(undefined)
     } else {
-      this._pendingSubmissions.unshift(pending)
-      if (!this._steeringDrain) this.cancel()
+      this._insertSteered(pending)
+      this._cutOff()
     }
     this._emit()
-    this._startPendingSubmissions()
+    if (this._queueHeld) this.sendHeld()
+    else this._startPendingSubmissions()
     return true
   }
 
@@ -1003,9 +1013,23 @@ export class ChatController implements ChatControllerApi {
     this._pendingSubmissions.splice(0, this._pendingSubmissions.length, ...remaining)
   }
 
+  /** Steered messages go out first, in the order in which the user steered them. */
+  private _insertSteered(submission: PendingUserSubmission): void {
+    submission.steered = true
+    const first = this._pendingSubmissions.findIndex((pending) => pending.kind === 'peer' || !pending.steered)
+    this._pendingSubmissions.splice(first < 0 ? this._pendingSubmissions.length : first, 0, submission)
+  }
+
   private _insertBeforePeers(submissions: readonly PendingSubmission[]): void {
     const first = this._pendingSubmissions.findIndex((pending) => pending.kind === 'peer')
     this._pendingSubmissions.splice(first < 0 ? this._pendingSubmissions.length : first, 0, ...submissions)
+  }
+
+  /** The steered message came before the agent took the input of the turn, so the input goes out again before it. */
+  private _sendAgain(turnId: string, input: ChatInputWithAttachments): void {
+    this._completedTurns = this._completedTurns.filter((turn) => turn.id !== turnId)
+    const id = `queued-${nextSubmission++}`
+    this._pendingSubmissions.unshift({ kind: 'user', id, input, steered: true, resolve: () => {} })
   }
 
   /** The backend rolled the failed turn back, so the model no longer has the peer messages of that turn. */
@@ -1051,6 +1075,7 @@ export class ChatController implements ChatControllerApi {
     const presentationAbort = new AbortController()
     const execution: TurnExecution = {
       phase: 'running',
+      mode,
       projector,
       presentationAbort,
       ...(sent ? { sent } : {}),
@@ -1109,7 +1134,10 @@ export class ChatController implements ChatControllerApi {
       }
       projector.finish(next.value)
       if (mode === 'model' && next.value.stopReason !== 'cancelled') this._peersHeld = this._queueHeld = false
-      if (next.value.inputDropped) this._insertBeforePeers(execution.peers)
+      if (next.value.inputDropped) {
+        this._insertBeforePeers(execution.peers)
+        if (execution.steered && sent) this._sendAgain(turnId, sent)
+      }
       if (next.value.context || Object.keys(turnContext).length > 0) {
         this._context = { ...turnContext, ...next.value.context }
       }
@@ -1306,6 +1334,7 @@ export class ChatController implements ChatControllerApi {
 
   cancelAndRecall(): ChatInputWithAttachments | undefined {
     const execution = this._execution
+    if (execution && !this._queueHeld && this.steerQueued()) return undefined
     if (!execution) {
       const waiting = this._pendingSubmissions.filter((pending) => pending.kind === 'user').at(-1)
       if (waiting) this.removeQueuedPrompt(waiting.id)
@@ -1382,7 +1411,7 @@ export class ChatController implements ChatControllerApi {
         resolve,
       }
       if (priority) {
-        this._pendingSubmissions.unshift(pending)
+        this._insertSteered(pending)
       } else {
         this._pendingSubmissions.push(pending)
       }
@@ -1393,7 +1422,13 @@ export class ChatController implements ChatControllerApi {
 
   private _queueLiveSteering(input: SteeringInput): boolean {
     const execution = this._execution
-    if (!execution || !this._activeProjector || this._steeringDrain || !this._backend.queueSteering) {
+    if (
+      !execution ||
+      execution.mode === 'shell' ||
+      !this._activeProjector ||
+      this._steeringDrain ||
+      !this._backend.queueSteering
+    ) {
       return false
     }
     const projector = this._activeProjector
@@ -1436,6 +1471,7 @@ export class ChatController implements ChatControllerApi {
     if (consumed) {
       return true
     }
+    if (typeof input === 'string') projector.cancelTools()
     receipt = { input }
     this._pendingSteering.push(receipt)
     this._emit()
@@ -1488,7 +1524,7 @@ export class ChatController implements ChatControllerApi {
       }
     }
     this._insertBeforePeers(inputs.flatMap((input) => (typeof input === 'string' ? [] : [this._peerSubmission(input)])))
-    for (const input of [...inputs].reverse()) {
+    for (const input of inputs) {
       if (typeof input === 'string') void this._enqueueSubmission(input, true)
     }
   }
