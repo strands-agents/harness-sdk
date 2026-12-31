@@ -729,4 +729,136 @@ describe('Agent concurrent tool execution', () => {
 
     endToolCallSpan.mockRestore()
   })
+
+  // Regression test for #6429: concurrent tool execution must end every local tool trace at its own completion time.
+  it('ends every concurrent local tool trace with its own timing', async () => {
+    let now = 1000
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now)
+
+    try {
+      const toolA = new GatedTool('toolA')
+      const toolB = new GatedTool('toolB')
+      const agent = new Agent({
+        model: twoToolTurn(),
+        tools: [toolA, toolB],
+        printer: false,
+      })
+
+      let resolveToolADone!: () => void
+      const toolADone = new Promise<void>((resolve) => {
+        resolveToolADone = resolve
+      })
+      agent.addHook(AfterToolCallEvent, (event) => {
+        if (event.toolUse.toolUseId === 'a') resolveToolADone()
+      })
+
+      const invocation = agent.invoke('Go')
+
+      await Promise.all([toolA.started, toolB.started])
+
+      now = 1050
+      toolA.release()
+      await toolADone
+
+      now = 1150
+      toolB.release()
+      const result = await invocation
+
+      const toolTraces = (result.traces?.[0]?.children ?? []).filter((child) => child.name.startsWith('Tool:'))
+      expect(toolTraces).toEqual([
+        expect.objectContaining({
+          name: 'Tool: toolA',
+          startTime: 1000,
+          endTime: 1050,
+          duration: 50,
+          metadata: { toolUseId: 'a', toolName: 'toolA' },
+        }),
+        expect.objectContaining({
+          name: 'Tool: toolB',
+          startTime: 1000,
+          endTime: 1150,
+          duration: 150,
+          metadata: { toolUseId: 'b', toolName: 'toolB' },
+        }),
+      ])
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
+
+  it('ends both local tool traces when one concurrent tool interrupts while a sibling completes', async () => {
+    let now = 1000
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    let resolveToolAEnded!: () => void
+    const toolAEnded = new Promise<void>((resolve) => {
+      resolveToolAEnded = resolve
+    })
+    const originalEndToolCallSpan = Tracer.prototype.endToolCallSpan
+    const endSpy = vi.spyOn(Tracer.prototype, 'endToolCallSpan').mockImplementation(function (
+      this: Tracer,
+      span,
+      options
+    ) {
+      originalEndToolCallSpan.call(this, span, options)
+      if (!options?.toolResult) resolveToolAEnded()
+    })
+
+    try {
+      const toolB = new GatedTool('toolB')
+      let signalToolAStarted!: () => void
+      const toolAStarted = new Promise<void>((resolve) => {
+        signalToolAStarted = resolve
+      })
+      let interruptToolA!: () => void
+      const allowInterrupt = new Promise<void>((resolve) => {
+        interruptToolA = resolve
+      })
+      // eslint-disable-next-line require-yield
+      const toolA = createMockTool('toolA', async function* (context) {
+        signalToolAStarted()
+        await allowInterrupt
+        context.interrupt({ name: 'approve', reason: 'Approve toolA?' })
+        return new ToolResultBlock({ toolUseId: context.toolUse.toolUseId, status: 'success', content: [] })
+      })
+
+      const agent = new Agent({
+        model: twoToolTurn(),
+        tools: [toolA, toolB],
+        printer: false,
+      })
+
+      const invocation = agent.invoke('Go')
+      await Promise.all([toolAStarted, toolB.started])
+
+      now = 1040
+      interruptToolA()
+      await toolAEnded
+
+      now = 1120
+      toolB.release()
+      const result = await invocation
+
+      expect(result.stopReason).toBe('interrupt')
+      const toolTraces = (result.traces?.[0]?.children ?? []).filter((child) => child.name.startsWith('Tool:'))
+      expect(toolTraces).toEqual([
+        expect.objectContaining({
+          name: 'Tool: toolA',
+          startTime: 1000,
+          endTime: 1040,
+          duration: 40,
+          metadata: { toolUseId: 'a', toolName: 'toolA' },
+        }),
+        expect.objectContaining({
+          name: 'Tool: toolB',
+          startTime: 1000,
+          endTime: 1120,
+          duration: 120,
+          metadata: { toolUseId: 'b', toolName: 'toolB' },
+        }),
+      ])
+    } finally {
+      endSpy.mockRestore()
+      nowSpy.mockRestore()
+    }
+  })
 })
