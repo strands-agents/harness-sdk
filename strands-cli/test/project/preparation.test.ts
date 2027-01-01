@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   cachedPreparation,
+  dependenciesInstalled,
   executePreparation,
   preparationCacheState,
   preparationFailure,
@@ -342,6 +343,22 @@ describe('reusable project preparation', () => {
 
     expect((await cachedPreparation(marker, await preparationCacheState(plan))).dependencies).toBe(false)
   })
+
+  it.skipIf(process.platform === 'win32')(
+    'shouldReadNoSourceOrBuildOutputWhenItChecksTheDependencies',
+    async () => {
+      const project = await fixture(COUNTING_BUILD)
+      await executePreparation(await planProjectPreparation(project))
+      for (const unreadable of ['secret.ts', 'dist/secret.js'])
+        await writeFile(join(project.root, unreadable), '', { mode: 0o000 })
+
+      expect(await dependenciesInstalled(await planProjectPreparation(project))).toBe(true)
+
+      await writeFile(join(project.root, 'package.json'), '{"dependencies":{"fixture-package":"1.0.0"}}')
+      expect(await dependenciesInstalled(await planProjectPreparation(project))).toBe(false)
+    },
+    30000
+  )
 
   it('shouldRejectAReplacedPythonEnvironmentEvenWhenTheManifestsMatch', async () => {
     const root = await temporaryDirectory()
