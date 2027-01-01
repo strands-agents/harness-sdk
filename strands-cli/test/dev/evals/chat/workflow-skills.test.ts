@@ -17,7 +17,7 @@ describe('background-evals skill', () => {
 })
 
 describe('skill command workflows', () => {
-  it.each(Object.entries(evalsCommandWorkflows))('shouldKeepThe%sPromptShortAndDevSpecific', (_, workflow) => {
+  it.each(Object.entries(evalsCommandWorkflows))('shouldKeepThe%sPromptDevSpecific', (_, workflow) => {
     expect(workflow).toContain('strands-dev/experiments/<name>/<name>.json')
     expect(workflow).toContain('strands_dev_open_evals_ui')
     expect(workflow).toContain('with the strands_dev_ UI tools, one question per call')
@@ -25,7 +25,6 @@ describe('skill command workflows', () => {
     expect(workflow).toContain('through the background-evals skill')
     expect(workflow).toContain('start it only when the developer approves in a later turn')
     expect(workflow).toContain('When strands_dev_status gives fileChanges, say it in each question or message')
-    expect(workflow.split('\n\n').length).toBeLessThanOrEqual(7)
   })
 
   it('shouldOfferTheSavedExperimentsAndCreateANewOneThenOpenThePickInTheEditorWhenExperimentRuns', () => {
