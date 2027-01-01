@@ -18,8 +18,7 @@ import { UpdatePrompt } from './update.js'
 import { useTerminalSize } from './terminal-size.js'
 import { type SettingsUpdateStatus } from './chat/panel-state.js'
 import { ChatView } from './chat/view.js'
-import { type ComposerMemory } from './chat/composer-memory.js'
-import { isTypedText } from './chat/typing-guard.js'
+import { type ComposerMemory, isTypedText } from './chat/composer-memory.js'
 
 export interface McpTrustRequest {
   workspace: string

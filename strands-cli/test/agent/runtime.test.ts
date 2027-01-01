@@ -60,7 +60,7 @@ import * as providerDiscovery from '../../src/model/discovery.js'
 import * as projectWatch from '../../src/project/watch.js'
 import { parse, stringify } from 'smol-toml'
 
-import { fakeShutdown } from '../fixtures/fake-shutdown.js'
+import { fakeShutdown } from '../fixtures/chat-backend.js'
 import { SystemPromptRecordingModel, writeSessionWithSavedSystemPrompt } from '../fixtures/saved-system-prompt.js'
 
 let testSessionRoot = ''

@@ -4,9 +4,17 @@ import { resolve } from 'node:path'
 
 import { errorMessage } from '../terminal/text.js'
 import { terminateProcessTree } from '../terminal/process-tree.js'
-import { checkVoiceReadiness, type VoiceReadiness } from './voice-readiness.js'
-import { findUv, setupFailure, setupProgress, technicalDetail, UV_MISSING, voiceEnvironment } from './voice-setup.js'
-import { downloadUv } from './voice-uv.js'
+import {
+  checkVoiceReadiness,
+  type VoiceReadiness,
+  findUv,
+  setupFailure,
+  setupProgress,
+  technicalDetail,
+  UV_MISSING,
+  voiceEnvironment,
+  downloadUv,
+} from './voice-setup.js'
 
 // A first start downloads Python and packages. The limit restarts whenever uv reports progress.
 const DEFAULT_SETUP_TIMEOUT_MS = 600_000

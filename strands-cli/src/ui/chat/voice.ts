@@ -2,8 +2,8 @@ import type { ChatController } from './controller.js'
 import type { ChatPanelRow, ChatVoiceStore, NewChatPanel } from './types.js'
 import type { ChatTurn } from '../../agent/types.js'
 import { errorMessage } from '../../terminal/text.js'
-import type { VoiceReadiness } from '../../agent/voice-readiness.js'
-import { canDownloadUv } from '../../agent/voice-uv.js'
+import type { VoiceReadiness } from '../../agent/voice-setup.js'
+import { canDownloadUv } from '../../agent/voice-setup.js'
 import {
   VOICE_MODEL_OPTIONS,
   VOICE_PROVIDERS,

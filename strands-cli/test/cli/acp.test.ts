@@ -35,7 +35,7 @@ import type { ChatRunResult } from '../../src/agent/types.js'
 import { CliConfigStore } from '../../src/config/store.js'
 import { runPythonAcpServer } from '../../src/cli/acp-python.js'
 import { PythonBackend } from '../../src/project/python.js'
-import { fakeShutdown } from '../fixtures/fake-shutdown.js'
+import { fakeShutdown } from '../fixtures/chat-backend.js'
 import { startRemoteMcpServer } from '../fixtures/remote-mcp.js'
 
 function event(value: unknown): AgentStreamEvent {

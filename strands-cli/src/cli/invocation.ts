@@ -177,7 +177,7 @@ export async function pythonInvocationOptions(
   const [{ readMcpDefinitions }, { resolveSkillPaths }, { pythonMcpServer }] = await Promise.all([
     import('../agent/mcp.js'),
     import('../agent/skills.js'),
-    import('../project/python-mcp.js'),
+    import('../project/source.js'),
   ])
   const overrides = projectConfigOverrides({ ...args, session: undefined, memory: undefined, sessionId: undefined })
   if (overrides.agentConfig && Object.hasOwn(overrides.agentConfig, 'contextWindowLimit')) {

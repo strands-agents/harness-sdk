@@ -52,11 +52,10 @@ import {
   type MouseMoveState,
   type ScreenSelectionSegment,
 } from '../../terminal/mouse-input.js'
-import { setTerminalMouseMotion } from '../../terminal/terminal.js'
+import { setTerminalMouseMotion, runTerminalCommand } from '../../terminal/terminal.js'
 import { isCopyShortcut, useClipboard } from '../clipboard.js'
 import { openExternalUrl } from '../../terminal/open-url.js'
 import { openAgentProject } from '../../terminal/open-editor.js'
-import { runTerminalCommand } from '../../terminal/run-command.js'
 import { canUseNativePicker, chooseFiles } from '../../terminal/directory-picker.js'
 import {
   ChatView,
@@ -68,8 +67,7 @@ import {
   type QueuedPromptTarget,
 } from './view.js'
 import { useTranscriptScroll } from './transcript-scroll.js'
-import { isTypedText } from './typing-guard.js'
-import { ComposerMemory } from './composer-memory.js'
+import { isTypedText, ComposerMemory } from './composer-memory.js'
 import { agentGridLayout, revealAgentGridSelection, scrollAgentGridViewport } from '../panels/agents.js'
 import { panelModelId, type FooterAction } from '../footer.js'
 import {
