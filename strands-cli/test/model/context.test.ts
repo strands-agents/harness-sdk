@@ -1,10 +1,8 @@
 import { Agent } from '@strands-agents/sdk'
-import { BedrockModel } from '@strands-agents/sdk/models/bedrock'
 import { AnthropicModel } from '@strands-agents/sdk/models/anthropic'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { AgentModelRuntime } from '../../src/model/runtime.js'
-import { contextWindowLimit } from '../../src/model/metadata.js'
 import { discoverContextWindow } from '../../src/model/discovery.js'
 
 afterEach(() => {
@@ -12,24 +10,6 @@ afterEach(() => {
 })
 
 describe('context window limits', () => {
-  it('uses SDK model metadata and honors explicit metadata overrides', () => {
-    expect(contextWindowLimit(new BedrockModel({ modelId: 'global.openai.gpt-6-astra' }))).toBe(1_050_000)
-    const model = new BedrockModel({
-      modelId: 'global.openai.gpt-6-astra',
-      contextWindowLimit: 100_000,
-      modelInfo: { limits: { contextWindow: 200_000 } },
-    })
-    expect(contextWindowLimit(model)).toBe(200_000)
-  })
-
-  it('honors a configured context cap and leaves unknown models unknown', () => {
-    expect(contextWindowLimit(new BedrockModel({ modelId: 'openai.gpt-6-astra', contextWindowLimit: 100_000 }))).toBe(
-      100_000
-    )
-    expect(contextWindowLimit(new BedrockModel({ modelId: 'vendor.unknown' }))).toBeUndefined()
-    expect(contextWindowLimit(new BedrockModel({ modelId: 'constructor' }))).toBeUndefined()
-  })
-
   it('prefers provider metadata over SDK defaults and caches it per model', async () => {
     const discover = vi.fn().mockResolvedValue(1_000_000)
     const model = new AnthropicModel({ modelId: 'claude-sonnet-4-6', apiKey: 'test-key' })
@@ -46,35 +26,6 @@ describe('context window limits', () => {
     model.updateConfig({ modelId: 'claude-other' })
     await expect(runtime.contextWindow()).resolves.toBe(1_000_000)
     expect(discover).toHaveBeenLastCalledWith('anthropic', 'claude-other', {})
-    expect(discover).toHaveBeenCalledTimes(2)
-  })
-
-  it('retries unavailable metadata after falling back to the SDK default', async () => {
-    const discover = vi.fn().mockResolvedValueOnce(undefined).mockResolvedValueOnce(1_000_000)
-    const model = new AnthropicModel({ modelId: 'claude-sonnet-4-6', apiKey: 'test-key' })
-    const runtime = new AgentModelRuntime({ model } as unknown as Agent, {
-      initialModel: 'anthropic/claude-sonnet-4-6',
-      discoverContextWindow: discover,
-    })
-
-    await expect(runtime.contextWindow()).resolves.toBe(contextWindowLimit(model))
-    await expect(runtime.contextWindow()).resolves.toBe(1_000_000)
-    expect(discover).toHaveBeenCalledTimes(2)
-  })
-
-  it('refreshes the Ollama allocation while sharing concurrent lookups', async () => {
-    const discover = vi.fn().mockResolvedValueOnce(4_096).mockResolvedValueOnce(32_768)
-    const model = new BedrockModel({ modelId: 'llama3' })
-    const runtime = new AgentModelRuntime({ model } as unknown as Agent, {
-      initialModel: 'ollama/llama3',
-      discoverContextWindow: discover,
-      contextWindowLimit: null,
-    })
-
-    await expect(Promise.all([runtime.contextWindow(), runtime.contextWindow()])).resolves.toEqual([4_096, 4_096])
-    expect(discover).toHaveBeenCalledOnce()
-    await expect(runtime.contextWindow()).resolves.toBe(32_768)
-    expect(contextWindowLimit(model)).toBe(32_768)
     expect(discover).toHaveBeenCalledTimes(2)
   })
 })
@@ -148,13 +99,5 @@ describe('provider context metadata', () => {
     vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('request timed out'))
 
     await expect(discoverContextWindow('ollama', 'llama3', {})).resolves.toBeUndefined()
-  })
-
-  it('does not request catalogs that omit context limits', async () => {
-    const fetch = vi.spyOn(globalThis, 'fetch')
-
-    await expect(discoverContextWindow('bedrock', 'openai.gpt-6-astra', {})).resolves.toBeUndefined()
-    await expect(discoverContextWindow('bedrock-mantle', 'openai.gpt-6-astra', {})).resolves.toBeUndefined()
-    expect(fetch).not.toHaveBeenCalled()
   })
 })

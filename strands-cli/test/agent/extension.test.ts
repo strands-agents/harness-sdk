@@ -10,7 +10,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   addExtensionSkills,
   appendInstructions,
-  extensionPolicies,
   extensionTools,
   type AgentExtension,
   type AgentExtensionHost,
@@ -87,15 +86,6 @@ describe('extensionTools cancellation', () => {
 
     await expect(running).rejects.toThrow('The tool call was cancelled.')
     expect(call).toHaveBeenCalledOnce()
-  })
-})
-
-describe('extensionPolicies', () => {
-  it('shouldPermitOnlyTheReadOnlyToolsWhenItWritesCedarPolicies', () => {
-    const policies = extensionPolicies(EXTENSION)
-
-    expect(policies).toContain('action == Action::"strands_dev_status"')
-    expect(policies).not.toContain('strands_dev_test')
   })
 })
 

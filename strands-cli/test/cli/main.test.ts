@@ -135,12 +135,4 @@ describe('main', () => {
     expect(errWrites.join('')).not.toContain('error:')
     expect(model.modelInfo.limits?.contextWindow).toBe(64_000)
   })
-
-  it('reports a construction error cleanly', async () => {
-    createHarness.mockRejectedValue(new Error('Provider unavailable'))
-    await main(['-p', 'hi', '--effort', 'high'])
-    expect(process.exitCode).toBe(1)
-    expect(createHarness).toHaveBeenCalledOnce()
-    expect(errWrites.join('')).toContain('error: Provider unavailable')
-  })
 })

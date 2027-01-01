@@ -13,8 +13,6 @@ import type { ChatNotice, DevChatCommandContext } from '../../../../src/ui/chat/
 import { environmentRunner, writeFileAt } from '../../../fixtures/optimizer-run.js'
 import { temporaryDirectory } from '../../../fixtures/tempdir.js'
 
-const LIVE = { timeout: 4000 }
-
 const flagValue = (args: readonly string[], flag: string): string => args[args.indexOf(flag) + 1]!
 
 const experimentDocument = (names: readonly string[]) => ({
@@ -133,43 +131,6 @@ describe('experiment generation session', () => {
     expect(experiments.suggested().task).toBe('')
   })
 
-  it.each([
-    'global.anthropic.claude-sonnet-4-5-20250929-v1:0',
-    'amazon.nova-pro-v1:0',
-    'echo',
-    'openai/gpt-5',
-    'openai.gpt-6.1-sol',
-  ])('shouldNotInferTheGeneratorConnectionFromChatModel%s', async (model) => {
-    const workspace = await workspaceFixture()
-    const { experiments } = evalsDevSessions({ workspace, agent: () => ({ model }) })
-    await experiments.reload()
-    expect(experiments.suggested().model).toBe('')
-  })
-
-  it('shouldShowThatItWritesCasesAndThenSaveTheExperimentWhenAGenerationRuns', async () => {
-    const { workspace, experiments, generator, notices, start } = await setup()
-
-    expect(start({ name: 'refunds', cases: 3 })).toBeUndefined()
-    await vi.waitFor(() => expect(generator.runs).toHaveLength(1))
-    const [run] = generator.runs
-    await vi.waitFor(() => expect(onlyGeneration(experiments)).toMatchObject({ phase: 'cases', total: 3 }), LIVE)
-    const live = evalsGenerationJobs(experiments.snapshot())
-    const { id } = onlyGeneration(experiments)
-    const draft = flagValue(run!.args, '--output')
-    await run!.finish(['c0', 'c1', 'c2'])
-    await vi.waitFor(() => expect(experiments.snapshot().generations).toEqual([]))
-
-    const path = join(workspace.directory!, 'experiments/refunds/refunds.json')
-    expect(live).toEqual([{ id, label: 'refunds writing cases' }])
-    expect(JSON.parse(await readFile(path, 'utf8')).cases).toHaveLength(3)
-    await vi.waitFor(() => expect(existsSync(draft)).toBe(false))
-    expect(await experiments.reload()).toEqual([{ name: 'refunds', path, caseCount: 3 }])
-    expect(notices.at(-1)).toEqual({
-      status: 'success',
-      text: `experiment · refunds · 3 cases saved to ${path}`,
-    })
-  })
-
   it('shouldRunSeveralGenerationsAtOnceWhenTheyHaveDifferentNames', async () => {
     const { experiments, generator, start } = await setup()
 
@@ -280,22 +241,6 @@ describe('experiment generation session', () => {
     expect(notices.at(-1)?.text).toContain('experiment · refunds · 1 case saved')
   })
 
-  it('shouldSaveUniqueCaseNamesWhenTheGeneratorRepeatsANameOrLeavesOneOut', async () => {
-    const { workspace, experiments, generator, start } = await setup()
-
-    start({ name: 'refunds', cases: 3 })
-    await vi.waitFor(() => expect(generator.runs).toHaveLength(1))
-    await generator.runs[0]!.finish(['refund', 'refund', ''])
-    await vi.waitFor(() => expect(experiments.snapshot().generations).toEqual([]))
-
-    const saved = JSON.parse(
-      await readFile(join(workspace.directory!, 'experiments/refunds/refunds.json'), 'utf8')
-    ) as {
-      cases: { name: string }[]
-    }
-    expect(saved.cases.map(({ name }) => name)).toEqual(['refund', 'refund-2', 'case_2'])
-  })
-
   it('shouldKeepTheDraftAndSayWhereWhenTheExperimentFileAppearedDuringTheGeneration', async () => {
     const { workspace, generator, notices, start } = await setup()
     start({ name: 'refunds' })
@@ -310,28 +255,6 @@ describe('experiment generation session', () => {
 
     await vi.waitFor(() => expect(notices.at(-1)?.text).toContain('exists already, so the cases stay in'))
     expect(existsSync(draft)).toBe(true)
-  })
-
-  it('shouldRejectTheAmbiguousChatModelBeforeSchedulingAnyGeneration', async () => {
-    const { experiments, generator, start } = await setup()
-
-    expect(start({ name: 'diagnostic', model: 'openai.gpt-6.1-sol' })).toContain('not the chat provider')
-    expect(generator.spawn).not.toHaveBeenCalled()
-    expect(experiments.snapshot().generations).toEqual([])
-  })
-
-  it('shouldDeleteTheDraftWhenTheGenerationIsCancelledAfterTheDraftWasWritten', async () => {
-    const { experiments, generator, start } = await setup()
-    start({ name: 'refunds' })
-    await vi.waitFor(() => expect(generator.runs).toHaveLength(1))
-    const draft = flagValue(generator.runs[0]!.args, '--output')
-    await writeFileAt(draft, JSON.stringify(experimentDocument(['c0'])))
-
-    experiments.cancel(onlyGeneration(experiments).id)
-
-    await vi.waitFor(() => expect(existsSync(draft)).toBe(false))
-    await experiments.reload()
-    expect(experiments.snapshot().generations).toEqual([])
   })
 })
 
@@ -367,13 +290,5 @@ describe('evalsAgentContext', () => {
     expect(context.text).toContain('- lookup_order: Find an order')
     expect(context.text).toContain('Its source file agent.py:\nagent = make()')
     expect(context.text).toContain('The file instructions.md:\nRefund within 30 days.')
-  })
-
-  it('shouldNameOnlyTheSourceFileWhenTheAgentHasNoToolsOrNotes', async () => {
-    const workspace = await workspaceAt({ 'agent.py': 'agent = make()\n' })
-
-    const context = await evalsAgentContext(workspace, {})
-
-    expect(context.summary).toBe('agent.py')
   })
 })

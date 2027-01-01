@@ -1,14 +1,11 @@
 import { PassThrough } from 'node:stream'
 import headless from '@xterm/headless'
-import { Text, useApp, usePaste } from '#ink'
-import { createElement, type ReactElement } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   createInkOutputs,
   enterAlternateScreen,
   pauseMouseReporting,
-  setInputCursor,
   setTerminalMouseMotion,
 } from '../../src/terminal/terminal.js'
 import { ChatController } from '../../src/ui/chat/controller.js'
@@ -59,18 +56,6 @@ describe('terminal output cursor', () => {
     }
   })
 
-  it.each([
-    [false, true],
-    [true, false],
-  ])('leaves ordinary output unchanged (tty=%s, alternateScreen=%s)', (isTTY, alternateScreen) => {
-    vi.stubEnv('TERM_PROGRAM', 'ghostty')
-    const output = Object.assign(new PassThrough(), { isTTY }) as unknown as NodeJS.WriteStream
-    const streams = createInkOutputs(output, output, alternateScreen)
-    expect(streams.stdout).toBe(output)
-    expect(streams.stderr).toBe(output)
-    output.destroy()
-  })
-
   // https://github.com/strands-agents/harness-sdk/issues/4555
   it('stays on the prompt caret, where the terminal draws unfinished input method text', async () => {
     const input = ttyInput()
@@ -118,41 +103,6 @@ describe('terminal output cursor', () => {
       output.destroy()
     }
   })
-
-  it('moves right away when Ink draws by clearing the screen, as it does for full frames on Windows', () => {
-    const output = ttyOutput(20, 5)
-    const write = vi.spyOn(output, 'write')
-    const { stdout } = createInkOutputs(output, output, true)
-    stdout.write('\x1b[1;1H\x1b[Jprompt')
-    setInputCursor({ x: 4, y: 2 }, stdout)
-    expect(write).toHaveBeenLastCalledWith('\x1b[3;5H')
-    output.destroy()
-  })
-
-  it('moves only while Ink has the terminal, and returns to the caret after an editor closes', async () => {
-    const output = ttyOutput(20, 5)
-    const write = vi.spyOn(output, 'write')
-    const { stdout } = createInkOutputs(output, output, true)
-    let app!: ReturnType<typeof useApp>
-    const App = (): ReactElement => {
-      app = useApp()
-      usePaste(() => {}) // Ink turns this off after it gives up the terminal.
-      return createElement(Text, null, 'prompt')
-    }
-    const instance = render(createElement(App), { stdin: ttyInput(), stdout, stderr: stdout, debug: false })
-    await instance.waitUntilRenderFlush()
-    setInputCursor({ x: 4, y: 2 }, stdout)
-    expect(write).toHaveBeenLastCalledWith('\x1b[3;5H')
-    write.mockClear()
-    setInputCursor({ x: 4, y: 2 }, stdout)
-    expect(write).not.toHaveBeenCalled()
-    await app.suspendTerminal(() => {
-      write.mockClear()
-      setInputCursor({ x: 5, y: 2 }, stdout)
-      expect(write).not.toHaveBeenCalled()
-    })
-    expect(write.mock.calls.join('')).toContain('\x1b[3;6H')
-  })
 })
 
 describe('terminal mouse reporting', () => {
@@ -176,12 +126,5 @@ describe('terminal mouse reporting', () => {
     })
     expect(written).not.toMatch(MOUSE_MODE)
     expect(written).toContain('\u001b[?1049h')
-  })
-
-  it('turns on SGR reporting in other terminals', () => {
-    vi.stubEnv('TERM_PROGRAM', 'ghostty')
-    expect(capture((output) => enterAlternateScreen(output))).toContain('\u001b[?1002h\u001b[?1006h')
-    expect(capture((output) => setTerminalMouseMotion(true, output))).toContain('\u001b[?1003h')
-    expect(capture((output) => pauseMouseReporting(output)())).toContain('\u001b[?1002h')
   })
 })

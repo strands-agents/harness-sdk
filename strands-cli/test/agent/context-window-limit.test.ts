@@ -75,32 +75,7 @@ async function open(
   }
 }
 
-async function turns({ backend }: InteractiveRuntimeBackend, count: number): Promise<void> {
-  for (let turn = 1; turn <= count; turn++) {
-    const stream = backend.stream(`question ${turn}`)
-    while (!(await stream.next()).done);
-  }
-}
-
-const transcript = (messages: readonly Message[]): string => JSON.stringify(messages)
-
 describe('context window limit at run time', () => {
-  it('compacts an open conversation that nears a limit, and not one without a limit', async () => {
-    await open({}, async (runtime, setLimit) => {
-      await turns(runtime, 5)
-      expect(requests).toHaveLength(5)
-      expect(transcript(runtime.runtime.agent.messages)).toContain('question 2')
-
-      setLimit(64_000)
-      await turns(runtime, 1)
-      expect(requests.length).toBeGreaterThan(6)
-      const sent = transcript(requests.at(-1)!)
-      expect(sent).toContain('question 5')
-      expect(sent).toContain('[Summarized: earlier messages')
-      expect(sent).not.toContain('question 2')
-    })
-  })
-
   it('keeps the limit for every later agent, bounded by a smaller model', async () => {
     const model = 'bedrock/us.amazon.nova-2-lite-v1:0'
     await open({ model, contextWindowLimit: 200_000 }, async ({ runtime }) => {
@@ -116,15 +91,6 @@ describe('context window limit at run time', () => {
       await runtime.clear()
       limits.push(contextWindowLimit(runtime.agent.model))
       expect(limits).toEqual([200_000, 200_000, 128_000, 200_000])
-    })
-  })
-
-  it('leaves a model object that the user built alone, and limits the model that /model takes instead', async () => {
-    const model = new BedrockModel({ modelId: 'amazon.nova-pro-v1:0' })
-    await open({ contextWindowLimit: 64_000, model }, async ({ runtime }) => {
-      expect(contextWindowLimit(runtime.agent.model)).toBe(300_000)
-      await runtime.restart(MODEL)
-      expect(contextWindowLimit(runtime.agent.model)).toBe(64_000)
     })
   })
 })

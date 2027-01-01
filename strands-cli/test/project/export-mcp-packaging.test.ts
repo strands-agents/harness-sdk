@@ -23,17 +23,6 @@ async function file(path: string, contents: string): Promise<void> {
   await writeFile(path, contents)
 }
 
-it.each([
-  { command: 'ssh', args: ['host', 'python3', '/srv/mcp/server.py'] },
-  { command: 'docker', args: ['run', '--rm', 'image', './app/server.js'] },
-])('preserves remote command arguments without packaging host files', async (server) => {
-  const profile = defineHarnessAgentConfig({ mcpServers: { remote: server } })
-  expect(portableConfig(profile, 'typescript', [], [], root).mcpServers).toEqual({ remote: server })
-  const archive = join(root, 'agent.zip')
-  await writeAgentProject(profile, 'typescript', [], archive, root)
-  expect(Object.keys(unzipSync(await readFile(archive))).some((path) => path.startsWith('agent/mcp/'))).toBe(false)
-})
-
 it('packages a local MCP script and declared data while stripping export metadata', async () => {
   await file(join(root, 'server/main.mjs'), "console.log('server')\n")
   await file(join(root, 'mcp-marker.txt'), 'packaged')

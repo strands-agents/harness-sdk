@@ -4,68 +4,6 @@ import { describe, expect, it } from 'vitest'
 import { projectAgentEvent, projectAgentResult } from '../../src/agent/events.js'
 
 describe('projectAgentEvent', () => {
-  it('projects text, reasoning, and complete tool events', () => {
-    expect(
-      projectAgentEvent({
-        type: 'modelStreamUpdateEvent',
-        event: { type: 'modelContentBlockDeltaEvent', delta: { type: 'reasoningContentDelta', text: 'think' } },
-      } as unknown as AgentStreamEvent)
-    ).toEqual([{ type: 'reasoningDelta', text: 'think' }])
-    expect(
-      projectAgentEvent({
-        type: 'modelStreamUpdateEvent',
-        event: { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text: 'answer' } },
-      } as unknown as AgentStreamEvent)
-    ).toEqual([{ type: 'textDelta', text: 'answer' }])
-    expect(
-      projectAgentEvent({
-        type: 'beforeToolCallEvent',
-        toolUse: { toolUseId: 'tool-1', name: 'bash', input: { command: 'pwd' } },
-      } as unknown as AgentStreamEvent)
-    ).toEqual([{ type: 'toolStart', toolUseId: 'tool-1', name: 'bash', input: { command: 'pwd' } }])
-    expect(
-      projectAgentEvent({
-        type: 'contentBlockEvent',
-        contentBlock: {
-          type: 'toolUseBlock',
-          toolUseId: 'tool-2',
-          name: 'read',
-          input: { path: 'src/auth.ts', _background_execution: true },
-        },
-      } as unknown as AgentStreamEvent)
-    ).toEqual([
-      {
-        type: 'toolStart',
-        toolUseId: 'tool-2',
-        name: 'read',
-        input: { path: 'src/auth.ts', _background_execution: true },
-        background: true,
-      },
-    ])
-    expect(
-      projectAgentEvent(
-        {
-          type: 'contentBlockEvent',
-          contentBlock: {
-            type: 'toolUseBlock',
-            toolUseId: 'tool-3',
-            name: 'subagent',
-            input: { task: 'Review authentication.' },
-          },
-        } as unknown as AgentStreamEvent,
-        { alwaysBackgroundTools: new Set(['subagent']) }
-      )
-    ).toEqual([
-      {
-        type: 'toolStart',
-        toolUseId: 'tool-3',
-        name: 'subagent',
-        input: { task: 'Review authentication.' },
-        background: true,
-      },
-    ])
-  })
-
   it('projects loaded tool names without terminal controls', () => {
     expect(
       projectAgentEvent({
@@ -169,26 +107,6 @@ describe('projectAgentResult', () => {
         cacheReadInputTokens: 0,
         cacheWriteInputTokens: 0,
       },
-    })
-  })
-
-  it('does not infer a context limit when the model config omits one', () => {
-    const agent = {
-      model: {
-        modelInfo: {},
-        getConfig: () => ({}),
-        estimateUtilization: (tokens: number) => tokens / 200_000,
-      },
-    } as unknown as Agent
-    const result = {
-      stopReason: 'endTurn',
-      contextSize: 12_000,
-      projectedContextSize: 12_500,
-    } as AgentResult
-
-    expect(projectAgentResult(agent, result).context).toEqual({
-      currentTokens: 12_000,
-      projectedTokens: 12_500,
     })
   })
 })

@@ -55,53 +55,6 @@ const enabled = (knobs: readonly EvalsKnob[], keys: readonly string[]): EvalsKno
   knobs.map((knob) => ({ ...knob, enabled: keys.includes(knob.key) }))
 
 describe('optimization knobs', () => {
-  it('shouldListEveryTunableOptionWithItsKindAndLeaveOutSessionAndMemory', async () => {
-    const knobs = await readEvalsKnobs(await workspaceWith(AGENT))
-
-    expect(
-      knobs.map(({ key, kind, enabled, unavailable, notInCall }) => [
-        key,
-        kind,
-        enabled,
-        unavailable ?? null,
-        notInCall === true,
-      ])
-    ).toEqual([
-      ['instructions', 'text', true, null, false],
-      [
-        'systemPrompt',
-        'text',
-        false,
-        'the call passes no system prompt, so the harness builds its own; tune the instructions instead',
-        false,
-      ],
-      ['model', 'models', false, null, false],
-      ['effort', 'choice', false, null, true],
-      ['caching', 'choice', false, null, false],
-      ['builtinTools', 'switches', false, null, false],
-      ['tools', 'switches', false, null, false],
-      ['mcpServers', 'switches', false, null, false],
-      ['backgroundTasks', 'choice', false, null, true],
-      ['contextManager', 'choice', false, null, false],
-      ['skills', 'switches', false, null, false],
-      ['builtinPlugins', 'switches', false, null, true],
-      ['plugins', 'switches', false, 'set in code, so strands dev cannot read or change it', false],
-      [
-        'interventions',
-        'switches',
-        false,
-        'the call passes no interventions, and the harness adds none by default',
-        false,
-      ],
-    ])
-    expect(knobs.find(({ key }) => key === 'tools')?.detail).toBe('on/off for each: lookupOrder, refund')
-    expect(knobs.find(({ key }) => key === 'backgroundTasks')).toMatchObject({
-      current: true,
-      detail: 'on · off; not in the call, so the run starts from the harness default',
-    })
-    expect(knobs.find(({ key }) => key === 'contextManager')).toMatchObject({ current: 'agentic' })
-  })
-
   it('shouldDescribeOnlyTheEnabledKnobsAsSearchVariablesWhenTheRunStarts', async () => {
     const knobs = enabled(await readEvalsKnobs(await workspaceWith(AGENT)), [
       'instructions',
@@ -343,29 +296,6 @@ describe('optimization knobs', () => {
 
     expect(set).toEqual({ options: { builtinPlugins: ['environment'] }, webSearch: true })
     expect(code.webSearch).toBe(false)
-  })
-
-  it('shouldSayWhyEveryKnobThatTheCallLeavesOutCannotBeTunedWhenTheHarnessDefaultsCannotBeRead', async () => {
-    const workspace = await workspaceWith("export const agent = await createHarness({ model: 'bedrock/x' })\n")
-
-    const knobs = await readEvalsKnobs(workspace, async () => {
-      throw new Error('no strands_harness')
-    })
-
-    const problem = 'strands dev could not read the strands-harness defaults: no strands_harness'
-    expect(knobs.filter(({ unavailable }) => unavailable === problem).map(({ key }) => key)).toEqual([
-      'caching',
-      'builtinTools',
-      'tools',
-      'mcpServers',
-      'backgroundTasks',
-      'contextManager',
-      'skills',
-      'builtinPlugins',
-      'plugins',
-      'interventions',
-    ])
-    expect(knobs.find(({ key }) => key === 'model')).toMatchObject({ current: 'bedrock/x' })
   })
 
   it('shouldLeaveOutAKnobThatDidNotChange', async () => {

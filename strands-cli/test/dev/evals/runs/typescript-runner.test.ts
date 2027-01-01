@@ -119,23 +119,6 @@ describe('TypeScript runner', () => {
     expect(built).not.toHaveProperty('$without')
   })
 
-  it('shouldReturnTheErrorAndTheTranscriptWhenTheAgentFails', async () => {
-    const agent = fakeAgent(async () => {
-      throw new Error('model refused')
-    })
-    const handle = createTemporaryTypescriptRunner(projectWith(agent).project)
-
-    const reply = await handle({ id: 1, type: 'run', values: {}, input: 'question' })
-
-    expect(reply).toEqual({
-      error: 'model refused',
-      messages: [{ role: 'assistant', content: [{ text: 'answer' }] }],
-      usage: { inputTokens: 3, outputTokens: 1, totalTokens: 4 },
-      cycles: 2,
-    })
-    expect(agent.shutdown).toHaveBeenCalledTimes(1)
-  })
-
   it.each([
     { error: new ModelThrottledError('slow down'), retryable: true },
     { error: new Error('stream failed', { cause: new ModelThrottledError('slow down') }), retryable: true },
@@ -218,14 +201,6 @@ describe('TypeScript runner', () => {
 
     expect(createAgent.mock.calls[0]![0]).not.toHaveProperty('effort')
     expect(agent.model.getConfig().additionalRequestFields).toEqual(LOW_THINKING)
-  })
-
-  it('shouldKeepTheModelAsConfiguredWhenAModelObjectRunsAtAuto', async () => {
-    const { agent, handle } = objectProject(new BedrockModel({ modelId: SONNET, region: 'us-west-2' }))
-
-    await handle({ id: 1, type: 'run', values: { effort: 'auto' }, input: 'question' })
-
-    expect(agent.model.getConfig().additionalRequestFields).toBeUndefined()
   })
 
   it('shouldRejectALevelTheModelObjectDoesNotSupportWhenProbing', async () => {

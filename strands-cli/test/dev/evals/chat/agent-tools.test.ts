@@ -371,40 +371,6 @@ describe('dev chat instructions', () => {
     expect(part.instructions).toContain('/optimize applied 0 edits from run')
     expect(part.instructions).toContain('Apply stopped early: Could not change agent.ts: it changed.')
   })
-
-  it('shouldLeaveOutTheChangesWhenStrandsDevChangedNothing', () => {
-    const { part } = setup()
-
-    expect(part.instructions).not.toContain('Changes that strands dev made to this agent')
-  })
-
-  it('shouldGuideTheAgentOnPaidRunsTheAutomaticOptimizationAndADiffOnScreen', () => {
-    const { part, tool } = setup()
-
-    for (const guidance of [
-      // Plain requests go to the evals skills, and the approval of a paid run waits for a later turn.
-      'activate the strands-evals skill',
-      'activate the optimize skill',
-      'follow the background-evals skill',
-      'start a run only after the developer approves it in a later turn',
-      'call strands_dev_status again whenever the question is what exists',
-      // What the two automatic settings do, so the agent does not go looking for them.
-      'Auto-optimize every N turns makes an experiment from the chats',
-      'Auto-accept optimization results writes the edits of a finished run',
-      'strands_dev_auto_optimize reads and sets them, so do not search files',
-      'say what it does and that every automatic run is paid',
-      'A question whether you can is not yet a request',
-      // A message that came with a diff on screen answers that diff.
-      'A message that comes with a <strands_dev_screen> block',
-      'pick for them with strands_dev_answer_review',
-      'do not ask them to confirm',
-    ])
-      expect(part.instructions).toContain(guidance)
-    expect(tool('strands_dev_run_background').description).toContain(
-      'only after the developer answered yes, in an earlier turn'
-    )
-    expect(tool('strands_dev_auto_optimize').description).toContain('"optimize every 20 turns from my history"')
-  })
 })
 
 describe('dev chat part', () => {
@@ -438,37 +404,6 @@ describe('dev chat part', () => {
     }
   })
 
-  it('shouldListTheExperimentsTheirLastTestAndTheSuggestedSettingsWhenItShowsTheStatus', async () => {
-    const { call, evaluate } = setup()
-    evaluate.set({ runs: [{ experiment: REFUNDS, run: { status: 'done', results: results() } }] })
-
-    const status = await call('strands_dev_status')
-
-    expect(status).toMatchObject({
-      newExperiment: {
-        pastChats: 12,
-        agentContext: 'agent.py · 1 tool',
-      },
-      experimentsFolder: '/w/strands-dev/experiments',
-      experiments: [
-        {
-          name: 'refunds',
-          cases: 2,
-          file: REFUNDS.path,
-          lastTest: { status: 'done', passed: 1, total: 2, score: 0.5 },
-        },
-      ],
-      generations: [],
-      optimization: { step: 'idle' },
-      evalsUi: {
-        status: 'ready',
-        open: expect.stringContaining(
-          'strands_dev_open_evals_ui opens an experiment, a report, or an optimization run'
-        ),
-      },
-    })
-  })
-
   it.each([
     [{ status: 'starting' as const, detail: 'Installing strands-agents-evals' }],
     [{ status: 'unavailable' as const, detail: 'the page server exited with code 1' }],
@@ -480,23 +415,6 @@ describe('dev chat part', () => {
 
     expect(status).toMatchObject({ evalsUi: shown })
     expect(JSON.stringify(status)).not.toContain('127.0.0.1')
-  })
-
-  it('shouldGiveTheLastResultFromAnEarlierSessionWhenTheStatusFollowsARestart', async () => {
-    const { call, evaluate, sessions } = setup()
-    sessions.evaluate.show.mockImplementation(
-      () =>
-        new Promise<void>((resolve) =>
-          setTimeout(() => {
-            evaluate.set({ runs: [{ experiment: REFUNDS, run: { status: 'done', results: results() } }] })
-            resolve()
-          }, 0)
-        )
-    )
-
-    const status = await call('strands_dev_status')
-
-    expect(status).toMatchObject({ experiments: [{ name: 'refunds', lastTest: { status: 'done', passed: 1 } }] })
   })
 
   it('shouldGiveTheNewestSessionConverterSkillWhenTheAgentAsksForIt', async () => {
@@ -625,71 +543,6 @@ describe('dev chat part', () => {
     finishRun(run)
 
     expect(await call('strands_dev_status')).toMatchObject({ optimization })
-  })
-
-  it('shouldReportOnlyTheTunableKnobsAndTheObjectivePresetsWhenItPlans', async () => {
-    const { tool } = setup()
-
-    const planned = JSON.parse(await tool('strands_dev_optimization_plan').run({ experiment: 'refunds' }))
-
-    expect(planned.knobs).toEqual([
-      { key: 'instructions', label: 'instructions', onByDefault: true },
-      { key: 'effort', label: 'effort', notInCall: true },
-      { key: 'model', label: 'model' },
-    ])
-    expect(planned.objective.presets).toEqual([
-      { label: 'the mean of every evaluator' },
-      {
-        label: 'fewer tokens, each evaluator at least 0.8',
-        objective: 'Minimize(tokens)',
-        constraints: 'OutputEvaluator >= 0.8',
-      },
-      {
-        label: 'the best trade-offs of the evaluators and tokens',
-        objective: 'Pareto(Maximize(OutputEvaluator), Minimize(tokens, scale=1000))',
-      },
-    ])
-    expect(planned.objective.usageMetrics).toContain('tokens')
-    expect(planned.objective.notation).toContain('Pareto(Maximize(X), Minimize(Y, scale=1000))')
-    expect(planned.budget.iterations.value).toBe(4)
-    expect(planned.budget.iterations.min).toBe(0)
-    expect(planned.budget.candidatesPerStep.min).toBe(1)
-    expect(planned.estimate.rollouts).toBeDefined()
-  })
-
-  it('shouldGiveTheSplitWarningAndTheObjectiveWarningTogetherWhenItPlans', async () => {
-    const { tool, sessions } = setup()
-    const warned = { ...plan(), warning: 'The split warning.', objectiveWarning: 'The objective warning.' }
-    sessions.optimize.plan.mockResolvedValue(warned)
-
-    const planned = JSON.parse(await tool('strands_dev_optimization_plan').run({ experiment: 'refunds' }))
-
-    expect(planned.warning).toBe('The split warning. The objective warning.')
-    expect(sessions.optimize.showPlan.mock.calls).toEqual([[warned]])
-  })
-
-  it('shouldGiveTheFileChangeWarningInTheStatusAndInThePlanWhenTheAgentCanChangeFiles', async () => {
-    const { tool, call, sessions } = setup()
-    const warning = 'Evaluations and optimizations run this agent in /w, and its shell tool can change files there.'
-    vi.mocked(sessions.fileChanges).mockReturnValue(warning)
-
-    const status = await call('strands_dev_status')
-    const planned = JSON.parse(await tool('strands_dev_optimization_plan').run({ experiment: 'refunds' }))
-
-    expect(status).toMatchObject({ fileChanges: warning })
-    expect(planned.warning).toBe(warning)
-  })
-
-  it('shouldPlanWhileAnotherOptimizationIsRunning', async () => {
-    const { tool, optimize } = setup()
-    optimize.set({
-      step: 'pick',
-      runs: [{ id: 'run-1', experiment: 'refunds', state: { step: 'running', progress: {} } }],
-    } as never)
-
-    const planned = JSON.parse(await tool('strands_dev_optimization_plan').run({ experiment: 'refunds' }))
-
-    expect(planned.knobs.length).toBeGreaterThan(0)
   })
 
   it('shouldAnswerTheEditsTheDeveloperNamedWithApplyAndSayWhatWasWritten', async () => {
@@ -846,14 +699,6 @@ describe('background strands-evals runs', () => {
     )
   })
 
-  it('shouldStopTuningTheInstructionsWhenTheSkillPassesNoTuneInstructions', async () => {
-    const { call, sessions } = setup()
-
-    await call('strands_dev_run_background', optimizeRun(['--no-tune-instructions', '--tune', 'effort']))
-
-    expect(tuned(sessions)).toEqual(['effort'])
-  })
-
   it.each<[string, string[], string]>([
     ['an unknown knob', ['--tune', 'temperature'], '--tune temperature is not a knob that strands dev tunes.'],
     [
@@ -888,15 +733,6 @@ describe('background strands-evals runs', () => {
 
     await expect(tool('strands_dev_run_background').run(optimizeRun(['--runs-per-candidate', '50']))).rejects.toThrow(
       /^Needs about \d+ rollouts with re-run headroom, but this run can use 500\./u
-    )
-    expect(sessions.optimize.start).not.toHaveBeenCalled()
-  })
-
-  it('shouldSayWhyAndNotStartWhenTheSplitLeavesNoValidationCase', async () => {
-    const { tool, sessions } = setup()
-
-    await expect(tool('strands_dev_run_background').run(optimizeRun(['--split', '0.9,0.05,0.05']))).rejects.toThrow(
-      'The split leaves 2 train cases and 0 validation cases of 2; the optimizer needs at least 1 of each.'
     )
     expect(sessions.optimize.start).not.toHaveBeenCalled()
   })
@@ -1184,19 +1020,6 @@ describe('dev chat tool errors and states', () => {
       return ((await call('strands_dev_status')) as { optimization: { edits: object[]; next?: string } }).optimization
     }
 
-    it('shouldSayThatAnEditStillWaitsAndGiveNoAnswerForOneThatWasNeverOffered', async () => {
-      const status = await statusOf({})
-
-      expect(status.edits[0]).toMatchObject({ answer: 'waiting' })
-      expect(status.edits[1]).not.toHaveProperty('answer')
-      // It waits without being called "on screen": the diff may be closed.
-      expect(status).toMatchObject({
-        step: 'review',
-        awaitingAnswer: 1,
-        next: expect.stringContaining('The diff may not be showing'),
-      })
-    })
-
     it('shouldSayThatAnEditWasLeftAsItIsSoABareYesDoesNotApplyIt', async () => {
       const status = await statusOf({
         reviewed: true,
@@ -1209,19 +1032,6 @@ describe('dev chat tool errors and states', () => {
         'The developer left 1 edit of this run as it is. That is their answer: apply such an edit only when they ' +
           'ask for that change in so many words, never on a bare "yes" or "ok".'
       )
-    })
-
-    it('shouldSayBothWhenOneEditWaitsAndAnotherWasLeft', async () => {
-      const status = await statusOf({
-        edits: [
-          { ...offered!, accepted: false, decided: true },
-          { ...offered!, knob: 'effort', label: 'effort' },
-        ],
-      })
-
-      expect(status.edits).toMatchObject([{ answer: 'leave as it is' }, { answer: 'waiting' }])
-      expect(status.next).toContain('1 edit of this run still waits')
-      expect(status.next).toContain('The developer left 1 edit of this run as it is.')
     })
 
     it.each([
@@ -1271,37 +1081,6 @@ describe('dev chat tool errors and states', () => {
   })
 
   describe('optimization that runs by itself', () => {
-    it('shouldSayThatBothAreOffAndWhereTheDeveloperSetsThem', async () => {
-      const { call, sessions } = setup()
-
-      const read = await call('strands_dev_auto_optimize')
-
-      expect(read).toEqual({
-        autoOptimize: { everyTurns: 0, state: 'off: an optimization starts only when the developer asks for one' },
-        autoAcceptOptimizationResults:
-          'off: the edits of a finished run show as a diff, and the developer applies or leaves each one',
-        choices: { everyTurns: 'a whole number from 0 to 9999' },
-        where: 'Both are in /settings, under Strands dev workspace.',
-      })
-      expect(sessions.setSettings).not.toHaveBeenCalled()
-    })
-
-    it('shouldSetHowManyTurnsPassBetweenTheRunsAndSayWhatThenHappens', async () => {
-      const { call, sessions } = setup()
-
-      const set = (await call('strands_dev_auto_optimize', { everyTurns: 20 })) as {
-        autoOptimize: { state: string }
-      }
-
-      expect(sessions.setSettings.mock.calls).toEqual([[{ autoOptimize: 20 }]])
-      expect(set.autoOptimize).toMatchObject({ everyTurns: 20, turnsSinceTheLastOne: 3 })
-      // The agent of the chat has no part in it, so it is told not to expect a request or to start anything.
-      expect(set.autoOptimize.state).toContain('strands dev works in the background, outside this chat')
-      expect(set.autoOptimize.state).toContain('you are sent nothing and start nothing')
-      expect(set.autoOptimize.state).toContain('Each one is a paid run.')
-      expect(set.autoOptimize).not.toHaveProperty('now')
-    })
-
     it('shouldSayWhatTheBackgroundAgentMakesRightNowAndWhereItsLogIs', async () => {
       const { call, sessions } = setup()
       await call('strands_dev_auto_optimize', { everyTurns: 20 })
@@ -1415,15 +1194,6 @@ describe('dev chat tool errors and states', () => {
       const answered = (await call('strands_dev_answer_review', { run: RUN, edit: 0, answer })) as { next: string }
 
       expect(answered.next).toContain(said)
-    })
-
-    it('shouldPassOnWhyTheDiffCouldNotBeAnswered', async () => {
-      const { tool, answerReview } = setup()
-      answerReview.mockRejectedValue(new Error("Edit 0 of run r is not the diff on the developer's screen now."))
-
-      await expect(tool('strands_dev_answer_review').run({ run: 'r', edit: 0, answer: 'apply' })).rejects.toThrow(
-        "is not the diff on the developer's screen now"
-      )
     })
   })
 

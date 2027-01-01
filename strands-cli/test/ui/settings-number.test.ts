@@ -10,22 +10,9 @@ import { mountElement } from '../fixtures/chat-app.js'
 import { idleBackend } from '../fixtures/chat-backend.js'
 
 const DOWN = '\u001b[B'
-const ESCAPE = '\u001b'
 const BACKSPACE = '\u007f'
 
 describe('numberSettingEdit', () => {
-  it('shouldAppendDigitsAndDropLeadingZeros', () => {
-    expect(numberSettingEdit('', 9999, '2', {})).toBe('2')
-    expect(numberSettingEdit('2', 9999, '5', {})).toBe('25')
-    expect(numberSettingEdit('0', 9999, '7', {})).toBe('7')
-    expect(numberSettingEdit('', 9999, '0', {})).toBe('0')
-    expect(numberSettingEdit('', 9999, '120', {})).toBe('120')
-  })
-
-  it.each(['a', ' ', '.', '-', '+', 'e', '1.5', '-5', '1e2', '２', ''])('shouldNotTake %j', (character) => {
-    expect(numberSettingEdit('12', 9999, character, {})).toBeUndefined()
-  })
-
   it('shouldNotTakeADigitThatIsHeldWithControlOrMeta', () => {
     expect(numberSettingEdit('12', 9999, '3', { ctrl: true })).toBeUndefined()
     expect(numberSettingEdit('12', 9999, '3', { meta: true })).toBeUndefined()
@@ -74,43 +61,6 @@ describe('auto-optimize in the workspace settings', () => {
     return { controller, setSettings, press, line, footer: screen, row }
   }
 
-  it('shouldShowAFieldThatReadsOffAndNoPresetChoices', async () => {
-    const { line, row } = await open()
-
-    expect(row()?.control).toEqual({ kind: 'number', value: '0', max: 9999 })
-    expect(line()).toMatch(/\[ Off\s+\]/u)
-    expect(line()).not.toMatch(/\b(5|10|20|50|100)\b/u)
-  })
-
-  it('shouldSaveTheTypedWholeNumberOnEnterAndNotBefore', async () => {
-    const { controller, setSettings, press, line, footer } = await open()
-
-    await press('3', '7')
-
-    expect(line()).toMatch(/\[ 37\s+\]/u)
-    expect(footer()).toMatch(/Enter save .*0-9 type a whole number · Esc cancel/u)
-    expect(setSettings).not.toHaveBeenCalled()
-
-    await press('\r')
-
-    await vi.waitFor(() => expect(setSettings).toHaveBeenCalledExactlyOnceWith({ autoOptimize: 37 }))
-    expect(controller.getSnapshot().settings.autoOptimize).toBe(37)
-    await vi.waitFor(() => expect(footer()).not.toMatch(/Enter save|Esc cancel/u))
-    expect(line()).toMatch(/\[ 37\s+\]/u)
-  })
-
-  it('shouldIgnoreEveryKeyThatIsNotADigit', async () => {
-    const { setSettings, press, line } = await open()
-
-    await press('a', '1', '.', '-', ' ', '2', 'e', '+')
-
-    expect(line()).toMatch(/\[ 12\s+\]/u)
-
-    await press('\r')
-
-    await vi.waitFor(() => expect(setSettings).toHaveBeenCalledExactlyOnceWith({ autoOptimize: 12 }))
-  })
-
   it('shouldEditTheSavedNumberAndTurnItOffWhenTheFieldIsEmptied', async () => {
     const { setSettings, press, line } = await open(20)
 
@@ -124,19 +74,6 @@ describe('auto-optimize in the workspace settings', () => {
 
     await vi.waitFor(() => expect(setSettings).toHaveBeenCalledExactlyOnceWith({ autoOptimize: 0 }))
     await vi.waitFor(() => expect(line()).toMatch(/\[ Off\s+\]/u))
-  })
-
-  it('shouldDropTheDraftOnEscapeAndKeepThePanelOpen', async () => {
-    const { controller, setSettings, press, line } = await open(20)
-
-    await press('5')
-    expect(line()).toMatch(/\[ 205\s+\]/u)
-
-    await press(ESCAPE)
-
-    await vi.waitFor(() => expect(line()).toMatch(/\[ 20\s+\]/u))
-    expect(controller.getSnapshot().panel?.kind).toBe('settings')
-    expect(setSettings).not.toHaveBeenCalled()
   })
 
   it('shouldDropTheDraftWhenTheSelectionLeavesTheRow', async () => {

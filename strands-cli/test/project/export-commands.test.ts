@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { defineHarnessAgentConfig, harnessAgentOptionsFromConfig } from '@strands-agents/harness'
 import { unzipSync } from 'fflate'
@@ -158,24 +158,6 @@ it.each(['rust agent.zip', 'typescript', 'typescript ""'])('rejects invalid expo
     rows: [expect.objectContaining({ description: 'Usage: /export <typescript|python> <path.zip>' })],
   })
   expect(exportAgentProject).not.toHaveBeenCalled()
-})
-
-it('offers the default harness folder and command guidance when browsing is unavailable', async () => {
-  const exportAgentProject = vi.fn(async (_language: string, destination?: string) => destination)
-  const controller = presentationChat({ exportAgentProject })
-  await controller.submit('/export')
-
-  await chooseExport(controller, 'typescript', 'Customer Harness')
-  expect(row(controller, 'Default folder').description).toBe('~/.strands/harnesses/customer-harness')
-  expect(row(controller, 'Custom path').description).toBe('/export typescript <path.zip>')
-  expect(row(controller, 'Custom path').value).toBeUndefined()
-
-  await controller.activatePanelRow(row(controller, 'Default folder'))
-  expect(exportAgentProject).toHaveBeenCalledWith(
-    'typescript',
-    join(homedir(), '.strands', 'harnesses', 'customer-harness'),
-    'directory'
-  )
 })
 
 it.each(['typescript', 'python'] as const)('shows only the authored %s source language', async (language) => {

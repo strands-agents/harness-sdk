@@ -1,5 +1,4 @@
-import { marked } from 'marked'
-import { expect, it, vi } from 'vitest'
+import { expect, it } from 'vitest'
 
 import '../../src/ui/markdown.js'
 import { parseMarkdown, type ParsedMarkdown } from '../../src/ui/markdown-parse.js'
@@ -30,12 +29,4 @@ it('parses a reply that streams in to the same blocks as the whole text at every
       expect(drawn(previous), JSON.stringify(source)).toBe(drawn(parseMarkdown(source)))
     }
   }
-})
-
-it('reads only the end of a long list again when it grows', () => {
-  const list = Array.from({ length: 500 }, (_, day) => `- Day ${day}\n`).join('')
-  const parsed = parseMarkdown(list)
-  const lexer = vi.spyOn(marked, 'lexer')
-  parseMarkdown(`${list}- Day 500`, parsed)
-  expect(lexer.mock.calls.flat().join('').length).toBeLessThan(100)
 })

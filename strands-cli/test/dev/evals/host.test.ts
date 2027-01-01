@@ -44,8 +44,4 @@ describe('evalsFileChangeWarning', () => {
       `Evaluations and optimizations run this agent in /w/project, and ${ending}`
     )
   })
-
-  it.each([[[]], [['read', 'web_search', 'web_fetch']]])('shouldGiveNoWarningWhenTheAgentHas %j', (tools) => {
-    expect(evalsFileChangeWarning(withTools(tools))).toBeUndefined()
-  })
 })

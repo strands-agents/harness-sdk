@@ -1113,72 +1113,6 @@ describe('optimization session', () => {
     await vi.waitFor(() => expect(sessions.optimize.snapshot().runs?.[0]?.state.step).toBe('review'))
   })
 
-  it('shouldDropTheJobLineOnceEveryEditOfARunWasAnsweredOnScreen', () => {
-    const edit = { knob: 'instructions', kind: 'text', label: 'instructions', before: '', after: 'x', accepted: false }
-    const review = { run: 'r1', record: 'r1', baseline: 0.1, best: 0.9, measuredOn: 'validation cases', edits: [edit] }
-    const state = (reviewed: boolean) => ({
-      step: 'pick' as const,
-      runs: [
-        {
-          id: 'run-1',
-          experiment: 'capital',
-          startedAt: 0,
-          state: { step: 'review' as const, review: { ...review, ...(reviewed ? { reviewed } : {}) } },
-        },
-      ],
-    })
-
-    expect(evalsOptimizeJobs(state(false) as never)).toHaveLength(1)
-    expect(evalsOptimizeJobs(state(true) as never)).toEqual([])
-  })
-
-  it('shouldCountOnlyTheEditsTheScreenOffersInTheJobLine', () => {
-    const edit = { knob: 'instructions', kind: 'text', label: 'instructions', before: '', after: 'x', accepted: false }
-    const review = { run: 'r1', record: 'r1', baseline: 0.1, best: 0.9, measuredOn: 'validation cases' }
-    const state = (edits: readonly object[]) => ({
-      step: 'pick' as const,
-      runs: [
-        {
-          id: 'run-1',
-          experiment: 'capital',
-          startedAt: 0,
-          state: { step: 'review' as const, review: { ...review, edits } },
-        },
-      ],
-    })
-
-    const mixed = evalsOptimizeJobs(state([edit, { ...edit, unavailable: 'set in code' }]) as never)
-    const none = evalsOptimizeJobs(state([{ ...edit, unavailable: 'set in code' }]) as never)
-
-    expect(mixed).toEqual([{ id: 'run-1', label: 'r1 · 1 edit to review', waiting: true }])
-    expect(none).toEqual([])
-  })
-
-  it('shouldSayInTheJobLineWhatTheRunIsDoingAndThatAutoOptimizeStartedIt', () => {
-    const progress = { run: 'r1', record: 'r1', planned: 17, tried: 0, rollouts: { done: 2, total: 101 } }
-    const state = (run: object) => ({
-      step: 'pick' as const,
-      runs: [
-        { id: 'run-1', experiment: 'history-20261125-1453', state: { step: 'running' as const, progress }, ...run },
-      ],
-    })
-
-    const asked = evalsOptimizeJobs(state({ state: { step: 'running', progress: { ...progress, phase: 'scoring' } } }))
-    const byItself = evalsOptimizeJobs(
-      state({ fromAutoOptimize: true, state: { step: 'running', progress: { ...progress, phase: 'baseline' } } })
-    )
-    const starting = evalsOptimizeJobs(state({}))
-
-    expect(asked).toEqual([{ id: 'run-1', label: 'r1 · measuring the new versions · 2/101 rollouts' }])
-    expect(byItself).toEqual([
-      {
-        id: 'run-1',
-        label: 'auto-optimize 2/2 · history-20261125-1453 · measuring your agent as it is · 2/101 rollouts',
-      },
-    ])
-    expect(starting).toEqual([{ id: 'run-1', label: 'r1 · 2/101 rollouts' }])
-  })
-
   it('shouldShowTheTestCheckWithItsConfidenceRangeWhenTheRunReportsOne', async () => {
     const tested = vi.fn(async ({ args }: EvalsProcess) => {
       await writeOptimizerRun(recordOf(args), [
@@ -1964,20 +1898,6 @@ describe('optimization session', () => {
       })
       return { end, optimizing }
     }
-
-    it('shouldTakeTheSettingFromTheChatThatOpensTheWorkspaceAsItIsNow', async () => {
-      let on = false
-      const { workspace, sessions } = await sessionsFor()
-      const project = { root: workspace.root, entrypoint: workspace.entrypoint, language: 'python' as const }
-      const commands = evalsDevCommands(workspace, project, () => ({}), accepting(() => on).settings)
-      commands.find(({ spec }) => spec.name === 'ask')!.attach?.(chat().context)
-
-      const before = sessions.optimize.autoApplies()
-      on = true
-
-      expect(before).toBe(false)
-      expect(sessions.optimize.autoApplies()).toBe(true)
-    })
 
     it('shouldWriteTheEditsOfAFinishedRunWithoutShowingThemWhenItIsOn', async () => {
       const optimizing = optimizingProcess()

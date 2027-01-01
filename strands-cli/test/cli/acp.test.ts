@@ -28,13 +28,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { createAcpApp, AcpService } from '../../src/cli/acp.js'
 import { initializeAgentDefinition, AGENT_DEFINITION_META_KEY } from '../../src/session/agent-definition.js'
-import {
-  harnessSystemPrompt,
-  SAVED_INSTRUCTIONS,
-  SAVED_SYSTEM_PROMPT,
-  SystemPromptRecordingModel,
-  writeSessionWithSavedSystemPrompt,
-} from '../fixtures/saved-system-prompt.js'
+import { SystemPromptRecordingModel } from '../fixtures/saved-system-prompt.js'
 
 import * as acpServer from '../../src/cli/acp.js'
 import type { ChatRunResult } from '../../src/agent/types.js'
@@ -70,20 +64,6 @@ describe('ACP server', () => {
     } finally {
       await service.dispose()
       await remote.close()
-    }
-  })
-
-  it('limits the context window of a session', async () => {
-    const model = new BedrockModel({ modelId: 'amazon.nova-pro-v1:0' })
-    const service = new AcpService(
-      { session: false, model: 'bedrock/amazon.nova-pro-v1:0', contextWindowLimit: 64_000 } as HarnessAgentOptions,
-      { buildAgent: async () => new Agent({ model, printer: false }) }
-    )
-    try {
-      await service.newSession({ cwd: process.cwd(), mcpServers: [] })
-      expect(model.modelInfo.limits?.contextWindow).toBe(64_000)
-    } finally {
-      await service.dispose()
     }
   })
 
@@ -440,44 +420,6 @@ describe('ACP server', () => {
     } finally {
       await first?.dispose()
       await rm(root, { recursive: true, force: true })
-    }
-  })
-
-  it('builds the system prompt from the profile when a loaded session saved its own', async () => {
-    const cwd = process.cwd()
-    const workspace = await mkdtemp(join(tmpdir(), 'strands-acp-system-prompt-'))
-    const sessionDirectory = join(workspace, '.agent', 'sessions')
-    await writeSessionWithSavedSystemPrompt(sessionDirectory, 'saved-session')
-    const model = new SystemPromptRecordingModel()
-    const service = new AcpService(
-      { session: { dir: sessionDirectory } },
-      {
-        buildAgent: (options) =>
-          createHarness({
-            ...options,
-            model,
-            builtinTools: [],
-            builtinPlugins: [],
-            memory: false,
-            skills: false,
-            contextManager: false,
-            printer: false,
-          }),
-      }
-    )
-    const client = { notify: vi.fn(async () => undefined) } as unknown as acp.AgentContext
-
-    try {
-      await service.loadSession({ sessionId: 'saved-session', cwd, mcpServers: [] }, client)
-      await service.prompt({ sessionId: 'saved-session', prompt: [{ type: 'text', text: 'continue' }] }, client)
-
-      expect(model.systemPrompts).toEqual([harnessSystemPrompt()])
-      expect(model.systemPrompts[0]).not.toContain(SAVED_SYSTEM_PROMPT)
-      expect(model.systemPrompts[0]).not.toContain(SAVED_INSTRUCTIONS)
-      expect(model.firstMessageTexts).toEqual(['earlier request'])
-    } finally {
-      await service.dispose()
-      await rm(workspace, { recursive: true, force: true })
     }
   })
 

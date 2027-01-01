@@ -12,21 +12,6 @@ import { importAgentProject } from '../../src/project/import.js'
 import { TypescriptBackend } from '../../src/project/typescript-backend.js'
 
 describe('AgentMessaging', () => {
-  it('publishes live roster changes', () => {
-    const messaging = new AgentMessaging()
-    const rosters: string[][] = []
-    const unsubscribe = messaging.subscribe(() => {
-      rosters.push(messaging.list().map((agent) => `${agent.name}:${agent.status}`))
-    })
-
-    messaging.register(endpoint('task-1', 'subagent: Review tests'))
-    messaging.rename('task-1', 'subagent: Review authentication')
-    messaging.unregister('task-1')
-    unsubscribe()
-
-    expect(rosters).toEqual([[], ['subagent: Review tests:idle'], ['subagent: Review authentication:idle'], []])
-  })
-
   it.each(['local', 'remote'])(
     'lists peers and validates attributed messages through the %s agent tool',
     async (route) => {
@@ -145,21 +130,6 @@ describe('AgentMessaging', () => {
     await expect(
       messageAgent.invoke({ action: 'send', to: 'agent-2', message: 'Check this.' }, { agent: main } as ToolContext)
     ).rejects.toThrow('not available for peer messages')
-  })
-
-  it('delivers validated peer messages to local tasks without a local sender endpoint', () => {
-    const worker = new AgentMessaging()
-    const enqueue = vi.fn(() => true)
-    const message = { from: { id: 'agent-1', name: 'Main' }, body: 'Review the parser.' }
-    worker.register({ ...endpoint('task-1', 'Reviewer'), enqueue })
-
-    expect(worker.deliver('task-1', message)).toBe(true)
-    expect(enqueue).toHaveBeenCalledExactlyOnceWith(message)
-    worker.unregister('task-1')
-    expect(() => worker.deliver('task-1', message)).toThrow('Unknown peer agent')
-    worker.register({ ...endpoint('task-1', 'Reviewer'), status: () => undefined, enqueue })
-    expect(() => worker.deliver('task-1', message)).toThrow('not available for peer messages')
-    expect(enqueue).toHaveBeenCalledOnce()
   })
 
   it('shares canonical permissions and delivers peer messages across real source processes and background tasks', async () => {

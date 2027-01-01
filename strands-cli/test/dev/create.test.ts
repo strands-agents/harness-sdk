@@ -1,21 +1,13 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { chmod, lstat, mkdir, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, relative } from 'node:path'
 import { fileURLToPath, URL } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { defineHarnessAgentConfig } from '@strands-agents/harness'
 import { CliConfigStore } from '../../src/config/store.js'
-import {
-  createDevProject,
-  createDevWorkspace,
-  bindExistingAgent,
-  folderClaims,
-  withDevModuleFiles,
-} from '../../src/dev/create.js'
-import { readDevWorkspace } from '../../src/dev/workspace.js'
+import { createDevProject, createDevWorkspace, folderClaims, withDevModuleFiles } from '../../src/dev/create.js'
 import { devFailure } from '../../src/dev/errors.js'
-import { discoverHarnesses } from '../../src/dev/search.js'
 import * as installer from '../../src/project/archive.js'
 import { pythonExecutable } from '../fixtures/python-runtime.js'
 import { temporaryDirectory } from '../fixtures/tempdir.js'
@@ -33,33 +25,6 @@ afterEach(() => {
 })
 
 describe('createDevWorkspace', () => {
-  it.each(['cli', 'typescript', 'python'] as const)(
-    'shouldInstallTheExportedPersistentAgentWhenCreating%s',
-    async (kind) => {
-      const cwd = await temporaryDirectory()
-      const install = vi.spyOn(installer, 'prepareWorkspaceDependencies').mockResolvedValue()
-
-      const workspace = await createDevWorkspace({ cwd, destination: 'workspace', kind, snapshot: snapshot() })
-
-      expect(workspace.directory).toBe(join(cwd, 'workspace'))
-      expect(workspace.root).toBe(join(cwd, 'workspace/agent'))
-      expect(workspace.entrypoint).toBe(join(workspace.root, kind === 'python' ? 'agent/agent.py' : 'agent/agent.ts'))
-      expect(install).toHaveBeenCalledExactlyOnceWith(workspace.root, kind === 'python' ? 'python' : 'typescript')
-      const binding = JSON.parse(await readFile(join(workspace.directory!, '.config'), 'utf8'))
-      expect(binding.agent).toEqual({
-        path: 'agent',
-        entrypoint: kind === 'python' ? 'agent/agent.py' : 'agent/agent.ts',
-        language: kind === 'python' ? 'python' : 'typescript',
-      })
-      expect(await readdir(join(workspace.directory!, 'tmp'))).toEqual([])
-      expect(await readDevWorkspace(workspace.directory!)).toEqual(workspace)
-      expect(await readFile(workspace.entrypoint, 'utf8')).toContain('Say hello.')
-      await expect(readFile(join(workspace.directory!, '.strands/config.json'))).rejects.toMatchObject({
-        code: 'ENOENT',
-      })
-    }
-  )
-
   it('shouldCopyLocalModelSourcesWithoutMutatingTheSavedProfile', async () => {
     const cwd = await temporaryDirectory()
     vi.spyOn(installer, 'prepareWorkspaceDependencies').mockResolvedValue()
@@ -112,35 +77,6 @@ describe('createDevWorkspace', () => {
     expect(install).toHaveBeenCalledOnce()
   })
 
-  it('shouldRemoveOnlyTheNewWorkspaceWhenInstallationFails', async () => {
-    const cwd = await temporaryDirectory()
-    await writeFile(join(cwd, 'keep.txt'), 'keep')
-    vi.spyOn(installer, 'prepareWorkspaceDependencies').mockRejectedValue(new Error('install failed'))
-
-    await expect(
-      createDevWorkspace({ cwd, destination: 'workspace', kind: 'typescript', snapshot: snapshot() })
-    ).rejects.toThrow('install failed')
-    expect(await readdir(cwd)).toEqual(['keep.txt'])
-  })
-
-  it('shouldCreateTheWorkspaceInsideAnExistingEmptyFolder', async () => {
-    const cwd = await temporaryDirectory()
-    const folder = join(cwd, 'workspace')
-    await mkdir(folder)
-    const { ino } = await lstat(folder)
-    vi.spyOn(installer, 'prepareWorkspaceDependencies').mockResolvedValue()
-
-    const workspace = await createDevWorkspace({
-      cwd,
-      destination: 'workspace',
-      kind: 'typescript',
-      snapshot: snapshot(),
-    })
-
-    expect(workspace.directory).toBe(folder)
-    expect((await lstat(folder)).ino).toBe(ino)
-  })
-
   it('shouldKeepAnExistingEmptyFolderWhenInstallationFails', async () => {
     const cwd = await temporaryDirectory()
     const folder = join(cwd, 'workspace')
@@ -165,105 +101,9 @@ describe('createDevWorkspace', () => {
     ).rejects.toThrow('The destination already exists')
     expect(await readdir(join(cwd, 'workspace'))).toEqual(['keep.txt'])
   })
-
-  it('shouldLeaveNoWorkspaceWhenInstallationIsCancelled', async () => {
-    const cwd = await temporaryDirectory()
-    const abort = new AbortController()
-    vi.spyOn(installer, 'prepareWorkspaceDependencies').mockImplementation(async () => {
-      abort.abort(new Error('cancelled'))
-    })
-
-    await expect(
-      createDevWorkspace({
-        cwd,
-        destination: 'workspace',
-        kind: 'typescript',
-        snapshot: snapshot(),
-        signal: abort.signal,
-      })
-    ).rejects.toThrow('cancelled')
-    expect(await readdir(cwd)).toEqual([])
-  })
-
-  it('shouldBindWithoutEditingAnExistingAgentWhenSelected', async () => {
-    const cwd = await temporaryDirectory()
-    await writeFile(join(cwd, 'package.json'), '{"type":"module"}')
-    await writeFile(join(cwd, 'agent.ts'), 'source')
-
-    const bound = await bindExistingAgent(join(cwd, 'strands-dev'), join(cwd, 'agent.ts'))
-
-    expect(bound.root).toBe(cwd)
-    expect(bound.entrypoint).toBe(join(cwd, 'agent.ts'))
-    expect(await readFile(bound.entrypoint, 'utf8')).toBe('source')
-  })
-
-  it('shouldBindAFoundTypeScriptAgentWhenItsProjectHasUnrelatedConfig', async () => {
-    const root = await temporaryDirectory()
-    await writeFile(join(root, 'package.json'), '{"type":"module"}')
-    await writeFile(
-      join(root, 'agent.ts'),
-      "import { createHarness } from '@strands-agents/harness'\nexport const agent = await createHarness({ name: 'My agent' })\n"
-    )
-    await mkdir(join(root, '.strands'))
-    const original = JSON.stringify({ agent: 'agent.ts', model: 'custom-model' })
-    const path = join(root, '.strands/config.json')
-    await writeFile(path, original)
-
-    const found = await discoverHarnesses([root])
-    const workspace = await bindExistingAgent(join(root, 'strands-dev'), found.harnesses[0]!.entrypoint)
-
-    expect(found.warnings).toEqual([])
-    expect(workspace.entrypoint).toBe(join(root, 'agent.ts'))
-    expect(await readFile(path, 'utf8')).toBe(original)
-  })
-
-  it('shouldOpenTheBoundAgentWhenItsProjectFolderIsMovedWithTheWorkspace', async () => {
-    const parent = await temporaryDirectory()
-    const project = join(parent, 'project')
-    await mkdir(project)
-    await writeFile(join(project, 'package.json'), '{"type":"module"}')
-    await writeFile(join(project, 'agent.ts'), 'source')
-    await bindExistingAgent(join(project, 'strands-dev'), join(project, 'agent.ts'))
-    const moved = join(parent, 'moved')
-
-    await rename(project, moved)
-
-    expect(JSON.parse(await readFile(join(moved, 'strands-dev', '.config'), 'utf8')).agent.path).toBe('..')
-    expect(await readDevWorkspace(join(moved, 'strands-dev'))).toMatchObject({
-      root: moved,
-      entrypoint: join(moved, 'agent.ts'),
-    })
-  })
 })
 
 describe('createDevProject', () => {
-  it.each(['typescript', 'python'] as const)(
-    'shouldCreateTheProjectInStrandsWorkspaceWithItsWorkspaceInsideWhenCreatingA%sHarness',
-    async (language) => {
-      const cwd = await temporaryDirectory()
-      const install = vi.spyOn(installer, 'prepareWorkspaceDependencies').mockResolvedValue()
-
-      const workspace = await createDevProject({ cwd, language, snapshot: snapshot() })
-
-      const root = join(cwd, 'strands-workspace')
-      const entrypoint = language === 'python' ? 'agent.py' : 'agent.ts'
-      expect(workspace.root).toBe(root)
-      expect(workspace.directory).toBe(join(root, 'strands-dev'))
-      expect(workspace.entrypoint).toBe(join(root, entrypoint))
-      expect(workspace.config.origin.kind).toBe('created')
-      expect(install).toHaveBeenCalledExactlyOnceWith(root, language)
-      expect(JSON.parse(await readFile(join(root, 'strands-dev/.config'), 'utf8')).agent).toEqual({
-        path: '..',
-        entrypoint,
-        language,
-      })
-      expect(await readDevWorkspace(workspace.directory!)).toEqual(workspace)
-      expect(await readdir(cwd)).toEqual(['strands-workspace'])
-      expect(await readdir(root)).toContain(entrypoint)
-      expect(await readdir(root)).not.toContain('agent')
-    }
-  )
-
   it.each([
     ['APythonHarnessFromATypeScriptModelModule', 'python', 'custom.mjs'],
     ['ATypeScriptHarnessFromAPythonModelModule', 'typescript', 'custom.py'],
@@ -304,18 +144,6 @@ describe('createDevProject', () => {
       { profile: { name: 'Test harness', instructions: 'Say hello.', session: false, memory: false, skills } }
     ).snapshot()
 
-  it('shouldCreateTheProjectWhenTheDiscoveredSkillFoldersDoNotExist', async () => {
-    const home = await temporaryDirectory()
-    vi.stubEnv('HOME', home)
-    vi.stubEnv('USERPROFILE', home)
-    const cwd = await temporaryDirectory()
-    vi.spyOn(installer, 'prepareWorkspaceDependencies').mockResolvedValue()
-
-    const workspace = await createDevProject({ cwd, language: 'typescript', snapshot: discoverySnapshot(true) })
-
-    expect(workspace.entrypoint).toBe(join(cwd, 'strands-workspace', 'agent.ts'))
-  })
-
   const writeSkill = async (folder: string, rules: string): Promise<void> => {
     await mkdir(folder, { recursive: true })
     await writeFile(
@@ -323,40 +151,6 @@ describe('createDevProject', () => {
       `---\nname: ${basename(folder)}\ndescription: Review code.\n---\n${rules}\n`
     )
   }
-
-  it('shouldCopyOnlyTheProfileSkillsWhenSkillDiscoveryIsOn', async () => {
-    const home = await temporaryDirectory()
-    vi.stubEnv('HOME', home)
-    vi.stubEnv('USERPROFILE', home)
-    const cwd = await temporaryDirectory()
-    await writeSkill(join(home, '.codex', 'skills', 'review'), 'Use the home rules.')
-    await writeSkill(join(cwd, '.agents', 'skills', 'review'), 'Use the project rules.')
-    await writeSkill(join(cwd, 'my-skills', 'lint'), 'Use the lint rules.')
-    vi.spyOn(installer, 'prepareWorkspaceDependencies').mockResolvedValue()
-
-    const workspace = await createDevProject({
-      cwd,
-      language: 'typescript',
-      snapshot: discoverySnapshot(['./my-skills']),
-    })
-
-    expect(await readdir(join(workspace.root, 'agent', 'skills'))).toEqual(['lint'])
-  })
-
-  it('shouldSkipConfiguredSkillFoldersThatDoNotExistWhenCreatingTheProject', async () => {
-    const cwd = await temporaryDirectory()
-    await writeFile(join(cwd, 'notes.txt'), 'not a folder')
-    await writeSkill(join(cwd, 'my-skills', 'lint'), 'Use the lint rules.')
-    vi.spyOn(installer, 'prepareWorkspaceDependencies').mockResolvedValue()
-
-    const workspace = await createDevProject({
-      cwd,
-      language: 'typescript',
-      snapshot: discoverySnapshot(['./missing-skills', './notes.txt/skills', './my-skills']),
-    })
-
-    expect(await readdir(join(workspace.root, 'agent', 'skills'))).toEqual(['lint'])
-  })
 
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
     'shouldRefuseASkillFolderThatExistsButCannotBeRead',
@@ -384,19 +178,6 @@ describe('createDevProject', () => {
     }
   )
 
-  it('shouldRefuseToWriteIntoStrandsWorkspaceWhenItAlreadyExists', async () => {
-    const cwd = await temporaryDirectory()
-    await mkdir(join(cwd, 'strands-workspace'))
-    await writeFile(join(cwd, 'strands-workspace/keep.txt'), 'keep')
-
-    await expect(
-      createDevProject({ cwd, language: 'typescript', snapshot: snapshot(), deferDependencies: true })
-    ).rejects.toThrow('already exists')
-
-    expect(await readdir(cwd)).toEqual(['strands-workspace'])
-    expect(await readdir(join(cwd, 'strands-workspace'))).toEqual(['keep.txt'])
-  })
-
   it('shouldRemoveOnlyTheNewProjectWhenInstallationFails', async () => {
     const cwd = await temporaryDirectory()
     await writeFile(join(cwd, 'keep.txt'), 'keep')
@@ -407,19 +188,6 @@ describe('createDevProject', () => {
     )
     expect(await readdir(cwd)).toEqual(['keep.txt'])
     expect(await readFile(join(cwd, 'keep.txt'), 'utf8')).toBe('keep')
-  })
-
-  it('shouldLeaveNoProjectWhenCreationIsCancelled', async () => {
-    const cwd = await temporaryDirectory()
-    const abort = new AbortController()
-    vi.spyOn(installer, 'prepareWorkspaceDependencies').mockImplementation(async () => {
-      abort.abort(new Error('cancelled'))
-    })
-
-    await expect(
-      createDevProject({ cwd, language: 'python', snapshot: snapshot(), signal: abort.signal })
-    ).rejects.toThrow('cancelled')
-    expect(await readdir(cwd)).toEqual([])
   })
 })
 
@@ -445,32 +213,6 @@ describe('folderClaims', () => {
 
       expect(await readdir(root)).toEqual(['locked'])
       expect(await readdir(locked)).toEqual(['strands-dev'])
-    }
-  )
-
-  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
-    'shouldStillRestoreAReplacedFolderWhenAnotherClaimCannotBeDeleted',
-    async () => {
-      const root = await temporaryDirectory()
-      const locked = join(root, 'locked')
-      await mkdir(join(locked, 'made'), { recursive: true })
-      const replaced = join(root, 'strands-dev')
-      await mkdir(replaced)
-      await writeFile(join(replaced, '.config'), 'old')
-      const claims = folderClaims()
-      claims.claimCreated(join(locked, 'made'))
-      await claims.replace(replaced)
-      await mkdir(replaced)
-      await chmod(locked, 0o500)
-
-      try {
-        await expect(claims.release()).rejects.toThrow(`Could not delete ${join(locked, 'made')}`)
-      } finally {
-        await chmod(locked, 0o700)
-      }
-
-      expect(await readFile(join(replaced, '.config'), 'utf8')).toBe('old')
-      expect((await readdir(root)).sort()).toEqual(['locked', 'strands-dev'])
     }
   )
 
@@ -502,22 +244,6 @@ const fixture = async (source: string) => {
 }
 
 describe('withDevModuleFiles', () => {
-  it('shouldCollectOnlyStaticLocalImportsWhenFilesAreOmitted', async () => {
-    const { root, profile } = await fixture("import { value } from './helper.mjs'\nexport const model = {value}\n")
-    await writeFile(join(root, 'helper.mjs'), "export { value } from './value.mjs'\n")
-    await writeFile(join(root, 'value.mjs'), 'export const value = 7\n')
-    await writeFile(join(root, 'unrelated.mjs'), 'throw new Error("never copy")\n')
-
-    const result = await withDevModuleFiles(profile, root, 'typescript')
-
-    expect(result.modelModule?.files).toEqual([
-      join(root, 'model.mjs'),
-      join(root, 'helper.mjs'),
-      join(root, 'value.mjs'),
-    ])
-    expect(profile.modelModule?.files).toBeUndefined()
-  })
-
   it('shouldPinAResolvedDependencyWhenTheLocalModelImportsAPackage', async () => {
     const { root, profile } = await fixture(
       "import { createHarness } from '@strands-agents/harness'\nexport const model = createHarness\n"

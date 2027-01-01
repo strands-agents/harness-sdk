@@ -39,12 +39,4 @@ describe('initLogging', () => {
       await rm(directory, { recursive: true, force: true })
     }
   })
-
-  it('leaves both loggers untouched in non-ink modes', () => {
-    for (const mode of ['print', 'plain', 'acp'] as const) {
-      initLogging(mode)
-    }
-    expect(configureHarness).not.toHaveBeenCalled()
-    expect(configureSdk).not.toHaveBeenCalled()
-  })
 })

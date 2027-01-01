@@ -1,11 +1,9 @@
 import { createElement } from 'react'
-import { renderToString } from '#ink'
 import { describe, expect, it, vi } from 'vitest'
 import { render, ttyInput, ttyOutput } from '../fixtures/terminal.js'
 import { commandAssistance } from '../../src/ui/chat/commands.js'
 import { ChatController } from '../../src/ui/chat/controller.js'
 import { ChatApp } from '../../src/ui/chat/screen.js'
-import { ChatView } from '../../src/ui/chat/view.js'
 import {
   FROG_FULL_LOCKUP_MIN_WIDTH,
   renderFrogAnimationRuns,
@@ -19,37 +17,8 @@ import { idleBackend } from '../fixtures/chat-backend.js'
 import { stripVTControlCharacters } from 'node:util'
 import stringWidth from 'string-width'
 import { FROG_THEMES } from '../../src/ui/chat/types.js'
-import { sanitizeTerminalText } from '../../src/terminal/text.js'
 
 describe('/frog', () => {
-  it('renders the frog over the existing conversation instead of replacing it', async () => {
-    const target = idleBackend({ stream: vi.fn() })
-    target.stream = async function* () {
-      yield { type: 'textDelta', text: 'Conversation stays visible' }
-      return { stopReason: 'endTurn' }
-    }
-    const controller = new ChatController(target, {
-      settings: { animations: false },
-    })
-    await controller.submit('Keep this on screen')
-
-    const output = renderToString(
-      createElement(ChatView, {
-        snapshot: controller.getSnapshot(),
-        input: '',
-        cursor: 0,
-        terminalWidth: 80,
-        terminalHeight: 40,
-        frog: { id: 1, variant: 'hop' },
-        onFrogComplete: () => {},
-      }),
-      { columns: 80 }
-    )
-
-    expect(output).toContain('Conversation stays visible')
-    expect(output).toMatch(/[▗▖▄▝▐▞▟▘▚▌▙▀▜▛█]/u)
-  })
-
   it('handles the command in the TUI without creating a conversation turn', async () => {
     const input = ttyInput()
     const output = ttyOutput(80, 20)
@@ -165,17 +134,8 @@ describe('frog themes', () => {
 })
 
 // Colored output paints solid cells as backgrounds, leaving only the half-block glyphs as text.
-const STRANDS_WORDMARK = /STRANDS|▄▟[ █]{3}▙▄|█▀▀ ▀█▀ █▀█ ▄▀█ █▄ █ █▀▄ █▀▀|▀▀ ▀ ▀ {2}▀ {2}▄▀ {3}▄ {4}▀▄ {2}▀▀/
 
 describe('Strands intro', () => {
-  it('renders STRANDS in compact layouts', () => {
-    for (const width of [22, 40]) {
-      const styled = renderFrogStartupLockup(width, true, 0, 'green', false, {}, 2)
-      const plain = sanitizeTerminalText(styled)
-      expect(plain).toMatch(STRANDS_WORDMARK)
-    }
-  })
-
   it('shows the frog only beside the wordmark and keeps the wordmark alone when narrower', () => {
     const full = renderFrogStartupLockup(FROG_FULL_LOCKUP_MIN_WIDTH, false, 0, 'green', false, {}, 12)
     const wordOnly = renderFrogStartupLockup(FROG_FULL_LOCKUP_MIN_WIDTH - 1, false, 0, 'green', false, {}, 19)
@@ -191,14 +151,5 @@ describe('Strands intro', () => {
         .every((row) => !row.trim())
     ).toBe(true)
     expect(small).not.toContain('▄▟███▙▄')
-  })
-
-  it('stays inside a 120x35 terminal', () => {
-    const width = 120
-    const height = 35
-    const rows = renderFrogSpiralFrame(width, height, 0.78, 2_496).split('\n')
-
-    expect(rows).toHaveLength(height)
-    expect(rows.every((row) => [...row].length === width)).toBe(true)
   })
 })

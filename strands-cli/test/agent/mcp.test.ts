@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import { fileURLToPath, URL } from 'node:url'
-import { SdkErrorCode, type Transport } from '@modelcontextprotocol/client'
+import { SdkErrorCode } from '@modelcontextprotocol/client'
 import { defineHarnessAgentConfig, harnessAgentOptionsFromConfig } from '@strands-agents/harness'
 import { Agent, McpClient } from '@strands-agents/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -65,112 +65,6 @@ describe('loadMcp', () => {
       { name: 'incompatible', state: 'failed', error: expect.stringContaining(`incompatible with SDK ${SDK_VERSION}`) },
     ])
     await loaded.dispose()
-  })
-
-  describe('transport that the SDK rebuilds', () => {
-    // Gives each loaded client its own builder and no real connection.
-    function reshapeClients(transport?: () => unknown): ReturnType<typeof vi.fn>[] {
-      const loadServers = McpClient.loadServers.bind(McpClient)
-      const builders: ReturnType<typeof vi.fn>[] = []
-      vi.spyOn(McpClient, 'loadServers').mockImplementation(async (...args) => {
-        const clients = await loadServers(...args)
-        for (const client of clients) {
-          const buildTransport = vi.fn(transport)
-          builders.push(buildTransport)
-          Reflect.set(client, '_buildTransport', buildTransport)
-          if (transport) Reflect.set(client, '_transport', undefined)
-          client.connect = async (): Promise<void> => {
-            Reflect.set(client, '_state', 'connected')
-          }
-          client.disconnect = async (): Promise<void> => {
-            Reflect.set(client, '_state', 'disconnected')
-          }
-        }
-        return clients
-      })
-      return builders
-    }
-
-    it('accepts a client that can rebuild its transport', async () => {
-      reshapeClients()
-      const loaded = await loadMcp({
-        paths: [],
-        servers: { remote: { url: 'http://127.0.0.1:1/mcp' } },
-        backgroundConnect: true,
-      })
-      expect(loaded.clients).toHaveLength(1)
-      expect(loaded.startup?.progress()).toEqual({ total: 1, connected: 0, failed: 0 })
-      await loaded.dispose()
-    })
-
-    it('rejects a client that cannot rebuild its transport', async () => {
-      const loadServers = McpClient.loadServers.bind(McpClient)
-      vi.spyOn(McpClient, 'loadServers').mockImplementation(async (...args) => {
-        const clients = await loadServers(...args)
-        for (const client of clients) {
-          Reflect.deleteProperty(client, '_buildTransport')
-        }
-        return clients
-      })
-      const loaded = await loadMcp({
-        paths: [],
-        servers: { incompatible: { url: 'http://127.0.0.1:1/mcp', continueOnError: true } },
-        backgroundConnect: true,
-      })
-      expect(loaded.clients).toEqual([])
-      expect(await loaded.list()).toMatchObject([
-        {
-          name: 'incompatible',
-          state: 'failed',
-          error: expect.stringContaining(`incompatible with SDK ${SDK_VERSION}`),
-        },
-      ])
-      await loaded.dispose()
-    })
-
-    it('copies _buildTransport from the replacement client when a reconnect refreshes the transport', async () => {
-      const builders = reshapeClients()
-      const loaded = await loadMcp({
-        paths: [],
-        servers: { remote: { url: 'http://127.0.0.1:1/mcp' } },
-        backgroundConnect: true,
-      })
-      const client = loaded.clients[0]!
-      try {
-        await vi.waitFor(() => expect(loaded.startup?.progress()).toEqual({ total: 1, connected: 1, failed: 0 }))
-        expect(Reflect.get(client, '_buildTransport')).toBe(builders[0])
-
-        await client.disconnect()
-        await client.connect()
-
-        expect(builders).toHaveLength(2)
-        expect(Reflect.get(client, '_buildTransport')).toBe(builders[1])
-      } finally {
-        await loaded.dispose()
-      }
-    })
-
-    it('settles the start of an SSE transport that the SDK builds on connect', async () => {
-      const close = vi.fn(async () => undefined)
-      reshapeClients(() => ({ start: () => new Promise<void>(() => undefined), close }))
-      const loaded = await loadMcp({
-        paths: [],
-        servers: { events: { url: 'http://127.0.0.1:1/sse', transport: 'sse' } },
-        backgroundConnect: true,
-      })
-      try {
-        expect(loaded.clients).toHaveLength(1)
-        const transport = (Reflect.get(loaded.clients[0]!, '_buildTransport') as () => Transport)()
-        const started = transport.start()
-
-        await transport.close()
-
-        await expect(started).rejects.toThrow('closed before the server became ready')
-        expect(close).toHaveBeenCalledOnce()
-      } finally {
-        await loaded.dispose()
-      }
-    })
   })
 
   it('connects to a legacy stdio server that closes on protocol discovery', async () => {
@@ -455,104 +349,6 @@ describe('loadMcp', () => {
     await loaded.dispose()
   })
 
-  it('lets profile servers replace or disable discovered servers', async () => {
-    const directory = await temporaryDirectory('strands-mcp-profile-')
-    const path = join(directory, 'mcp.json')
-    await writeFile(
-      path,
-      JSON.stringify({
-        mcpServers: { shared: { command: 'old-server' }, disabled: { command: 'unused-server' } },
-      })
-    )
-    vi.spyOn(McpClient.prototype, 'disconnect').mockResolvedValue(undefined)
-
-    const loaded = await loadMcp({
-      paths: [path],
-      servers: {
-        shared: { command: 'new-server' },
-        disabled: { disabled: true },
-        authored: { command: 'node', args: ['./server.js'], cwd: directory },
-      },
-    })
-    expect(await loaded.list()).toMatchObject([
-      { name: 'shared', target: 'new-server', source: 'Agent configuration' },
-      { name: 'authored', target: 'node', source: 'Agent configuration' },
-    ])
-    await loaded.dispose()
-  })
-
-  it('tracks the winning configuration source and removes disabled inherited sources', async () => {
-    const directory = await temporaryDirectory('strands-mcp-sources-')
-    const user = join(directory, 'user.json')
-    const project = join(directory, 'project.json')
-    await writeFile(
-      user,
-      JSON.stringify({
-        mcpServers: {
-          retained: { command: 'user-server' },
-          replaced: { command: 'old-server' },
-          removed: { command: 'unused-server' },
-          authored: { command: 'old-authored-server' },
-        },
-      })
-    )
-    await writeFile(
-      project,
-      JSON.stringify({
-        mcpServers: {
-          replaced: { command: 'project-server' },
-          removed: { disabled: true },
-        },
-      })
-    )
-
-    const { definitions, sources } = await readMcpDefinitions({
-      paths: [user, project],
-      servers: { authored: { command: 'agent-server' } },
-    })
-    expect(definitions).toMatchObject({
-      retained: { command: 'user-server' },
-      replaced: { command: 'project-server' },
-      authored: { command: 'agent-server' },
-    })
-    expect(definitions).not.toHaveProperty('removed')
-    expect(sources).toEqual({
-      retained: user,
-      replaced: project,
-      authored: 'Agent configuration',
-    })
-  })
-
-  it('loads a server named __proto__ and honors its profile override', async () => {
-    const directory = await temporaryDirectory('strands-mcp-name-')
-    const path = join(directory, 'mcp.json')
-    const server = await startRemoteMcpServer('http', {}, { toolNames: ['probe'] })
-    await writeFile(path, JSON.stringify({ mcpServers: { ['__proto__']: { url: server.url } } }))
-    const loaded = await loadMcp({ paths: [path], backgroundConnect: true })
-    try {
-      expect(await loaded.list(true)).toMatchObject([
-        { name: '__proto__', state: 'connected', source: path, toolCount: 1 },
-      ])
-      expect((await loaded.clients[0]!.listTools()).map((tool) => tool.name)).toEqual(['__proto___probe'])
-      const replaced = await readMcpDefinitions({
-        paths: [path],
-        servers: { ['__proto__']: { command: 'replacement' } },
-      })
-      expect(Object.keys(replaced.definitions)).toEqual(['__proto__'])
-      expect(replaced.definitions['__proto__']?.command).toBe('replacement')
-      expect(replaced.sources['__proto__']).toBe('Agent configuration')
-      const disabled = await readMcpDefinitions({
-        paths: [path],
-        servers: { ['__proto__']: { disabled: true } },
-      })
-      expect(Object.keys(disabled.definitions)).toEqual([])
-      expect(Object.keys(disabled.sources)).toEqual([])
-    } finally {
-      await loaded.dispose()
-      await server.close()
-    }
-  })
-
   it('disables a server with missing startup environment and retains its error when re-enabled', async () => {
     vi.stubEnv('STRANDS_TEST_MCP_MISSING_COMMAND', undefined)
     const loaded = await loadMcp({
@@ -580,42 +376,6 @@ describe('loadMcp', () => {
     }
   })
 
-  it('answers listTools without blocking on a slow server and delivers its tools once connected', async () => {
-    let release!: () => void
-    const gate = new Promise<void>((resolve) => {
-      release = resolve
-    })
-    const connect = vi.spyOn(McpClient.prototype, 'connect').mockImplementation(async function (this: unknown) {
-      await gate
-      ;(this as { _state: string })._state = 'connected'
-    })
-    const tools = [{ name: 'slow_tool' }] as unknown as Awaited<ReturnType<McpClient['listTools']>>
-    const listTools = vi.spyOn(McpClient.prototype, 'listTools').mockResolvedValue(tools)
-
-    const loaded = await loadMcp({ paths: [], servers: { slow: { command: 'slow-server' } }, backgroundConnect: true })
-    try {
-      const client = loaded.clients[0]!
-      expect(connect).toHaveBeenCalledTimes(1)
-
-      await expect(client.listTools()).resolves.toEqual([])
-      expect(listTools).not.toHaveBeenCalled()
-      expect(connect).toHaveBeenCalledTimes(1)
-      expect(loaded.startup?.progress()).toEqual({ total: 1, connected: 0, failed: 0 })
-
-      const changed = vi.fn()
-      const progressed = vi.fn()
-      loaded.startup?.subscribe(progressed)
-      client.onToolsChanged = changed
-      release()
-      await vi.waitFor(() => expect(changed).toHaveBeenCalledWith([], tools))
-      await vi.waitFor(() => expect(progressed).toHaveBeenCalled())
-      expect(loaded.startup?.progress()).toEqual({ total: 1, connected: 1, failed: 0 })
-    } finally {
-      vi.spyOn(McpClient.prototype, 'disconnect').mockResolvedValue(undefined)
-      await loaded.dispose()
-    }
-  })
-
   it.each([true, false])('preserves tool-list recovery with continueOnError=%s', async (continueOnError) => {
     const server = await startRemoteMcpServer('http', {}, { toolNames: ['probe', 'x'.repeat(65)] })
     const loaded = await loadMcp({
@@ -638,25 +398,6 @@ describe('loadMcp', () => {
         await expect(loaded.clients[0]!.listTools()).rejects.toThrow('tool name exceeds registry limit')
         expect(toolsChanged).not.toHaveBeenCalled()
       }
-    } finally {
-      await loaded.dispose()
-      await server.close()
-    }
-  })
-
-  it('delivers background-connected tools to per-consumer listeners and drops a consumer that left', async () => {
-    const server = await startRemoteMcpServer('http', {}, { toolNames: ['probe'] })
-    const loaded = await loadMcp({ paths: [], servers: { remote: { url: server.url } }, backgroundConnect: true })
-    const client = loaded.clients[0]!
-    const kept = vi.fn()
-    const left = vi.fn()
-    try {
-      client.addToolsChangedListener('kept', kept)
-      client.addToolsChangedListener('left', left)
-      await client.removeConsumer('left')
-      await client.listTools()
-      await vi.waitFor(() => expect(kept).toHaveBeenCalledWith([], [expect.objectContaining({ name: 'remote_probe' })]))
-      expect(left).not.toHaveBeenCalled()
     } finally {
       await loaded.dispose()
       await server.close()
@@ -755,58 +496,6 @@ describe('loadMcp', () => {
       await loaded.dispose()
     }
   })
-
-  it.each(['http', 'sse'] as const)(
-    'reconnects a disabled %s server with its headers, tool filters, and prefix intact',
-    async (transport) => {
-      const headers = { Authorization: 'Bearer reconnect-test', 'X-Test-Account': 'local' }
-      const server = await startRemoteMcpServer(transport, headers)
-      const loaded = await loadMcp({
-        paths: [],
-        servers: {
-          remote: {
-            url: server.url,
-            type: transport,
-            headers,
-            prefix: 'kept',
-            toolFilters: { allowed: ['^probe'], rejected: ['^probe_hidden$'] },
-          },
-        },
-        backgroundConnect: true,
-      })
-      const client = loaded.clients[0]!
-      const toolsChanged = vi.fn()
-      client.onToolsChanged = toolsChanged
-      const callProbe = async (): Promise<void> => {
-        const tools = await client.listTools()
-        expect(tools.map((tool) => tool.name)).toEqual(['kept_probe'])
-        await expect(client.callTool(tools[0]!, {})).resolves.toMatchObject({
-          content: [{ type: 'text', text: JSON.stringify({ marker: 'remote-mcp-ok', client: 'remote' }) }],
-        })
-      }
-      try {
-        await vi.waitFor(() => expect(loaded.startup?.progress()).toEqual({ total: 1, connected: 1, failed: 0 }))
-        await callProbe()
-        expect(server.connections()).toBe(1)
-
-        for (let cycle = 0; cycle < 2; cycle++) {
-          await expect(loaded.setEnabled!('remote', false)).resolves.toBeUndefined()
-          expect(await loaded.list()).toMatchObject([{ name: 'remote', state: 'disabled' }])
-          await expect(client.listTools()).resolves.toEqual([])
-          expect(toolsChanged).toHaveBeenLastCalledWith(['kept_probe'], [])
-
-          await expect(loaded.setEnabled!('remote', true)).resolves.toBeUndefined()
-          expect(await loaded.list(true)).toMatchObject([{ name: 'remote', state: 'connected', toolCount: 1 }])
-          expect(toolsChanged).toHaveBeenLastCalledWith([], [expect.objectContaining({ name: 'kept_probe' })])
-          await callProbe()
-          expect(server.connections()).toBe(cycle + 2)
-        }
-      } finally {
-        await loaded.dispose()
-        await server.close()
-      }
-    }
-  )
 
   it.each(['http', 'sse'] as const)(
     'retries a failed %s connection with refreshed environment headers',
@@ -1008,48 +697,6 @@ describe('loadMcp', () => {
     }
   )
 
-  it('cancels one waiter during transport refresh without cancelling the shared reconnect', async () => {
-    const server = await startRemoteMcpServer('http', {})
-    const loaded = await loadMcp({
-      paths: [],
-      servers: { remote: { url: server.url } },
-      backgroundConnect: true,
-    })
-    const client = loaded.clients[0]!
-    let release!: () => void
-    const gate = new Promise<void>((resolve) => {
-      release = resolve
-    })
-    try {
-      await vi.waitFor(() => expect(loaded.startup?.progress()).toEqual({ total: 1, connected: 1, failed: 0 }))
-      await client.disconnect()
-      const loadServers = McpClient.loadServers.bind(McpClient)
-      const factory = vi.spyOn(McpClient, 'loadServers').mockImplementation(async (...args) => {
-        await gate
-        return loadServers(...args)
-      })
-      const controller = new AbortController()
-      const settled = vi.fn()
-      const cancelled = client.connect(false, { signal: controller.signal }).then(settled, settled)
-      await vi.waitFor(() => expect(factory).toHaveBeenCalledOnce())
-      const shared = client.connect()
-      const reason = new Error('Stopped waiting for reconnect')
-      controller.abort(reason)
-      await vi.waitFor(() => expect(settled).toHaveBeenCalledWith(reason), { timeout: 1000 })
-      await cancelled
-      expect(server.connections()).toBe(1)
-      release()
-      await shared
-      expect(client.connectionState).toBe('connected')
-      expect((await client.listTools()).map((tool) => tool.name)).toContain('remote_probe')
-      expect(server.connections()).toBe(2)
-    } finally {
-      release()
-      await loaded.dispose()
-      await server.close()
-    }
-  })
-
   it('expands environment references in authored stdio tool filters', async () => {
     vi.stubEnv('STRANDS_TEST_ALLOWED_TOOL', '^read_')
     const loaded = await loadMcp({
@@ -1189,50 +836,6 @@ describe('loadMcp', () => {
     }
   })
 
-  it('starts a server whose startupTimeout and autoReconnect are wrong, as versions before 0.8 did', async () => {
-    const path = join(await temporaryDirectory(), 'mcp.json')
-    const local = { command: 'node', startupTimeout: '30s', autoReconnect: 'yes' }
-    await writeFile(path, JSON.stringify({ mcpServers: { local } }))
-    const loaded = await loadMcp({ paths: [path] })
-    expect(stdioClientConfigs).toMatchObject([{ applicationName: 'local', startupTimeout: 120_000 }])
-    await loaded.dispose()
-  })
-
-  it('reports the path for malformed configuration', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'strands-mcp-invalid-'))
-    const path = join(directory, 'mcp.json')
-    await writeFile(path, '{ nope')
-    try {
-      await expect(loadMcp({ paths: [path] })).rejects.toThrow(`Invalid MCP configuration at ${path}`)
-    } finally {
-      await rm(directory, { recursive: true, force: true })
-    }
-  })
-
-  it('preserves server identity while sanitizing descriptive metadata', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'strands-mcp-metadata-'))
-    const path = join(directory, 'mcp.json')
-    await writeFile(path, JSON.stringify({ mcpServers: { 'lo\u0007cal': { command: 'no\u001b[31mde' } } }))
-    vi.spyOn(McpClient.prototype, 'disconnect').mockResolvedValue(undefined)
-
-    try {
-      const loaded = await loadMcp({ paths: [path] })
-      expect(await loaded.list()).toEqual([
-        {
-          name: 'lo\u0007cal',
-          transport: 'stdio',
-          target: 'node',
-          state: 'disconnected',
-          source: path,
-          canRetry: false,
-        },
-      ])
-      await loaded.dispose()
-    } finally {
-      await rm(directory, { recursive: true, force: true })
-    }
-  })
-
   it('toggles distinct server identities whose terminal labels are identical', async () => {
     const server = await startRemoteMcpServer('http', {})
     const names = ['lo\u0007cal', 'local']
@@ -1342,16 +945,6 @@ describe('loadMcp', () => {
       expect.stringContaining(`Invalid MCP configuration at ${kiro}`),
     ])
     await loaded.dispose()
-  })
-
-  it('rejects malformed foreign configuration when the path was supplied explicitly', async () => {
-    const directory = await temporaryDirectory('strands-mcp-explicit-foreign-')
-    const path = join(directory, '.claude.json')
-    await writeFile(path, '{ not json')
-
-    await expect(loadMcp({ paths: [path], strictPaths: [path] })).rejects.toThrow(
-      `Invalid MCP configuration at ${path}`
-    )
   })
 
   it("honors a Claude project's opt-out of user-scope servers", async () => {

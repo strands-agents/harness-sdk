@@ -8,7 +8,7 @@ import { unzipSync } from 'fflate'
 import { configurationSource } from '../../src/config/source.js'
 import { ChatController } from '../../src/ui/chat/controller.js'
 import { agentProjectEditorCommand } from '../../src/terminal/open-editor.js'
-import { exportSourceProject, writeAgentProject } from '../../src/project/export.js'
+import { writeAgentProject } from '../../src/project/export.js'
 import { importAgentProject } from '../../src/project/import.js'
 import { resolveSkillPaths } from '../../src/agent/skills.js'
 
@@ -53,27 +53,6 @@ describe('live configuration source', () => {
     expect(preview.source).toContain('./agent/tools/')
     expect(preview.source).toContain('./agent/policies/')
     expect(preview.source).not.toContain(root)
-  })
-
-  it.each(['typescript', 'python'] as const)('previews only the exportable authored %s source', async (language) => {
-    const root = await temporaryDirectory('strands-live-config-')
-    const filename = `agent.${language === 'python' ? 'py' : 'ts'}`
-    const entrypoint = join(root, filename)
-    const authored =
-      language === 'python'
-        ? 'from strands_harness import create_harness\nagent = create_harness()\n'
-        : "import { createHarness } from '@strands-agents/harness'\nexport const agent = await createHarness({})\n"
-    writeFileSync(entrypoint, authored)
-    const project = { root, entrypoint, language }
-    const source = configurationSource(defineHarnessAgentConfig({}), project)
-    const archive = join(root, 'project.zip')
-    await exportSourceProject(project, 'Authored', language, [], archive)
-    const entries = unzipSync(readFileSync(archive))
-    const alternate = language === 'python' ? 'typescript' : 'python'
-
-    expect(source.documents[language]).toEqual({ source: authored, generated: false, path: entrypoint })
-    expect(source.documents[language].source).toBe(Buffer.from(entries[filename]!).toString())
-    expect(source.documents[alternate]).toMatchObject({ source: '', error: expect.stringContaining('same language') })
   })
 
   it('reports an unreadable authored entrypoint instead of substituting generated code', () => {

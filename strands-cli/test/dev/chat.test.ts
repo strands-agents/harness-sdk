@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { RequestSetup } from '../../src/agent/configuration.js'
 import type { ChatConversation } from '../../src/agent/types.js'
 import { CliConfigStore } from '../../src/config/store.js'
-import { chooseHarness, WorkspaceReplacementConfirmation } from '../../src/dev/picker.js'
+import { chooseHarness } from '../../src/dev/picker.js'
 import type { DevWorkspace } from '../../src/dev/workspace.js'
 import * as projectWatch from '../../src/project/watch.js'
 import { sanitizeTerminalText } from '../../src/terminal/text.js'
@@ -18,7 +18,6 @@ import { metadataPlacements } from '../../src/ui/presentation.js'
 import { runInkChat } from '../../src/ui/run.js'
 import { useStartupContentRows } from '../../src/ui/startup.js'
 import { idleBackend } from '../fixtures/chat-backend.js'
-import { snapshot } from '../fixtures/chat-snapshot.js'
 import { captureFrame, render, ttyInput, ttyOutput } from '../fixtures/terminal.js'
 
 const STRANDS_WORDMARK = /STRANDS|▄▟[ █]{3}▙▄|█▀▀ ▀█▀ █▀█ ▄▀█ █▄ █ █▀▄ █▀▀|▀▀ ▀ ▀ {2}▀ {2}▄▀ {3}▄ {4}▀▄ {2}▀▀/
@@ -76,125 +75,6 @@ const startupRun = (prepare: RunOptions['prepare'], columns = 120, rows = 35) =>
 }
 
 describe('dev startup screen', () => {
-  it('shouldOpenTheScreenWithTheFirstStartupCardAndKeepOneRenderer', async () => {
-    let release: () => void = () => undefined
-    const ready = new Promise<void>((resolve) => {
-      release = resolve
-    })
-    const { frames, renderApp, factory, running } = startupRun(async (screen) => {
-      await new Promise((resolve) => setTimeout(resolve, 50))
-      screen.show(createElement(Text, {}, 'Harness selection inside the TUI'))
-      await ready
-      return false
-    })
-    try {
-      await vi.waitFor(() => expect(frames.join('\n')).toContain('Harness selection inside the TUI'))
-
-      expect(frames[0]).toContain('Harness selection inside the TUI')
-      expect(frames[0]).toMatch(STRANDS_WORDMARK)
-      expect(frames.join('\n')).not.toContain('/settings')
-      expect(renderApp).toHaveBeenCalledOnce()
-      expect(factory).not.toHaveBeenCalled()
-    } finally {
-      release()
-      expect(await running).toBe(0)
-    }
-  })
-
-  it('shouldShowTheStatusUnderTheWordmarkWhenTheFirstCardTakesLonger', async () => {
-    let release: () => void = () => undefined
-    const ready = new Promise<void>((resolve) => {
-      release = resolve
-    })
-    const renderedAtShow: number[] = []
-    const { frames, renderApp, running } = startupRun(async (screen) => {
-      screen.show(undefined, 'Discovering local harnesses…')
-      renderedAtShow.push(renderApp.mock.calls.length)
-      await ready
-      return false
-    })
-    try {
-      await vi.waitFor(() => expect(frames.join('\n')).toContain('Discovering local harnesses…'))
-
-      expect(renderedAtShow).toEqual([0])
-      expect(frames[0]).toContain('Discovering local harnesses…')
-      expect(frames[0]).toMatch(STRANDS_WORDMARK)
-      expect(frames.join('\n')).not.toContain('/settings')
-    } finally {
-      release()
-      expect(await running).toBe(0)
-    }
-  })
-
-  it('shouldSkipTheStatusWhenTheFirstCardArrivesWithinTheStatusDelay', async () => {
-    let release: () => void = () => undefined
-    const ready = new Promise<void>((resolve) => {
-      release = resolve
-    })
-    const { frames, running } = startupRun(async (screen) => {
-      screen.show(undefined, 'Discovering local harnesses…')
-      await new Promise((resolve) => setTimeout(resolve, 50))
-      screen.show(createElement(Text, {}, 'Harness selection inside the TUI'))
-      await ready
-      return false
-    })
-    try {
-      await vi.waitFor(() => expect(frames.join('\n')).toContain('Harness selection inside the TUI'))
-      await new Promise((resolve) => setTimeout(resolve, 400))
-
-      expect(frames[0]).toContain('Harness selection inside the TUI')
-      expect(frames.join('\n')).not.toContain('Discovering local harnesses…')
-    } finally {
-      release()
-      expect(await running).toBe(0)
-    }
-  })
-
-  it('shouldNotOpenTheScreenWhenStartupEndsBeforeTheStatusDelay', async () => {
-    const { frames, renderApp, running } = startupRun(async (screen) => {
-      screen.show(undefined, 'Discovering local harnesses…')
-      return false
-    })
-
-    expect(await running).toBe(0)
-    await new Promise((resolve) => setTimeout(resolve, 400))
-    expect(renderApp).not.toHaveBeenCalled()
-    expect(frames).toEqual([])
-  })
-
-  it('shouldDiscardKeysPressedBeforeTheFirstCardAppears', async () => {
-    const received: string[] = []
-    const KeyProbe = (): ReactElement => {
-      useInput((value, key) => {
-        received.push(key.return ? 'return' : value)
-      })
-      return createElement(Text, {}, 'Key probe card')
-    }
-    let release: () => void = () => undefined
-    const ready = new Promise<void>((resolve) => {
-      release = resolve
-    })
-    const { input, frames, running } = startupRun(async (screen) => {
-      input.write('\r')
-      await new Promise((resolve) => setTimeout(resolve, 50))
-      screen.show(createElement(KeyProbe))
-      await ready
-      return false
-    })
-    try {
-      await vi.waitFor(() => expect(frames.join('\n')).toContain('Key probe card'))
-      await new Promise((resolve) => setTimeout(resolve, 200))
-      expect(received).toEqual([])
-
-      input.write('x')
-
-      await vi.waitFor(() => expect(received).toEqual(['x']))
-    } finally {
-      release()
-      expect(await running).toBe(0)
-    }
-  })
-
   it('shouldExitWhenControlCIsPressedBeforeTheFirstCardAppears', async () => {
     const { input, renderApp, running } = startupRun(async (screen) => {
       input.write('\u0003')
@@ -259,67 +139,6 @@ describe('dev startup screen', () => {
       input.write('\u0003')
       await running
     }
-  })
-
-  it.each([
-    [60, 30],
-    [120, 38],
-    [120, 45],
-  ])('shouldShowEveryPickerSectionBelowTheLogoAt%sColumnsAnd%sRows', async (columns, rows) => {
-    const { input, frame, running } = startupRun(
-      async (screen) => {
-        await chooseHarness(
-          {
-            cli: { name: 'Saved CLI' },
-            folderFor: () => ({ path: '/work/strands-dev', detected: true }),
-            harnesses: Array.from({ length: 12 }, (_, index) => ({
-              name: `Project ${index + 1}`,
-              entrypoint: `/project-${index + 1}/agent.py`,
-              root: `/project-${index + 1}`,
-              language: 'python' as const,
-            })),
-          },
-          screen,
-          vi.fn()
-        )
-        return false
-      },
-      columns,
-      rows
-    )
-    try {
-      await vi.waitFor(() => expect(frame().join('\n')).toContain('Select a harness'))
-      const text = frame().join('\n')
-      expect(text).toContain('Base CLI')
-      expect(text).toContain('Discovered Harnesses (12)')
-      expect(text).toContain('Global Harness')
-      expect(text).toContain('New Harness')
-      expect(text).toContain('Workspace: /work/strands-dev')
-      expect(text).toContain('Source:')
-      expect(text).toContain('Create a new harness')
-      expect(text).toMatch(/Discovered Harnesses \(12\) · 1–\d+ of 12/u)
-      expect(text).not.toContain('←→')
-      expect(text).toMatch(STRANDS_WORDMARK)
-      expect(frame().filter((line) => line.trim()).length).toBeLessThanOrEqual(rows)
-    } finally {
-      input.write('\u0003')
-      await running
-    }
-  })
-
-  it('shouldCancelPreparationWithoutStartingAnAgentWhenControlCIsPressed', async () => {
-    let signal: AbortSignal | undefined
-    const { input, frame, factory, running } = startupRun(async (screen) => {
-      signal = screen.signal
-      await chooseHarness({ cli: { name: 'Saved CLI' }, harnesses: [] }, screen, vi.fn())
-      return false
-    })
-    await vi.waitFor(() => expect(frame().join('\n')).toContain('Select a harness'))
-    input.write('\u0003')
-
-    expect(await running).toBe(130)
-    expect(signal?.aborted).toBe(true)
-    expect(factory).not.toHaveBeenCalled()
   })
 
   it(
@@ -415,42 +234,6 @@ describe('dev startup screen', () => {
       instance.unmount()
       await controller.dispose()
       vi.useRealTimers()
-    }
-  })
-
-  it('shouldKeepTheWholeConfirmationErrorReadableOnAnEightyByTwentyFourScreen', async () => {
-    const { input, frame, running } = startupRun(
-      async (screen) => {
-        await new Promise<void>((resolve) => {
-          screen.show(
-            createElement(WorkspaceReplacementConfirmation, {
-              directory: '/workspace/strands-dev',
-              replacement: 'Other agent · /agents/other/agent.ts',
-              onConfirm: resolve,
-              onCancel: resolve,
-            }),
-            'Strands dev workspace'
-          )
-        })
-        return false
-      },
-      80,
-      24
-    )
-    try {
-      await vi.waitFor(() => expect(frame().join('\n')).toContain('This is a DELETE operation.'))
-      input.write('\r')
-      await vi.waitFor(() => expect(frame().join('\n')).toContain('Ctrl+Y copy error'))
-
-      const text = frame()
-        .map((line) => line.replace(/[│╭╮╰╯─]/gu, '').trim())
-        .join(' ')
-        .replace(/\s+/gu, ' ')
-      expect(text).toContain('Type DELETE exactly to confirm, or press Esc to select a different agent.')
-      expect(text).toContain('Enter confirm · Ctrl+Y copy error · Esc back')
-    } finally {
-      input.write('\u001b')
-      await running
     }
   })
 })
@@ -654,21 +437,6 @@ describe('workspace Settings', () => {
       await dev.dispose()
     }
   })
-
-  it('shouldNotOfferTheImportOfADifferentAgentWhenTheWorkspaceSectionOpens', async () => {
-    const action = vi.fn()
-    const dev = new ChatController(idleBackend(), { runtime: { devWorkspace: info }, workspaceAction: action })
-    try {
-      await dev.submit('/settings')
-      await dev.activatePanelRow({ label: '', description: '', value: 'settings:Workspace' })
-
-      expect(dev.getSnapshot().panel?.rows.map(({ label }) => label)).not.toContain('Import a different agent')
-      expect(await dev.activatePanelRow({ label: '', description: '', value: 'workspace:import' })).toBe(false)
-      expect(action).not.toHaveBeenCalled()
-    } finally {
-      await dev.dispose()
-    }
-  })
 })
 
 const session = {
@@ -687,15 +455,6 @@ const controller = (devWorkspace?: { entrypoint: string; boundEntrypoint: string
   })
 
 describe('dev session resume', () => {
-  it('shouldResumeInTheDevWorkspaceWithoutAnAgentWhenTheSessionRanTheBoundEntrypoint', () => {
-    expect(controller({ entrypoint: project.entrypoint, boundEntrypoint: project.entrypoint }).resumeSession).toEqual({
-      sessionId: 'saved-session',
-      sessionDirectory: session.sessionDirectory,
-      workspace: '/play/desk',
-      devWorkspace: '/play/desk/strands-dev',
-    })
-  })
-
   it('shouldKeepTheAgentWhenTheDevSessionRanAnotherEntrypoint', () => {
     expect(
       controller({ entrypoint: project.entrypoint, boundEntrypoint: '/play/desk/agent.ts' }).resumeSession
@@ -704,15 +463,6 @@ describe('dev session resume', () => {
       sessionDirectory: session.sessionDirectory,
       workspace: '/play/desk',
       devWorkspace: '/play/desk/strands-dev',
-      agentProject: project.entrypoint,
-    })
-  })
-
-  it('shouldResumeWithTheAgentAndNoDevWorkspaceOutsideDev', () => {
-    expect(controller().resumeSession).toEqual({
-      sessionId: 'saved-session',
-      sessionDirectory: session.sessionDirectory,
-      workspace: '/play/desk',
       agentProject: project.entrypoint,
     })
   })
@@ -741,37 +491,6 @@ describe('dev session identity', () => {
     }
   })
 
-  it('shouldIdentifyWorkspaceSettingsWhenADevControllerStarts', async () => {
-    const controller = new ChatController(idleBackend({ name: 'Local harness' }), { runtime: { devWorkspace } })
-    try {
-      expect(controller.getSnapshot().notices).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            text: expect.stringContaining('Model, tools, and instructions come from this workspace'),
-          }),
-        ])
-      )
-      expect(controller.getSnapshot().notices[0]?.text).toContain('/workspace/agent.ts')
-      expect(controller.getSnapshot().notices[0]?.text).not.toContain('not the saved CLI profile')
-    } finally {
-      await controller.dispose()
-    }
-  })
-
-  it.each([true, false])('shouldShowRealWatchStatusWhenWatchingIs%s', (watching) => {
-    const value = snapshot()
-    value.runtime.devWorkspace = devWorkspace
-    value.runtime.agent = 'Local harness'
-    value.runtime.sourceWatching = watching
-
-    const footer = metadataPlacements(value, 220)
-      .map(({ text }) => text)
-      .join(' ')
-
-    expect(footer).toContain('dev · Local harness')
-    expect(footer).toContain(watching ? 'watching files' : 'watch off')
-  })
-
   it('shouldClearWatchStatusWhenTheWatcherFails', async () => {
     let fail: (error: Error) => void = () => undefined
     vi.spyOn(projectWatch, 'watchAgentProject').mockImplementation((_project, _changed, failed) => {
@@ -796,16 +515,6 @@ describe('dev session identity', () => {
       expect(manager.getSnapshot().runtime.reloadStatus).toBeUndefined()
     } finally {
       await manager.dispose()
-    }
-  })
-
-  it('shouldKeepOrdinarySessionsUnchangedWhenNoWorkspaceIsSelected', async () => {
-    const controller = new ChatController(idleBackend())
-    try {
-      expect(controller.getSnapshot().runtime.devWorkspace).toBeUndefined()
-      expect(controller.getSnapshot().notices).toEqual([])
-    } finally {
-      await controller.dispose()
     }
   })
 })

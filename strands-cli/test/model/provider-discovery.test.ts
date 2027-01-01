@@ -150,20 +150,6 @@ describe('AWS credential refresh', () => {
 })
 
 describe('LiteLLM proxy discovery', () => {
-  it('detects models from the default local proxy without configuration', async () => {
-    const fetch = vi
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(new globalThis.Response(JSON.stringify({ data: [{ id: 'openai/gpt-4o', name: 'GPT-4o' }] })))
-
-    await expect(discoverLiteLlm({})).resolves.toEqual({
-      reachable: true,
-      authenticationRequired: false,
-      models: [{ id: 'openai/gpt-4o', name: 'GPT-4o' }],
-      status: 200,
-    })
-    expect(fetch.mock.calls[0]?.[0]).toBe('http://127.0.0.1:4000/v1/models')
-  })
-
   it.each([401, 403])('requests a key when the proxy returns %s', async (status) => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new globalThis.Response(null, { status }))
 

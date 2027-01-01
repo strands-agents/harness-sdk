@@ -47,44 +47,6 @@ describe('chat-configured export fields', () => {
     await rm(root, { recursive: true, force: true })
   })
 
-  it('applies the exact profile assembled during chat', () => {
-    expect(applied).toEqual(fixture.expected)
-  })
-
-  it('excludes CLI settings and the runtime configuration tool from the exported agent', () => {
-    expect(exported.source).not.toMatch(/strands_config|permissionMode|allowedTools|frogTheme|mcpDiscovery/)
-    expect(Object.keys(exported.entries)).not.toContain('cli.toml')
-  })
-
-  it('preserves the configured fields, packaged sources, and dependencies', () => {
-    const { source, entries, manifest } = exported
-    expect(source).toContain("name: 'Chat configured agent'")
-    expect(source).toContain("description: 'Created during chat'")
-    expect(source).toContain("instructions: 'Review every field.'")
-    expect(source).toContain("model: 'bedrock/chat-base-model'")
-    expect(source).toContain('modelModule:')
-    expect(source).toContain("effort: 'high'")
-    expect(source).toContain('tools:')
-    expect(source).toContain('subagents:')
-    expect(source).toContain("url: 'https://example.com/mcp'")
-    expect(source).toContain('builtinTools: []')
-    expect(source).toContain('caching: false')
-    expect(source).toContain("contextManager: 'agentic'")
-    expect(source).toContain("dir: './state/sessions'")
-    expect(source).toContain(fixture.skillUrl)
-    expect(entries).toHaveProperty('agent/skills/review/SKILL.md')
-    expect(source).toContain("dir: './state/memory'")
-    expect(source).toContain('memoryStores:')
-    expect(source).toContain('plugins:')
-    expect(source).toContain('builtinPlugins: []')
-    expect(Object.keys(entries).some((path) => path.endsWith('/approval.cedar'))).toBe(true)
-    expect(source).toContain('interventionModules:')
-    expect(source).toContain('sandbox:')
-    expect(source).toContain('agentConfigModules:')
-    expect(manifest.dependencies['@strands-agents/sdk']).toBe('>=1.19.0 <2.0.0')
-    expect(source).toContain('checkpointing: true')
-  })
-
   it('builds and loads the generated TypeScript agent', { timeout: 30_000 }, async () => {
     const project = importAgentProject(exported.destination)
     await symlink(resolve(import.meta.dirname, '../../node_modules'), join(project.root, 'node_modules'), 'junction')

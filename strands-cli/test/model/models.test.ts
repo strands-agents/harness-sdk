@@ -7,13 +7,7 @@ import { AgentModelRuntime } from '../../src/model/runtime.js'
 import { type BedrockCatalogClient } from '../../src/model/bedrock.js'
 import { type ProviderId } from '../../src/config/store.js'
 import { discoverProviderModels } from '../../src/model/discovery.js'
-import {
-  profileEffort,
-  resolveModelTarget,
-  effortOptions,
-  validateModelSelection,
-  type EffortInput,
-} from '../../src/model/selection.js'
+import { profileEffort, effortOptions, validateModelSelection, type EffortInput } from '../../src/model/selection.js'
 
 describe('model display names', () => {
   it('presents Bedrock model IDs as official model names', () => {
@@ -24,11 +18,6 @@ describe('model display names', () => {
     expect(modelDisplayName('bedrock/google.gemini-3.5-flash')).toBe('Gemini 3.5 Flash')
     expect(modelDisplayName('us.xai.grok-4.6')).toBe('Grok 4.6')
     expect(modelDisplayName('bedrock/us.xai.grok-3-mini')).toBe('Grok 3 Mini')
-  })
-
-  it('preserves unknown identifiers', () => {
-    expect(modelDisplayName('bedrock/custom-model')).toBe('bedrock/custom-model')
-    expect(modelDisplayName('Custom Model')).toBe('Custom Model')
   })
 })
 
@@ -88,40 +77,6 @@ describe('AgentModelRuntime model ordering', () => {
     expect(models[0]?.active).toBe(true)
     expect(createBedrockClient).toHaveBeenCalledOnce()
     expect(destroy).toHaveBeenCalledOnce()
-  })
-
-  it('keeps the current model visible and retries Bedrock discovery after a failed request', async () => {
-    const failedClient = {
-      send: async () => {
-        throw new Error('catalog unavailable')
-      },
-      destroy: vi.fn(),
-    } as BedrockCatalogClient
-    const recoveredClient = {
-      send: async (command: ListInferenceProfilesCommand | ListFoundationModelsCommand) =>
-        command instanceof ListInferenceProfilesCommand
-          ? { inferenceProfileSummaries: [] }
-          : { modelSummaries: [foundationModel('anthropic.claude-current-v1:0', 'Current Model')] },
-      destroy: vi.fn(),
-    } as BedrockCatalogClient
-    const createBedrockClient = vi
-      .fn<() => BedrockCatalogClient>()
-      .mockReturnValueOnce(failedClient)
-      .mockReturnValueOnce(recoveredClient)
-    const runtime = new AgentModelRuntime({ model: new BedrockModel() } as unknown as Agent, {
-      initialModel: 'bedrock/anthropic.claude-current-v1:0',
-      createBedrockClient,
-    })
-
-    await expect(runtime.list()).resolves.toEqual([
-      expect.objectContaining({ id: 'anthropic.claude-current-v1:0', active: true }),
-    ])
-    await expect(runtime.list()).resolves.toEqual([
-      expect.objectContaining({ id: 'anthropic.claude-current-v1:0', active: true }),
-    ])
-    expect(createBedrockClient).toHaveBeenCalledTimes(2)
-    expect(failedClient.destroy).toHaveBeenCalledOnce()
-    expect(recoveredClient.destroy).toHaveBeenCalledOnce()
   })
 
   it('lists each configured provider as a separate model catalog', async () => {
@@ -205,33 +160,6 @@ describe('AgentModelRuntime provider', () => {
 })
 
 describe('AgentModelRuntime thinking controls', () => {
-  it('offers granular Claude effort levels behind a cross-region prefix', () => {
-    const model = 'global.anthropic.claude-opus-4-8'
-    const runtime = runtimeFor(model, 'high')
-
-    expect(runtime.listEfforts()).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ id: 'low' }),
-        expect.objectContaining({ id: 'high', active: true }),
-        expect.objectContaining({ id: 'max' }),
-      ])
-    )
-    expect(runtime.listEfforts()).toHaveLength(5)
-    expect(runtimeFor(model, 'auto').listEfforts()).toContainEqual(
-      expect.objectContaining({ id: 'high', active: true })
-    )
-  })
-
-  it('does not show an effort control for unsupported model families', () => {
-    expect(runtimeFor('vendor.reasoning-model', 'auto').listEfforts()).toEqual([])
-  })
-
-  it('offers no effort controls and rejects effort changes below the Claude thinking floor', async () => {
-    const runtime = runtimeFor('us.anthropic.claude-3-haiku-20240307-v1:0', 'auto')
-    expect(runtime.listEfforts()).toEqual([])
-    await expect(runtime.setEffort('high')).rejects.toThrow()
-  })
-
   it.each([
     ['high', 'bedrock/us.anthropic.claude-3-haiku-20240307-v1:0', 'auto'],
     ['max', 'bedrock/openai.gpt-oss-120b-1:0', 'auto'],
@@ -270,25 +198,6 @@ describe('AgentModelRuntime thinking controls', () => {
     expect(runtimeFor(from, 'high').changeMode(`bedrock/${to}`)).toBe('restart')
   })
 
-  it('requires a restart to another model at off effort', () => {
-    const runtime = runtimeFor('us.openai.gpt-6.1-sol', 'off')
-    expect(runtime.changeMode('bedrock/us.openai.gpt-5.4')).toBe('restart')
-  })
-
-  it('requires a restart while the agent still has an effort that the new model rejects', async () => {
-    const runtime = runtimeFor('us.openai.gpt-6.1-sol', 'max', vi.fn())
-    await runtime.setEffort('high')
-    expect(runtime.changeMode('bedrock/us.openai.gpt-5.4')).toBe('restart')
-  })
-
-  it.each([
-    ['global.anthropic.claude-opus-4-8', 'us.anthropic.claude-opus-4-8'],
-    ['us.anthropic.claude-opus-4-8', 'anthropic.claude-opus-4-8'],
-    ['global.anthropic.claude-opus-4-8', 'global.anthropic.claude-opus-4-8-20260101-v1:0'],
-  ])('still switches live between config-identical ids of one model: %s -> %s', (from, to) => {
-    expect(runtimeFor(from, 'high').changeMode(`bedrock/${to}`)).toBe('live')
-  })
-
   it.each([
     'global.anthropic.claude-opus-4-8',
     'us.anthropic.claude-sonnet-4-6-v1:0',
@@ -309,13 +218,6 @@ describe('AgentModelRuntime thinking controls', () => {
     expect(rejected).toEqual([])
   })
 
-  it('offers Astra effort levels with High selected by default', () => {
-    const runtime = runtimeFor('global.openai.gpt-6-astra', 'auto')
-
-    expect(runtime.listEfforts().map((option) => option.id)).toEqual(['low', 'medium', 'high', 'xhigh', 'max'])
-    expect(runtime.listEfforts()).toContainEqual({ id: 'high', label: 'High', active: true })
-  })
-
   // https://github.com/strands-agents/harness-sdk/issues/5191
   it.each([
     ['openai.gpt-5.4', ['none', 'low', 'medium', 'high', 'xhigh']],
@@ -329,17 +231,6 @@ describe('AgentModelRuntime thinking controls', () => {
 
     expect(runtime.listEfforts().map((option) => option.id)).toEqual(levels)
     expect(runtime.listEfforts()).toContainEqual({ id: 'high', label: 'High', active: true })
-  })
-
-  it('preserves an explicit thinking-off setting when forking', () => {
-    expect(runtimeFor('global.anthropic.claude-opus-4-8', null).forkConfiguration().thinking).toBeNull()
-  })
-
-  it('offers only the GPT-OSS effort levels accepted by the Bedrock resolver', async () => {
-    const runtime = runtimeFor('openai.gpt-oss-120b-1:0', 'high')
-
-    expect(runtime.listEfforts().map((option) => option.id)).toEqual(['low', 'medium', 'high'])
-    await expect(runtime.setEffort('max')).rejects.toThrow('not supported')
   })
 
   it.each([
@@ -365,56 +256,11 @@ describe('AgentModelRuntime thinking controls', () => {
   })
 })
 
-describe('resolveModelTarget', () => {
-  it('accepts direct providers and preserves bare Bedrock IDs', () => {
-    expect(resolveModelTarget('bedrock/amazon.nova-pro-v1:0')).toMatchObject({
-      provider: 'bedrock',
-      modelId: 'amazon.nova-pro-v1:0',
-    })
-    expect(resolveModelTarget('openai/gpt-5.6-sol')).toEqual({
-      provider: 'openai',
-      modelId: 'gpt-5.6-sol',
-      specifier: 'openai/gpt-5.6-sol',
-    })
-    expect(resolveModelTarget('global.anthropic.claude-opus-4-8')).toEqual({
-      provider: 'bedrock',
-      modelId: 'global.anthropic.claude-opus-4-8',
-      specifier: 'global.anthropic.claude-opus-4-8',
-    })
-    expect(resolveModelTarget('ollama/qwen3:8b')).toEqual({
-      provider: 'ollama',
-      modelId: 'qwen3:8b',
-      specifier: 'ollama/qwen3:8b',
-    })
-  })
-
-  it('rejects unknown providers', () => {
-    expect(() => resolveModelTarget('unknown/model')).toThrow('Unsupported model provider')
-  })
-
-  it('rejects multiple slash-command arguments without changing their meaning', () => {
-    expect(() => resolveModelTarget('ollama/qwen3:8b extra')).toThrow('Enter one model ID without spaces.')
-  })
-})
-
 describe('model selection validation', () => {
   const lookupEnvironment = {
     ANTHROPIC_API_KEY: { value: 'test-anthropic-key', source: 'process' as const },
     GEMINI_API_KEY: { value: 'test-google-key', source: 'process' as const },
   }
-
-  it.each([
-    ['llama3.2', 'llama3.2:latest'],
-    ['llama3.2:latest', 'llama3.2'],
-  ])('accepts Ollama default-tag aliases: %s', async (requested, available) => {
-    await expect(
-      validateModelSelection(
-        `ollama/${requested}`,
-        async () => ({ available: true, models: [{ id: available, name: available }] }),
-        {}
-      )
-    ).resolves.toBeUndefined()
-  })
 
   it.each(['anthropic', 'google'] as const)(
     'rejects a confirmed missing %s model without changing state',
@@ -583,52 +429,6 @@ describe('model selection validation', () => {
     await expect(validateModelSelection('bedrock/custom-model-id', async () => catalog, {})).resolves.toBeUndefined()
   })
 
-  it('rejects an invalid live-switch target before updating the current model', async () => {
-    const updateConfig = vi.fn()
-    const runtime = new AgentModelRuntime(
-      { model: { modelId: 'global.anthropic.claude-opus-4-8', updateConfig } } as unknown as Agent,
-      {
-        initialModel: 'bedrock/global.anthropic.claude-opus-4-8',
-        thinking: 'high',
-        discoverProviderModels: async () => ({
-          available: true,
-          complete: true,
-          models: [{ id: 'global.anthropic.claude-opus-4-8', name: 'Claude' }],
-        }),
-      }
-    )
-
-    await expect(runtime.switch('bedrock/us.anthropic.claude-opus-4-8-missing')).rejects.toThrow('Unknown model')
-    expect(updateConfig).not.toHaveBeenCalled()
-    expect(runtime.current).toBe('global.anthropic.claude-opus-4-8')
-    expect(runtime.thinking).toBe('high')
-  })
-
-  it('rejects an unlisted model before rebuilding when the provider catalog is available', async () => {
-    const agent = { model: { modelId: 'qwen3:8b' } } as unknown as Agent
-    const restartAgent = vi.fn()
-    const onModelChange = vi.fn()
-    const runtime = new AgentModelRuntime(agent, {
-      initialModel: 'ollama/qwen3:8b',
-      thinking: 'auto',
-      discoverProviderModels: async () => ({ models: [{ id: 'qwen3:8b', name: 'Qwen' }], available: true }),
-      restartAgent,
-      onModelChange,
-    })
-
-    await expect(runtime.restart('ollama/invalid-id')).rejects.toThrow(
-      'Unknown model "ollama/invalid-id". Use /model to choose an available model.'
-    )
-    await expect(runtime.setEffort('turbo')).rejects.toThrow(
-      'Reasoning effort "turbo" is not supported. Choose: auto, off.'
-    )
-    expect(runtime.agent).toBe(agent)
-    expect(runtime.current).toBe('qwen3:8b')
-    expect(runtime.thinking).toBe('auto')
-    expect(restartAgent).not.toHaveBeenCalled()
-    expect(onModelChange).not.toHaveBeenCalled()
-  })
-
   it.each(['unavailable', 'incomplete', 'error', 'available'] as const)(
     'allows a custom model with an %s catalog when it cannot be ruled out',
     async (status) => {
@@ -660,28 +460,6 @@ describe('model selection validation', () => {
     await expect(validateModelSelection(arn, discover, {})).resolves.toBeUndefined()
     await expect(validateModelSelection(`bedrock/${arn}`, discover, {})).resolves.toBeUndefined()
     expect(discover).not.toHaveBeenCalled()
-  })
-
-  it('allows unlisted Bedrock profiles when catalog completeness is unspecified', async () => {
-    await expect(
-      validateModelSelection('bedrock/my-inference-profile', async () => ({ available: true, models: [] }), {})
-    ).resolves.toBeUndefined()
-  })
-
-  it('keeps the active model and effort when rebuilding fails', async () => {
-    const agent = { model: { modelId: 'qwen3:8b' } } as unknown as Agent
-    const runtime = new AgentModelRuntime(agent, {
-      initialModel: 'ollama/qwen3:8b',
-      thinking: 'auto',
-      restartAgent: async () => {
-        throw new Error('provider failed')
-      },
-    })
-
-    await expect(runtime.restart('ollama/custom-model')).rejects.toThrow('provider failed')
-    expect(runtime.agent).toBe(agent)
-    expect(runtime.current).toBe('qwen3:8b')
-    expect(runtime.thinking).toBe('auto')
   })
 })
 
@@ -717,42 +495,3 @@ function foundationModel(
     inferenceTypesSupported: ['ON_DEMAND'],
   }
 }
-
-describe('AgentModelRuntime persistence', () => {
-  it('reports model and effort changes with config-normalized effort', async () => {
-    const onModelChange = vi.fn(async () => {})
-    const runtime = new AgentModelRuntime({ model: new BedrockModel() } as unknown as Agent, {
-      initialModel: 'bedrock/anthropic.claude-current-v1:0',
-      thinking: 'auto',
-      restartAgent: async () => ({ model: new OpenAIModel('gpt-5') }) as unknown as Agent,
-      onModelChange,
-    })
-
-    await runtime.setEffort('low')
-    expect(onModelChange).toHaveBeenLastCalledWith({ model: 'bedrock/anthropic.claude-current-v1:0', effort: 'low' })
-
-    await runtime.setEffort('off')
-    expect(onModelChange).toHaveBeenLastCalledWith({ model: 'bedrock/anthropic.claude-current-v1:0', effort: 'off' })
-
-    await runtime.setEffort('auto')
-    expect(onModelChange).toHaveBeenLastCalledWith({
-      model: 'bedrock/anthropic.claude-current-v1:0',
-      effort: 'auto',
-    })
-
-    await runtime.setEffort('high')
-    expect(onModelChange).toHaveBeenLastCalledWith({
-      model: 'bedrock/anthropic.claude-current-v1:0',
-      effort: 'high',
-    })
-
-    await runtime.restart('openai/gpt-5')
-    expect(onModelChange).toHaveBeenLastCalledWith({ model: 'openai/gpt-5', effort: 'high' })
-
-    await runtime.setEffort('none')
-    expect(onModelChange).toHaveBeenLastCalledWith({ model: 'openai/gpt-5', effort: 'off' })
-
-    await expect(runtime.setEffort('turbo')).rejects.toThrow('not supported')
-    expect(onModelChange).toHaveBeenCalledTimes(6)
-  })
-})

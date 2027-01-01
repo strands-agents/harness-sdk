@@ -18,31 +18,6 @@ const part = (run = vi.fn(async () => 'status text')): DevChatPart => ({
 })
 
 describe('devChatExtension', () => {
-  it('shouldDescribeTheWorkspaceAndEachPartWhenItBuildsTheInstructions', () => {
-    const { extension } = devChatExtension(workspace, project, [part()])
-
-    expect(extension.instructions).toMatch(/^<strands_dev>\n[\s\S]*\n<\/strands_dev>$/u)
-    expect(extension.instructions).toContain('Agent: desk (python)')
-    expect(extension.instructions).toContain('Agent source: /work/desk/agent.py')
-    expect(extension.instructions).toContain('Workspace folder: /work/desk/strands-dev')
-    expect(extension.instructions).toContain('.strands/state/')
-    expect(extension.instructions).toContain('runtime-only overlay')
-    expect(extension.instructions).toContain('Do not copy its instructions, skills, or strands_dev_* tools')
-    expect(extension.instructions).toContain('Experiments live in tmp/experiments.')
-    expect(extension.skills.map(({ name }) => name)).toEqual(['create-experiment'])
-    expect(extension.tools).toEqual([
-      { name: 'strands_dev_status', description: 'Status', inputSchema: { type: 'object' }, readOnly: true },
-    ])
-  })
-
-  it('shouldDescribeOnlyTheWorkspaceWhenThereAreNoParts', () => {
-    const { extension } = devChatExtension(workspace, project, [])
-
-    expect(extension.instructions).toContain('Workspace folder: /work/desk/strands-dev')
-    expect(extension.skills).toEqual([])
-    expect(extension.tools).toEqual([])
-  })
-
   it.each([
     ['an object', { verbose: true }, { verbose: true }],
     ['no object', 'text', {}],

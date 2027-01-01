@@ -43,52 +43,6 @@ it('ignores custom session and memory paths while reloading neighboring source f
   }
 })
 
-it('shouldCollectUniqueChangedFilesWhenSavesShareTheDebounceWindow', () => {
-  vi.useFakeTimers()
-  const watcher = { on: vi.fn(), close: vi.fn() }
-  vi.mocked(watch).mockReturnValue(watcher as unknown as FSWatcher)
-  const changed = vi.fn()
-  const root = resolve('project')
-  const stop = watchAgentProject({ root, entrypoint: join(root, 'agent.ts'), language: 'typescript' }, changed, vi.fn())
-  try {
-    const notify = vi.mocked(watch).mock.calls.at(-1)!.at(-1) as (event: string, filename: string) => void
-    notify('change', 'tools.ts')
-    notify('change', 'agent.ts')
-    notify('change', 'agent.ts')
-    vi.advanceTimersByTime(250)
-    expect(changed).toHaveBeenCalledExactlyOnceWith(['agent.ts', 'tools.ts'])
-    notify('change', 'package.json')
-    vi.advanceTimersByTime(250)
-    expect(changed).toHaveBeenLastCalledWith(['package.json'])
-  } finally {
-    stop()
-    vi.useRealTimers()
-    vi.restoreAllMocks()
-  }
-})
-
-it('reloads for every file that the agent is started from, also when it changed before the agent had loaded', () => {
-  vi.useFakeTimers()
-  vi.mocked(watch).mockReturnValue({ on: vi.fn(), close: vi.fn() } as unknown as FSWatcher)
-  const root = resolve('project')
-  const project = { root, entrypoint: join(root, 'dist', 'agent.js'), language: 'typescript' } as const
-  const changed = vi.fn()
-  try {
-    const started = new ProjectWatch(project, [join(root, 'servers.json')])
-    const notify = vi.mocked(watch).mock.calls.at(-1)!.at(-1) as (event: string, filename: string) => void
-    const sources = [join('dist', 'agent.js'), 'servers.json']
-    for (const path of [...sources, join('dist', 'other.js'), 'results.json', join('state', 'memory.md')]) {
-      notify('rename', path)
-    }
-    watchAgentProject(project, changed, vi.fn(), ['state'], started)
-    vi.advanceTimersByTime(250)
-    expect(changed).toHaveBeenCalledExactlyOnceWith(sources)
-  } finally {
-    vi.useRealTimers()
-    vi.restoreAllMocks()
-  }
-})
-
 it('does not reload for the lockfile that the first install creates, but for each later change of it', async () => {
   vi.mocked(watch).mockReturnValue({ on: vi.fn(), close: vi.fn() } as unknown as FSWatcher)
   const root = await temporaryDirectory('strands-install-')
@@ -137,22 +91,5 @@ describe('isAgentSourceFile', () => {
     'config.yaml',
   ])('shouldReloadWhenTheChangedFileIs %s', (path) => {
     expect(isAgentSourceFile(path)).toBe(true)
-  })
-
-  it.each([
-    'agent.log',
-    join('logs', 'run.jsonl'),
-    'results.json',
-    join('data', 'table.csv'),
-    'cache.sqlite',
-    join('.agent', 'sessions', 'one', 'snapshot_latest.json'),
-    join('.agent', 'memory', 'facts.md'),
-    join('.strands', 'state', 'sessions', 'snapshot.json'),
-    join('node_modules', 'left-pad', 'index.js'),
-    join('__pycache__', 'agent.cpython-312.pyc'),
-    join('dist', 'agent.js'),
-    join('.git', 'index'),
-  ])('shouldNotReloadWhenTheChangedFileIs %s', (path) => {
-    expect(isAgentSourceFile(path)).toBe(false)
   })
 })

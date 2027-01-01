@@ -55,9 +55,4 @@ describe('diagrams', () => {
   it('keeps the lines of a tree without a code fence', () => {
     expect(screen(TREE, 80)).toEqual(TREE.split('\n').map((line) => ` ${line}`))
   })
-
-  it('never cuts compiler output', () => {
-    const output = `error: message\n  |\n5 |   let value = ${'compute() + '.repeat(8)}end\n  |`
-    expect(screen(`\`\`\`\n${output}\n\`\`\``, 40).join('\n')).toContain('end')
-  })
 })

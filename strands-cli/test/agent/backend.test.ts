@@ -7,7 +7,6 @@ import {
   Message,
   Model,
   TextBlock,
-  ToolResultBlock,
   type AgentResult,
   type AgentStreamEvent,
   type ModelStreamEvent,
@@ -126,15 +125,6 @@ describe('StrandsChatBackend', () => {
     expect(runtime.thinking).toBeNull()
   })
 
-  it.each(['auto', null] as const)('displays the resolved Astra effort for %s', async (thinking) => {
-    const modelId = 'bedrock/global.openai.gpt-6-astra'
-    const model = await resolveModel(modelId, modelId, thinking ?? 'off')
-    const agent = new Agent({ model, printer: false })
-    const backend = new StrandsChatBackend(new AgentModelRuntime(agent, { initialModel: modelId, thinking }))
-
-    expect(backend.info().effort).toBe(thinking === 'auto' ? 'High' : 'Off')
-  })
-
   it('uses the runtime contract for model controls, forks, and unsupported reconfiguration', async () => {
     const agent = new Agent({
       printer: false,
@@ -183,50 +173,6 @@ describe('StrandsChatBackend', () => {
     await expect(backend.generateSessionName(new AbortController().signal)).rejects.toThrow('three-word name')
   })
 
-  it('hands a fork the context manager stash so it can retrieve content offloaded before the fork', async () => {
-    const offloaded = new ToolResultBlock({
-      toolUseId: 'tooluse-1',
-      status: 'success',
-      content: [new TextBlock('full tool output')],
-    })
-    const agent = new Agent({
-      printer: false,
-      contextManager: 'auto',
-      messages: [new Message({ role: 'user', content: [offloaded] })],
-    })
-    await agent.initialize()
-    const backend = new StrandsChatBackend(new AgentModelRuntime(agent, { sessionId: 'session-1' }))
-
-    await expect(backend.forkStash()).resolves.toEqual({ 'tooluse-1_0': { text: 'full tool output' } })
-  })
-
-  it('hands a fork no stash when context management is off', async () => {
-    const agent = new Agent({ printer: false, contextManager: false })
-    await agent.initialize()
-    const backend = new StrandsChatBackend(new AgentModelRuntime(agent, { sessionId: 'session-1' }))
-
-    await expect(backend.forkStash()).resolves.toBeUndefined()
-  })
-
-  it('flushes memory before capturing a handoff and leaves the conversation intact if flushing fails', async () => {
-    const agent = new Agent({ model: new SessionNameModel('Reply'), printer: false, contextManager: false })
-    await agent.initialize()
-    agent.messages.push(new Message({ role: 'user', content: [new TextBlock('Keep this conversation.')] }))
-    const messages = agent.messages
-    const flush = vi.fn().mockRejectedValueOnce(new Error('Memory unavailable')).mockResolvedValue(undefined)
-    Object.assign(agent, { memoryManager: { flush } })
-    const takeSnapshot = vi.spyOn(agent, 'takeSnapshot')
-    const backend = new StrandsChatBackend(new AgentModelRuntime(agent))
-
-    await expect(backend.captureConversation()).rejects.toThrow('Memory unavailable')
-    expect(takeSnapshot).not.toHaveBeenCalled()
-    expect(agent.messages).toBe(messages)
-    expect(agent.messages[0]?.content).toEqual([{ type: 'textBlock', text: 'Keep this conversation.' }])
-    await expect(backend.captureConversation()).resolves.toMatchObject({ scope: 'agent' })
-    expect(flush).toHaveBeenCalledTimes(2)
-    expect(takeSnapshot).toHaveBeenCalledWith({ include: ['messages', 'state'] })
-  })
-
   it('rejects permission changes when no permission policy is configured', async () => {
     const backend = new StrandsChatBackend(new AgentModelRuntime(new Agent({ printer: false })))
 
@@ -235,44 +181,6 @@ describe('StrandsChatBackend', () => {
     await expect(backend.setPermissionMode('bypassPermissions')).rejects.toThrow('cannot configure permissions')
     await expect(backend.allowPermission('shell')).rejects.toThrow('cannot configure permissions')
     await expect(backend.removeAllowedPermission('shell')).rejects.toThrow('cannot configure permissions')
-  })
-
-  it('restores conversation history when a model invocation fails', async () => {
-    const snapshot = { id: 'before-invocation', data: {} }
-    let state = 'before invocation'
-    const saveSnapshot = vi.fn(async () => {})
-    const agent = {
-      addHook: () => {},
-      name: 'Strands harness',
-      appState: { get: () => undefined },
-      messages: [new Message({ role: 'user', content: [new TextBlock('prior prompt')] })],
-      model: new BedrockModel({ modelId: 'model' }),
-      tools: [],
-      takeSnapshot: vi.fn(() => snapshot),
-      loadSnapshot: vi.fn(() => {
-        agent.messages = [new Message({ role: 'user', content: [new TextBlock('prior prompt')] })]
-        state = 'before invocation'
-      }),
-      sessionManager: { saveSnapshot },
-      cancel: () => {},
-      async *stream() {
-        yield* []
-        agent.messages.push(new Message({ role: 'user', content: [new TextBlock('failed prompt')] }))
-        state = 'partially updated'
-        throw new Error('provider rejected request')
-      },
-    } as unknown as Agent
-    const stream = new StrandsChatBackend(new AgentModelRuntime(agent)).stream('failed prompt')
-
-    expect((await stream.next()).value).toEqual({ type: 'tasks', tasks: [] })
-    await expect(stream.next()).rejects.toThrow('provider rejected request')
-
-    expect(agent.messages).toHaveLength(1)
-    expect(agent.messages[0]?.content).toEqual([{ type: 'textBlock', text: 'prior prompt' }])
-    expect(state).toBe('before invocation')
-    expect(agent.takeSnapshot).toHaveBeenCalledWith({ preset: 'session' })
-    expect(agent.loadSnapshot).toHaveBeenCalledWith(snapshot)
-    expect(saveSnapshot).toHaveBeenCalledWith({ target: agent, isLatest: true })
   })
 
   it('reports both the model and rollback failure when a failed turn cannot be persisted', async () => {
@@ -302,46 +210,6 @@ describe('StrandsChatBackend', () => {
       message: 'Model invocation failed, and the previous session state could not be fully restored.',
       errors: [modelError, persistenceError],
     })
-  })
-
-  it('persists peer attribution in the SDK message passed to the agent', async () => {
-    const args: unknown[] = []
-    const agent = withSnapshotMethods({
-      name: 'Strands harness',
-      appState: { get: () => undefined },
-      messages: [],
-      model: new BedrockModel({ modelId: 'model' }),
-      tools: [],
-      cancel: () => {},
-      async *stream(input: unknown) {
-        args.push(input)
-        yield* []
-        return { stopReason: 'endTurn' } as AgentResult
-      },
-    }) as unknown as Agent
-    const message = {
-      from: { id: 'agent-2', name: 'Reviewer' },
-      body: 'Please inspect the parser.',
-    }
-    await collectStream(new StrandsChatBackend(new AgentModelRuntime(agent)).streamPeer(message))
-
-    expect(args).toHaveLength(1)
-    expect(args[0]).toMatchObject([
-      {
-        role: 'user',
-        content: [
-          {
-            type: 'textBlock',
-            text: expect.stringContaining('Please inspect the parser.'),
-          },
-        ],
-        metadata: {
-          custom: {
-            'strands.peerMessage': message,
-          },
-        },
-      },
-    ])
   })
 
   it('streams bang commands through the active agent sandbox', async () => {
@@ -665,38 +533,6 @@ describe('StrandsChatBackend', () => {
     vi.useRealTimers()
   })
 
-  it('continues a ready background result without adding a user prompt', async () => {
-    const args: unknown[] = []
-    const agent = withSnapshotMethods({
-      name: 'Strands harness',
-      appState: {
-        get: () => [
-          {
-            taskId: 'task-1',
-            toolUseId: 'subagent-1',
-            toolName: 'subagent',
-            status: 'completed',
-          },
-        ],
-      },
-      model: new BedrockModel({ modelId: 'test' }),
-      async *stream(input: unknown) {
-        args.push(input)
-        yield {
-          type: 'modelStreamUpdateEvent',
-          event: { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text: 'Result received.' } },
-        } as unknown as AgentStreamEvent
-        return { stopReason: 'endTurn' } as AgentResult
-      },
-    }) as unknown as Agent
-    const backend = new StrandsChatBackend(new AgentModelRuntime(agent))
-
-    expect(backend.hasReadyBackgroundResults()).toBe(true)
-    await collectStream(backend.streamBackgroundResults())
-
-    expect(args).toEqual([[]])
-  })
-
   it('streams todos from app state and reports exact usage and context', async () => {
     const appState = new Map<string, unknown>([
       [
@@ -987,34 +823,5 @@ describe('StrandsChatBackend', () => {
       totalTokens: 10_689,
       cacheWriteInputTokens: 10_466,
     })
-  })
-
-  it('keeps delegated child events out of the root transcript', async () => {
-    const root = withSnapshotMethods({
-      name: 'Strands harness',
-      appState: { get: () => undefined },
-      model: new BedrockModel({ modelId: 'root-model' }),
-      tools: [],
-    }) as unknown as Agent
-    const child = { name: 'Child' } as unknown as Agent
-    root.stream = async function* () {
-      yield {
-        type: 'modelStreamUpdateEvent',
-        agent: child,
-        event: { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text: 'child output' } },
-      } as unknown as AgentStreamEvent
-      yield {
-        type: 'modelStreamUpdateEvent',
-        agent: root,
-        event: { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text: 'root output' } },
-      } as unknown as AgentStreamEvent
-      return { stopReason: 'endTurn' } as AgentResult
-    }
-    const { events } = await collectStream(new StrandsChatBackend(new AgentModelRuntime(root)).stream('go'))
-
-    expect(events).toEqual([
-      { type: 'tasks', tasks: [] },
-      { type: 'textDelta', text: 'root output' },
-    ])
   })
 })

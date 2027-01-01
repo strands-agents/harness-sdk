@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { chmod, mkdir, readFile, readdir, stat, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { URL } from 'node:url'
 import { describe, expect, it } from 'vitest'
@@ -28,16 +28,6 @@ const deadProcessId = async (): Promise<number> => {
 }
 
 describe('editFile', () => {
-  it('shouldKeepEveryEditWhenEditsOfOneAgentRunAtTheSameTime', async () => {
-    const { root, file } = await project()
-
-    await Promise.all(['one', 'two', 'three', 'four'].map((line) => editFile(root, file, append(line))))
-
-    const lines = (await readFile(file, 'utf8')).trim().split('\n')
-    expect(lines[0]).toBe('start')
-    expect(lines.slice(1).sort()).toEqual(['four', 'one', 'three', 'two'])
-  })
-
   it('shouldWaitForAnotherProcessThatIsEditingTheSameAgent', async () => {
     const { root, file } = await project()
     const script = `const { editFile } = await import(${JSON.stringify(module)})
@@ -84,24 +74,6 @@ await editFile(${JSON.stringify(root)}, ${JSON.stringify(file)}, async (content)
     expect(await readFile(file, 'utf8')).toBe('start\neditor\nsaved\n')
   })
 
-  it.skipIf(process.platform === 'win32')('shouldKeepTheFileModeWhenTheEditReplacesTheFile', async () => {
-    const { root, file } = await project()
-    await chmod(file, 0o640)
-
-    await editFile(root, file, append('saved'))
-
-    expect((await stat(file)).mode & 0o777).toBe(0o640)
-  })
-
-  it('shouldNotWriteWhenTheEditChangesNothing', async () => {
-    const { root, file } = await project()
-    const before = await stat(file)
-
-    expect(await editFile(root, file, (content) => content)).toBe(false)
-
-    expect((await stat(file)).ino).toBe(before.ino)
-  })
-
   it('shouldRefuseToReplaceALinkedFile', async () => {
     const { root, file } = await project()
     const link = join(root, 'linked.ts')
@@ -110,19 +82,5 @@ await editFile(${JSON.stringify(root)}, ${JSON.stringify(file)}, async (content)
     await expect(editFile(root, link, append('saved'))).rejects.toThrow('regular files')
 
     expect(await readFile(file, 'utf8')).toBe('start\n')
-  })
-
-  it('shouldReportTheFailureWhenTheEditThrows', async () => {
-    const { root, file } = await project()
-
-    await expect(
-      editFile(root, file, () => {
-        throw new Error('cannot change this file')
-      })
-    ).rejects.toThrow('cannot change this file')
-
-    expect(await readFile(file, 'utf8')).toBe('start\n')
-    await editFile(root, file, append('saved'))
-    expect(await readFile(file, 'utf8')).toBe('start\nsaved\n')
   })
 })

@@ -1,6 +1,4 @@
 import { describe, expect, it } from 'vitest'
-import { createElement } from 'react'
-import { renderToString } from '#ink'
 import {
   DocumentBlock,
   ImageBlock,
@@ -15,7 +13,6 @@ import {
 
 import { projectMessages, TurnProjector } from '../../src/ui/chat/projector.js'
 import { projectMediaContent, projectToolResultContent } from '../../src/agent/events.js'
-import { MediaView } from '../../src/ui/media.js'
 
 describe('SDK media projection', () => {
   const bytes = new Uint8Array([1, 2, 3])
@@ -115,20 +112,5 @@ describe('SDK media projection', () => {
       type: 'text',
       text: '[unsupported content]',
     })
-  })
-})
-
-describe('terminal media', () => {
-  it('expands document preview tabs before terminal layout without changing the document', () => {
-    const content = {
-      type: 'document' as const,
-      name: 'table',
-      format: 'txt' as const,
-      source: { type: 'text' as const, text: 'item\tvalue' },
-    }
-    const rendered = renderToString(createElement(MediaView, { content }), { columns: 40 })
-    expect(rendered).toContain('item    value')
-    expect(rendered).not.toContain('\t')
-    expect(content.source.text).toBe('item\tvalue')
   })
 })

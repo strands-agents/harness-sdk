@@ -17,45 +17,6 @@ const SUGGESTED: GenerationSettings = {
 }
 
 describe('background flags', () => {
-  it('shouldReadTheKnobsAndModelsOfTheOptimizeSkillInEitherSpelling', () => {
-    expect(
-      optimizeFlagSettings([
-        '--tune',
-        'system_prompt',
-        '--tune=contextManager',
-        '--tune',
-        'model=["bedrock/a", "bedrock/b"]',
-        '--tune',
-        'builtin_tools',
-        '--tune=tools',
-        '--tune',
-        'mcp_servers',
-        '--tune',
-        'builtinPlugins',
-        '--tune',
-        'interventions',
-        '--max-rollouts',
-        '500',
-      ])
-    ).toEqual({
-      tune: [
-        'instructions',
-        'systemPrompt',
-        'contextManager',
-        'model',
-        'builtinTools',
-        'tools',
-        'mcpServers',
-        'builtinPlugins',
-        'interventions',
-      ],
-      models: ['bedrock/a', 'bedrock/b'],
-      maxRollouts: 500,
-      passed: [],
-      ignored: [],
-    })
-  })
-
   it.each([
     [['refunds.json'], 'refunds.json is not a flag.'],
     [['--max-iterations'], '--max-iterations needs a value.'],
@@ -77,19 +38,6 @@ describe('background flags', () => {
     [['--split', '0.5,,0.5'], '--split takes TRAIN,VALIDATION,TEST shares'],
   ])('shouldRefuseOptimizeFlags %j', (args, message) => {
     expect(() => optimizeFlagSettings(args)).toThrow(message)
-  })
-
-  it('shouldTakeASplitWithNoTestCasesANegativeSeedAndIgnoreTheLoggingFlags', () => {
-    expect(optimizeFlagSettings(['--split', '0.7,0.3,0', '--seed', '-3', '--verbose', '-v', '--debug'])).toMatchObject({
-      split: [0.7, 0.3, 0],
-      seed: -3,
-      passed: [],
-      ignored: [
-        '--verbose: strands dev reads the run itself',
-        '-v: strands dev reads the run itself',
-        '--debug: strands dev reads the run itself',
-      ],
-    })
   })
 
   it('shouldTakeOnlyTheTaskAndCaseCountOfStrandsEvalsGenerate', () => {

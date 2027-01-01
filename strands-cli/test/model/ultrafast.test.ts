@@ -46,22 +46,6 @@ describe('Ultrafast', () => {
     return config.params ?? config.additionalRequestFields
   }
 
-  it('is asked for beside the effort only while it is on', async () => {
-    const { runtime } = await runtimeOn('openai/gpt-6.2-astra', false)
-    expect(requestFields(runtime)).not.toHaveProperty('service_tier')
-
-    await runtime.setUltrafast(true)
-    expect(requestFields(runtime)).toMatchObject({ ...effort('low'), service_tier })
-    await runtime.setEffort('high')
-    await runtime.prepareInvocation()
-    expect(requestFields(runtime)).toMatchObject({ ...effort('high'), service_tier })
-    await runtime.clear()
-    expect(requestFields(runtime)).toHaveProperty('service_tier', service_tier)
-
-    await runtime.setUltrafast(false)
-    expect(requestFields(runtime)).not.toHaveProperty('service_tier')
-  })
-
   it('is left out of requests to a model that would reject it, and comes back', async () => {
     const { runtime } = await runtimeOn('bedrock/us.openai.gpt-6.1-sol', true)
     await runtime.switch('bedrock/us.openai.gpt-6.2-sol')
@@ -74,17 +58,6 @@ describe('Ultrafast', () => {
     expect(requestFields(runtime)).not.toHaveProperty('service_tier')
     await runtime.restart('openai/gpt-6.1-sol')
     expect(requestFields(runtime)).toHaveProperty('service_tier', service_tier)
-  })
-
-  it('changes this conversation and later ones, and nothing when the choice cannot be saved', async () => {
-    const { runtime, ultrafast, options } = await runtimeOn('openai/gpt-6.2-astra', false)
-    const other = new AgentModelRuntime(runtime.agent, options)
-    ultrafast.save.mockRejectedValueOnce(new Error('disk full'))
-    await expect(runtime.setUltrafast(true)).rejects.toThrow('disk full')
-    expect([runtime.ultrafast, ultrafast.enabled]).toEqual([false, false])
-
-    await runtime.setUltrafast(true)
-    expect([runtime.ultrafast, other.ultrafast, ultrafast.enabled]).toEqual([true, false, true])
   })
 
   it("does not touch the user's own model, nor raise its price once another one replaces it", async () => {

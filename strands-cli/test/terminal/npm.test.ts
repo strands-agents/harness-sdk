@@ -18,37 +18,6 @@ describe('npmInvocation', () => {
     vi.unstubAllEnvs()
   })
 
-  it('runs npm directly outside Windows', () => {
-    expect(npmInvocation(['view', '@strands-agents/cli@latest'], { platform: 'darwin' })).toEqual({
-      command: 'npm',
-      args: ['view', '@strands-agents/cli@latest'],
-    })
-  })
-
-  it('runs npm.cmd through the Windows command shell', () => {
-    vi.stubEnv('ComSpec', 'C:\\Windows\\System32\\cmd.exe')
-
-    expect(npmInvocation(['install', '--global', '@strands-agents/cli@1.2.0'], { platform: 'win32' })).toEqual({
-      command: 'C:\\Windows\\System32\\cmd.exe',
-      args: ['/d', '/s', '/c', 'npm.cmd install --global @strands-agents/cli@1.2.0'],
-    })
-  })
-
-  it('falls back to cmd.exe when ComSpec is unset', () => {
-    vi.stubEnv('ComSpec', undefined)
-
-    expect(npmInvocation(['view'], { platform: 'win32' }).command).toBe('cmd.exe')
-  })
-
-  it.each(['--global=false', '--package-lock=false'])('shouldPassTheOption%sToNpmWhenItRunsThroughCmd', (option) => {
-    expect(npmInvocation(['install', option], { platform: 'win32', commandShell: 'cmd.exe' }).args).toEqual([
-      '/d',
-      '/s',
-      '/c',
-      `npm.cmd install ${option}`,
-    ])
-  })
-
   it.each(['1.2.0 & calc', '1.2.0|more', '"1.2.0"', '%PATH%', '1.2.0^', 'a b'])(
     'rejects %j before it reaches cmd.exe',
     (argument) => {

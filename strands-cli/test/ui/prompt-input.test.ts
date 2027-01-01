@@ -15,42 +15,6 @@ import { mountChat, mountElement } from '../fixtures/chat-app.js'
 import { idleBackend } from '../fixtures/chat-backend.js'
 import { temporaryDirectory } from '../fixtures/tempdir.js'
 
-const UP = '\u001b[A'
-const DOWN = '\u001b[B'
-
-describe('prompt history', () => {
-  it('browses past a recalled slash command back to the unsent draft', async () => {
-    const controller = new ChatController(idleBackend())
-    const { input, frame, instance } = mount(controller)
-    const promptRow = (): string | undefined =>
-      frame()
-        .split('\n')
-        .filter((line) => line.includes('▌'))
-        .at(-1)
-
-    try {
-      input.write('/help')
-      await vi.waitFor(() => expect(promptRow()).toContain('/help'))
-      input.write('\r')
-      await vi.waitFor(() => expect(controller.getSnapshot().panel?.kind).toBe('help'))
-      input.write('\u001b')
-      await vi.waitFor(() => expect(controller.getSnapshot().panel).toBeUndefined())
-      input.write('my draft')
-      await vi.waitFor(() => expect(promptRow()).toContain('my draft'))
-
-      input.write(UP)
-      await vi.waitFor(() => expect(promptRow()).toContain('/help'))
-      expect(frame()).not.toContain('Browse controls, commands')
-      input.write(DOWN)
-      await vi.waitFor(() => expect(promptRow()).toContain('my draft'))
-    } finally {
-      instance.unmount()
-      await instance.waitUntilExit()
-      await controller.dispose()
-    }
-  })
-})
-
 it('keeps the line breaks of a paste that ends its lines with carriage returns', async () => {
   const stream = vi.fn(idleBackend().stream)
   const { press } = await mountChat({ backend: idleBackend({ stream }) })

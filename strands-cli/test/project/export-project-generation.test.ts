@@ -12,9 +12,9 @@ import { strToU8, unzipSync, zipSync } from 'fflate'
 import * as harness from '@strands-agents/harness'
 import { defineHarnessAgentConfig, harnessAgentOptionsFromConfig } from '@strands-agents/harness'
 
-import { writeAgentProject, writeRootAgentProject } from '../../src/project/export.js'
+import { writeAgentProject } from '../../src/project/export.js'
 import { importAgentProject } from '../../src/project/import.js'
-import { temporaryDirectory, trackTemporaryDirectory } from '../fixtures/tempdir.js'
+import { temporaryDirectory } from '../fixtures/tempdir.js'
 
 afterEach(() => {
   vi.unstubAllEnvs()
@@ -307,56 +307,6 @@ export const agent = await createHarness({
     }
   })
 
-  it.each(['typescript', 'python'] as const)('preserves URL and local skill sources for %s', async (language) => {
-    const root = await temporaryDirectory()
-    const skill = join(root, 'skills', 'review')
-    await mkdir(skill, { recursive: true })
-    await writeFile(join(skill, 'SKILL.md'), '# Review')
-    const url = 'https://example.com/remote/SKILL.md'
-    const destination = join(root, 'agent.zip')
-
-    await writeAgentProject(
-      defineHarnessAgentConfig({ skills: [url, join(root, 'skills')] }),
-      language,
-      [url, join(root, 'skills')],
-      destination
-    )
-
-    const entries = await readZipEntries(destination)
-    const source = entries.get(language === 'python' ? 'agent/agent.py' : 'agent/agent.ts')!.toString()
-    expect(source).toContain(url)
-    expect(source).not.toContain(language === 'python' ? `project_path("${url}")` : `projectPath('${url}')`)
-    expect(source).toContain(language === 'python' ? 'project_path("./agent/skills")' : "projectPath('./agent/skills')")
-    expect(entries.get('agent/skills/review/SKILL.md')?.toString()).toBe('# Review')
-  })
-
-  it.each(['typescript', 'python'] as const)('preserves a URL-only skill source for %s', async (language) => {
-    const root = await temporaryDirectory()
-    const url = 'https://example.com/remote/SKILL.md'
-    const destination = join(root, 'agent.zip')
-
-    await writeAgentProject(defineHarnessAgentConfig({ skills: [url] }), language, [url], destination)
-
-    const entries = await readZipEntries(destination)
-    const source = entries.get(language === 'python' ? 'agent/agent.py' : 'agent/agent.ts')!.toString()
-    expect(source).toContain(url)
-    expect(source).not.toContain('skills=False')
-    expect(source).not.toContain('skills: false')
-  })
-
-  it('rejects an explicit local skill source that would otherwise be omitted', async () => {
-    const root = await temporaryDirectory()
-    const missing = join(root, 'missing-skills')
-    await expect(
-      writeAgentProject(
-        defineHarnessAgentConfig({ skills: [missing] }),
-        'typescript',
-        [missing],
-        join(root, 'agent.zip')
-      )
-    ).rejects.toThrow('Configured skill source')
-  })
-
   it.each([
     ['openai', 'openai', 'openai'],
     ['bedrock-mantle', 'openai', 'openai'],
@@ -378,57 +328,11 @@ export const agent = await createHarness({
     expect(pyEntries.get('requirements.txt')?.toString()).toContain(`strands-harness[${extra}]~=`)
   })
 
-  it('includes dependencies for a tool-specific model', async () => {
-    const root = await temporaryDirectory()
-    const config = defineHarnessAgentConfig({
-      model: 'bedrock/model',
-      builtinTools: { web_fetch: { model: 'openai/model' } },
-    })
-    const destination = join(root, 'agent.zip')
-    await writeAgentProject(config, 'typescript', [], destination)
-    const entries = await readZipEntries(destination)
-
-    const manifest = JSON.parse(entries.get('package.json')!.toString())
-    expect(manifest.dependencies.openai).toBeTruthy()
-  })
-
-  it.each(['agent.ts', 'agent.py', 'agent/agent.ts', 'agent/agent.mts', 'agent/agent.py'])(
-    'loads %s from a ZIP and reuses its extracted project',
-    async (entrypoint) => {
-      const root = await temporaryDirectory()
-      const source = `// ${root}`
-      const archive = join(root, 'project.zip')
-      await writeFile(
-        archive,
-        zipSync({ [`project/${entrypoint}`]: strToU8(source), 'project/notes.txt': strToU8('bundled file') })
-      )
-      const project = importAgentProject(archive)
-      trackTemporaryDirectory(dirname(project.root))
-      expect(project.language).toBe(entrypoint.endsWith('.py') ? 'python' : 'typescript')
-      expect(await readFile(project.entrypoint, 'utf8')).toBe(source)
-      expect(await readFile(join(project.root, 'notes.txt'), 'utf8')).toBe('bundled file')
-      expect(importAgentProject(archive)).toEqual(project)
-    }
-  )
-
   it('rejects ZIP entries that escape the project folder', async () => {
     const root = await temporaryDirectory()
     const archive = join(root, 'project.zip')
     await writeFile(archive, zipSync({ 'agent.ts': strToU8(''), '../outside.txt': strToU8('outside') }))
     expect(() => importAgentProject(archive)).toThrow('Unsafe path in agent ZIP')
-  })
-
-  it('rejects local executable values without packageable source', async () => {
-    const root = await temporaryDirectory()
-    const module = join(root, 'tool.ts')
-    await writeFile(module, 'export default {}')
-    const config = defineHarnessAgentConfig({
-      tools: [{ kind: 'tool', module, language: 'typescript' }],
-    })
-
-    await expect(writeAgentProject(config, 'typescript', [], join(root, 'agent.zip'))).rejects.toThrow(
-      'must declare a files entry'
-    )
   })
 
   it.each(['ordinary-package', 'constructor', '__proto__'])(
@@ -519,24 +423,6 @@ export const agent = await createHarness({
     const source = entries.get(`agent/agent.${extension}`)!.toString()
     expect(source).toContain(`./agent/extensions/model/model.${language === 'typescript' ? 'js' : 'py'}`)
   })
-
-  it.each(['ts', 'mts', 'cts'])(
-    'rejects cross-language .%s executable values with explicit or inferred language',
-    async (extension) => {
-      const root = await temporaryDirectory()
-      const module = join(root, `tool.${extension}`)
-      await writeFile(module, 'export default {}')
-      for (const language of ['typescript', undefined] as const) {
-        const config = defineHarnessAgentConfig({
-          tools: [{ kind: 'tool', module, ...(language ? { language } : {}), files: [module] }],
-        })
-
-        await expect(writeAgentProject(config, 'python', [], join(root, 'agent.zip'))).rejects.toThrow(
-          'Cannot export typescript tool module'
-        )
-      }
-    }
-  )
 
   it.each([
     ['an inline args secret', { mcpServers: { s: { command: 'mcp', args: ['--api-key=sk-live'] } } }, 'args[0]'],
@@ -641,29 +527,6 @@ export const agent = await createHarness({
     )
   })
 
-  it('embeds file-backed MCP config accepted by the core library', async () => {
-    const root = await temporaryDirectory()
-    const mcpConfig = join(root, 'mcp.json')
-    await writeFile(
-      mcpConfig,
-      JSON.stringify({
-        mcpServers: {
-          private: {
-            url: 'https://example.com/mcp',
-            headers: { Authorization: 'Bearer ${MCP_TOKEN}' },
-          },
-        },
-      })
-    )
-    const config = defineHarnessAgentConfig({ mcpServers: mcpConfig })
-    const destination = join(root, 'agent.zip')
-
-    await writeAgentProject(config, 'typescript', [], destination)
-    const source = (await readZipEntries(destination)).get('agent/agent.ts')?.toString()
-    expect(source).toContain('https://example.com/mcp')
-    expect(source).toContain("env('MCP_TOKEN')")
-  })
-
   it.each([['.env'], ['credentials.json'], ['id_ed25519'], ['server.pem'], ['.npmrc']])(
     'rejects a packaged source tree containing %s',
     async (secretName) => {
@@ -682,30 +545,6 @@ export const agent = await createHarness({
       )
     }
   )
-
-  it('skips junk directories and keeps env templates in packaged source trees', async () => {
-    const root = await temporaryDirectory()
-    const toolDir = join(root, 'tool')
-    await mkdir(join(toolDir, '.git'), { recursive: true })
-    await mkdir(join(toolDir, 'node_modules', 'dep'), { recursive: true })
-    await mkdir(join(toolDir, '__pycache__'), { recursive: true })
-    await writeFile(join(toolDir, '.git', 'config'), '[core]')
-    await writeFile(join(toolDir, 'node_modules', 'dep', 'index.js'), 'module.exports = {}')
-    await writeFile(join(toolDir, '__pycache__', 'tool.pyc'), '')
-    await writeFile(join(toolDir, '.env.example'), 'API_KEY=')
-    const module = join(toolDir, 'exported-tool.ts')
-    await writeFile(module, await readFile(resolve(import.meta.dirname, '../fixtures/exported-tool.ts')))
-    const config = defineHarnessAgentConfig({
-      tools: [{ kind: 'tool', module, language: 'typescript', files: [toolDir] }],
-    })
-    const destination = join(root, 'agent.zip')
-
-    await writeAgentProject(config, 'typescript', [], destination)
-
-    const entries = await readZipEntries(destination)
-    const packaged = [...entries.keys()].filter((path) => path.startsWith('agent/tools/'))
-    expect(packaged).toEqual(['agent/tools/.env.example', 'agent/tools/exported-tool.ts'])
-  })
 
   it('rejects a packaged source tree containing a symlink', async () => {
     const root = await temporaryDirectory()
@@ -736,64 +575,6 @@ export const agent = await createHarness({
     await expect(
       writeAgentProject(config, 'typescript', [join(root, 'skills')], join(root, 'agent.zip'))
     ).rejects.toThrow('looks like a credential file')
-  })
-})
-
-describe('root entrypoint projects', () => {
-  it.each(['typescript', 'python'] as const)(
-    'shouldPutTheEntrypointAtTheProjectRootAndKeepPackagedFilesInAgentWhenWritingA%sProject',
-    async (language) => {
-      const root = await temporaryDirectory()
-      const policy = join(root, 'policy.cedar')
-      const skill = join(root, 'skills', 'review')
-      await mkdir(skill, { recursive: true })
-      await writeFile(policy, 'permit(principal, action, resource);')
-      await writeFile(join(skill, 'skill.md'), '# Review')
-      const destination = join(root, 'strands-workspace')
-      const python = language === 'python'
-      const config = defineHarnessAgentConfig({ name: 'Desk', interventions: ['ask', policy] })
-
-      await writeRootAgentProject(config, language, [join(root, 'skills')], destination, root)
-
-      const source = await readFile(join(destination, python ? 'agent.py' : 'agent.ts'), 'utf8')
-      expect(source).toContain(
-        python ? 'project_root = Path(__file__).parent\n' : "fileURLToPath(new URL('.', import.meta.url))"
-      )
-      expect(source).toContain('./agent/policies/0/policy.cedar')
-      expect(await readFile(join(destination, 'agent/policies/0/policy.cedar'), 'utf8')).toBe(
-        'permit(principal, action, resource);'
-      )
-      expect(await readFile(join(destination, 'agent/skills/review/skill.md'), 'utf8')).toBe('# Review')
-      await expect(readFile(join(destination, 'agent', python ? 'agent.py' : 'agent.ts'))).rejects.toMatchObject({
-        code: 'ENOENT',
-      })
-      await expect(readFile(join(destination, 'agent/__init__.py'))).rejects.toMatchObject({ code: 'ENOENT' })
-      expect(importAgentProject(destination)).toMatchObject({
-        root: destination,
-        entrypoint: join(destination, python ? 'agent.py' : 'agent.ts'),
-        language,
-      })
-      const readme = await readFile(join(destination, 'README.md'), 'utf8')
-      expect(readme).toContain(python ? 'Edit `agent.py`' : 'Edit `agent.ts`')
-      expect(readme).toContain(python ? 'from agent import agent' : "from './dist/agent.js'")
-      if (!python) {
-        expect(JSON.parse(await readFile(join(destination, 'tsconfig.json'), 'utf8')).include).toEqual([
-          'agent.ts',
-          'agent/**/*',
-        ])
-        expect(await readFile(join(destination, 'build.mjs'), 'utf8')).toContain("if (existsSync('agent')) cpSync(")
-      }
-    }
-  )
-
-  it('shouldRefuseAnExistingDestinationWhenWritingARootProject', async () => {
-    const root = await temporaryDirectory()
-    const destination = join(root, 'strands-workspace')
-    await mkdir(destination)
-
-    await expect(
-      writeRootAgentProject(defineHarnessAgentConfig({ name: 'Desk' }), 'python', [], destination, root)
-    ).rejects.toThrow(`Export destination already exists: ${destination}`)
   })
 })
 

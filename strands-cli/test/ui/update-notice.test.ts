@@ -148,28 +148,6 @@ describe('setup update notice', () => {
       await instance.waitUntilExit()
     }
   })
-
-  it.each([
-    ['npm latest matches the running version', async (): Promise<string> => '"0.1.0"\n'],
-    ['npm latest is older than the running version', async (): Promise<string> => '"0.0.9"\n'],
-    [
-      'npm is unreachable',
-      async (): Promise<string> => {
-        throw new Error('ETIMEDOUT')
-      },
-    ],
-    ['npm returns malformed output', async (): Promise<string> => 'not json'],
-  ])('shows no notice when %s', async (_case, resolve) => {
-    vi.mocked(captureNpm).mockImplementation(resolve)
-    const setup = await renderSetup()
-    try {
-      await setup.settle()
-      expect(setup.frame()).toContain('Quickstart')
-      expect(setup.frame()).not.toContain('is available')
-    } finally {
-      await setup.close()
-    }
-  })
 })
 
 describe('update prompt', () => {

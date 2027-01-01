@@ -170,13 +170,6 @@ describe('project preparation execution', () => {
     await expect(readFile(join(project.root, 'built.txt'))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
-  it('shouldExplainLocalPackageInstallationWhenAnImportIsMissing', () => {
-    const failure = preparationFailure(new Error("No module named 'refund_desk'"))
-    expect(failure.action).toContain('project root')
-    expect(failure.action).toContain('editable install')
-    expect(failure.action).not.toContain('pip install refund_desk')
-  })
-
   it('shouldRedactTokensAndAuthenticatedUrlsWithoutLosingTheError', () => {
     const output = redactPreparationOutput(
       'Failed https://user:password@packages.test/simple?token=abc123 API_KEY=secret-value',

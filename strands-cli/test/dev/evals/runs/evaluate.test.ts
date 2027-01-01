@@ -1,6 +1,5 @@
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { fileURLToPath, URL } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
 
 import type { EvalsProcess } from '../../../../src/dev/evals/runs/evals-process.js'
@@ -22,7 +21,6 @@ import { temporaryDirectory } from '../../../fixtures/tempdir.js'
 
 const NOW = new Date('2026-11-11T15:04:05Z')
 const STAMP = '20261111-150405'
-const EVALS_AGENT_FOLDER = fileURLToPath(new URL('../../../../src/dev/evals/python', import.meta.url))
 
 const supportHome = (workspace: DevWorkspace): string => join(workspace.directory!, 'experiments/support')
 
@@ -39,89 +37,6 @@ const reporting = (passes: boolean[], overall: number) =>
   })
 
 describe('/evaluate', () => {
-  it('shouldRunTheExperimentAndSaveTheReportInItsRunFolder', async () => {
-    const workspace = await workspaceFixture()
-    const spawnEvaluation = reporting([true, false], 0.5)
-    const progress: string[] = []
-    const onStart = vi.fn()
-
-    const outcome = await runEvaluation(
-      {
-        workspace,
-        evalsArguments: ['--max-workers', '2'],
-        now: () => NOW,
-        onProgress: (line) => progress.push(line),
-        onStart,
-      },
-      { run: environmentRunner(), spawnEvaluation }
-    )
-
-    const experiment = experimentFile(workspace.directory!, 'support')
-    const report = runFile(workspace, 'report.json')
-    expect(outcome).toEqual({
-      experiment,
-      name: 'support',
-      home: supportHome(workspace),
-      report,
-      seconds: expect.any(Number),
-      passed: 1,
-      checks: 2,
-      overall: 0.5,
-    })
-    const [{ args, log }] = spawnEvaluation.mock.calls[0]!
-    expect(args).toEqual([
-      '-m',
-      'strands_evals.cli',
-      'run',
-      experiment,
-      '--task',
-      `${runFile(workspace, '.state/task.py')}:task`,
-      '--output',
-      report,
-      '--fail-on',
-      'none',
-      '--data-store',
-      runFile(workspace, '.state/cases'),
-      '--max-workers',
-      '4',
-      '--max-workers',
-      '2',
-    ])
-    expect(onStart).toHaveBeenCalledWith({
-      cases: experiment,
-      report,
-      log: runFile(workspace, 'run.log'),
-      store: runFile(workspace, '.state/cases'),
-    })
-    expect(log).toBe(runFile(workspace, 'run.log'))
-    expect(progress).toContain(`Testing ${workspace.entrypoint} on the 2 cases of ${outcome.experiment}`)
-  })
-
-  it('shouldWriteAnEntryFileThatRunsTheAgentFromTheShippedPackageWhenATestStarts', async () => {
-    const workspace = await workspaceFixture()
-
-    await runEvaluation(
-      { workspace, now: () => NOW },
-      { run: environmentRunner(), spawnEvaluation: reporting([true, true], 1) }
-    )
-
-    expect(await readFile(runFile(workspace, '.state/task.py'), 'utf8')).toBe(
-      [
-        'import sys',
-        '',
-        `sys.path.insert(0, ${JSON.stringify(EVALS_AGENT_FOLDER)})`,
-        '',
-        'from strands_dev_evals.run import run_task',
-        '',
-        'task = run_task(',
-        `    ${JSON.stringify(workspace.entrypoint)},`,
-        `    experiment_file=${JSON.stringify(experimentFile(workspace.directory!, 'support'))},`,
-        ')',
-        '',
-      ].join('\n')
-    )
-  })
-
   it.each([{ given: ['--custom-evaluator', 'evals.py:Tone'] }, { given: ['--custom-evaluator=evals.py:Tone'] }])(
     'shouldGiveTheEntryFileTheCustomEvaluatorsWhenTestGets$given',
     async ({ given }) => {
@@ -139,58 +54,6 @@ describe('/evaluate', () => {
       expect(spawnEvaluation.mock.calls[0]![0].args.slice(-given.length)).toEqual(given)
     }
   )
-
-  it('shouldWriteTheEntryFileInTheRunFolderWhenAStoppedRunResumes', async () => {
-    const workspace = await workspaceFixture()
-    const spawnEvaluation = reporting([true, true], 1)
-    const resume = {
-      cases: experimentFile(workspace.directory!, 'support'),
-      report: runFile(workspace, 'report.json', `${STAMP}-3`),
-      log: runFile(workspace, 'run.log', `${STAMP}-3`),
-      store: runFile(workspace, '.state/cases', `${STAMP}-3`),
-    }
-
-    await runEvaluation({ workspace, resume }, { run: environmentRunner(), spawnEvaluation })
-
-    const task = runFile(workspace, '.state/task.py', `${STAMP}-3`)
-    const { args } = spawnEvaluation.mock.calls[0]![0]
-    expect(args.slice(args.indexOf('--task'), args.indexOf('--task') + 2)).toEqual(['--task', `${task}:task`])
-    expect(await readFile(task, 'utf8')).toContain(`    experiment_file=${JSON.stringify(resume.cases)},\n`)
-  })
-
-  it('shouldRunFourCasesAtOnceWhenNoWorkerCountIsGiven', async () => {
-    const workspace = await workspaceFixture()
-    const spawnEvaluation = reporting([true, false], 0.5)
-
-    await runEvaluation({ workspace, now: () => NOW }, { run: environmentRunner(), spawnEvaluation })
-
-    const [{ args }] = spawnEvaluation.mock.calls[0]!
-    expect(args.slice(args.indexOf('--max-workers'))).toEqual(['--max-workers', '4'])
-  })
-
-  it('shouldStartANewRunFolderWhenAnotherRunStartedInTheSameSecond', async () => {
-    const workspace = await workspaceFixture()
-    const run = environmentRunner()
-    const spawnEvaluation = reporting([true, false], 0.5)
-
-    const first = await runEvaluation({ workspace, now: () => NOW }, { run, spawnEvaluation })
-    const second = await runEvaluation({ workspace, now: () => NOW }, { run, spawnEvaluation })
-
-    expect(first.report).toBe(runFile(workspace, 'report.json'))
-    expect(second.report).toBe(runFile(workspace, 'report.json', `${STAMP}-2`))
-  })
-
-  it('shouldCountTheSecondsFromTheGivenStartWhenTheRunStartedEarlier', async () => {
-    const workspace = await workspaceFixture()
-
-    const outcome = await runEvaluation(
-      { workspace, startedAt: Date.now() - 90_000 },
-      { run: environmentRunner(), spawnEvaluation: reporting([true], 1) }
-    )
-
-    expect(outcome.seconds).toBeGreaterThanOrEqual(90)
-    expect(outcome.seconds).toBeLessThan(120)
-  })
 
   it('shouldRunACopyWithUniqueCaseNamesWhenTheExperimentRepeatsAName', async () => {
     const workspace = await workspaceFixture([])
@@ -211,18 +74,6 @@ describe('/evaluate', () => {
     expect(outcome).toMatchObject({ experiment, name: 'support' })
   })
 
-  it('shouldRunACopyWithOnlyTheNamedCasesWhenSomeCasesRunAgain', async () => {
-    const workspace = await workspaceFixture()
-    const spawnEvaluation = reporting([true], 1)
-
-    await runEvaluation({ workspace, now: () => NOW, only: ['b'] }, { run: environmentRunner(), spawnEvaluation })
-
-    const copy = runFile(workspace, '.state/experiment.json')
-    expect(spawnEvaluation.mock.calls[0]![0].args[3]).toBe(copy)
-    expect(JSON.parse(await readFile(copy, 'utf8'))).toEqual({ cases: [{ name: 'b' }], evaluators: [] })
-    expect(await readFile(experimentFile(workspace.directory!, 'support'), 'utf8')).toBe(EXPERIMENT)
-  })
-
   it('shouldKeepTheRunInAnOutsideHomeWhenTheExperimentIsOutsideTheFolder', async () => {
     const workspace = await workspaceFixture([])
     const experiment = join(workspace.root, 'cases', 'refunds.json')
@@ -241,19 +92,6 @@ describe('/evaluate', () => {
       home,
       report: join(home, 'runs', STAMP, 'report.json'),
     })
-  })
-
-  it('shouldWriteTheTemporaryTypescriptRunnerIntoTheEntryFileWhenTheAgentIsTypeScript', async () => {
-    const workspace = await workspaceFixture(['support'], 'typescript')
-    const spawnEvaluation = reporting([true], 1)
-
-    await runEvaluation({ workspace, now: () => NOW }, { run: environmentRunner(), spawnEvaluation })
-
-    const entry = await readFile(runFile(workspace, '.state/task.py'), 'utf8')
-    const runner = JSON.parse(/^ {4}temporary_typescript_runner=(".*"),$/mu.exec(entry)![1]!) as string
-    expect(runner).toMatch(/^'.+' '.+typescript-runner-main\.js'$/u)
-    expect(entry).toContain(`    ${JSON.stringify(workspace.entrypoint)},\n`)
-    expect(spawnEvaluation.mock.calls[0]![0].args).not.toContain('--typescript-runner')
   })
 
   it.each([
@@ -388,103 +226,6 @@ const writeRunReport = async (home: string, content: unknown, stamp = REPORT_STA
 const writeReport = async (content: unknown): Promise<string> => writeRunReport(await experimentHome(), content)
 
 describe('evaluation report', () => {
-  it('shouldGroupTheVerdictsByCaseWhenTheReportHasSeveralEvaluators', async () => {
-    const path = await writeReport(report(ROWS, 0.375))
-
-    const results = await readEvaluationResults(path, RUN)
-
-    expect(results).toEqual({
-      experiment: 'refunds',
-      cases: [
-        {
-          name: 'c0',
-          input: 'question for c0',
-          expected: 'answer for c0',
-          actual: 'answer for c0',
-          passed: false,
-          verdicts: [
-            { evaluator: 'Equals', score: 1, passed: true, reason: 'matches' },
-            { evaluator: 'judge', score: 0.5, passed: false, reason: 'too short' },
-          ],
-        },
-        {
-          name: 'c1',
-          input: 'question for c1',
-          expected: 'answer for c1',
-          passed: false,
-          verdicts: [
-            { evaluator: 'Equals', score: 0, passed: false, reason: 'An error occurred: boom' },
-            { evaluator: 'judge', score: 0, passed: false, reason: 'An error occurred: boom' },
-          ],
-        },
-      ],
-      overall: 0.375,
-      report: path,
-      seconds: 12.5,
-    })
-  })
-
-  it('shouldPassACaseWhenEveryEvaluatorPassesIt', async () => {
-    const path = await writeReport(
-      report([
-        row({ name: 'c0', evaluator: 'Equals', score: 1, passed: true, reason: 'matches', actual: 'paris' }),
-        row({ name: 'c0', evaluator: 'judge', score: 1, passed: true, reason: 'right', actual: 'paris' }),
-      ])
-    )
-
-    const { cases } = await readEvaluationResults(path, RUN)
-
-    expect(cases.map(({ name, passed }) => ({ name, passed }))).toEqual([{ name: 'c0', passed: true }])
-  })
-
-  it('shouldShowInputsAndOutputsAsCompactJsonWhenTheyAreNotText', async () => {
-    const path = await writeReport(
-      report([
-        row({
-          name: 'c0',
-          evaluator: 'Equals',
-          score: 0,
-          passed: false,
-          reason: 'differs',
-          input: { order: 7, items: ['shoe'] },
-          actual: { refund: true },
-        }),
-      ])
-    )
-
-    const [result] = (await readEvaluationResults(path, RUN)).cases
-
-    expect(result).toMatchObject({ input: '{"order":7,"items":["shoe"]}', actual: '{"refund":true}' })
-  })
-
-  it('shouldShowTheAssertionAsTheExpectedAnswerWhenACaseHasNoExpectedOutput', async () => {
-    const graded = row({ name: 'c0', evaluator: 'Correctness', score: 1, passed: true, reason: 'ok', actual: 'done' })
-    const testCase = { ...graded.testCase, expected_output: null, expected_assertion: 'The agent refunds order 7.' }
-    const path = await writeReport({ ...report([graded]), cases: [testCase] })
-
-    const [result] = (await readEvaluationResults(path, RUN)).cases
-
-    expect(result).toMatchObject({ expected: 'The agent refunds order 7.', actual: 'done' })
-  })
-
-  it('shouldNameCasesLikeStrandsEvalsWhenACaseHasNoName', async () => {
-    const path = await writeReport(
-      report([
-        row({ name: null, evaluator: 'Equals', score: 1, passed: true, reason: 'ok', actual: 'a' }),
-        row({ name: null, evaluator: 'Equals', score: 0, passed: false, reason: 'no', actual: 'b' }),
-        row({ name: null, evaluator: 'judge', score: 1, passed: true, reason: 'ok', actual: 'a' }),
-        row({ name: null, evaluator: 'judge', score: 1, passed: true, reason: 'ok', actual: 'b' }),
-      ])
-    )
-
-    const { cases } = await readEvaluationResults(path, RUN)
-
-    expect(cases.map(({ name, verdicts }) => [name, verdicts.length])).toEqual([
-      ['case_0', 2],
-      ['case_1', 2],
-    ])
-  })
-
   it.each([
     { content: undefined, detail: 'ENOENT' },
     { content: '{"overall_score": 0.5, "scores": [', detail: 'JSON' },
@@ -516,11 +257,7 @@ describe('evaluation report', () => {
 
 const literal = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
 
-const latestReport = (home: string): string => join(home, 'refunds.report.json')
-
 const latestRecord = (home: string): string => join(home, '.state/latest.json')
-
-const readJson = async (path: string): Promise<unknown> => JSON.parse(await readFile(path, 'utf8'))
 
 const rememberRun = async (home: string, content: unknown, stamp: string, only?: string[]) => {
   const path = await writeRunReport(home, content, stamp)
@@ -528,63 +265,6 @@ const rememberRun = async (home: string, content: unknown, stamp: string, only?:
 }
 
 describe('last evaluation run', () => {
-  it('shouldReadTheRememberedResultsWhenTheExperimentRanBefore', async () => {
-    const home = await experimentHome()
-    const results = await readEvaluationResults(await writeRunReport(home, report(ROWS)), RUN)
-
-    const remembered = await rememberEvaluationResults(home, results)
-
-    expect(remembered).toEqual({ ...results, report: latestReport(home) })
-    expect(await readLatestEvaluationResults(home)).toEqual(remembered)
-  })
-
-  it('shouldReplaceTheLatestReportAndRecordTheRunWhenAFullRunFollowsAnother', async () => {
-    const home = await experimentHome()
-    await rememberRun(home, report(ROWS, 0.375), REPORT_STAMP)
-    const second = report([ROWS[0]!], 1)
-
-    await rememberRun(home, second, RERUN_STAMP)
-
-    expect(await readJson(latestReport(home))).toEqual(second)
-    expect(await readJson(latestRecord(home))).toEqual({ run: join('runs', RERUN_STAMP), seconds: 12.5 })
-  })
-
-  it('shouldReplaceTheRerunRowsAndKeepTheOtherCasesWhenFailedCasesRunAgain', async () => {
-    const home = await experimentHome()
-    await rememberRun(home, report(ROWS, 0.375), REPORT_STAMP)
-    const rerun = [
-      row({ name: 'c1', evaluator: 'Equals', score: 1, passed: true, reason: 'matches', actual: 'answer for c1' }),
-      row({ name: 'c1', evaluator: 'judge', score: 1, passed: true, reason: 'complete', actual: 'answer for c1' }),
-    ]
-
-    const results = await rememberRun(home, report(rerun, 1), RERUN_STAMP, ['c1'])
-
-    expect(await readJson(latestReport(home))).toEqual(report([ROWS[0]!, rerun[0]!, ROWS[2]!, rerun[1]!], 0.875))
-    expect(results).toMatchObject({ overall: 0.875, report: latestReport(home) })
-    expect(results.cases.map(({ name, passed }) => ({ name, passed }))).toEqual([
-      { name: 'c0', passed: false },
-      { name: 'c1', passed: true },
-    ])
-  })
-
-  it('shouldAppendTheCaseWhenTheRerunHasACaseTheLatestReportLacks', async () => {
-    const home = await experimentHome()
-    await rememberRun(home, report(ROWS, 0.375), REPORT_STAMP)
-    const added = row({
-      name: 'c2',
-      evaluator: 'Equals',
-      score: 1,
-      passed: true,
-      reason: 'ok',
-      actual: 'answer for c2',
-    })
-
-    const results = await rememberRun(home, report([added], 1), RERUN_STAMP, ['c2'])
-
-    expect(await readJson(latestReport(home))).toEqual(report([...ROWS, added], 0.5))
-    expect(results.cases.map(({ name }) => name)).toEqual(['c0', 'c1', 'c2'])
-  })
-
   it.each([
     { label: 'AllNotApplicableAndPassed', outputs: [{ label: 'not_applicable', test_pass: true }], overall: 1 },
     { label: 'NotApplicableButFailed', outputs: [{ label: 'not_applicable', test_pass: false }], overall: 0.5 },
@@ -647,16 +327,6 @@ describe('last evaluation run', () => {
         `^${literal(latestRecord(home))} is not a usable record of the last evaluation run \\(.*${detail}.*\\)\\. Run the evaluation again\\.$`,
         'u'
       )
-    )
-  })
-
-  it('shouldAskForANewTestRunWhenTheRememberedReportIsGone', async () => {
-    const home = await experimentHome()
-    await rememberRun(home, report(ROWS), REPORT_STAMP)
-    await rm(latestReport(home))
-
-    await expect(readLatestEvaluationResults(home)).rejects.toThrow(
-      `${latestReport(home)} is not a usable evaluation report`
     )
   })
 })

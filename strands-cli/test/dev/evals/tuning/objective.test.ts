@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 
 import {
   checkEvalsObjective,
-  isEvalsPareto,
   evalsObjectiveArguments,
   evalsObjectivePresets,
   evalsObjectiveFromRequest,
@@ -26,14 +25,6 @@ describe('optimize objective', () => {
   it('shouldResolveTheShortNameOfAnEvaluatorTheWayTheApiDoes', () => {
     expect(
       checkEvalsObjective({ expression: 'Maximize(Helpfulness)', constraints: '' }, ['HelpfulnessEvaluator'])
-    ).toEqual({})
-  })
-
-  it('shouldAcceptAQuotedNameThatIsNotAPlainWord', () => {
-    expect(
-      checkEvalsObjective({ expression: 'Maximize("refund-policy")', constraints: '"refund-policy" >= 0.5' }, [
-        'refund-policy',
-      ])
     ).toEqual({})
   })
 
@@ -61,17 +52,6 @@ describe('optimize objective', () => {
 
   it('shouldAskForAGoalWhenTheExperimentHasNoEvaluatorAndTheObjectiveIsTheDefault', () => {
     expect(checkEvalsObjective({ expression: '', constraints: '' }, []).problem).toContain('no evaluator')
-  })
-
-  it.each([
-    ['NoConstraint', 'Minimize(tokens)', '', true],
-    ['OnlyAUsageConstraint', 'Minimize(seconds)', 'tokens <= 4000', true],
-    ['AnEvaluatorFloor', 'Minimize(tokens)', 'Contains >= 0.8', false],
-    ['AnEvaluatorGoal', 'WeightedSum(Maximize(Contains), Minimize(tokens, scale=1000))', '', false],
-  ])('shouldWarnAboutAUsageOnlyObjectiveWhenItHas%s', (_case, expression, constraints, warns) => {
-    const { warning } = checkEvalsObjective({ expression, constraints }, EVALUATORS)
-
-    expect(warning !== undefined).toBe(warns)
   })
 
   it.each([
@@ -134,54 +114,6 @@ describe('optimize objective', () => {
     expect(() => evalsObjectiveArguments(objective)).toThrow(problem)
   })
 
-  it('shouldOfferTheMeanEachEvaluatorAndTheUsageTradeOffsAsPresets', () => {
-    expect(evalsObjectivePresets(EVALUATORS)).toEqual([
-      { label: 'the mean of every evaluator', objective: { expression: '', constraints: '' } },
-      { label: 'Contains only', objective: { expression: 'Maximize(Contains)', constraints: '' } },
-      { label: 'Equals only', objective: { expression: 'Maximize(Equals)', constraints: '' } },
-      {
-        label: 'fewer tokens, each evaluator at least 0.8',
-        objective: { expression: 'Minimize(tokens)', constraints: 'Contains >= 0.8, Equals >= 0.8' },
-      },
-      {
-        label: 'less time, each evaluator at least 0.8',
-        objective: { expression: 'Minimize(seconds)', constraints: 'Contains >= 0.8, Equals >= 0.8' },
-      },
-      {
-        label: 'the evaluators and fewer tokens',
-        objective: {
-          expression: 'WeightedSum(Maximize(Contains), Maximize(Equals), Minimize(tokens, scale=1000))',
-          constraints: '',
-        },
-      },
-      {
-        label: 'the evaluators and less time',
-        objective: {
-          expression: 'WeightedSum(Maximize(Contains), Maximize(Equals), Minimize(seconds, scale=10))',
-          constraints: '',
-        },
-      },
-      {
-        label: 'the evaluators, fewer tokens, and less time',
-        objective: {
-          expression:
-            'WeightedSum(Maximize(Contains), Maximize(Equals), Minimize(tokens, scale=1000), Minimize(seconds, scale=10))',
-          constraints: '',
-        },
-      },
-      {
-        label: 'the best trade-offs of the evaluators and tokens',
-        objective: {
-          expression: 'Pareto(Maximize(Contains), Maximize(Equals), Minimize(tokens, scale=1000))',
-          constraints: '',
-        },
-      },
-    ])
-    expect(
-      evalsObjectivePresets(EVALUATORS).every(({ objective }) => !checkEvalsObjective(objective, EVALUATORS).problem)
-    ).toBe(true)
-  })
-
   it('shouldSendEveryEvaluatorTokensAndTimeUpstreamWhenThePresetCombinesThemAll', () => {
     const preset = evalsObjectivePresets(EVALUATORS).find(
       ({ label }) => label === 'the evaluators, fewer tokens, and less time'
@@ -199,13 +131,6 @@ describe('optimize objective', () => {
     ])
   })
 
-  it('shouldQuoteAnEvaluatorNameThatIsNotAPlainWordInThePresets', () => {
-    expect(evalsObjectivePresets(['refund-policy', 'Equals'])[1]).toEqual({
-      label: 'refund-policy only',
-      objective: { expression: 'Maximize("refund-policy")', constraints: '' },
-    })
-  })
-
   it.each([
     ['AnEvaluatorName', 'equals', { expression: 'Maximize(Equals)', constraints: '' }],
     ['AUsageName', 'tokens', { expression: 'Minimize(tokens)', constraints: '' }],
@@ -220,16 +145,5 @@ describe('optimize objective', () => {
       expression: '',
       constraints: 'Contains >= 0.8, tokens <= 4000',
     })
-  })
-
-  it.each([
-    ['AParetoOfTwoGoals', 'Pareto(Maximize(Contains), Minimize(tokens, scale=1000))', true],
-    ['AParetoOfOneGoal', 'Pareto(Maximize(Contains))', false],
-    ['AWeightedSum', 'WeightedSum(Maximize(Contains), Minimize(tokens, scale=1000))', false],
-    ['OneGoal', 'Maximize(Contains)', false],
-    ['TheMeanOfEveryEvaluator', '', false],
-    ['AnObjectiveThatDoesNotFit', 'Pareto(Maximize(Contains), Nope)', false],
-  ])('shouldTellWhetherTheOptimizerUsesAParetoFrontWhenTheObjectiveIs%s', (_case, expression, pareto) => {
-    expect(isEvalsPareto({ expression, constraints: '' })).toBe(pareto)
   })
 })

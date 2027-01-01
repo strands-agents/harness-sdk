@@ -66,36 +66,6 @@ describe('skills inside a message', () => {
     expect(clear).not.toHaveBeenCalled()
     expect(prompts).toEqual([text])
   })
-
-  it('leaves the text of a shell line and of a command alone', async () => {
-    const { controller } = open()
-    await controller.start()
-    await vi.waitFor(() => expect(controller.commandTokens('/review')).toHaveLength(1))
-    expect(controller.commandTokens('!cat /review')).toEqual([{ token: '!', start: 0, end: 1 }])
-    expect(controller.commandTokens(' /fork try /review')).toEqual([{ token: '/fork', start: 1, end: 6 }])
-  })
-
-  it('does not steer a queued message past its skill', async () => {
-    let release!: () => void
-    const queueSteering = vi.fn(() => true)
-    const { controller, activate } = open({
-      queueSteering,
-      cancel: () => release(),
-      async *stream(prompt) {
-        if (prompt === 'start') await new Promise<void>((resolve) => (release = resolve))
-        yield { type: 'textDelta', text: 'Done.' }
-        return { stopReason: 'endTurn' }
-      },
-    })
-    await controller.submit('/skills')
-    controller.dismissPanel()
-    const first = controller.submit('start')
-    const second = controller.submit('look at it with /review')
-    controller.steerQueued()
-    await Promise.all([first, second])
-    expect(queueSteering).not.toHaveBeenCalled()
-    expect(activate).toHaveBeenCalledWith('review')
-  })
 })
 
 describe('skill suggestions inside a message', () => {

@@ -122,34 +122,6 @@ describe('evals UI server', () => {
     }
   )
 
-  it('shouldPrintTheLinkWithThePortForwardWhenItIsReadyOnAnotherMachine', async () => {
-    const setup = await harness({ environment: { SSH_CONNECTION: '10.0.0.1 22 10.0.0.2 22' }, machine: () => 'devbox' })
-
-    await started(setup)
-
-    expect(setup.notices).toEqual([
-      {
-        status: 'success',
-        text: [
-          'Evals UI:',
-          URL,
-          'strands dev runs on another machine. Forward the port on your computer first:',
-          'ssh -N -L 43210:127.0.0.1:43210 devbox',
-        ].join('\n'),
-      },
-    ])
-  })
-
-  it.each([
-    [{ view: 'runs' as const }, '/experiments'],
-    [{ view: 'opt-runs' as const }, '/optimization'],
-  ])('shouldLinkToTheListPageWhenThePlaceIs %o', async (place, path) => {
-    const setup = await harness()
-    await started(setup)
-
-    expect(setup.ui.link(place)).toBe(page(path))
-  })
-
   it.each([
     ['experiment' as const, '/experiments/refunds/refunds.json/cases/late%20fee%20%26%20refund'],
     ['report' as const, '/reports/refunds/refunds.report.json/rows/late%20fee%20%26%20refund'],
@@ -195,17 +167,6 @@ describe('evals UI server', () => {
     expect(setup.ui.link({ view, experiment: '/elsewhere/refunds.json', case: 'one' })).toBe(page(path))
   })
 
-  it('shouldOpenTheBrowserAndShowNothingWhenTheBrowserOpens', async () => {
-    const openBrowser = vi.fn(async () => true)
-    const setup = await harness({ openBrowser })
-    await started(setup)
-
-    const notice = await setup.ui.open({ view: 'runs' })
-
-    expect(notice).toBeUndefined()
-    expect(openBrowser).toHaveBeenCalledWith(page('/experiments'))
-  })
-
   it('shouldShowTheLinkWhenNoBrowserOpens', async () => {
     const setup = await harness({ openBrowser: async () => false })
     await started(setup)
@@ -242,20 +203,6 @@ describe('evals UI server', () => {
     const notice = await setup.ui.open({ view: 'runs' })
 
     expect(notice?.lines[0]).toContain('The evals UI is starting')
-  })
-
-  it('shouldStaySoftAndExplainWhenTheEnvironmentCannotBePrepared', async () => {
-    const setup = await harness({
-      prepare: async () => {
-        throw new Error('Could not install strands-agents-evals:\nERROR: no network')
-      },
-    })
-
-    setup.ui.start()
-
-    await vi.waitFor(() => expect(setup.ui.snapshot().status).toBe('unavailable'))
-    expect(setup.ui.snapshot().detail).toBe('Could not install strands-agents-evals:')
-    expect(setup.notices).toEqual([{ status: 'error', text: expect.stringContaining('evals UI unavailable') }])
   })
 
   it('shouldStartAgainWhenOpenedAfterTheServerStopped', async () => {

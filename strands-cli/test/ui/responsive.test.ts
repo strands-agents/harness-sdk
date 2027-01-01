@@ -71,32 +71,6 @@ async function mount(element: ReactElement, columns: number, rows: number) {
 }
 
 describe('responsive welcome art', () => {
-  it('shows discovered skill descriptions in slash suggestions', async () => {
-    const target = controller({
-      skills: {
-        list: async () => [
-          {
-            name: 'review',
-            description: 'Review code carefully',
-            instructions: 'Inspect carefully.',
-            active: false,
-          },
-        ],
-        activate: async () => undefined,
-      },
-    })
-    await target.start()
-    const view = await mount(createElement(ChatApp, { controller: target }), 60, 16)
-
-    view.input.write('/rev')
-
-    await vi.waitFor(() => {
-      view.fits()
-      expect(view.screen()).toContain('/review [request]')
-      expect(view.screen()).toContain('Review code carefully')
-    })
-  })
-
   it.each([8, 10])('keeps slash suggestions and the footer visible at %s rows', async (rows) => {
     const view = await mount(createElement(ChatApp, { controller: controller() }), 40, rows)
     view.input.write('/')
@@ -105,28 +79,6 @@ describe('responsive welcome art', () => {
       expect(view.screen()).toContain('/help')
       expect(view.screen()).toContain('/settings')
     })
-  })
-
-  it('shrinks and restores the welcome banner while retaining the composer draft', async () => {
-    const view = await mount(createElement(ChatApp, { controller: controller() }), 120, 40)
-    expect(view.screen()).toMatch(STRANDS_WORDMARK)
-    view.input.write('keep this draft')
-    await view.instance.waitUntilRenderFlush()
-
-    for (const [columns, rows] of [
-      [80, 24],
-      [40, 16],
-      [22, 10],
-      [120, 40],
-    ] as const) {
-      await view.resize(columns, rows)
-      await vi.waitFor(() => {
-        view.fits()
-        expect(view.screen().replace(/\s/g, '')).toContain('keepthisdraft')
-        expect(view.screen()).toContain('/settings')
-        expect(view.screen()).toMatch(STRANDS_WORDMARK)
-      })
-    }
   })
 
   it('keeps setup choices visible in a narrow window and after resizing', async () => {

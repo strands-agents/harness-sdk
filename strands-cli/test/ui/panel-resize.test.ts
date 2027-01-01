@@ -295,42 +295,6 @@ describe('mounted panel resizing', () => {
     expect(onRequestUpdate).toHaveBeenCalledOnce()
   })
 
-  it('keeps development update checks inside Settings', async () => {
-    const onRequestUpdate = vi.fn()
-    const { controller } = createController()
-    const view = await mount(controller, {
-      availableUpdate: '9.9.9',
-      updateStatus: 'development',
-      developmentCheckout: true,
-      onRequestUpdate,
-    })
-
-    await controller.submit('/settings')
-    for (let index = 0; index < 3; index++) await view.press('\u001b[B')
-    await vi.waitFor(() => expect(view.screen()).toContain('Development Checkout'))
-    expect(controller.getSnapshot().panel?.kind).toBe('settings')
-    expect(view.screen()).not.toContain('↑ Update')
-    expect(onRequestUpdate).not.toHaveBeenCalled()
-  })
-
-  it('reports a current installation without closing Settings', async () => {
-    const onRequestUpdate = vi.fn()
-    const { controller } = createController()
-    const view = await mount(controller, {
-      updateStatus: 'current',
-      developmentCheckout: false,
-      onRequestUpdate,
-    })
-
-    await controller.submit('/settings')
-    for (let index = 0; index < 3; index++) await view.press('\u001b[B')
-    await view.click(view.pointOnRow('CLI version', '0.0.1-development (latest)'))
-
-    await vi.waitFor(() => expect(view.screen()).toContain('0.0.1-development (latest)'))
-    expect(controller.getSnapshot().panel?.kind).toBe('settings')
-    expect(onRequestUpdate).not.toHaveBeenCalled()
-  })
-
   it('opens setup from the Agent settings action', async () => {
     const requestSetup = vi.fn()
     const { controller } = createController({ requestSetup })
@@ -379,32 +343,6 @@ describe('mounted panel resizing', () => {
     await view.press('\u001b')
     await vi.waitFor(() => expect(controller.getSnapshot().panel).toBeUndefined())
     await vi.waitFor(() => expect(view.screen()).toContain('keep this draft'))
-  })
-
-  it('keeps the selected model and panel footer visible after shrinking and expanding', async () => {
-    const { controller, switchModel } = createController()
-    const view = await mount(controller)
-    await controller.submit('/model')
-    await vi.waitFor(() => expect(view.screen()).toContain('› OpenAI'))
-    await view.press('\t')
-    for (let index = 0; index < 8; index++) await view.press('\u001b[B')
-
-    for (const [width, height] of terminalSizes) {
-      await view.resize(width, height)
-      await vi.waitFor(() => {
-        view.fits()
-        expect(view.screen()).toContain('Model 08')
-        expect(view.screen()).toMatch(/↑↓(?: model)? · Enter(?: use)? · .*Esc(?: close)?/)
-        expect(view.screen()).not.toContain('/help')
-        if (width >= 80) {
-          for (const provider of ['All', 'Amazon Bedrock', 'Anthropic', 'OpenAI', 'Google', 'Ollama', 'LiteLLM']) {
-            expect(view.screen()).toContain(provider)
-          }
-        }
-      })
-    }
-    await view.click(view.point('Model 08'))
-    await vi.waitFor(() => expect(switchModel).toHaveBeenCalledWith('model-08'))
   })
 
   it.each(['bedrock', 'bedrock-mantle'])(

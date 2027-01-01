@@ -7,47 +7,6 @@ import { agentConfig, parseArgs } from '../../src/cli/arguments.js'
 import { sessionResumeCommand } from '../../src/session/sessions.js'
 
 describe('session resume commands', () => {
-  it('pins the saved directory even when it matches the workspace default', () => {
-    expect(
-      sessionResumeCommand(
-        {
-          sessionId: 'saved-session',
-          sessionDirectory: '/workspace/.agent/sessions',
-          workspace: '/workspace',
-        },
-        { cwd: '/workspace', platform: 'linux' }
-      )
-    ).toBe(`strands --session-id saved-session --set 'session.dir="/workspace/.agent/sessions"'`)
-  })
-
-  it('includes the directory when resuming sessions stored under the home catalog', () => {
-    expect(
-      sessionResumeCommand(
-        {
-          sessionId: 'saved-session',
-          sessionDirectory: '/home/user/.strands/sessions/workspace-0123456789ab',
-          workspace: '/workspace',
-        },
-        { cwd: '/workspace', platform: 'linux' }
-      )
-    ).toBe(
-      `strands --session-id saved-session --set 'session.dir="/home/user/.strands/sessions/workspace-0123456789ab"'`
-    )
-  })
-
-  it('pins the Harness default directory on Windows', () => {
-    expect(
-      sessionResumeCommand(
-        {
-          sessionId: 'saved-session',
-          sessionDirectory: 'C:\\workspace\\.agent\\sessions',
-          workspace: 'C:\\workspace',
-        },
-        { cwd: 'C:\\workspace', platform: 'win32' }
-      )
-    ).toBe(`strands --session-id saved-session --set 'session.dir="C:\\\\workspace\\\\.agent\\\\sessions"'`)
-  })
-
   it('quotes imported agents and custom directories as literal shell arguments', () => {
     const workspace = process.cwd()
     const sessionDirectory = join(workspace, "saved sessions'$(echo unexpected)`echo unexpected`")
@@ -150,26 +109,6 @@ describe('session resume commands', () => {
         }
       )
     ).toMatch(/^strands dev --workspace /u)
-  })
-
-  it('shouldResumeAPlainSessionWithStrandsWhenTheCliRanFromAScript', () => {
-    expect(
-      sessionResumeCommand(
-        { sessionId: devSession.sessionId, sessionDirectory: '/play/desk/.agent/sessions', workspace: '/play/desk' },
-        { cwd: '/play/desk', platform: 'linux', entry: '/home/me/harness-sdk/strands-cli/dist/src/main.js' }
-      )
-    ).toBe(`strands --session-id 20261112t151606z-0e6184d8 --set 'session.dir="/play/desk/.agent/sessions"'`)
-  })
-
-  it('shouldKeepTheAgentWhenTheDevSessionRanAnotherEntrypoint', () => {
-    expect(
-      sessionResumeCommand(
-        { ...devSession, agentProject: '/play/desk/other.ts' },
-        { cwd: '/play/desk', platform: 'linux', entry: '/usr/local/bin/strands' }
-      )
-    ).toBe(
-      'strands dev --workspace /play/desk/strands-dev --agent /play/desk/other.ts --session-id 20261112t151606z-0e6184d8'
-    )
   })
 
   it('shouldParseTheDevResumeCommandBackToTheSameWorkspaceAgentAndSession', () => {

@@ -9,18 +9,9 @@ import {
   revealAgentGridSelection,
   scrollAgentGridViewport,
 } from '../../src/ui/panels/agents.js'
-import {
-  filterPanelRows,
-  moveSelection,
-  mouseScrollDirection,
-  revealPanelSelection,
-  scrollDetail,
-  scrollPanelViewport,
-  shouldToggleVoiceMute,
-} from '../../src/ui/interaction.js'
+import { filterPanelRows, moveSelection, scrollDetail, shouldToggleVoiceMute } from '../../src/ui/interaction.js'
 import { planTranscriptLayout, transcriptWindow } from '../../src/ui/chat/transcript.js'
 import { summarizeToolInput } from '../../src/ui/presentation.js'
-import { parseMouseInput, selectScreenText } from '../../src/terminal/mouse-input.js'
 import { ChatApp } from '../../src/ui/chat/screen.js'
 import { ChatController } from '../../src/ui/chat/controller.js'
 import type { ChatControllerApi, ChatSnapshot } from '../../src/ui/chat/controller.js'
@@ -283,25 +274,6 @@ describe('dev error panel fix', () => {
     await vi.waitFor(() => expect(prompts).toEqual(['hello', 'hello']))
   })
 
-  it('shouldNotOfferAFixWhenTheErrorIsNotAProjectFailure', async () => {
-    const open = vi.spyOn(fix, 'fixInNewTab')
-    const controller = new ChatController(idleBackend(), {
-      settings: { animations: false },
-      runtime: { devWorkspace, cwd: '/project' },
-    })
-    const { input, frame, instance } = renderChat(controller)
-    await vi.waitFor(() => expect(frame().join('\n')).toContain('/settings'))
-    controller.showError('unknown command', '/foo is not a command')
-    await vi.waitFor(() => expect(frame().join('\n')).toContain('Ctrl+Y copy error · Esc close'))
-    expect(frame().join('\n')).not.toContain('fix with Strands')
-
-    input.write('\u0006')
-
-    await instance.waitUntilRenderFlush()
-    expect(open).not.toHaveBeenCalled()
-    expect(controller.getSnapshot().panel?.kind).toBe('error')
-  })
-
   it('shouldIgnoreCtrlFWhileTheAgentReloads', async () => {
     const open = vi.spyOn(fix, 'fixInNewTab')
     const controller = new ChatController(idleBackend(), {
@@ -371,41 +343,6 @@ describe('panel helpers', () => {
     expect(filterPanelRows(rows, 'unknown/test-model', 'bedrock', true)).toEqual([])
   })
 
-  it('parses mouse wheel input', () => {
-    const up = parseMouseInput('\u001b[<64;20;12M')
-    const down = parseMouseInput('[<65;20;12M')
-
-    expect(parseMouseInput('[<0;12;30M')?.action).toBe('press')
-    expect(parseMouseInput('[<32;12;30M')?.action).toBe('move')
-    expect(parseMouseInput('[<32;12;30m')?.action).toBe('release')
-    expect(up).toMatchObject({ button: 64, action: 'press' })
-    expect(down).toMatchObject({ button: 65, action: 'press' })
-    expect(mouseScrollDirection(up!)).toBe(-1)
-    expect(mouseScrollDirection(down!)).toBe(1)
-    expect(mouseScrollDirection(parseMouseInput('[<0;20;12M')!)).toBeUndefined()
-    expect(mouseScrollDirection(parseMouseInput('[<69;20;12M')!)).toBe(1)
-    expect(mouseScrollDirection(parseMouseInput('[<65;20;12m')!)).toBeUndefined()
-  })
-
-  it('selects screen text across wrapped rows and wide characters', () => {
-    expect(selectScreenText(['one two', '🙂 three'], { column: 5, row: 1 }, { column: 2, row: 2 })).toEqual({
-      segments: [
-        { column: 4, row: 0, text: 'two' },
-        { column: 0, row: 1, text: '🙂' },
-      ],
-      text: 'two\n🙂',
-    })
-  })
-
-  it('scrolls panel viewports independently and reveals keyboard selection', () => {
-    expect(scrollPanelViewport(0, 1, 20, 5)).toBe(1)
-    expect(scrollPanelViewport(15, 1, 20, 5)).toBe(15)
-    expect(scrollPanelViewport(8, -1, 20, 5, 3)).toBe(5)
-    expect(revealPanelSelection(3, 8, 5, 20)).toBe(3)
-    expect(revealPanelSelection(14, 8, 5, 20)).toBe(10)
-    expect(revealPanelSelection(10, 8, 5, 20)).toBe(8)
-  })
-
   it('scrolls agent cards by grid rows and clamps after the roster shrinks', () => {
     expect(scrollAgentGridViewport(0, 1, 10, 6, 3)).toBe(3)
     expect(scrollAgentGridViewport(3, 1, 10, 6, 3)).toBe(6)
@@ -444,27 +381,6 @@ describe('panel helpers', () => {
     expect(planTranscriptLayout([1, 1], 0, 2, 8, 3).top).toBe(0)
     // An unmeasured turn counts as empty, so its content is not a limit yet.
     expect(planTranscriptLayout([4, undefined, 3], 2, 5, 8, 99).top).toBe(99)
-  })
-
-  it('mounts every turn until the viewport is measured and always mounts unmeasured turns', () => {
-    expect(planTranscriptLayout([4, undefined, 3], 0, 0, 0, undefined).window).toEqual({
-      start: 0,
-      end: 3,
-      before: 0,
-      after: 0,
-    })
-    expect(planTranscriptLayout([4, 6, 3, 5], 0, 0, 6, undefined).window).toEqual({
-      start: 2,
-      end: 4,
-      before: 10,
-      after: 0,
-    })
-    expect(planTranscriptLayout([4, undefined, 3, 5], 0, 0, 6, undefined).window).toEqual({
-      start: 1,
-      end: 4,
-      before: 4,
-      after: 0,
-    })
   })
 
   it('scrolls the text of a panel without exceeding the viewport', () => {

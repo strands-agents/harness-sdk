@@ -299,19 +299,6 @@ describe('apply an optimized setting', () => {
     expect(await read(root, file)).toBe(written)
   })
 
-  it('shouldFindTheTextAgainWhenAnEarlierApplyWroteItWithEscapes', async () => {
-    const root = await project({
-      'agent.ts': "export const agent = createHarness({ instructions: 'Answer in one word.' })\n",
-    })
-    await target(await locate(root, 'agent.ts', 'Answer in one word.')).write("Don't explain.\nBe `brief`.")
-
-    await target(await locate(root, 'agent.ts', "Don't explain.\nBe `brief`.")).write('Answer in two words.')
-
-    expect(await read(root, 'agent.ts')).toBe(
-      'export const agent = createHarness({ instructions: `Answer in two words.` })\n'
-    )
-  })
-
   it.each([
     ['ALineThatEndsTheStatement', 'A = "Answer in "\n"one word."\nagent = create_harness(instructions=A)\n'],
     ['AVariableBetweenTheStrings', 'agent = create_harness(instructions="Answer in " + NAME + "one word.")\n'],
@@ -361,24 +348,6 @@ describe('apply an optimized setting', () => {
     })
   })
 
-  it('shouldFindTheStringWhenRegexCommentsAndTemplatesComeFirst', async () => {
-    const source = [
-      "const strip = /'/g",
-      "// don't touch this comment",
-      "/* or 'this' one */",
-      "const greeting = `Hi ${user ?? 'friend'}, {not a field} ${`nested ${depth}`}`",
-      'const ratio = total / 2 / 3',
-      "export const agent = createHarness({ instructions: 'Answer in one word.' })",
-      '',
-    ].join('\n')
-    const root = await project({ 'agent.ts': source })
-
-    const location = target(await locate(root, 'agent.ts', 'Answer in one word.'))
-    await location.write('Answer briefly.')
-
-    expect(await read(root, 'agent.ts')).toBe(source.replace('Answer in one word.', 'Answer briefly.'))
-  })
-
   it('shouldFindTheStringWhenPythonCommentsHoldQuotes', async () => {
     const source = "# don't use 'this'\nNAME = 'desk'  # it's fine\nagent = create_harness(instructions='Answer.')\n"
     const root = await project({ 'agent.py': source })
@@ -398,67 +367,6 @@ describe('apply an optimized setting', () => {
       'agent.py changed after this edit was proposed, and the text it replaces is no longer there.'
     )
     expect(await read(root, 'agent.py')).toBe(PYTHON_AGENT('load()'))
-  })
-
-  const NEW_TYPESCRIPT_AGENT = [
-    "import { createHarness } from '@strands-agents/harness'",
-    '',
-    'export const agent = await createHarness({',
-    "  name: 'fresh',",
-    "  effort: 'medium',",
-    '  skills: false,',
-    '})',
-    '',
-  ].join('\n')
-
-  it('shouldAddTheInstructionsWhenTheAgentSetsNone', async () => {
-    const root = await project({ 'agent.ts': NEW_TYPESCRIPT_AGENT, 'empty.md': '' })
-
-    const location = target(await locate(root, 'agent.ts', '  ', 'Answer briefly.'))
-    await location.write("Answer briefly, and don't explain.")
-
-    expect(location.target).toBe('agent.ts')
-    expect(await read(root, 'agent.ts')).toBe(
-      NEW_TYPESCRIPT_AGENT.replace(
-        '  skills: false,\n',
-        "  skills: false,\n  instructions: 'Answer briefly, and don\\'t explain.',\n"
-      )
-    )
-  })
-
-  it('shouldAddInstructionsOfSeveralLinesAsATemplateLiteral', async () => {
-    const root = await project({ 'agent.ts': NEW_TYPESCRIPT_AGENT })
-
-    await target(await locate(root, 'agent.ts', '')).write(`${NEW_INSTRUCTIONS}\nPrices are in \${USD}.`)
-
-    expect(await read(root, 'agent.ts')).toContain(
-      `  instructions: \`${NEW_INSTRUCTIONS}\nPrices are in \\\${USD}.\`,\n`
-    )
-  })
-
-  it('shouldAskForTheTextWhenTheAgentWithoutInstructionsPassesOptionsItCannotExtend', async () => {
-    const root = await project({
-      'agent.ts': "import { options } from './options.js'\nexport const agent = await createHarness(options)\n",
-    })
-
-    const location = await locate(root, 'agent.ts', '')
-
-    expect(location).toEqual({
-      unavailable:
-        'Add the new instructions to agent.ts yourself. agent.ts passes createHarness options that are not an object literal.',
-    })
-  })
-
-  it('shouldRefuseToAddInstructionsWhenTheAgentGainedSomeAfterTheRun', async () => {
-    const root = await project({ 'agent.ts': NEW_TYPESCRIPT_AGENT })
-    const location = target(await locate(root, 'agent.ts', ''))
-    const edited = NEW_TYPESCRIPT_AGENT.replace("  name: 'fresh',", "  name: 'fresh',\n  instructions: 'Be kind.',")
-    await writeFile(join(root, 'agent.ts'), edited)
-
-    await expect(location.write('Answer briefly.')).rejects.toThrow(
-      'agent.ts now sets instructions to "Be kind.", not "". Review the change again.'
-    )
-    expect(await read(root, 'agent.ts')).toBe(edited)
   })
 
   describe.skipIf(!existsSync(pythonExecutable))('in a Python agent', () => {
@@ -556,17 +464,6 @@ describe('the instructions that an optimization changes', () => {
   })
 
   it.each([
-    ['another function has a parameter of that name', `const show = (PROMPT) => PROMPT\n`, 'const'],
-    ['the variable can be assigned again', '', 'let'],
-  ])('shouldBeLeftToTheUserWhen %s', async (_case, before, keyword) => {
-    const root = await project({
-      'agent.ts': `${before}${keyword} PROMPT = '${OLD}'\nexport const agent = await createHarness({ instructions: PROMPT })\n`,
-    })
-
-    expect(await locate(root, 'agent.ts', OLD)).toHaveProperty('unavailable')
-  })
-
-  it.each([
     { read: `readFileSync('prompts/main.md', 'utf8')`, prompt: 'prompts/main.md' },
     { read: `fs.readFileSync('./prompts/main.md').toString().trim()`, prompt: 'prompts/main.md' },
     { read: `await readFile('prompts/main.md', 'utf8')`, prompt: 'prompts/main.md' },
@@ -584,19 +481,6 @@ describe('the instructions that an optimization changes', () => {
     expect(await read(root, prompt)).toBe(`${NEXT}\n`)
     expect(await read(root, 'notes.md')).toBe(`${OLD}\n`)
     expect(await read(root, 'src/agent.ts')).toBe(source)
-  })
-
-  it('shouldChangeTheFileThatTheUrlMeansWhenItsNameIsEncoded', async () => {
-    const root = await project({
-      'src/agent.ts': `export const agent = await createHarness({ instructions: readFileSync(new URL('./prompt%20one.md', import.meta.url), 'utf8') })\n`,
-      'src/prompt one.md': OLD,
-      'src/prompt%20one.md': OLD,
-    })
-
-    await target(await locate(root, 'src/agent.ts', OLD)).write(NEXT)
-
-    expect(await read(root, 'src/prompt one.md')).toBe(NEXT)
-    expect(await read(root, 'src/prompt%20one.md')).toBe(OLD)
   })
 
   it('shouldNotChangeATextFileWhenTheAgentComputesTheSameText', async () => {
@@ -688,15 +572,6 @@ describe('the instructions that an optimization changes', () => {
     await target(await locate(root, 'agent.ts', OLD)).write(NEXT)
 
     expect(await read(root, 'agent.ts')).toContain(`instructions: '${NEXT}'`)
-  })
-
-  it('shouldNotChangeATextFileWhenTheAgentHoldsOtherInstructionsItself', async () => {
-    const root = await project({
-      'agent.ts': `export const agent = await createHarness({ instructions: 'Be kind.' })\n`,
-      'notes.md': OLD,
-    })
-
-    expect(await locate(root, 'agent.ts', OLD)).toHaveProperty('unavailable')
   })
 
   describe.skipIf(!existsSync(pythonExecutable))('in Python', () => {

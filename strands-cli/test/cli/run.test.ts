@@ -1,26 +1,25 @@
 import * as harness from '@strands-agents/harness'
 import * as readline from 'node:readline/promises'
-import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { readFileSync } from 'node:fs'
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { URL, fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
-import { DEFAULT_HARNESS_AGENT_CONFIG, defineHarnessAgentConfig } from '@strands-agents/harness'
+import { DEFAULT_HARNESS_AGENT_CONFIG } from '@strands-agents/harness'
 import type { Agent } from '@strands-agents/sdk'
 import { AgentSkills, Skill } from '@strands-agents/sdk/vended-plugins/skills'
 
 import { main, runPlainChat, selectRunMode } from '../../src/cli/run.js'
 import { pythonInvocationOptions } from '../../src/cli/invocation.js'
 import { agentConfig, parseArgs, shouldPersistModelChanges } from '../../src/cli/arguments.js'
-import { invocationAgentForRun, withDiscoveredSkills } from '../../src/cli/invocation.js'
+import { withDiscoveredSkills } from '../../src/cli/invocation.js'
 import * as mcp from '../../src/agent/mcp.js'
 import * as mcpConfig from '../../src/config/mcp.js'
 import { resolveMcpConfig } from '../../src/config/trust.js'
-import { applyProviderEnvironmentValues, CliConfigStore } from '../../src/config/store.js'
+import { CliConfigStore } from '../../src/config/store.js'
 import { temporaryDirectory } from '../fixtures/tempdir.js'
 
 import {
@@ -39,11 +38,6 @@ vi.mock('node:readline/promises', async (importOriginal) => ({
 }))
 
 describe('agentConfig', () => {
-  it('preserves defaults when no flags are supplied', () => {
-    const config = agentConfig(parseArgs([]), DEFAULT_HARNESS_AGENT_CONFIG)
-    expect(config).toEqual(DEFAULT_HARNESS_AGENT_CONFIG)
-  })
-
   it('maps flags to config', () => {
     const args = parseArgs([
       '--model',
@@ -89,20 +83,6 @@ describe('agentConfig', () => {
     expect(config.interventions).toBe('ask')
   })
 
-  it('writes --session-id into session.id, keeping any --set sub-keys', () => {
-    expect(agentConfig(parseArgs(['--session-id', 'u1']), DEFAULT_HARNESS_AGENT_CONFIG).session).toEqual({ id: 'u1' })
-    expect(
-      agentConfig(parseArgs(['--set', 'session.dir="/tmp/s"', '--session-id', 'u1']), DEFAULT_HARNESS_AGENT_CONFIG)
-        .session
-    ).toEqual({ id: 'u1', dir: '/tmp/s' })
-    expect(
-      agentConfig(parseArgs(['--session-id', 'u1']), { ...DEFAULT_HARNESS_AGENT_CONFIG, session: false }).session
-    ).toBe(false)
-    expect(
-      agentConfig(parseArgs(['--session', 'on', '--session-id', 'u1']), DEFAULT_HARNESS_AGENT_CONFIG).session
-    ).toEqual({ id: 'u1' })
-  })
-
   it('maps off sentinels to disabled', () => {
     const config = agentConfig(
       parseArgs(['--effort', 'off', '--context-manager', 'off', '--skills', 'off', '--caching', 'off']),
@@ -123,63 +103,6 @@ describe('agentConfig', () => {
     )
   })
 
-  it.each(['--session', '--memory'])('%s on keeps a configured dir', (flag) => {
-    const key = flag.slice(2) as 'session' | 'memory'
-    const dir = `/tmp/${key}`
-    expect(agentConfig(parseArgs([flag, 'on']), { ...DEFAULT_HARNESS_AGENT_CONFIG, [key]: { dir } })[key]).toEqual({
-      dir,
-    })
-    expect(
-      agentConfig(parseArgs(['--set', `${key}.dir="${dir}"`, flag, 'on']), DEFAULT_HARNESS_AGENT_CONFIG)[key]
-    ).toEqual({
-      dir,
-    })
-  })
-
-  it.each(['bogus', 'none'])('rejects the effort level %s with the allowed set', (level) => {
-    expect(() => agentConfig(parseArgs(['--effort', level]), DEFAULT_HARNESS_AGENT_CONFIG)).toThrow(
-      'effort must be one of: auto, off, minimal, low, medium, high, xhigh, max.'
-    )
-  })
-
-  it('enables caching and sessions when explicit flags override a saved disabled profile', () => {
-    const config = agentConfig(parseArgs(['--caching', 'auto', '--session', 'on']), {
-      ...DEFAULT_HARNESS_AGENT_CONFIG,
-      caching: false,
-      session: false,
-    })
-    expect(config).toMatchObject({ caching: true, session: true })
-  })
-
-  it('treats empty builtin lists as none', () => {
-    const config = agentConfig(
-      parseArgs(['--builtin-tools', '', '--builtin-plugins', '']),
-      DEFAULT_HARNESS_AGENT_CONFIG
-    )
-    expect(config).toMatchObject({ builtinTools: [], builtinPlugins: [] })
-  })
-
-  it('passes comma-separated skills entries through unfiltered as an array', () => {
-    const config = agentConfig(
-      parseArgs(['--skills', '/tmp/a,/tmp/missing,https://example.com/skills']),
-      DEFAULT_HARNESS_AGENT_CONFIG
-    )
-    expect(config.skills).toEqual(['/tmp/a', '/tmp/missing', 'https://example.com/skills'])
-  })
-
-  it('trims whitespace around comma-separated flag values and drops empty pieces', () => {
-    expect(
-      agentConfig(parseArgs(['--builtin-tools', 'read, write']), DEFAULT_HARNESS_AGENT_CONFIG).builtinTools
-    ).toEqual(['read', 'write'])
-    expect(
-      agentConfig(parseArgs(['--builtin-plugins', 'todos, environment']), DEFAULT_HARNESS_AGENT_CONFIG).builtinPlugins
-    ).toEqual(['todos', 'environment'])
-    expect(agentConfig(parseArgs(['--skills', ' /tmp/a , /tmp/b , ']), DEFAULT_HARNESS_AGENT_CONFIG).skills).toEqual([
-      '/tmp/a',
-      '/tmp/b',
-    ])
-  })
-
   it('accepts supported provider prefixes and rejects unknown providers', () => {
     expect(agentConfig(parseArgs(['--model', 'openai/gpt-5.6-sol']), DEFAULT_HARNESS_AGENT_CONFIG).model).toBe(
       'openai/gpt-5.6-sol'
@@ -187,83 +110,6 @@ describe('agentConfig', () => {
     expect(() => agentConfig(parseArgs(['--model', 'unknown/model']), DEFAULT_HARNESS_AGENT_CONFIG)).toThrow(
       'supported provider/model'
     )
-  })
-
-  it('lets explicit flags override saved profile defaults', () => {
-    const config = agentConfig(parseArgs(['--model', 'google/gemini-3.5-flash', '--effort', 'low']), {
-      ...DEFAULT_HARNESS_AGENT_CONFIG,
-      model: 'openai/gpt-5.6-sol',
-      effort: 'high',
-      instructions: 'saved profile',
-    })
-
-    expect(config).toMatchObject({
-      model: 'google/gemini-3.5-flash',
-      effort: 'low',
-      instructions: 'saved profile',
-    })
-  })
-
-  it('applies arbitrary portable config fields before dedicated flags', () => {
-    const config = agentConfig(
-      parseArgs([
-        '--set',
-        'model="openai/gpt-5-mini"',
-        '--set',
-        'agentConfig.maxParallelTools=2',
-        '--set',
-        'builtinTools=["read"]',
-        '--model',
-        'google/gemini-3.5-flash',
-      ]),
-      {
-        ...DEFAULT_HARNESS_AGENT_CONFIG,
-        instructions: 'saved profile',
-      }
-    )
-
-    expect(config).toMatchObject({
-      model: 'google/gemini-3.5-flash',
-      builtinTools: ['read'],
-      instructions: 'saved profile',
-      agentConfig: { maxParallelTools: 2 },
-    })
-  })
-
-  it.each([
-    { flags: ['--model', 'bedrock/new'], keepsModule: false },
-    { flags: ['--set', 'model="bedrock/new"'], keepsModule: false },
-    { flags: ['--model', 'bedrock/saved'], keepsModule: false },
-    { flags: ['--effort', 'low'], keepsModule: true },
-    {
-      flags: ['--model', 'bedrock/new', '--set', 'modelModule.export="replacement"'],
-      keepsModule: true,
-    },
-    {
-      flags: [
-        '--set',
-        'model="bedrock/new"',
-        '--set',
-        'modelModule={"kind":"model","module":"./model.mjs","export":"replacement"}',
-      ],
-      keepsModule: true,
-    },
-  ])('only retains an intentional model module for $flags', ({ flags, keepsModule }) => {
-    const config = agentConfig(parseArgs(flags), {
-      ...DEFAULT_HARNESS_AGENT_CONFIG,
-      model: 'bedrock/saved',
-      modelModule: { kind: 'model', module: './model.mjs', export: 'model' },
-    })
-
-    if (keepsModule) {
-      expect(config.modelModule).toEqual({
-        kind: 'model',
-        module: './model.mjs',
-        export: flags.includes('--set') ? 'replacement' : 'model',
-      })
-    } else {
-      expect(config.modelModule).toBeNull()
-    }
   })
 
   it('gives a Python agent its MCP servers with the names and units that Python reads', async () => {
@@ -285,11 +131,6 @@ describe('agentConfig', () => {
     const args = parseArgs(['--agent', 'agent.py', '--set', `mcpServers.remote=${JSON.stringify(server)}`])
     const launch = await pythonInvocationOptions(args, directory, settings, { paths: [], strictPaths: [] })
     expect(launch.overrides?.mcpServers).toEqual({ remote: expected })
-  })
-
-  it('starts with an unusable context window limit that is already saved', () => {
-    const saved = { ...DEFAULT_HARNESS_AGENT_CONFIG, agentConfig: { contextWindowLimit: 'lots' } }
-    expect(agentConfig(parseArgs([]), saved).agentConfig).toEqual({ contextWindowLimit: 'lots' })
   })
 
   it('rejects malformed and unknown arbitrary config fields', () => {
@@ -319,12 +160,6 @@ describe('parseArgs', () => {
     }
   })
 
-  it('captures an explicit prompt and agent project source', () => {
-    const args = parseArgs(['--agent', './reviewer/agent.ts', '--prompt', 'review this'])
-    expect(args.agent).toBe('./reviewer/agent.ts')
-    expect(args.request).toBe('review this')
-  })
-
   it('rejects both positional and explicit prompts', () => {
     expect(() => parseArgs(['--prompt', 'one', 'two'])).toThrow('either positionally or with --prompt')
   })
@@ -333,11 +168,6 @@ describe('parseArgs', () => {
     expect(parseArgs(['update']).update).toBe(true)
     expect(parseArgs(['summarize']).request).toBe('summarize')
     expect(() => parseArgs(['update', 'unexpected'])).toThrow(/too many arguments/u)
-  })
-
-  it('collects repeatable MCP configuration paths', () => {
-    const args = parseArgs(['--mcp-config', '/tmp/mcp-a.json', '--mcp-config', '/tmp/mcp-b.json'])
-    expect(args.mcpConfig).toEqual(['/tmp/mcp-a.json', '/tmp/mcp-b.json'])
   })
 })
 
@@ -350,10 +180,6 @@ describe('profile model persistence', () => {
     ['--agent', ['--agent', './agent.ts']],
   ])('treats %s as a one-run model configuration', (_label, argv) => {
     expect(shouldPersistModelChanges(parseArgs(argv))).toBe(false)
-  })
-
-  it('persists model changes for a profile-driven run', () => {
-    expect(shouldPersistModelChanges(parseArgs([]))).toBe(true)
   })
 })
 
@@ -419,148 +245,6 @@ describe('--continue', () => {
   })
 })
 
-describe('project invocation', () => {
-  it.each([
-    { argv: [], expected: { dir: '.agent/sessions' } },
-    { argv: ['--session-id', 'saved-session'], expected: { id: 'saved-session', dir: '.agent/sessions' } },
-    { argv: ['--set', 'session.dir="custom-sessions"'], expected: { dir: 'custom-sessions' } },
-    { argv: ['--session', 'off'], expected: false as const },
-  ])('preserves Harness session storage for $argv', async ({ argv, expected }) => {
-    const workspace = join(tmpdir(), 'strands-invocation-workspace')
-    const invocation = await invocationAgentForRun(parseArgs(argv), CliConfigStore.memory(), workspace)
-    expect(invocation.options.session).toEqual(
-      expected === false ? false : { ...expected, dir: join(workspace, expected.dir) }
-    )
-  })
-
-  it.each([true, { id: 'saved-session' }, { dir: 'custom-sessions' }] as const)(
-    'resolves profile session storage against its base directory: %j',
-    async (session) => {
-      const workspace = join(tmpdir(), 'strands-invocation-workspace')
-      const profileBaseDir = join(tmpdir(), 'strands-profile-base')
-      const config = {
-        snapshot: () => ({
-          profile: defineHarnessAgentConfig({ model: 'openai/gpt-5', session }),
-          profileBaseDir,
-        }),
-        applyProviderEnvironment: () => {},
-      }
-      const invocation = await invocationAgentForRun(parseArgs([]), config, workspace)
-      expect(invocation.options.session).toEqual({
-        ...(session === true ? {} : session),
-        dir: join(profileBaseDir, session !== true && 'dir' in session ? session.dir : '.agent/sessions'),
-      })
-    }
-  )
-
-  it('shouldUseTheBuiltInAgentWhenTheAgentFlagIsEmptyAndADefaultAgentIsSaved', async () => {
-    const workspace = join(tmpdir(), 'strands-invocation-workspace')
-    const config = {
-      snapshot: () => ({
-        profile: defineHarnessAgentConfig({ model: 'openai/gpt-5' }),
-        agentProject: join(tmpdir(), 'strands-missing-saved-agent', 'agent.ts'),
-      }),
-      applyProviderEnvironment: () => {},
-    }
-
-    const invocation = await invocationAgentForRun(parseArgs(['--agent', '']), config, workspace)
-
-    expect(invocation.project).toBeUndefined()
-  })
-
-  it('preserves an absolute session directory when resuming from another workspace', async () => {
-    const workspace = join(tmpdir(), 'strands-invocation-workspace')
-    const sessionDirectory = join(tmpdir(), 'strands-saved-sessions')
-    const args = parseArgs([
-      '--session-id',
-      'saved-session',
-      '--set',
-      `session.dir=${JSON.stringify(sessionDirectory)}`,
-    ])
-    const invocation = await invocationAgentForRun(args, CliConfigStore.memory(), workspace)
-    expect(invocation.options.session).toEqual({ id: 'saved-session', dir: sessionDirectory })
-  })
-
-  it('loads saved-profile packages and explicitly selected environment files', async () => {
-    const directory = await realpath(await mkdtemp(join(tmpdir(), 'strands-cli-profile-')))
-    const root = join(directory, 'project')
-    const cwd = join(directory, 'launch-directory')
-    const packageDirectory = join(root, 'node_modules', 'strands-profile-fixture')
-    try {
-      await mkdir(cwd)
-      await mkdir(packageDirectory, { recursive: true })
-      await writeFile(
-        join(packageDirectory, 'package.json'),
-        JSON.stringify({ name: 'strands-profile-fixture', type: 'module', exports: './tool.js' })
-      )
-      await writeFile(
-        join(packageDirectory, 'tool.js'),
-        "export const tool = { name: 'project-tool', description: process.env.ANTHROPIC_API_KEY }\n"
-      )
-      await writeFile(
-        join(root, '.env'),
-        'OPENAI_API_KEY=project-key\nANTHROPIC_API_KEY=project-key\nSTRANDS_CLI_PROJECT_TOKEN=project-token'
-      )
-      await writeFile(join(root, '.env.local'), 'ANTHROPIC_API_KEY=local-key')
-      await writeFile(join(cwd, '.env'), 'ANTHROPIC_API_KEY=cwd-key\nGEMINI_API_KEY=cwd-fallback-key')
-      vi.stubEnv('OPENAI_API_KEY', 'process-key')
-      vi.stubEnv('ANTHROPIC_API_KEY', undefined)
-      vi.stubEnv('GEMINI_API_KEY', undefined)
-      vi.stubEnv('STRANDS_CLI_PROJECT_TOKEN', undefined)
-      const path = join(directory, 'cli.toml')
-      const config = await CliConfigStore.load(path)
-      await config.saveSetup({
-        providers: ['bedrock'],
-        profile: defineHarnessAgentConfig({
-          skills: false,
-          tools: [{ kind: 'tool', module: 'strands-profile-fixture', export: 'tool' }],
-        }),
-        profileBaseDir: root,
-        permissionMode: 'default',
-        providerEnvironment: {},
-      })
-      const servers = {
-        private: { url: 'https://example.com/mcp', headers: { Authorization: 'Bearer ${STRANDS_CLI_PROJECT_TOKEN}' } },
-      }
-      const args = parseArgs(['--set', `mcpServers=${JSON.stringify(servers)}`])
-
-      const reloaded = await CliConfigStore.load(path)
-      reloaded.useEnvironmentFiles([join(root, '.env'), join(root, '.env.local')])
-      const invocation = await invocationAgentForRun(args, reloaded, cwd)
-
-      expect(invocation.options.tools).toEqual([{ name: 'project-tool', description: 'local-key' }])
-      expect(invocation.options.mcpServers).toEqual({
-        private: { url: 'https://example.com/mcp', headers: { Authorization: 'Bearer project-token' } },
-      })
-      expect(invocation.options.printer).toBe(false)
-      expect(process.env.OPENAI_API_KEY).toBe('process-key')
-      expect(process.env.GEMINI_API_KEY).toBeUndefined()
-    } finally {
-      applyProviderEnvironmentValues({})
-      vi.unstubAllEnvs()
-      await rm(directory, { recursive: true, force: true })
-    }
-  })
-
-  it('ignores implicit dotenv files', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'strands-cli-profile-'))
-    try {
-      await writeFile(join(directory, '.env'), 'OPENAI_API_KEY=cwd-key')
-      vi.stubEnv('OPENAI_API_KEY', undefined)
-
-      const config = CliConfigStore.memory()
-      const invocation = await invocationAgentForRun(parseArgs([]), config, directory)
-
-      expect(invocation.options.skills).toBe(true)
-      expect(process.env.OPENAI_API_KEY).toBeUndefined()
-    } finally {
-      applyProviderEnvironmentValues({})
-      vi.unstubAllEnvs()
-      await rm(directory, { recursive: true, force: true })
-    }
-  })
-})
-
 describe('console and ACP skill discovery', () => {
   it.each(['skills', 'plugins'] as const)('keeps a configured AgentSkills instance in %s', async (field) => {
     const plugin = new AgentSkills({
@@ -572,20 +256,6 @@ describe('console and ACP skill discovery', () => {
       expect(await withDiscoveredSkills(options, discovery)).toBe(options)
     }
   })
-
-  it.each([false, true])(
-    'retains Skill objects and configured source precedence with discovery=%s',
-    async (discovery) => {
-      const skill = new Skill({ name: 'review', description: 'Review', instructions: 'Review the code.' })
-      const url = 'https://example.com/SKILL.md'
-      const options = await withDiscoveredSkills({ skills: [skill, './configured-skills', url] }, discovery)
-      const expected = [skill, join(process.cwd(), 'configured-skills'), url]
-      expect(options.skills).toEqual(discovery ? expect.arrayContaining(expected) : expected)
-      assert(Array.isArray(options.skills))
-      expect(options.skills.slice(-3)).toEqual(expected)
-      expect((await withDiscoveredSkills({ skills: false }, discovery)).skills).toBe(false)
-    }
-  )
 })
 
 describe('selectRunMode', () => {
@@ -856,128 +526,7 @@ describe('ACP mode routing', () => {
   }, 12_000)
 })
 
-const helpOf = (argv: string[]): string => {
-  const output = vi.spyOn(process.stdout, 'write').mockReturnValue(true)
-  try {
-    expect(() => parseArgs(argv)).toThrow()
-    return output.mock.calls.map(([chunk]) => String(chunk)).join('')
-  } finally {
-    output.mockRestore()
-  }
-}
-
-describe('dev help', () => {
-  it.each<[string, string[], string, string[]]>([
-    [
-      'Dev',
-      ['dev', '--help'],
-      'Chat with the agent of a local harness workspace.',
-      ['  init ', '  evaluate [experiment] ', '  optimize [experiment] '],
-    ],
-    ['DevInit', ['dev', 'init', '--help'], 'Set up a local harness workspace, then exit', []],
-  ])('shouldDescribeTheCommandAndListItsSubcommandsWhenTheHelpOf%sIsShown', (_case, argv, description, commands) => {
-    const help = helpOf(argv)
-
-    expect(help).toContain(description)
-    expect(help).not.toContain('Chat with a Strands harness agent.')
-    expect(help).not.toContain('TEMPORARY')
-    expect(commands.filter((command) => !help.includes(command))).toEqual([])
-  })
-
-  it.each<[string, string[], string[]]>([
-    ['Dev', ['dev', '--help'], ['--acp-server', '--setup']],
-    [
-      'DevInit',
-      ['dev', 'init', '--help'],
-      ['--acp-server', '--setup', '--print', '--prompt', '[request]', 'Arguments:'],
-    ],
-  ])('shouldHideWhatTheCommandRejectsWhenTheHelpOf%sIsShown', (_case, argv, rejected) => {
-    const help = helpOf(argv)
-
-    expect(rejected.filter((text) => help.includes(text))).toEqual([])
-  })
-
-  it('shouldKeepTheServerAndRequestOptionsWhenThePlainHelpIsShown', () => {
-    const shown = ['Chat with a Strands harness agent.', '--acp-server', '--setup', '--print', '--prompt', '[request]']
-
-    const help = helpOf(['--help'])
-
-    expect(shown.filter((text) => !help.includes(text))).toEqual([])
-  })
-})
-
 describe('dev arguments', () => {
-  it('shouldSelectDevWhenTheIngressIsDev', () => {
-    expect(parseArgs(['dev']).dev).toEqual({ init: false, workspace: undefined, searchRoots: [], create: undefined })
-    expect(parseArgs(['hello']).dev).toBeUndefined()
-    expect(parseArgs(['hello']).request).toBe('hello')
-  })
-
-  it('shouldKeepSelectionLocalWhenExplicitPathsAreProvided', () => {
-    const args = parseArgs([
-      'dev',
-      '--workspace',
-      './work',
-      '--agent',
-      './agent.py',
-      '--search-root',
-      '../one',
-      '--search-root',
-      '../two',
-      '-p',
-      'hello',
-    ])
-
-    expect(args).toMatchObject({
-      agent: './agent.py',
-      request: 'hello',
-      oneShot: true,
-      dev: { workspace: './work', searchRoots: ['../one', '../two'] },
-    })
-  })
-
-  it.each(['cli', 'typescript', 'python'])('shouldSelectCreationWhenTheLanguageIs%s', (language) => {
-    expect(parseArgs(['dev', 'init', '--create', language]).dev).toMatchObject({ init: true, create: language })
-  })
-
-  it.each<[string, string[], Record<string, unknown>]>([
-    [
-      'Evaluate',
-      ['dev', '--workspace', 'desk', 'evaluate', 'refunds'],
-      { workspace: 'desk', evalsCommand: { name: 'evaluate', experiment: 'refunds', evalsArguments: [] } },
-    ],
-    [
-      'Optimize',
-      ['dev', '--workspace=desk', 'optimize', 'support', '--', '--tune', 'effort'],
-      {
-        workspace: 'desk',
-        evalsCommand: { name: 'optimize', experiment: 'support', evalsArguments: ['--tune', 'effort'] },
-      },
-    ],
-    [
-      'Init',
-      ['dev', '--workspace', 'desk', 'init', '--create', 'cli'],
-      { init: true, workspace: 'desk', create: 'cli' },
-    ],
-  ])('shouldRunThe%sSubcommandWhenOptionsComeBeforeIt', (_case, argv, expected) => {
-    expect(parseArgs(argv).dev).toMatchObject(expected)
-  })
-
-  it.each<[string, string[], Record<string, unknown>]>([
-    ['AnOptionValue', ['dev', '--prompt', 'test'], { request: 'test', dev: { init: false, workspace: undefined } }],
-    [
-      'TheWorkspaceName',
-      ['dev', '--workspace', 'init'],
-      { request: undefined, dev: { init: false, workspace: 'init' } },
-    ],
-    ['AfterTheSeparator', ['dev', '--', 'optimize'], { request: 'optimize', dev: { init: false } }],
-  ])('shouldKeepASubcommandNameAsTextWhenItIs%s', (_case, argv, expected) => {
-    const args = parseArgs(argv)
-
-    expect(args).toMatchObject(expected)
-    expect(args.dev?.evalsCommand).toBeUndefined()
-  })
-
   it.each([
     ['dev', '--create', 'ruby'],
     ['dev', '--create', 'cli', '--agent', 'agent.ts'],

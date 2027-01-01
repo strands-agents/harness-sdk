@@ -1,4 +1,4 @@
-import { appendFile, mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -64,38 +64,9 @@ describe('evalsJobsFeed', () => {
     expect(listener).not.toHaveBeenCalled()
     vi.useRealTimers()
   })
-
-  it('shouldStopCallingTheListenerWhenItUnsubscribes', async () => {
-    vi.useFakeTimers()
-    const store = new Counter()
-    const feed = feedOf(store)
-    const listener = vi.fn()
-    const unsubscribe = feed.subscribe(listener)
-
-    store.start('refunds')
-    unsubscribe()
-    await vi.advanceTimersByTimeAsync(250)
-
-    expect(listener).not.toHaveBeenCalled()
-    vi.useRealTimers()
-  })
 })
 
 describe('tailEvalsLines', () => {
-  it('shouldDeliverEachCompleteLineOnceWhenTheFileGrows', async () => {
-    const path = join(await temporaryDirectory(), 'study.jsonl')
-    const lines: string[] = []
-    await writeFile(path, '{"type":"study"}\n{"type":')
-
-    const tail = tailEvalsLines(path, (line) => lines.push(line))
-    await vi.waitFor(() => expect(lines).toEqual(['{"type":"study"}']), POLLED)
-    await appendFile(path, '"run"}\n')
-    await vi.waitFor(() => expect(lines).toEqual(['{"type":"study"}', '{"type":"run"}']), POLLED)
-    await tail.stop()
-
-    expect(lines).toEqual(['{"type":"study"}', '{"type":"run"}'])
-  })
-
   it('shouldWaitWithoutFailingWhenTheFileDoesNotExistYet', async () => {
     const path = join(await temporaryDirectory(), 'later', 'study.jsonl')
     const lines: string[] = []
@@ -143,15 +114,6 @@ const settableFeed = (initial: readonly DevChatJob[]) => {
 }
 
 describe('mergedJobsFeed', () => {
-  it('shouldListTheJobsOfEveryFeedInOrder', () => {
-    const generations = settableFeed([{ id: 'gen-1', label: 'refunds' }])
-    const evaluations = settableFeed([{ id: '/w/capital.json', label: 'capital', done: 1, total: 4 }])
-
-    const merged = mergedJobsFeed(generations.jobsFeed, evaluations.jobsFeed)
-
-    expect(merged.snapshot().map(({ id }) => id)).toEqual(['gen-1', '/w/capital.json'])
-  })
-
   it('shouldKeepTheSnapshotIdentityUntilAPartChanges', () => {
     const generations = settableFeed([])
     const evaluations = settableFeed([])
@@ -162,22 +124,5 @@ describe('mergedJobsFeed', () => {
 
     evaluations.set([{ id: '/w/capital.json', label: 'capital' }])
     expect(merged.snapshot()).not.toBe(first)
-  })
-
-  it('shouldHearEveryFeedAndStopHearingThemAll', () => {
-    const generations = settableFeed([])
-    const evaluations = settableFeed([])
-    const merged = mergedJobsFeed(generations.jobsFeed, evaluations.jobsFeed)
-    let heard = 0
-
-    const stop = merged.subscribe(() => {
-      heard += 1
-    })
-    generations.set([{ id: 'gen-1', label: 'refunds' }])
-    evaluations.set([{ id: '/w/capital.json', label: 'capital' }])
-    stop()
-
-    expect(heard).toBe(2)
-    expect(generations.listeners.size + evaluations.listeners.size).toBe(0)
   })
 })

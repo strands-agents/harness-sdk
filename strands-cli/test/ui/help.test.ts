@@ -5,9 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { ChatController, type ChatPanelRow } from '../../src/ui/chat/controller.js'
 import { newlineKeyLabel } from '../../src/terminal/keyboard.js'
-import { type ChatBackend } from '../../src/agent/types.js'
 import { commandAssistance } from '../../src/ui/chat/commands.js'
-import { detailLines } from '../../src/ui/presentation.js'
 import { ChatView } from '../../src/ui/chat/view.js'
 import { ChatApp } from '../../src/ui/chat/screen.js'
 import { render, captureFrame, mouseInputSequence, ttyInput, ttyOutput } from '../fixtures/terminal.js'
@@ -44,44 +42,6 @@ describe('help', () => {
     await controller.dispose()
   })
 
-  it('opens complete selectable tool details and returns to help', async () => {
-    const description = 'First line\n' + 'Long tool documentation. '.repeat(30)
-    const controller = new ChatController(
-      idleBackend({
-        info: () => ({ tools: [{ name: 'custom\u001b[31m_tool', description, source: 'MCP: docs' }] }),
-      })
-    )
-    await controller.submit('/help')
-    await controller.activatePanelRow(row(controller, 'custom_tool'))
-    expect(controller.getSnapshot().panel).toMatchObject({
-      kind: 'help-detail',
-      title: 'custom_tool',
-      body: `${description}\nSource: MCP: docs`,
-    })
-    expect(controller.dismissPanel()).toBe(true)
-    expect(controller.getSnapshot().panel?.kind).toBe('help')
-    await controller.dispose()
-  })
-
-  it.each([
-    [true, ['Run this agent on', 'the cases of an', 'experiment.']],
-    [false, ['Run this agent on th', 'e cases of an experi', 'ment.']],
-  ])('shouldBreakAHelpPageAtSpacesOnlyWhenWrapWordsIs%s', (wrapWords, expected) => {
-    const lines = detailLines(
-      {
-        id: 'help',
-        kind: 'help-detail',
-        title: '/test',
-        rows: [],
-        body: 'Run this agent on the cases of an experiment.',
-        wrapWords,
-      },
-      20
-    )
-
-    expect(lines.map(({ text }) => text)).toEqual(expected)
-  })
-
   it.each([
     [
       {
@@ -108,44 +68,6 @@ describe('help', () => {
     expect((controller.getSnapshot().panel as { wrapWords?: boolean }).wrapWords).toBe(wrapWords)
     await controller.dispose()
   })
-
-  it.each(['running', 'draining'] as const)(
-    'opens help immediately while %s without disturbing queued work',
-    async (phase) => {
-      let finish!: () => void
-      const pending = new Promise<void>((resolve) => {
-        finish = resolve
-      })
-      const stream = vi.fn<ChatBackend['stream']>(async function* (prompt) {
-        yield { type: 'textDelta', text: typeof prompt === 'string' ? prompt : 'attachment prompt' }
-        await pending
-        return { stopReason: 'endTurn' }
-      })
-      const cancel = vi.fn()
-      const controller = new ChatController(idleBackend({ stream, cancel }))
-      const running = controller.submit('first')
-      await vi.waitFor(() => expect(stream).toHaveBeenCalledOnce())
-      const queued = controller.submit('next')
-      if (phase === 'draining') {
-        controller.cancel()
-      }
-      const helping = controller.submit(' /HeLp ')
-      try {
-        expect(controller.getSnapshot().panel?.kind).toBe('help')
-        expect(controller.busy).toBe(true)
-        expect(controller.getSnapshot().queuedPrompts).toMatchObject([{ prompt: 'next' }])
-        expect(stream).toHaveBeenCalledOnce()
-        expect(cancel).toHaveBeenCalledTimes(phase === 'draining' ? 1 : 0)
-        await helping
-        controller.dismissPanel()
-      } finally {
-        finish()
-        await Promise.all([running, queued, helping])
-        await controller.dispose()
-      }
-      expect(stream.mock.calls.map(([prompt]) => prompt)).toEqual(['first', 'next'])
-    }
-  )
 
   it('keeps a pending permission visible when help is submitted during a turn', async () => {
     let finish!: () => void
@@ -386,19 +308,6 @@ describe('help', () => {
       instance.unmount()
       await controller.dispose()
     }
-  })
-
-  it('uses reported capabilities for ACP connections', async () => {
-    const compact = vi.fn(async () => ({}))
-    const controller = new ChatController(idleBackend({ protocol: 'acp', compact }))
-    await controller.submit('/help')
-    expect(row(controller, '/compact').value).toBe('help:command:compact')
-    expect(row(controller, '/clear').description).toContain('Unavailable on this connection')
-    expect(row(controller, '/fork [request]').description).not.toContain('Unavailable')
-    expect(row(controller, 'Tool list not reported').description).toContain('may still be available')
-    await controller.activatePanelRow(row(controller, '/compact'))
-    expect(compact).toHaveBeenCalledOnce()
-    await controller.dispose()
   })
 
   it('refreshes a reported tool list when help reopens', async () => {

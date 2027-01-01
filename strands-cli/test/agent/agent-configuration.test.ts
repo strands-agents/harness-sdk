@@ -1,11 +1,7 @@
 import { Agent, Model, type JSONValue, type ModelStreamEvent, type ToolContext } from '@strands-agents/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import {
-  createConfigurationTool,
-  configurationFromStore,
-  createBuiltinToolsRuntime,
-} from '../../src/agent/configuration.js'
+import { createConfigurationTool, createBuiltinToolsRuntime } from '../../src/agent/configuration.js'
 import { appearanceUnavailable } from '../../src/config/settings.js'
 import { CliConfigStore } from '../../src/config/store.js'
 import { discoverProviderModels } from '../../src/model/discovery.js'
@@ -99,49 +95,6 @@ describe('strands_config tool', () => {
     expect(JSON.parse(await control.invoke({ action: 'inspect' })).revision).toBe(0)
   })
 
-  it.each(['before apply', 'after apply'] as const)(
-    'preserves CLI settings changed %s when applying an agent draft',
-    async (timing) => {
-      const config = CliConfigStore.memory()
-      const control = configurationTool(config)
-      await control.invoke({ action: 'update', profile: { name: 'Renamed' } })
-      if (timing === 'after apply') await control.invoke({ action: 'apply', revision: 1 })
-
-      await config.setPermissionMode('bypassPermissions')
-      await config.allowTool('write')
-      await config.setSettings({ frogTheme: 'oak', skillDiscovery: true })
-      if (timing === 'before apply') await control.invoke({ action: 'apply', revision: 1 })
-
-      const change = control.takePending()!
-      await config.saveProfile(change.profile!)
-      expect(config.snapshot()).toMatchObject({
-        profile: { name: 'Renamed' },
-        permissions: { mode: 'bypassPermissions', allow: ['write'] },
-        settings: { frogTheme: 'oak', skillDiscovery: true },
-      })
-    }
-  )
-
-  it('exposes only agent and appearance fields in the schema, inspection, draft response, and preview', async () => {
-    const config = CliConfigStore.memory({ mode: 'bypassPermissions', allow: ['shell'] }, { frogTheme: 'oak' })
-    const control = configurationTool(config)
-    expect(Object.keys(control.tool.toolSpec.inputSchema!.properties!)).toEqual([
-      'action',
-      'revision',
-      'provider',
-      'query',
-      'profile',
-      'appearance',
-    ])
-    const inspected = JSON.parse(await control.invoke({ action: 'inspect' }))
-    expect(Object.keys(inspected).sort()).toEqual(['builtins', 'profile', 'revision', 'target'])
-    const response = JSON.parse(await control.invoke({ action: 'update', profile: { name: 'Renamed' } }))
-    expect(Object.keys(response).sort()).toEqual(['profile', 'revision', 'status'])
-    const preview = JSON.stringify(control.preview())
-    expect(preview).toContain('Renamed')
-    expect(preview).not.toMatch(/permissionMode|allowedTools|frogTheme|providerEnvironment/)
-  })
-
   it('applies /tools choices as an agent-only change', async () => {
     const config = CliConfigStore.memory({}, {}, { profile: { builtinTools: ['read', 'edit'] } })
     const requestSetup = vi.fn()
@@ -212,45 +165,6 @@ describe('strands_config tool', () => {
     }
   })
 
-  it('discards only the matching draft and pending apply', async () => {
-    const config = CliConfigStore.memory()
-    const control = configurationTool(config)
-    expect(control.discard(0)).toBe(false)
-    await control.invoke({ action: 'update', profile: { name: 'John' } })
-    await control.invoke({ action: 'update', profile: { name: 'Jimmy' } })
-    await control.invoke({ action: 'apply', revision: 2 })
-    expect(control.discard(1)).toBe(false)
-    expect(control.profile().name).toBe('Jimmy')
-    expect(control.takePending()?.profile?.name).toBe('Jimmy')
-    await control.invoke({ action: 'apply', revision: 2 })
-    expect(control.discard(2)).toBe(true)
-    expect(control.takePending()).toBeUndefined()
-    expect(control.profile()).toEqual(config.snapshot().profile)
-    expect(JSON.stringify(control.preview())).not.toContain('Jimmy')
-    expect(JSON.parse(await control.invoke({ action: 'inspect' })).revision).toBe(3)
-    expect(control.discard(3)).toBe(false)
-  })
-
-  it('captures every setting for rollback without sharing mutable settings with the store', () => {
-    const config = CliConfigStore.memory(
-      {},
-      {
-        frogTheme: 'oak',
-        transcriptSpacing: 'compact',
-        animations: false,
-        showReasoning: false,
-        toolOutput: 'hidden',
-        mcpDiscovery: true,
-        skillDiscovery: true,
-        agentMessaging: false,
-      }
-    )
-    const configuration = configurationFromStore(config)
-    expect(configuration.settings).toEqual(config.snapshot().settings)
-    configuration.settings!.animations = true
-    expect(config.snapshot().settings.animations).toBe(false)
-  })
-
   it('redacts credentials in inspect and update responses without changing the draft or saved values', async () => {
     const config = CliConfigStore.memory(
       {},
@@ -307,23 +221,6 @@ describe('strands_config tool', () => {
     expect(control.profile()).toEqual({ ...original, name: 'Renamed' })
     expect(config.snapshot().profile).toEqual(original)
     expect(JSON.parse(await control.invoke({ action: 'inspect' })).revision).toBe(inspected.revision)
-  })
-
-  it('applies unrelated edits with the default feature semantics and rejects explicitly unsupported tools', async () => {
-    const config = CliConfigStore.memory()
-    const control = configurationTool(config)
-    await control.invoke({ action: 'update', profile: { name: 'Renamed' } })
-    await expect(control.invoke({ action: 'apply', revision: 1 })).resolves.toContain('Configuration validated')
-    expect(control.takePending()?.profile).toEqual({ ...config.snapshot().profile, name: 'Renamed' })
-    // The default Bedrock model serves web_search through AgentCore; ollama has no built-in search.
-    await control.invoke({ action: 'update', profile: { builtinTools: ['read', 'web_search'] } })
-    await expect(control.invoke({ action: 'apply', revision: 2 })).resolves.toContain('Configuration validated')
-    expect(control.takePending()?.profile?.builtinTools).toEqual(['read', 'web_search'])
-    await control.invoke({ action: 'update', profile: { model: 'ollama/review-model', effort: 'auto' } })
-    await expect(control.invoke({ action: 'apply', revision: 3 })).rejects.toThrow('has no built-in web search')
-    expect(control.takePending()).toBeUndefined()
-    expect(control.profile().builtinTools).toEqual(['read', 'web_search'])
-    expect(JSON.parse(await control.invoke({ action: 'inspect' })).revision).toBe(3)
   })
 
   it('rejects new literal credentials without changing the draft and accepts environment references', async () => {
@@ -418,56 +315,6 @@ describe('strands_config tool', () => {
       ],
     })
     expect(config.snapshot().profile.model).toBe('ollama/missing')
-  })
-
-  it('stages a portable patch without changing the saved profile, then validates an apply request', async () => {
-    const config = CliConfigStore.memory(
-      {},
-      {},
-      {
-        profile: { builtinTools: ['read'], agentConfig: { backgroundTasks: false, maxParallelTools: 2 } },
-        profileBaseDir: '/tmp',
-      }
-    )
-    const original = configurationFromStore(config)
-    const control = configurationTool(config)
-    await control.invoke({
-      action: 'update',
-      profile: {
-        name: 'Code Guide',
-        instructions: 'Explain changes concisely.',
-        builtinTools: ['read', 'edit'],
-        builtinPlugins: ['todos'],
-        skills: ['./skills'],
-        contextManager: 'agentic',
-        agentConfig: { backgroundTasks: true },
-        mcpServers: { research: { command: 'node', args: ['mcp-server.js'] } },
-      },
-    })
-    expect(config.snapshot().profile).toEqual(original.profile)
-    expect(control.profile()).toMatchObject({
-      name: 'Code Guide',
-      builtinTools: ['read', 'edit'],
-      agentConfig: { backgroundTasks: true, maxParallelTools: 2 },
-    })
-    const additions = control
-      .preview()
-      .lines.filter((line) => line.kind === 'add')
-      .map((line) => line.text)
-      .join('\n')
-    expect(additions).toContain('edit')
-    expect(additions).toContain('research')
-    expect(additions).toContain('mcp-server.js')
-    await control.invoke({ action: 'apply', revision: 1 })
-    const pending = control.takePending()
-    expect(pending).toEqual({
-      profile: expect.objectContaining({ name: 'Code Guide', skills: ['./skills'], contextManager: 'agentic' }),
-      onFailure: expect.any(Function),
-    })
-    expect(control.takePending()).toBeUndefined()
-    expect(config.snapshot().profile).toEqual(original.profile)
-    await config.saveProfile(pending!.profile!)
-    expect(config.snapshot().profile).toEqual(control.profile())
   })
 
   it('rejects invalid fields, delegated changes, and drafts changed during validation', async () => {

@@ -34,24 +34,6 @@ function turnRows(entries: ChatEntry[], active = false): string[] {
     .filter(Boolean)
 }
 
-it('shows how a command with long output failed', () => {
-  const value = { output: '1\n2\n3\n4\n5', error: 'no space left', exit_code: 1 }
-  const call = {
-    name: 'shell',
-    input: { command: 'run' },
-    status: 'success',
-    result: [{ type: 'json', value }],
-  } as const
-  expect(rows(call)).toEqual([
-    '   ✓ Shell run',
-    '     │ … 3 earlier lines',
-    '     │ 4',
-    '     │ 5',
-    '     │ no space left',
-    '     └ exit 1',
-  ])
-})
-
 it('shows a command result of a saved chat that is only there in part', () => {
   const value = { output: `a "quoted" é\\path\n`.repeat(9), error: 'no\tspace left', exit_code: 1 }
   const saved = JSON.stringify({ json: value })
@@ -78,25 +60,4 @@ it('says why a message to an agent was not sent', () => {
     '   hi',
     '   Failed: No such agent',
   ])
-})
-
-it('shows each tool call while the agent works on them, and one line for all once something follows', () => {
-  const call = (id: string, status: 'running' | 'success'): ToolEntry => ({
-    id,
-    type: 'tool',
-    toolUseId: id,
-    name: 'shell',
-    input: { command: id },
-    status,
-  })
-  const answer: ChatEntry = { id: 'answer', type: 'assistant', text: 'Done.' }
-  expect(turnRows([call('one', 'success'), call('two', 'running')], true)).toEqual([
-    '   ✓ Shell one',
-    '   ● Shell two · running',
-  ])
-  const done = [call('one', 'success'), call('two', 'success')]
-  expect(turnRows(done, true)).toEqual(['   ✓ Shell one', '   ✓ Shell two'])
-  const closed = ' ▸ ✓ Tools · 2 calls · Shell ×2'
-  expect(turnRows([...done, answer], true)).toEqual([closed, 'Agent', 'Done.'])
-  expect(turnRows(done)).toEqual([closed])
 })

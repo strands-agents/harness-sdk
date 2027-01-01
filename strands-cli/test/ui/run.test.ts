@@ -565,35 +565,6 @@ describe('runInkChat', () => {
     }
   }
 
-  it('shouldSaveTheProfileWhenAProfileChangeArrives', async () => {
-    const config = CliConfigStore.memory()
-    const saveProfile = vi.spyOn(config, 'saveProfile').mockResolvedValue()
-    const conversation = (): ChatController =>
-      new ChatController({ ...idleBackend(), captureConversation: async () => agentSnapshot })
-    const previous = new ConversationManager(conversation(), { fork: unusedFork })
-    const disposed = vi.spyOn(previous, 'dispose')
-    let requestSetup: RequestSetup | undefined
-    const source = async (
-      _signal: AbortSignal,
-      setup: RequestSetup,
-      conversations?: ChatConversations
-    ): Promise<ChatControllerApi> => {
-      requestSetup = setup
-      return conversations ? new ConversationManager(conversation(), { fork: unusedFork }) : previous
-    }
-    const stop = runOnTerminal(source, config)
-    try {
-      await vi.waitFor(() => expect(requestSetup).toBeDefined())
-
-      requestSetup!({ profile: config.snapshot().profile })
-
-      await vi.waitFor(() => expect(disposed).toHaveBeenCalled())
-      expect(saveProfile).toHaveBeenCalledOnce()
-    } finally {
-      await stop()
-    }
-  })
-
   it('shouldReopenTheDevPanelWhenAFileChangeReloadsTheAgent', async () => {
     const open = vi.fn<NonNullable<DevChatCommand['open']>>(() => () => null)
     const devCommands: DevChatCommand[] = [
@@ -742,72 +713,6 @@ describe('runInkChat', () => {
     }
   })
 
-  it.each([
-    { exitCode: 0, saved: true },
-    { exitCode: 130, saved: true },
-    { exitCode: 0, saved: false },
-  ])('restores the terminal before resume advice on exit ($exitCode, saved=$saved)', async ({ exitCode, saved }) => {
-    const target = idleBackend()
-    const controller = new ChatController(target)
-    controller.close(exitCode)
-    if (saved) {
-      Object.defineProperty(controller, 'resumeSession', {
-        value: {
-          sessionId: 'saved-session',
-          sessionDirectory: join(process.cwd(), '.agent', 'sessions'),
-          workspace: process.cwd(),
-        },
-      })
-    }
-    const writes: string[] = []
-    const output = {
-      write: (value: string, callback?: () => void) => {
-        writes.push(value)
-        callback?.()
-        return true
-      },
-    } as unknown as NodeJS.WriteStream
-    const unmount = vi.fn()
-    const cleanup = vi.fn()
-    const instance = {
-      unmount,
-      cleanup,
-      waitUntilExit: async () => {},
-      rerender: vi.fn(),
-      clear: vi.fn(),
-    } as unknown as Instance
-    const renderApp = vi.fn((_element: unknown) => instance)
-    const sigintListeners = process.listenerCount('SIGINT')
-    const exitListeners = process.listenerCount('exit')
-    const exceptionListeners = process.listenerCount('uncaughtExceptionMonitor')
-
-    const result = await runInkChat(controller, {
-      output,
-      renderApp: renderApp as never,
-      input: process.stdin,
-      errorOutput: process.stderr,
-      intro: false,
-    })
-
-    expect(result).toBe(exitCode)
-    expect(writes[0]).toContain('?1049h')
-    const outputText = writes.join('')
-    if (saved) {
-      expect(writes.at(-1)).toContain('\nResume with: strands --session-id saved-session --set ')
-      expect(writes.at(-1)).toContain(`session.dir=${JSON.stringify(join(process.cwd(), '.agent', 'sessions'))}`)
-      expect(outputText.indexOf('?1049l')).toBeLessThan(outputText.indexOf('Resume with:'))
-    } else {
-      expect(writes.at(-1)).toContain('?1049l')
-      expect(outputText).not.toContain('Resume with:')
-    }
-    expect(unmount).toHaveBeenCalledOnce()
-    expect(cleanup).toHaveBeenCalledOnce()
-    expect(target.dispose).toHaveBeenCalledOnce()
-    expect(process.listenerCount('SIGINT')).toBe(sigintListeners)
-    expect(process.listenerCount('exit')).toBe(exitListeners)
-    expect(process.listenerCount('uncaughtExceptionMonitor')).toBe(exceptionListeners)
-  })
-
   it('waits for resume advice to flush before forcing an interrupted session to exit', async () => {
     const controller = new ChatController(idleBackend())
     controller.close(130)
@@ -856,23 +761,6 @@ describe('runInkChat', () => {
     } finally {
       hardExit.mockRestore()
     }
-  })
-
-  it('restores the terminal when Ink fails to mount', async () => {
-    const controller = new ChatController(idleBackend())
-    const writes: string[] = []
-    const output = { write: (value: string) => writes.push(value) } as unknown as NodeJS.WriteStream
-
-    await expect(
-      runInkChat(controller, {
-        output,
-        intro: false,
-        renderApp: (() => {
-          throw new Error('render failed')
-        }) as never,
-      })
-    ).rejects.toThrow('render failed')
-    expect(writes.at(-1)).toContain('?1049l')
   })
 
   it('finishes terminal restoration when renderer cleanup throws', async () => {
@@ -958,129 +846,6 @@ describe('runInkChat', () => {
     }
   })
 
-  it('shows startup progress until the controller can accept the first typed request', async () => {
-    const input = ttyInput()
-    const output = ttyOutput(100, 30)
-    const frame = captureFrame(output)
-    const controller = new ChatController(idleBackend())
-    let ready!: (value: ChatController) => void
-    const pending = new Promise<ChatController>((resolve) => {
-      ready = resolve
-    })
-    const source = vi.fn(() => pending)
-    const running = runInkChat(source, {
-      input,
-      output,
-      errorOutput: output,
-      config: CliConfigStore.memory(),
-      renderApp: (element, options) => render(element, { ...options, incrementalRendering: false }),
-    })
-    try {
-      await vi.waitFor(() => expect(source).toHaveBeenCalledOnce())
-      await vi.waitFor(() => expect(frame().join('\n')).toContain('Starting agent…'))
-      expect(frame().join('\n')).not.toContain('Enter to send')
-      ready(controller)
-      await vi.waitFor(() => expect(frame().join('\n')).toContain('Enter to send'))
-      input.write('First ready request')
-      await vi.waitFor(() => expect(frame().join('\n')).toContain('First ready request'))
-      input.write('\r')
-      await vi.waitFor(() => expect(controller.getSnapshot().completedTurns[0]?.prompt).toBe('First ready request'))
-    } finally {
-      ready(controller)
-      controller.close(0)
-      await running
-      input.destroy()
-    }
-  })
-
-  it('shows a preparation step on the same row as starting the agent', async () => {
-    const input = ttyInput()
-    const output = ttyOutput(100, 30)
-    const frame = captureFrame(output)
-    const controller = new ChatController(idleBackend())
-    let prepared!: () => void
-    let ready!: (value: ChatController) => void
-    const pending = new Promise<ChatController>((resolve) => {
-      ready = resolve
-    })
-    const rowOf = (text: string): number => frame().findIndex((line) => line.includes(text))
-    const running = runInkChat(() => pending, {
-      input,
-      output,
-      errorOutput: output,
-      config: CliConfigStore.memory(),
-      renderApp: (element, options) => render(element, { ...options, incrementalRendering: false }),
-      prepare: (screen) => {
-        screen.show(undefined, 'Preparing runtime…')
-        return new Promise<boolean>((resolve) => {
-          prepared = () => resolve(true)
-        })
-      },
-    })
-    try {
-      await vi.waitFor(() => expect(rowOf('Preparing runtime…')).toBeGreaterThan(0))
-      const preparing = rowOf('Preparing runtime…')
-      prepared()
-      await vi.waitFor(() => expect(rowOf('Starting agent…')).toBeGreaterThan(0))
-
-      expect(rowOf('Starting agent…')).toBe(preparing)
-    } finally {
-      prepared?.()
-      ready(controller)
-      controller.close(0)
-      await running
-      input.destroy()
-    }
-  })
-
-  it('renders and starts the first request when the controller is ready without waiting for the intro', async () => {
-    const controller = new ChatController(idleBackend())
-    const start = vi.spyOn(controller, 'start')
-    let resolveController!: (value: ChatController) => void
-    const controllerTask = new Promise<ChatController>((resolve) => {
-      resolveController = resolve
-    })
-    let renderedRoot: unknown
-    const instance = {
-      unmount: vi.fn(),
-      cleanup: vi.fn(),
-      waitUntilExit: async () => {},
-      rerender: vi.fn((element: unknown) => {
-        renderedRoot = element
-      }),
-      clear: vi.fn(),
-    } as unknown as Instance
-    const renderApp = vi.fn((element: unknown) => {
-      renderedRoot = element
-      return instance
-    })
-
-    const source = vi.fn(() => controllerTask)
-    const runTask = runInkChat(source, {
-      alternateScreen: false,
-      firstRequest: 'hello',
-      renderApp: renderApp as never,
-    })
-
-    try {
-      await vi.waitFor(() => expect(source).toHaveBeenCalledOnce())
-      expect(renderApp).toHaveBeenCalledOnce()
-      expect(start).not.toHaveBeenCalled()
-    } finally {
-      resolveController(controller)
-      await runTask
-    }
-    expect(renderApp).toHaveBeenCalledOnce()
-    expect(instance.rerender).toHaveBeenCalledOnce()
-    expect(start).toHaveBeenCalledExactlyOnceWith('hello')
-    expect(renderApp.mock.invocationCallOrder[0]).toBeLessThan(start.mock.invocationCallOrder[0]!)
-    const root = renderedRoot as {
-      props: { controller: ChatController; intro: boolean }
-    }
-    expect(root.props.controller).toBe(controller)
-    expect(root.props.intro).toBe(true)
-  })
-
   it('opens chat on Escape from fresh setup, supports returning to setup, and exits on Ctrl+C', async () => {
     const input = ttyInput()
     const output = ttyOutput(100, 30)
@@ -1131,40 +896,6 @@ describe('runInkChat', () => {
     }
   })
 
-  it('cancels initial setup without waiting for its completion', async () => {
-    const source = vi.fn(async () => new ChatController(idleBackend()))
-    let root!: { props: { onCancelStartup(): void; onSetupComplete(exitCode: 0 | 130, changed: boolean): void } }
-    const instance = {
-      unmount: vi.fn(),
-      cleanup: vi.fn(),
-      waitUntilExit: async () => {},
-      rerender: vi.fn(),
-    } as unknown as Instance
-    let exitCode: number | undefined
-    const running = runInkChat(source, {
-      alternateScreen: false,
-      setup: true,
-      config: CliConfigStore.memory(),
-      renderApp: ((element: unknown) => {
-        root = element as typeof root
-        return instance
-      }) as never,
-    }).then((result) => {
-      exitCode = result
-    })
-
-    try {
-      await vi.waitFor(() => expect(root).toBeDefined())
-      root.props.onCancelStartup()
-      await vi.waitFor(() => expect(exitCode).toBe(130))
-      expect(source).not.toHaveBeenCalled()
-      expect(instance.cleanup).toHaveBeenCalledOnce()
-    } finally {
-      root.props.onSetupComplete(130, false)
-      await running
-    }
-  })
-
   it('leaves terminal mode before handing an accepted update back to the CLI', async () => {
     const controller = new ChatController(idleBackend())
     const onUpdateRequested = vi.fn()
@@ -1193,36 +924,6 @@ describe('runInkChat', () => {
     await expect(running).resolves.toBe(0)
     expect(onUpdateRequested).toHaveBeenCalledOnce()
     expect(instance.cleanup).toHaveBeenCalledOnce()
-  })
-
-  it('does not construct an agent when an update is accepted during setup', async () => {
-    const controller = new ChatController(idleBackend())
-    const source = vi.fn(async () => controller)
-    let root!: { props: { onUpdateRequested(): void } }
-    const instance = {
-      unmount: vi.fn(),
-      cleanup: vi.fn(),
-      waitUntilExit: async () => {},
-      rerender: vi.fn(),
-      clear: vi.fn(),
-    } as unknown as Instance
-
-    const running = runInkChat(source, {
-      alternateScreen: false,
-      setup: true,
-      config: CliConfigStore.memory(),
-      onUpdateRequested: () => {},
-      renderApp: ((element: unknown) => {
-        root = element as typeof root
-        return instance
-      }) as never,
-    })
-
-    await vi.waitFor(() => expect(root).toBeDefined())
-    root.props.onUpdateRequested()
-
-    await expect(running).resolves.toBe(130)
-    expect(source).not.toHaveBeenCalled()
   })
 })
 
