@@ -228,13 +228,15 @@ export const unwrapped = (node: Expression, ts: typeof import('typescript')): Ex
 const setsUnknownKeys = (property: ObjectLiteralElementLike, ts: typeof import('typescript')): boolean =>
   ts.isSpreadAssignment(property) || (property.name !== undefined && ts.isComputedPropertyName(property.name))
 
-/** Whether a later spread or computed key may replace what `property` sets. */
+/** Whether a spread or computed key may set an option after `property` does, or at all when no property names it. */
 export const mayBeReplaced = (
   object: ObjectLiteralExpression,
-  property: ObjectLiteralElementLike,
+  property: ObjectLiteralElementLike | undefined,
   ts: typeof import('typescript')
 ): boolean =>
-  object.properties.slice(object.properties.indexOf(property) + 1).some((later) => setsUnknownKeys(later, ts))
+  object.properties
+    .slice(property ? object.properties.indexOf(property) + 1 : 0)
+    .some((later) => setsUnknownKeys(later, ts))
 
 const typescriptString = (node: Node, ts: typeof import('typescript')): string | undefined =>
   ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) ? node.text : undefined
@@ -421,7 +423,7 @@ const typescriptCall = async (source: string, entry: string, ofAgent: boolean): 
       text: named && final ? typescriptText(named, file, ts) : undefined,
     })
   }
-  const complete = !object.properties.some((property) => setsUnknownKeys(property, ts))
+  const complete = !mayBeReplaced(object, undefined, ts)
   return { values, extensible: true, complete, insert: objectInsertion(source, file, object) }
 }
 

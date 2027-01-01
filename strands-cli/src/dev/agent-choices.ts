@@ -252,11 +252,10 @@ const typescriptModel = async (source: string, entry: string): Promise<ModelRead
       : model && ts.isShorthandPropertyAssignment(model)
         ? model.name
         : undefined
-  if (model && !value) throw notEditable(entry, 'builds its model in code that strands dev cannot read.')
-  const reading = value ? typescriptModelValue(value, { source, file, entry, ts }) : OPTION
-  if (model && reading.kind === 'object' && mayBeReplaced(options, model, ts))
+  // The harness ignores the effort option when the model is an object, which the spread may hold.
+  if ((model && !value) || mayBeReplaced(options, model, ts))
     throw notEditable(entry, 'builds its model in code that strands dev cannot read.')
-  return reading
+  return value ? typescriptModelValue(value, { source, file, entry, ts }) : OPTION
 }
 
 const PYTHON_MODEL_READER = `
@@ -279,8 +278,10 @@ def describe(node, tree, seen):
     if isinstance(node, ast.Call):
         return {'kind': 'call', 'name': name_of(node.func), 'positional': len(node.args), 'open': span(node.func)['end'], 'close': span(node)['end'] - 1, 'keywords': [keyword(item) for item in node.keywords]}
     return {'kind': 'code'}
-model = next((item.value for item in harness_calls[0].keywords if item.arg == 'model'), None) if len(harness_calls) == 1 else None
-print(json.dumps(describe(model, tree, frozenset()) if len(harness_calls) == 1 else {'kind': 'option'}))
+def model_of(keywords):
+    named = {item.arg: item.value for item in keywords}
+    return {'kind': 'code'} if None in named and 'model' not in named else describe(named.get('model'), tree, frozenset())
+print(json.dumps(model_of(harness_calls[0].keywords) if len(harness_calls) == 1 else {'kind': 'option'}))
 `
 
 interface PythonKeyword {
