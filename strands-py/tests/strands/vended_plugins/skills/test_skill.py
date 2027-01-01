@@ -1,6 +1,8 @@
 """Tests for the Skill dataclass and loading utilities."""
 
+import http.client
 import logging
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -667,16 +669,32 @@ class TestSkillFromUrl:
             with pytest.raises(RuntimeError, match="HTTP 404"):
                 Skill.from_url("https://example.com/SKILL.md")
 
-    def test_from_url_network_error_raises(self):
+    @pytest.mark.parametrize(
+        "error",
+        [
+            urllib.error.URLError("network down"),
+            TimeoutError("network down"),
+            http.client.RemoteDisconnected("network down"),
+        ],
+        ids=lambda error: type(error).__name__,
+    )
+    def test_from_url_network_error_raises(self, error):
         """Test that network errors propagate as RuntimeError."""
-        import urllib.error
         from unittest.mock import patch
 
-        with patch(
-            f"{self._SKILL_MODULE}.urllib.request.urlopen",
-            side_effect=urllib.error.URLError("Connection refused"),
-        ):
-            with pytest.raises(RuntimeError, match="failed to fetch"):
+        with patch(f"{self._SKILL_MODULE}.urllib.request.urlopen", side_effect=error):
+            with pytest.raises(RuntimeError, match="failed to fetch skill: network down"):
+                Skill.from_url("https://example.com/SKILL.md")
+
+    def test_from_url_truncated_response_raises(self):
+        """Test that a connection closed partway through the body propagates as RuntimeError."""
+        from unittest.mock import patch
+
+        mock_response = self._mock_urlopen(self._SAMPLE_CONTENT)
+        mock_response.read.side_effect = http.client.IncompleteRead(b"---", 100)
+
+        with patch(f"{self._SKILL_MODULE}.urllib.request.urlopen", return_value=mock_response):
+            with pytest.raises(RuntimeError, match="failed to fetch skill: IncompleteRead"):
                 Skill.from_url("https://example.com/SKILL.md")
 
     def test_from_url_strict_mode(self):

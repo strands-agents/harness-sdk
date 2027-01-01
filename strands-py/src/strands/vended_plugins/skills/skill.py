@@ -8,6 +8,7 @@ frontmatter metadata and markdown instructions.
 
 from __future__ import annotations
 
+import http.client
 import logging
 import re
 import urllib.error
@@ -384,6 +385,9 @@ class Skill:
             raise RuntimeError(f"url=<{url}> | HTTP {e.code}: {e.reason}") from e
         except urllib.error.URLError as e:
             raise RuntimeError(f"url=<{url}> | failed to fetch skill: {e.reason}") from e
+        # urllib does not wrap errors raised while waiting for or reading the response.
+        except (OSError, http.client.HTTPException) as error:
+            raise RuntimeError(f"url=<{url}> | failed to fetch skill: {error}") from error
 
         return cls.from_content(content, strict=strict)
 
