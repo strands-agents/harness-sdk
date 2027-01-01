@@ -702,11 +702,11 @@ intentionally not exported. Machine-discovered MCP servers and skills are not pa
 The CLI does not store provider secrets. Setup detects credentials from the process environment, explicitly selected env
 files, AWS profiles, and other credential sources supported by the provider SDK.
 
-The CLI uses `LITELLM_API_KEY` only with a proxy address set in `LITELLM_BASE_URL`. That holds for setup, for model
-lists, and for every chat the CLI starts, including imported TypeScript and Python agents. Without `LITELLM_BASE_URL`,
-setup and model lists ask `http://127.0.0.1:4000` for models without the key, the key is left out of the chat's
-environment, and a `litellm/` model in the built-in agent stops at start with a message that names `LITELLM_BASE_URL`.
-If you have a key and no address, setup asks you to confirm the proxy address and saves it with your provider settings.
+Setup, model lists, and the built-in agent use `LITELLM_API_KEY` only with a proxy address set in `LITELLM_BASE_URL`.
+Without one, setup and model lists ask `http://127.0.0.1:4000` for models without the key, and the built-in agent stops
+a `litellm/` model at start with a message that names `LITELLM_BASE_URL`. If you have a key and no address, setup asks
+you to confirm the proxy address and saves it with your provider settings. Imported agents keep their own model settings
+and see the environment unchanged.
 
 Workspace, saved-profile, and imported-project `.env` and `.env.local` files are not loaded automatically. Select
 trusted files explicitly, in precedence order: `strands --env-file .env --env-file .env.local`. This also loads custom

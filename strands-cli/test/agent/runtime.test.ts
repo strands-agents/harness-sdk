@@ -143,6 +143,41 @@ describe('interactive runtime lifecycle', () => {
     }
   })
 
+  it.each([
+    { agentOptions: { model: 'litellm/test-model', session: false as const } },
+    {
+      agentOptions: {
+        model: 'openai/gpt-5',
+        session: false as const,
+        builtinTools: { web_fetch: { model: 'litellm/small' } },
+      },
+    },
+  ])(
+    'stops the built-in agent before it is built when LITELLM_API_KEY has no LITELLM_BASE_URL: %j',
+    async (options) => {
+      vi.stubEnv('LITELLM_API_KEY', 'fake-litellm-key-0001')
+      vi.stubEnv('LITELLM_BASE_URL', undefined)
+      mocks.loadMcp.mockResolvedValue({ clients: [], warnings: [], dispose: async () => {} })
+      try {
+        const owner = await createInteractiveRuntime({
+          config: CliConfigStore.memory(),
+          sessionRoot: testSessionRoot,
+          ...options,
+        })
+        await expect(
+          owner.createBackend({
+            workspace: dirname(testSessionRoot),
+            sessionDirectory: testSessionRoot,
+            peerEndpointId: 'agent-1',
+          })
+        ).rejects.toThrow('LITELLM_API_KEY is set, but LITELLM_BASE_URL is not.')
+        expect(mocks.createHarness).not.toHaveBeenCalled()
+      } finally {
+        vi.unstubAllEnvs()
+      }
+    }
+  )
+
   it('owns a backend without a controller and forbids in-process reconstruction when disabled', async () => {
     const flush = vi.fn(async () => {})
     const agent = fakeAgent('anthropic.claude-old', 'single-generation', { flush })

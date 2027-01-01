@@ -58,7 +58,6 @@ export async function invocationAgentForRun(
       ? (await import('../dev/runtime.js')).isolateDevState(configured, args.dev.workspace)
       : { options: configured, turnedOff: [] }
     requireBedrockRegion(options.model)
-    requireLiteLlmAddress(options.model)
     return {
       options,
       buildAgent: authored.createAgent,
@@ -70,7 +69,7 @@ export async function invocationAgentForRun(
   const profile = agentConfig(args, snapshot.profile)
   config.applyProviderEnvironment()
   requireBedrockRegion(profile.model)
-  requireLiteLlmAddress(profile.model)
+  requireLiteLlmAddress(profile)
   const options = {
     ...(await harnessAgentOptionsFromConfig(profile, baseDir)),
     printer: false,

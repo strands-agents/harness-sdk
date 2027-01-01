@@ -3,6 +3,7 @@ import { basename } from 'node:path'
 import { parseEnv } from 'node:util'
 
 import { errorMessage } from '../terminal/text.js'
+import { isRecord } from '../values.js'
 import { discoverAwsConfiguration, type AwsConfigurationDiscovery } from './aws-config.js'
 
 export const PROVIDER_ENVIRONMENT_KEYS = [
@@ -45,18 +46,30 @@ export type ProviderEnvironmentSource =
   'process' | 'session' | 'config' | '.env.local' | '.env' | 'env-file' | 'aws-profile'
 
 const appliedEnvironment = new Map<string, { original: string | undefined; value: string | undefined }>()
-let liteLlmKeyHeldBack = false
 
 /** The proxy address set in `LITELLM_BASE_URL`, if any. `LITELLM_API_KEY` is used only with an address set here. */
-export function liteLlmBaseUrl(environment: {
-  LITELLM_BASE_URL?: DetectedProviderEnvironmentValue | undefined
-}): string | undefined {
+export function liteLlmBaseUrl(environment: { LITELLM_BASE_URL?: { value: string } | undefined }): string | undefined {
   return environment.LITELLM_BASE_URL?.value.trim() || undefined
 }
 
-/** Fails a `litellm/` model whose `LITELLM_API_KEY` is kept out of the chat because no proxy address is set. */
-export function requireLiteLlmAddress(model: unknown): void {
-  if (liteLlmKeyHeldBack && typeof model === 'string' && model.startsWith('litellm/')) {
+const isLiteLlmModel = (model: unknown): boolean => typeof model === 'string' && model.startsWith('litellm/')
+
+/**
+ * Stops the built-in agent before it builds a `litellm/` model, as its main model or its `web_fetch` model, with
+ * `LITELLM_API_KEY` set and no `LITELLM_BASE_URL`: the harness would pair the key with the default address.
+ * It reads the environment the harness reads, so it runs after the provider environment is applied.
+ */
+export function requireLiteLlmAddress(
+  options: { model?: unknown; builtinTools?: unknown },
+  environment: NodeJS.ProcessEnv = process.env
+): void {
+  const tools = options.builtinTools
+  const webFetch = isRecord(tools) && isRecord(tools.web_fetch) ? tools.web_fetch.model : undefined
+  if (!isLiteLlmModel(options.model) && !isLiteLlmModel(webFetch)) {
+    return
+  }
+  const address = environment.LITELLM_BASE_URL
+  if (environment.LITELLM_API_KEY && !liteLlmBaseUrl(address ? { LITELLM_BASE_URL: { value: address } } : {})) {
     throw new Error(
       'LITELLM_API_KEY is set, but LITELLM_BASE_URL is not. Set LITELLM_BASE_URL to your proxy address, ' +
         'or run strands --setup and confirm the address.'
@@ -70,8 +83,7 @@ function processEnvironmentValue(key: string): string | undefined {
 
 export function applyProviderEnvironmentValues(
   environment: Readonly<Record<string, string>>,
-  useAwsProfile = false,
-  holdBackLiteLlmKey = false
+  useAwsProfile = false
 ): void {
   for (const [key, applied] of appliedEnvironment) {
     if (processEnvironmentValue(key) === applied.value) {
@@ -93,16 +105,6 @@ export function applyProviderEnvironmentValues(
   if (useAwsProfile) {
     const key = 'AWS_BEARER_TOKEN_BEDROCK'
     appliedEnvironment.set(key, { original: processEnvironmentValue(key), value: undefined })
-    delete process.env[key]
-  }
-  liteLlmKeyHeldBack = holdBackLiteLlmKey
-  if (holdBackLiteLlmKey) {
-    const key = 'LITELLM_API_KEY'
-    const applied = appliedEnvironment.get(key)
-    appliedEnvironment.set(key, {
-      original: applied ? applied.original : processEnvironmentValue(key),
-      value: undefined,
-    })
     delete process.env[key]
   }
 }

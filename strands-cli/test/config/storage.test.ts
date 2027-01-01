@@ -334,60 +334,39 @@ describe('CliConfigStore', () => {
     expect(config.configuredProviderEnvironment()).toEqual({ LITELLM_BASE_URL: 'http://localhost:4000' })
   })
 
-  it('keeps LITELLM_API_KEY out of a chat when no LITELLM_BASE_URL is set', () => {
+  it('leaves LITELLM_API_KEY in the environment when no LITELLM_BASE_URL is set', () => {
     vi.stubEnv('LITELLM_API_KEY', 'fake-litellm-key-0001')
-    vi.stubEnv('LITELLM_BASE_URL', undefined)
-    const config = CliConfigStore.memory()
-
-    config.applyProviderEnvironment()
-
-    expect(process.env.LITELLM_API_KEY).toBeUndefined()
-    expect(config.providerEnvironment().LITELLM_API_KEY).toEqual({ value: 'fake-litellm-key-0001', source: 'process' })
-    expect(() => requireLiteLlmAddress('litellm/test-model')).toThrow(
-      'LITELLM_API_KEY is set, but LITELLM_BASE_URL is not. Set LITELLM_BASE_URL to your proxy address, ' +
-        'or run strands --setup and confirm the address.'
-    )
-    expect(() => requireLiteLlmAddress('openai/test-model')).not.toThrow()
-    applyProviderEnvironmentValues({})
-    expect(process.env.LITELLM_API_KEY).toBe('fake-litellm-key-0001')
-    expect(() => requireLiteLlmAddress('litellm/test-model')).not.toThrow()
-  })
-
-  it('keeps a LITELLM_API_KEY from a selected env file out of a chat when its LITELLM_BASE_URL line is empty', async () => {
-    vi.stubEnv('LITELLM_API_KEY', undefined)
-    vi.stubEnv('LITELLM_BASE_URL', undefined)
-    const file = join(await temporaryDirectory(), 'proxy.env')
-    await writeFile(file, 'LITELLM_BASE_URL=\nLITELLM_API_KEY=fake-litellm-key-0001\n')
-    const config = CliConfigStore.memory()
-    config.useEnvironmentFiles([file])
-
-    config.applyProviderEnvironment()
-
-    expect(process.env.LITELLM_API_KEY).toBeUndefined()
-    expect(() => requireLiteLlmAddress('litellm/test-model')).toThrow('LITELLM_BASE_URL is not')
-    applyProviderEnvironmentValues({})
-    expect(process.env.LITELLM_API_KEY).toBeUndefined()
-  })
-
-  it('gives a chat LITELLM_API_KEY with the proxy address confirmed in setup', () => {
-    vi.stubEnv('LITELLM_API_KEY', 'fake-litellm-key-0001')
-    vi.stubEnv('LITELLM_BASE_URL', undefined)
-    const config = CliConfigStore.memory({}, {}, { providerEnvironment: { LITELLM_BASE_URL: 'http://127.0.0.1:4000' } })
-
-    config.applyProviderEnvironment()
-
-    expect(process.env.LITELLM_API_KEY).toBe('fake-litellm-key-0001')
-    expect(process.env.LITELLM_BASE_URL).toBe('http://127.0.0.1:4000')
-    expect(() => requireLiteLlmAddress('litellm/test-model')).not.toThrow()
-  })
-
-  it('leaves a chat without LITELLM_API_KEY unchanged', () => {
-    vi.stubEnv('LITELLM_API_KEY', undefined)
     vi.stubEnv('LITELLM_BASE_URL', undefined)
 
     CliConfigStore.memory().applyProviderEnvironment()
 
-    expect(() => requireLiteLlmAddress('litellm/test-model')).not.toThrow()
+    expect(process.env.LITELLM_API_KEY).toBe('fake-litellm-key-0001')
+  })
+
+  it('stops a litellm/ model of the built-in agent when LITELLM_API_KEY is set without LITELLM_BASE_URL', () => {
+    const key = { LITELLM_API_KEY: 'fake-litellm-key-0001' }
+    const message =
+      'LITELLM_API_KEY is set, but LITELLM_BASE_URL is not. Set LITELLM_BASE_URL to your proxy address, ' +
+      'or run strands --setup and confirm the address.'
+
+    expect(() => requireLiteLlmAddress({ model: 'litellm/test-model' }, key)).toThrow(message)
+    expect(() => requireLiteLlmAddress({ model: 'litellm/test-model' }, { ...key, LITELLM_BASE_URL: ' ' })).toThrow(
+      message
+    )
+    expect(() =>
+      requireLiteLlmAddress({ model: 'openai/gpt-5', builtinTools: { web_fetch: { model: 'litellm/small' } } }, key)
+    ).toThrow(message)
+  })
+
+  it('lets a model start when the LiteLLM address is set, no key is set, or the model is not litellm/', () => {
+    const key = { LITELLM_API_KEY: 'fake-litellm-key-0001' }
+
+    expect(() =>
+      requireLiteLlmAddress({ model: 'litellm/test-model' }, { ...key, LITELLM_BASE_URL: 'http://127.0.0.1:4000' })
+    ).not.toThrow()
+    expect(() => requireLiteLlmAddress({ model: 'litellm/test-model' }, {})).not.toThrow()
+    expect(() => requireLiteLlmAddress({ model: 'openai/gpt-5', builtinTools: ['web_fetch'] }, key)).not.toThrow()
+    expect(() => requireLiteLlmAddress({ model: {} }, key)).not.toThrow()
   })
 
   it('rejects invalid setup input through the promise instead of throwing synchronously', async () => {

@@ -218,7 +218,7 @@ export class AcpService {
         ...(options.backgroundUpdates ? { backgroundTasks: interactiveBackgroundTasks(this._agentOptions) } : {}),
       }
       requireBedrockRegion(agentOptions.model)
-      requireLiteLlmAddress(agentOptions.model)
+      if (this._buildAgent === createHarness) requireLiteLlmAddress(agentOptions)
       agent = await this._buildAgent(agentOptions)
       this._assertOpen()
       if (options.resume && agent.sessionManager?.sessionId !== sessionId) {

@@ -181,7 +181,7 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
       ? agentOptions
       : withContextOffloadThreshold(agentOptions, launchSettings.contextOffloadThreshold)
     requireBedrockRegion(resolvedAgentOptions.model)
-    requireLiteLlmAddress(resolvedAgentOptions.model)
+    if (!options.project) requireLiteLlmAddress(resolvedAgentOptions)
     let skills: AgentSkills | undefined
     let skillsExtended = false
     const prepareOptions = (configured: HarnessAgentOptions): HarnessAgentOptions => {

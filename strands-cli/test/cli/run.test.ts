@@ -411,6 +411,60 @@ describe('project invocation', () => {
     }
   )
 
+  it('stops the built-in agent on a litellm/ model before any request when LITELLM_API_KEY has no LITELLM_BASE_URL', async () => {
+    vi.stubEnv('LITELLM_API_KEY', 'fake-litellm-key-0001')
+    vi.stubEnv('LITELLM_BASE_URL', undefined)
+    const fetch = vi.spyOn(globalThis, 'fetch')
+    try {
+      await expect(
+        invocationAgentForRun(parseArgs(['--model', 'litellm/test-model']), CliConfigStore.memory(), tmpdir())
+      ).rejects.toThrow(
+        'LITELLM_API_KEY is set, but LITELLM_BASE_URL is not. Set LITELLM_BASE_URL to your proxy address, ' +
+          'or run strands --setup and confirm the address.'
+      )
+      expect(fetch).not.toHaveBeenCalled()
+      expect(process.env.LITELLM_API_KEY).toBe('fake-litellm-key-0001')
+    } finally {
+      fetch.mockRestore()
+      applyProviderEnvironmentValues({})
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('starts the built-in agent on a litellm/ model with the proxy address saved by setup', async () => {
+    vi.stubEnv('LITELLM_API_KEY', 'fake-litellm-key-0001')
+    vi.stubEnv('LITELLM_BASE_URL', undefined)
+    const config = CliConfigStore.memory({}, {}, { providerEnvironment: { LITELLM_BASE_URL: 'http://127.0.0.1:4000' } })
+    try {
+      const invocation = await invocationAgentForRun(parseArgs(['--model', 'litellm/test-model']), config, tmpdir())
+
+      expect(invocation.options.model).toBe('litellm/test-model')
+      expect(process.env.LITELLM_API_KEY).toBe('fake-litellm-key-0001')
+      expect(process.env.LITELLM_BASE_URL).toBe('http://127.0.0.1:4000')
+    } finally {
+      applyProviderEnvironmentValues({})
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('leaves another model and LITELLM_API_KEY untouched when no LITELLM_BASE_URL is set', async () => {
+    vi.stubEnv('LITELLM_API_KEY', 'fake-litellm-key-0001')
+    vi.stubEnv('LITELLM_BASE_URL', undefined)
+    try {
+      const invocation = await invocationAgentForRun(
+        parseArgs(['--model', 'openai/gpt-5']),
+        CliConfigStore.memory(),
+        tmpdir()
+      )
+
+      expect(invocation.options.model).toBe('openai/gpt-5')
+      expect(process.env.LITELLM_API_KEY).toBe('fake-litellm-key-0001')
+    } finally {
+      applyProviderEnvironmentValues({})
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('shouldUseTheBuiltInAgentWhenTheAgentFlagIsEmptyAndADefaultAgentIsSaved', async () => {
     const workspace = join(tmpdir(), 'strands-invocation-workspace')
     const config = {
