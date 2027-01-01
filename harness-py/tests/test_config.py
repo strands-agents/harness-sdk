@@ -602,6 +602,22 @@ def test_config_loads_file_backed_mcp_config(tmp_path, monkeypatch):
     assert kwargs["mcp_servers"]["private"]["headers"]["Authorization"] == "Bearer secret"
 
 
+def test_config_loads_utf8_mcp_file_when_locale_encoding_differs(tmp_path, monkeypatch):
+    (tmp_path / "mcp.json").write_text('{"mcpServers":{"srv":{"command":"café","args":["नमस्ते"]}}}', encoding="utf-8")
+    read_text = Path.read_text
+
+    # Stands in for a Windows locale, where reading without an encoding uses cp1252.
+    def read_text_cp1252_default(path, encoding=None, errors=None):
+        return read_text(path, encoding or "cp1252", errors)
+
+    monkeypatch.setattr(Path, "read_text", read_text_cp1252_default)
+    config = define_harness_agent_config({"mcpServers": "./mcp.json"})
+
+    server = harness_agent_kwargs_from_config(config, tmp_path)["mcp_servers"]["srv"]
+
+    assert (server["command"], server["args"]) == ("café", ["नमस्ते"])
+
+
 def test_config_rejects_missing_module():
     with pytest.raises(ValueError, match="tools.0.module: Field required"):
         normalize_harness_agent_config({**DEFAULT_HARNESS_AGENT_CONFIG, "tools": [{"kind": "tool"}]})

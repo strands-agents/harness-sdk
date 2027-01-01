@@ -2,6 +2,7 @@
 
 import json
 import warnings
+from pathlib import Path
 from unittest.mock import ANY, create_autospec, patch
 
 import pytest
@@ -260,6 +261,24 @@ def test_file_uri_prefix_stripped(mock_client, transports, tmp_path):
 def test_missing_file_raises(mock_client, transports):
     with pytest.raises(FileNotFoundError, match="MCP configuration file not found"):
         MCPClient.load_servers("/nonexistent/path.json")
+
+
+def test_loads_utf8_file_when_locale_encoding_differs(mock_client, transports, tmp_path, monkeypatch):
+    cfg = tmp_path / "mcp.json"
+    servers = {"srv": {"command": "node", "args": ["café", "नमस्ते"]}}
+    cfg.write_text(json.dumps({"mcpServers": servers}, ensure_ascii=False), encoding="utf-8")
+    read_text = Path.read_text
+
+    # Stands in for a Windows locale, where reading without an encoding uses cp1252.
+    def read_text_cp1252_default(path, encoding=None, errors=None):
+        return read_text(path, encoding or "cp1252", errors)
+
+    monkeypatch.setattr(Path, "read_text", read_text_cp1252_default)
+
+    MCPClient.load_servers(str(cfg))
+    _open(mock_client[0][0])
+
+    assert transports["params"].call_args.kwargs["args"] == ["café", "नमस्ते"]
 
 
 def test_malformed_json_raises(mock_client, transports, tmp_path):
