@@ -4,7 +4,14 @@ import { readFile } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 
 import { DEFAULT_HARNESS_AGENT_CONFIG } from '@strands-agents/harness'
-import type { CallExpression, Node, ObjectLiteralExpression, PropertyName, SourceFile } from 'typescript'
+import type {
+  CallExpression,
+  Node,
+  ObjectLiteralElementLike,
+  ObjectLiteralExpression,
+  PropertyName,
+  SourceFile,
+} from 'typescript'
 
 import type { ProfileEffort } from '../config/store.js'
 import { profileEffort, resolveModelTarget } from '../model/selection.js'
@@ -175,6 +182,8 @@ const CODE: OptionShape = { literal: undefined, value: { kind: 'code' }, parts: 
 interface OptionCall {
   values: ReadonlyMap<string, OptionValue>
   extensible: boolean
+  /** False when the call takes options from elsewhere, so one it does not name may still be set. */
+  complete: boolean
   insert(entries: readonly string[]): TextEdit
 }
 
@@ -199,6 +208,17 @@ export const propertyKey = (name: PropertyName | undefined, ts: typeof import('t
 
 export const calleeName = (node: Node, ts: typeof import('typescript')): string | undefined =>
   ts.isIdentifier(node) ? node.text : ts.isPropertyAccessExpression(node) ? node.name.text : undefined
+
+const setsUnknownKeys = (property: ObjectLiteralElementLike, ts: typeof import('typescript')): boolean =>
+  ts.isSpreadAssignment(property) || (property.name !== undefined && ts.isComputedPropertyName(property.name))
+
+/** Whether a later spread or computed key may replace what `property` sets. */
+export const mayBeReplaced = (
+  object: ObjectLiteralExpression,
+  property: ObjectLiteralElementLike,
+  ts: typeof import('typescript')
+): boolean =>
+  object.properties.slice(object.properties.indexOf(property) + 1).some((later) => setsUnknownKeys(later, ts))
 
 const typescriptString = (node: Node, ts: typeof import('typescript')): string | undefined =>
   ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) ? node.text : undefined
@@ -283,18 +303,20 @@ const typescriptCall = async (source: string, entry: string): Promise<OptionCall
     if (!key) continue
     if (values.has(key)) throw new AgentOptionsNotEditable(`${entry} sets ${key} more than once.`)
     const initializer = ts.isPropertyAssignment(property) ? property.initializer : undefined
+    const final = !mayBeReplaced(object, property, ts)
     values.set(key, {
       start: (initializer ?? property).getStart(file),
       end: (initializer ?? property).getEnd(),
-      ...(initializer ? typescriptShape(initializer, file, ts) : CODE),
+      ...(initializer && final ? typescriptShape(initializer, file, ts) : CODE),
     })
   }
-  return { values, extensible: true, insert: objectInsertion(source, file, object) }
+  const complete = !object.properties.some((property) => setsUnknownKeys(property, ts))
+  return { values, extensible: true, complete, insert: objectInsertion(source, file, object) }
 }
 
 const PYTHON_PARSER = `
 import ast, json, re, sys
-source = sys.stdin.read()
+source = sys.stdin.buffer.read().decode('utf-8')
 lines = re.findall(r'[^\\r\\n]*(?:\\r\\n|\\r|\\n)|[^\\r\\n]+$', source) or ['']
 def offset(line, column):
     prefix = ''.join(lines[:line - 1]) + lines[line - 1].encode('utf-8')[:column].decode('utf-8')
@@ -420,9 +442,11 @@ const pythonCall = async (source: string, entry: string, interpreter: string): P
   }
   const close = call.end - 1
   const last = [...call.arguments, ...call.keywords].sort((left, right) => left.end - right.end).at(-1)
+  const complete = call.arguments.length === 0 && call.keywords.every((keyword) => keyword.name !== null)
   return {
     values,
-    extensible: call.arguments.length === 0 && call.keywords.every((keyword) => keyword.name !== null),
+    extensible: complete,
+    complete,
     insert: pythonInsertion(source, { open: call.open, close }, last),
   }
 }
@@ -440,13 +464,13 @@ const setOptions = async (
     const current = call.values.get(key)
     if (current && current.literal === undefined)
       throw new AgentOptionsNotEditable(`${entry} sets ${key} in code. Set it to "${value}" there yourself.`)
-    const effective = current?.literal ?? DEFAULT_HARNESS_AGENT_CONFIG[key]
+    const effective = current?.literal ?? (call.complete ? DEFAULT_HARNESS_AGENT_CONFIG[key] : undefined)
     const before = expected[key]
-    if (before !== undefined && !sameOption(key, effective, before))
+    if (effective !== undefined && before !== undefined && !sameOption(key, effective, before))
       throw new AgentOptionConflict(
         `${entry} now sets ${key} to "${effective}", not "${before}". Review the change again.`
       )
-    if (sameOption(key, effective, value)) continue
+    if (effective !== undefined && sameOption(key, effective, value)) continue
     const written = key === 'model' ? modelIdentity(value) : value
     if (current) edits.push({ start: current.start, end: current.end, text: sourceString(written, python) })
     else if (!call.extensible)
@@ -492,7 +516,13 @@ export const readAgentOptions = async (
   const source = await readFile(workspace.entrypoint, 'utf8')
   try {
     const call = await optionCall(workspace, source)
-    return new Map([...call.values].map(([key, { value }]) => [key, value]))
+    const python = workspace.config.language === 'python'
+    // An option that only the spread may set is in code as well, not at its default.
+    const inherited = call.complete ? [] : Object.keys(UNSET_OPTIONS).map((key) => (python ? snakeCase(key) : key))
+    return new Map([
+      ...inherited.map((key) => [key, CODE.value] as const),
+      ...[...call.values].map(([key, { value }]) => [key, value] as const),
+    ])
   } catch (error) {
     if (error instanceof AgentOptionsNotEditable) return undefined
     throw error
@@ -521,6 +551,8 @@ const renderScalar = (value: AgentOptionScalar, python: boolean): string => {
 }
 
 const camelCase = (option: string): string => option.replace(/_([a-z])/gu, (_, letter: string) => letter.toUpperCase())
+
+const snakeCase = (option: string): string => option.replace(/[A-Z]/gu, (letter) => `_${letter.toLowerCase()}`)
 
 const UNSET_OPTIONS: Readonly<Record<string, unknown>> = {
   model: DEFAULT_HARNESS_AGENT_CONFIG.model,
@@ -565,11 +597,12 @@ const scalarEdit = (
   if (edit.absent && current)
     throw new AgentOptionConflict(`${entry} now sets ${edit.option} itself. Review the change again.`)
   const effective = currentScalar(edit.option, current)
-  if (!edit.absent && edit.expected !== undefined && !sameScalar(edit.option, effective, edit.expected))
+  const compared = !edit.absent && (current !== undefined || call.complete)
+  if (compared && edit.expected !== undefined && !sameScalar(edit.option, effective, edit.expected))
     throw new AgentOptionConflict(
       `${entry} now sets ${edit.option} to ${JSON.stringify(effective)}, not ${JSON.stringify(edit.expected)}. Review the change again.`
     )
-  if (!edit.absent && sameScalar(edit.option, effective, edit.value)) return undefined
+  if (compared && sameScalar(edit.option, effective, edit.value)) return undefined
   const written =
     camelCase(edit.option) === 'model' && typeof edit.value === 'string' ? modelIdentity(edit.value) : edit.value
   const text = edit.literal ?? renderScalar(written, python)

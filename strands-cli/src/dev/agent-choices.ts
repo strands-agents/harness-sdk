@@ -20,6 +20,7 @@ import {
   entryOf,
   harnessCalls,
   indentOf,
+  mayBeReplaced,
   objectInsertion,
   pythonInsertion,
   projectPython,
@@ -251,7 +252,7 @@ const typescriptModel = async (source: string, entry: string): Promise<ModelRead
   const { ts, file, calls } = await harnessCalls(source, entry)
   const [options, ...extra] = calls.length === 1 ? calls[0]!.arguments : []
   if (!options || extra.length > 0 || !ts.isObjectLiteralExpression(options)) return OPTION
-  const model = options.properties.find((property) => propertyKey(property.name, ts) === 'model')
+  const model = options.properties.filter((property) => propertyKey(property.name, ts) === 'model').at(-1)
   const value =
     model && ts.isPropertyAssignment(model)
       ? model.initializer
@@ -259,7 +260,10 @@ const typescriptModel = async (source: string, entry: string): Promise<ModelRead
         ? model.name
         : undefined
   if (model && !value) throw notEditable(entry, 'builds its model in code that strands dev cannot read.')
-  return value ? typescriptModelValue(value, { source, file, entry, ts }) : OPTION
+  const reading = value ? typescriptModelValue(value, { source, file, entry, ts }) : OPTION
+  if (model && reading.kind === 'object' && mayBeReplaced(options, model, ts))
+    throw notEditable(entry, 'builds its model in code that strands dev cannot read.')
+  return reading
 }
 
 const PYTHON_MODEL_READER = `
@@ -313,6 +317,8 @@ const pythonConstructor = (source: string, entry: string, call: PythonModelReadi
   const close = call.close ?? source.length
   const last = keywords.map((item) => item.span ?? item.value_span).at(-1)
   const extensible = (call.positional ?? 0) === 0 && keywords.every((item) => item.name !== null)
+  if (!fieldsKeyword && !extensible)
+    throw notEditable(entry, `passes ${className} settings that strands dev cannot extend.`)
   const add = pythonInsertion(source, { open: call.open ?? close, close }, last)
   const layout = {
     python: true,
@@ -323,7 +329,6 @@ const pythonConstructor = (source: string, entry: string, call: PythonModelReadi
     if (fieldsKeyword && !fields && fieldsKeyword.span) return removal(source, fieldsKeyword.span)
     if (fieldsKeyword) return { ...fieldsKeyword.value_span, text: fieldsLiteral(fields ?? {}, layout) }
     if (!fields) return undefined
-    if (!extensible) throw notEditable(entry, `passes ${className} settings that strands dev cannot extend.`)
     return add([`${key}=${fieldsLiteral(fields, layout)}`])
   }
   return constructorReading(

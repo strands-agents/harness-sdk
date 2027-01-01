@@ -116,6 +116,11 @@ const model = new BedrockModel({
       'agent.ts: strands dev can set effort only on BedrockModel, AnthropicModel, OpenAIModel objects, not on OllamaModel. Set effort on that model yourself.',
     ],
     [
+      'a spread that may replace the model object',
+      `model: new BedrockModel({ modelId: '${SONNET}' }),\n  ...shared`,
+      'agent.ts builds its model in code that strands dev cannot read. Set effort on that model yourself.',
+    ],
+    [
       'reasoning fields set in code',
       `model: new BedrockModel({ modelId: '${SONNET}', additionalRequestFields: fields })`,
       'agent.ts sets the BedrockModel additionalRequestFields in code. Set effort on that model yourself.',
@@ -209,6 +214,14 @@ model = BedrockModel(
       )
     )
     expect(await readFile(workspace.entrypoint, 'utf8')).toBe(source)
+  })
+
+  it('shouldRefuseEvenTheDefaultEffortWhenTheModelObjectTakesSettingsFromADictionary', async () => {
+    const workspace = await agent('python', pythonAgent(`model=BedrockModel(model_id="${SONNET}", **settings)`))
+
+    await expect(saveAgentChoices(workspace, { effort: 'off' })).rejects.toThrow(
+      'agent.py passes BedrockModel settings that strands dev cannot extend. Set effort on that model yourself.'
+    )
   })
 
   it('shouldWriteTheEffortOptionWhenTheModelIsAnIdString', async () => {
