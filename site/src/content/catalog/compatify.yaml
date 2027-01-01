@@ -1,0 +1,10 @@
+name: Compatify
+description: Checks whether an accessory, part or refill works with a device or appliance and names the source. If it can't confirm a match, it says so.
+integrationType: tool
+languages:
+  python: {}
+  typescript: {}
+github: https://github.com/CompatifyIO/compatify-plugin
+docsUrl: https://compatifyio.github.io/compatify-plugin/aws-strands-compatibility-check.html
+maintainedBy: partner
+addedDate: 2027-01-01
