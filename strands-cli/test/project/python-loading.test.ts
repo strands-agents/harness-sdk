@@ -216,7 +216,7 @@ ${(name === 'memory store'
       '    return "authored tool"',
       `    import pathlib, time
     with open("runs", "a") as runs:
-        runs.write("run\\n")
+        runs.write("run")
     while not pathlib.Path("go").exists():
         time.sleep(0.02)
     return "authored tool"`
@@ -235,7 +235,7 @@ ${(name === 'memory store'
     await expect(ask({ tool: 'status' })).rejects.toThrow('The model gave no answer')
     await writeFile(join(root, 'go'), '')
     expect(await running).toContainEqual(expect.objectContaining({ type: 'textDelta', text: 'Turn complete.' }))
-    expect(await readFile(join(root, 'runs'), 'utf8')).toBe('run\n')
+    expect(await readFile(join(root, 'runs'), 'utf8')).toBe('run')
     expect(JSON.stringify(await backend.captureConversation())).not.toContain('describe')
   })
 

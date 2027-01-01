@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
@@ -40,7 +40,7 @@ describe.skipIf(process.platform === 'win32')('a command in the terminal', () =>
   it('ends with Ctrl+C without interrupting the chat', async () => {
     const { child, closed, until, output } = run(['sh', '-c', 'echo waiting; exec sleep 30'])
     await until('waiting')
-    execFileSync('kill', ['-INT', `-${child.pid}`])
+    process.kill(-child.pid!, 'SIGINT')
     await closed
     expect(output()).toContain('[returned 1]')
     expect(output()).not.toContain('[interrupted]')
