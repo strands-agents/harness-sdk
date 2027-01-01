@@ -2,13 +2,19 @@ import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { PythonVoiceSession, resolveVoiceSidecarPath, type VoiceSessionSnapshot } from '../../src/agent/voice.js'
 import { ChatController } from '../../src/ui/chat/controller.js'
 import { ConversationManager } from '../../src/ui/chat/conversations.js'
 
 const START_TIMEOUT_MS = 5_000
+
+const sessions: PythonVoiceSession[] = []
+
+afterEach(async () => {
+  await Promise.all(sessions.splice(0).map((session) => session.dispose()))
+})
 
 describe('PythonVoiceSession', () => {
   it('tracks microphone activity, toggles mute, and stops cleanly', async () => {
@@ -19,6 +25,7 @@ describe('PythonVoiceSession', () => {
       startTimeoutMs: START_TIMEOUT_MS,
       stopTimeoutMs: 500,
     })
+    sessions.push(session)
     session.subscribe(() => statuses.push(session.getSnapshot().status))
 
     expect(session.narrate('Voice is not enabled yet.')).toBe(false)
@@ -71,6 +78,7 @@ describe('PythonVoiceSession', () => {
       startTimeoutMs: START_TIMEOUT_MS,
       stopTimeoutMs: 500,
     })
+    sessions.push(session)
     session.subscribe(() => statuses.push(session.getSnapshot().status))
 
     await session.start()
@@ -108,8 +116,6 @@ describe('PythonVoiceSession', () => {
     statuses.length = 0
     expect(session.narrate('A reply from the new voice provider.')).toBe(true)
     await vi.waitFor(() => expect(statuses).toContain('speaking'))
-
-    await session.dispose()
   })
 
   it('stays active across SDK connection restarts', async () => {
@@ -120,14 +126,13 @@ describe('PythonVoiceSession', () => {
       startTimeoutMs: START_TIMEOUT_MS,
       stopTimeoutMs: 500,
     })
+    sessions.push(session)
     session.subscribe(() => statuses.push(session.getSnapshot().status))
 
     await session.start()
     statuses.length = 0
     await vi.waitFor(() => expect(statuses).toContain('connecting'))
     await vi.waitFor(() => expect(session.getSnapshot().status).toBe('listening'))
-
-    await session.dispose()
   })
 
   it('honors On requested while the prior voice process is stopping', async () => {
@@ -410,13 +415,12 @@ describe('PythonVoiceSession', () => {
       startTimeoutMs: START_TIMEOUT_MS,
       stopTimeoutMs: 500,
     })
+    sessions.push(session)
     session.subscribe(() => statuses.push(session.getSnapshot().status))
     await session.start()
     expect(session.narrate('A requested spoken reply.')).toBe(true)
     await vi.waitFor(() => expect(statuses).toContain('speaking'))
     await vi.waitFor(() => expect(session.getSnapshot().status).toBe('listening'))
-
-    await session.dispose()
   })
 
   it('round-trips correlated supervisor requests', async () => {
@@ -579,13 +583,15 @@ function voiceProcess(
   options: ConstructorParameters<typeof PythonVoiceSession>[0] = {}
 ): PythonVoiceSession {
   const emit = 'const emit = (event) => process.stdout.write(JSON.stringify(event) + "\\n");'
-  return new PythonVoiceSession({
+  const session = new PythonVoiceSession({
     command: process.execPath,
     args: ['-e', `${emit}\n${script}`],
     startTimeoutMs: START_TIMEOUT_MS,
     stopTimeoutMs: 500,
     ...options,
   })
+  sessions.push(session)
+  return session
 }
 
 const STAY_OPEN = 'setInterval(() => {}, 1000);'
@@ -599,7 +605,6 @@ describe('voice failures', () => {
     delete env.BROKEN
     await session.start()
     expect(session.getSnapshot().status).toBe('listening')
-    await session.dispose()
   })
 
   it('starts without the Python settings of the project', async () => {
@@ -610,7 +615,6 @@ describe('voice failures', () => {
 
     await session.start()
     expect(session.getSnapshot().status).toBe('listening')
-    await session.dispose()
   })
 
   it('waits for a slow first setup beyond the connection limit', async () => {
@@ -622,7 +626,6 @@ describe('voice failures', () => {
 
     await session.start()
     expect(session.getSnapshot().status).toBe('listening')
-    await session.dispose()
   })
 
   it('shows a failure without the credentials in its technical detail', async () => {
@@ -635,6 +638,5 @@ describe('voice failures', () => {
     const failure = await session.start().catch(String)
     expect(failure).toMatch(/AWS rejected it\.\n\nDetails: key .* denied by .*@proxy\.example:8080/u)
     expect(failure).not.toMatch(/AKIAIOSFODNN7EXAMPLE|hunter2/u)
-    await session.dispose()
   })
 })

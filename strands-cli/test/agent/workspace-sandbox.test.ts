@@ -149,6 +149,15 @@ describe('WorkspaceSandbox', () => {
       const abort = new AbortController()
       let descendantPid: number | undefined
       let cleanup: NodeJS.Timeout | undefined
+      let survived = false
+      const killDescendant = (): void => {
+        if (!descendantPid) return
+        try {
+          survived = process.kill(descendantPid, 'SIGKILL')
+        } catch {
+          // The process tree terminator has already removed it.
+        }
+      }
 
       try {
         await expect(
@@ -161,27 +170,18 @@ describe('WorkspaceSandbox', () => {
                 const pid = Number(event.data.trim())
                 expect(pid).toBeGreaterThan(0)
                 descendantPid = pid
-                cleanup = setTimeout(() => {
-                  try {
-                    process.kill(pid, 'SIGKILL')
-                  } catch {
-                    // The process tree terminator should have already removed it.
-                  }
-                }, 3_000)
+                cleanup = setTimeout(killDescendant, 3_000)
                 abort.abort()
               }
             }
           })()
         ).rejects.toBeInstanceOf(SandboxAbortError)
       } finally {
-        if (cleanup) {
-          clearTimeout(cleanup)
-        }
-        if (descendantPid) {
-          const pid = descendantPid
-          expect(() => process.kill(pid, 0)).toThrow()
-        }
+        clearTimeout(cleanup)
+        killDescendant()
       }
+      expect(descendantPid).toBeGreaterThan(0)
+      expect(survived).toBe(false)
     },
     6_000
   )

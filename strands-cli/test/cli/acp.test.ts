@@ -777,7 +777,9 @@ describe('ACP server', () => {
       errorOutput += chunk
     })
 
-    const [code, signal] = (await once(child, 'close')) as [number | null, NodeJS.Signals | null]
+    const closed = once(child, 'close') as Promise<[number | null, NodeJS.Signals | null]>
+    const limit = setTimeout(() => child.kill('SIGKILL'), 4_000)
+    const [code, signal] = await closed.finally(() => clearTimeout(limit))
 
     expect({ code, signal, errorOutput }).toMatchObject({ code: 0, signal: null, errorOutput: '' })
     expect(output).toContain('__DISPOSED__')
