@@ -13,15 +13,20 @@ from a2a.types import (
     InternalError,
     InvalidParamsError,
     Part,
+    TaskState,
+    TaskStatusUpdateEvent,
     TextPart,
     UnsupportedOperationError,
 )
 from a2a.utils.errors import ServerError
 
+from strands import ToolContext, tool
 from strands.agent.agent import Agent as SAAgent
 from strands.agent.agent_result import AgentResult as SAAgentResult
 from strands.multiagent.a2a._converters import convert_content_blocks_to_parts
 from strands.multiagent.a2a.executor import StrandsA2AExecutor, _StreamState
+from strands.session.snapshot_session_manager import SnapshotSessionManager
+from strands.storage.in_memory_storage import InMemoryStorage
 from strands.types.content import ContentBlock
 from tests.fixtures.mocked_model_provider import MockedModelProvider
 
@@ -2622,6 +2627,121 @@ async def test_execute_rejected_resume_leaves_interrupt_parked(
     assert isinstance(exc_info.value.error, InvalidParamsError)
     assert state.activated
     assert "int-1" in state.interrupts
+
+
+def _approval_agent_factory(approvals, storage=None):
+    """Build agents that first call a tool parked on an approval interrupt, then reply with text.
+
+    With ``storage``, each context's agent persists to its own session in it.
+    """
+
+    @tool(context=True)
+    def approve_campaign(tool_context: ToolContext) -> str:
+        """Launch the campaign once a human approves."""
+        approvals.append(tool_context.interrupt("approval"))
+        return "launched"
+
+    def build_agent(context_id=None):
+        tool_use = {"toolUse": {"toolUseId": "t1", "name": "approve_campaign", "input": {}}}
+        model = MockedModelProvider(
+            [{"role": "assistant", "content": [tool_use]}, {"role": "assistant", "content": [{"text": "hi"}]}]
+        )
+        session_manager = SnapshotSessionManager(f"session-{context_id}", storage=storage) if storage else None
+        return SAAgent(model=model, tools=[approve_campaign], callback_handler=None, session_manager=session_manager)
+
+    return build_agent
+
+
+def _parked_interrupt_id(mock_event_queue):
+    """The id of the interrupt advertised by the single input_required event on the queue."""
+    parts = _input_required_message(mock_event_queue).parts
+    data = next(part.root.data for part in parts if isinstance(part.root, DataPart))
+    return data["interrupts"][0]["interruptId"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("factory_mode", [True, False], ids=["factory", "single-agent"])
+async def test_cancel_parked_interrupt_rejects_late_answer_and_frees_context(factory_mode, mock_event_queue):
+    """A cancelled parked interrupt rejects its late answer and the context accepts new messages (#7133)."""
+    approvals = []
+    build_agent = _approval_agent_factory(approvals)
+    executor = StrandsA2AExecutor(agent_factory=build_agent) if factory_mode else StrandsA2AExecutor(build_agent())
+
+    park = _make_request_context("ctx", "m1", "create the campaign")
+    await executor.execute(park, mock_event_queue)
+    interrupt_id = _parked_interrupt_id(mock_event_queue)
+
+    await executor.cancel(park, mock_event_queue)
+
+    answer = _make_request_context("ctx", "m2", "")
+    answer.message.parts = [_interrupt_response_part(interrupt_id, {"approved": True})]
+    with pytest.raises(ServerError) as exc_info:
+        await executor.execute(answer, mock_event_queue)
+    assert isinstance(exc_info.value.error, InvalidParamsError)
+    assert approvals == []
+
+    mock_event_queue.enqueue_event.reset_mock()
+    await executor.execute(_make_request_context("ctx", "m3", "hello"), mock_event_queue)
+    tru_states = [
+        call[0][0].status.state
+        for call in mock_event_queue.enqueue_event.call_args_list
+        if isinstance(call[0][0], TaskStatusUpdateEvent)
+    ]
+    assert tru_states[-1] == TaskState.completed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("evict_before_cancel", [False, True], ids=["cancel-then-evict", "evict-then-cancel"])
+async def test_cancel_parked_interrupt_clears_session_of_evicted_context(evict_before_cancel, mock_event_queue):
+    """A cancelled interrupt stays dropped when its context is evicted and restored from its session (#7133)."""
+    approvals = []
+    executor = StrandsA2AExecutor(agent_factory=_approval_agent_factory(approvals, InMemoryStorage()), max_contexts=1)
+    park = _make_request_context("ctx", "m1", "create the campaign")
+    await executor.execute(park, mock_event_queue)
+    interrupt_id = _parked_interrupt_id(mock_event_queue)
+    evict = _make_request_context("other", "m2", "hi")
+
+    if evict_before_cancel:
+        await executor.execute(evict, mock_event_queue)
+        await executor.cancel(park, mock_event_queue)
+    else:
+        await executor.cancel(park, mock_event_queue)
+        await executor.execute(evict, mock_event_queue)
+        assert "ctx" not in executor._contexts
+
+    answer = _make_request_context("ctx", "m3", "")
+    answer.message.parts = [_interrupt_response_part(interrupt_id, {"approved": True})]
+    with pytest.raises(ServerError) as exc_info:
+        await executor.execute(answer, mock_event_queue)
+    assert isinstance(exc_info.value.error, InvalidParamsError)
+    assert approvals == []
+
+
+@pytest.mark.asyncio
+async def test_cancel_of_evicted_context_keeps_cached_contexts(mock_event_queue):
+    """Cancelling a task of an evicted context leaves the contexts still cached in place."""
+    executor = StrandsA2AExecutor(agent_factory=_approval_agent_factory([]), max_contexts=1)
+    park = _make_request_context("ctx", "m1", "create the campaign")
+    await executor.execute(park, mock_event_queue)
+    await executor.execute(_make_request_context("other", "m2", "hi"), mock_event_queue)
+
+    await executor.cancel(park, mock_event_queue)
+
+    assert list(executor._contexts) == ["other"]
+
+
+@pytest.mark.asyncio
+async def test_cancel_keeps_interrupt_state_of_running_agent(mock_event_queue):
+    """Cancel leaves a running agent's interrupt state to the run that owns it."""
+    executor = StrandsA2AExecutor(agent_factory=_approval_agent_factory([]))
+    park = _make_request_context("ctx", "m1", "create the campaign")
+    await executor.execute(park, mock_event_queue)
+    agent = executor._contexts["ctx"].agent
+    agent._invoking_depth = 1
+
+    await executor.cancel(park, mock_event_queue)
+
+    assert agent._interrupt_state.activated
 
 
 @pytest.mark.asyncio
