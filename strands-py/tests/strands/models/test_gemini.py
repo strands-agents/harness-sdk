@@ -1633,6 +1633,51 @@ async def test_stream_response_context_overflow_exception(gemini_client, model, 
 
 
 @pytest.mark.asyncio
+async def test_stream_response_context_overflow_exception_non_json_body(gemini_client, model, messages):
+    """Regression test for https://github.com/strands-agents/harness-sdk/issues/7405.
+
+    On the async streaming path google-genai sets status to the HTTP reason phrase
+    ("Bad Request") and puts the raw JSON body in the message; the 400 code plus the
+    overflow substring must be enough to classify it as a context-window overflow.
+    """
+    body = '{"error": {"message": "The input token count exceeds the maximum number of tokens allowed (1048576)."}}'
+    gemini_client.aio.models.generate_content_stream.side_effect = genai.errors.ClientError(
+        400, {"message": body, "status": "Bad Request"}
+    )
+
+    with pytest.raises(ContextWindowOverflowException, match="exceeds the maximum number of tokens"):
+        await anext(model.stream(messages))
+
+
+@pytest.mark.asyncio
+async def test_stream_response_context_overflow_exception_message_none(gemini_client, model, messages):
+    """When google-genai leaves message unset, the overflow substring is in str(error)."""
+    gemini_client.aio.models.generate_content_stream.side_effect = genai.errors.ClientError(
+        400,
+        {
+            "status": "Bad Request",
+            "error": {
+                "status": "INVALID_ARGUMENT",
+                "details": "The input token count exceeds the maximum number of tokens allowed (1048576).",
+            },
+        },
+    )
+
+    with pytest.raises(ContextWindowOverflowException, match="exceeds the maximum number of tokens"):
+        await anext(model.stream(messages))
+
+
+@pytest.mark.asyncio
+async def test_stream_response_client_exception_bad_request(gemini_client, model, messages):
+    gemini_client.aio.models.generate_content_stream.side_effect = genai.errors.ClientError(
+        400, {"message": "Invalid API key", "status": "Bad Request"}
+    )
+
+    with pytest.raises(genai.errors.ClientError, match="Invalid API key"):
+        await anext(model.stream(messages))
+
+
+@pytest.mark.asyncio
 async def test_stream_response_client_exception(gemini_client, model, messages):
     gemini_client.aio.models.generate_content_stream.side_effect = genai.errors.ClientError(500, {"status": "INTERNAL"})
 
@@ -1715,6 +1760,23 @@ async def test_structured_output_context_overflow_exception(gemini_client, model
                 "status": "INVALID_ARGUMENT",
             },
         },
+    )
+
+    with pytest.raises(ContextWindowOverflowException, match="exceeds the maximum number of tokens"):
+        await anext(model.structured_output(type(weather_output), messages))
+
+
+@pytest.mark.asyncio
+async def test_structured_output_context_overflow_exception_non_json_body(
+    gemini_client, model, messages, weather_output
+):
+    """Regression test for https://github.com/strands-agents/harness-sdk/issues/7405.
+
+    structured_output() must map the async-path "Bad Request" overflow shape, matching stream().
+    """
+    body = '{"error": {"message": "The input token count exceeds the maximum number of tokens allowed (1048576)."}}'
+    gemini_client.aio.models.generate_content.side_effect = genai.errors.ClientError(
+        400, {"message": body, "status": "Bad Request"}
     )
 
     with pytest.raises(ContextWindowOverflowException, match="exceeds the maximum number of tokens"):

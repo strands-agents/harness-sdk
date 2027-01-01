@@ -112,10 +112,16 @@ def _map_client_errors() -> Iterator[None]:
     except (genai.errors.ClientError, genai.errors.ServerError) as error:
         # When the response body is not JSON, google-genai sets status to the HTTP reason
         # phrase ("Too Many Requests"), so the HTTP code is the reliable throttling signal.
+        message = error.message or str(error)
         if error.code in (429, 503) or error.status in ("RESOURCE_EXHAUSTED", "UNAVAILABLE"):
-            raise ModelThrottledException(error.message or str(error)) from error
-        if error.status == "INVALID_ARGUMENT" and "exceeds the maximum number of tokens" in (error.message or ""):
-            raise ContextWindowOverflowException(error.message) from error
+            raise ModelThrottledException(message) from error
+        # The async streaming path sets status to "Bad Request" and puts the raw JSON in
+        # the message, so the 400 code plus the overflow substring covers both that path
+        # and INVALID_ARGUMENT.
+        if (error.code == 400 or error.status == "INVALID_ARGUMENT") and (
+            "exceeds the maximum number of tokens" in message
+        ):
+            raise ContextWindowOverflowException(message) from error
         raise
     except _NETWORK_ERRORS as error:
         # aiohttp's read timeouts subclass ClientConnectionError.
