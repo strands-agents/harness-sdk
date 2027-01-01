@@ -1,0 +1,9 @@
+name: MartLLM
+description: Run Strands agents on chat, image, video and audio models from many suppliers through MartLLM's OpenAI-compatible API with one key.
+integrationType: model-provider
+languages:
+  python: {}
+  typescript: {}
+github: https://github.com/AL-Global-Org/martllm
+docsUrl: https://martllm.com/docs
+addedDate: 2026-12-26
