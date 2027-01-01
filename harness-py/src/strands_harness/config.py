@@ -622,7 +622,7 @@ def _mcp_server_map(value: dict[str, Any] | str, root: Path) -> dict[str, Any]:
     if isinstance(value, str):
         path = Path(_resolve_path(value, root))
         try:
-            loaded = json.loads(path.read_text())
+            loaded = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as error:
             raise ValueError(f"MCP config {value!r} must be valid JSON.") from error
         if not isinstance(loaded, dict):
