@@ -341,18 +341,18 @@ class GoogleGeminiLiveModel(BidiModel, AudioCapable, Restartable):
         }
         return _merge_config(session_config, self._config.get("params") or {})
 
-    @staticmethod
-    def _to_google_tool(tools: list[ToolSpec]) -> genai_types.Tool:
-        return genai_types.Tool(
-            function_declarations=[
-                genai_types.FunctionDeclaration(
-                    name=tool["name"],
-                    description=tool["description"],
-                    parameters=genai_types.Schema.model_validate(tool["inputSchema"]["json"]),
-                )
-                for tool in tools
-            ]
-        )
+    def _to_google_tool(self, tools: list[ToolSpec]) -> genai_types.Tool:
+        declarations = []
+        for tool in tools:
+            declaration = genai_types.FunctionDeclaration(name=tool["name"], description=tool["description"])
+            # Gemini 2.5 on the Gemini API accepts parameters_json_schema but ignores it.
+            if "2.5" in self.model_id:
+                declaration.parameters = genai_types.Schema.model_validate(tool["inputSchema"]["json"])
+            else:
+                declaration.parameters_json_schema = tool["inputSchema"]["json"]
+            declarations.append(declaration)
+
+        return genai_types.Tool(function_declarations=declarations)
 
     @staticmethod
     def _to_google_history(messages: Messages | None) -> list[genai_types.Content | genai_types.ContentDict]:
