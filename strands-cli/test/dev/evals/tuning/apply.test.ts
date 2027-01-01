@@ -566,6 +566,39 @@ describe('the instructions that an optimization changes', () => {
     expect(await locate(root, 'agent.ts', OLD)).toHaveProperty('unavailable')
   })
 
+  it.each([
+    { read: `readFileSync('prompts/main.md', 'utf8')`, prompt: 'prompts/main.md' },
+    { read: `fs.readFileSync('./prompts/main.md').toString().trim()`, prompt: 'prompts/main.md' },
+    { read: `await readFile('prompts/main.md', 'utf8')`, prompt: 'prompts/main.md' },
+    { read: `(await fs.promises.readFile('prompts/main.md', 'utf8')).trim()`, prompt: 'prompts/main.md' },
+    { read: `readFileSync(new URL('./main.md', import.meta.url), 'utf8') as string`, prompt: 'src/main.md' },
+    { read: `await readFile(new URL('../prompts/main.md', import.meta.url), 'utf8')`, prompt: 'prompts/main.md' },
+  ])('shouldChangeOnlyTheFileThatTheAgentReadsWith $read', async ({ read: instructions, prompt }) => {
+    const source = `export const agent = await createHarness({ instructions: ${instructions} })\n`
+    const root = await project({ 'src/agent.ts': source, [prompt]: `${OLD}\n`, 'notes.md': `${OLD}\n` })
+
+    const location = target(await locate(root, 'src/agent.ts', OLD))
+    await location.write(NEXT)
+
+    expect(location.target).toBe(join(...prompt.split('/')))
+    expect(await read(root, prompt)).toBe(`${NEXT}\n`)
+    expect(await read(root, 'notes.md')).toBe(`${OLD}\n`)
+    expect(await read(root, 'src/agent.ts')).toBe(source)
+  })
+
+  it('shouldChangeTheFileThatTheUrlMeansWhenItsNameIsEncoded', async () => {
+    const root = await project({
+      'src/agent.ts': `export const agent = await createHarness({ instructions: readFileSync(new URL('./prompt%20one.md', import.meta.url), 'utf8') })\n`,
+      'src/prompt one.md': OLD,
+      'src/prompt%20one.md': OLD,
+    })
+
+    await target(await locate(root, 'src/agent.ts', OLD)).write(NEXT)
+
+    expect(await read(root, 'src/prompt one.md')).toBe(NEXT)
+    expect(await read(root, 'src/prompt%20one.md')).toBe(OLD)
+  })
+
   it('shouldNotChangeATextFileWhenTheAgentComputesTheSameText', async () => {
     const source = `export const agent = await createHarness({ instructions: ['Answer in', ' one word.'].join('') })\n`
     const root = await project({ 'agent.ts': source, 'notes.md': OLD })

@@ -2,6 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join, relative } from 'node:path'
+import { fileURLToPath, pathToFileURL, URL } from 'node:url'
 
 import { DEFAULT_HARNESS_AGENT_CONFIG } from '@strands-agents/harness'
 import type {
@@ -181,7 +182,7 @@ interface OptionValue extends Span {
   open: string
   /** The string that the option is, or that the constant it names is. */
   text?: SourceText | undefined
-  /** The path of the file that the option reads, when the source names it in the same expression. */
+  /** The file that the option reads, when the same expression names it: absolute, or from the project root. */
   file?: string | undefined
 }
 
@@ -387,6 +388,37 @@ const typescriptText = (
   return typescriptLiteralText(inner, file, ts)
 }
 
+const FILE_READS: ReadonlySet<string | undefined> = new Set(['readFileSync', 'readFile'])
+
+const fileBeside = (entrypoint: string, url: string): string | undefined => {
+  try {
+    return fileURLToPath(new URL(url, pathToFileURL(entrypoint)))
+  } catch {
+    return undefined
+  }
+}
+
+const typescriptFile = (
+  node: Expression,
+  file: SourceFile,
+  entrypoint: string,
+  ts: typeof import('typescript')
+): string | undefined => {
+  const inner = unwrapped(node, ts)
+  if (ts.isAwaitExpression(inner)) return typescriptFile(inner.expression, file, entrypoint, ts)
+  if (!ts.isCallExpression(inner)) return undefined
+  const { expression: callee, arguments: passed } = inner
+  if (ts.isPropertyAccessExpression(callee) && /^(?:trim|toString)$/u.test(callee.name.text) && !passed.length)
+    return typescriptFile(callee.expression, file, entrypoint, ts)
+  const [path] = passed
+  if (!path || !FILE_READS.has(calleeName(callee, ts))) return undefined
+  if (!ts.isNewExpression(path)) return typescriptString(path, ts)
+  const [name, base] = path.arguments ?? []
+  const beside = calleeName(path.expression, ts) === 'URL' && base?.getText(file) === 'import.meta.url'
+  const literal = beside && name ? typescriptString(name, ts) : undefined
+  return literal === undefined ? undefined : fileBeside(entrypoint, literal)
+}
+
 /** Whether the value of `call` is the module's `agent`, which is the agent that strands dev runs. */
 const buildsTheAgent = (call: CallExpression, ts: typeof import('typescript')): boolean => {
   let node: Node = call
@@ -418,7 +450,12 @@ const importsTheAgent = (file: SourceFile, ts: typeof import('typescript')): boo
     )
   })
 
-const typescriptCall = async (source: string, entry: string, ofAgent: boolean): Promise<OptionCall> => {
+const typescriptCall = async (
+  source: string,
+  entry: string,
+  entrypoint: string,
+  ofAgent: boolean
+): Promise<OptionCall> => {
   const { ts, file, calls: all } = await harnessCalls(source, entry)
   const calls = ofAgent && all.length > 1 ? all.filter((call) => buildsTheAgent(call, ts)) : all
   if (calls.length !== 1)
@@ -442,6 +479,7 @@ const typescriptCall = async (source: string, entry: string, ofAgent: boolean): 
       end: (initializer ?? property).getEnd(),
       ...(initializer && final ? typescriptShape(initializer, file, ts) : CODE),
       text: named && final ? typescriptText(named, file, ts) : undefined,
+      file: initializer && final ? typescriptFile(initializer, file, entrypoint, ts) : undefined,
     })
   }
   const complete = !mayBeReplaced(object, undefined, ts)
@@ -678,7 +716,7 @@ const setOptions = async (
 const optionCall = (workspace: AgentWorkspace, source: string, ofAgent = false): Promise<OptionCall> =>
   workspace.config.language === 'python'
     ? pythonCall(source, entryOf(workspace), projectPython(workspace.root), ofAgent)
-    : typescriptCall(source, entryOf(workspace), ofAgent)
+    : typescriptCall(source, entryOf(workspace), workspace.entrypoint, ofAgent)
 
 /** Where the instructions of the agent come from: a string in the agent file, or a file that it reads. */
 export const findInstructions = async (
