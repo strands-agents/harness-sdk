@@ -284,9 +284,7 @@ async def test_start_applies_params_last(client, tool_spec):
             genai_types.FunctionDeclaration(
                 name="calculator",
                 description="Calculate an expression",
-                parameters=genai_types.Schema(
-                    type="OBJECT", properties={"x": genai_types.Schema(type="NUMBER")}, required=["x"]
-                ),
+                parameters_json_schema=tool_spec["inputSchema"]["json"],
             )
         ]
     )
@@ -299,6 +297,49 @@ async def test_start_applies_params_last(client, tool_spec):
         "speech_config": {"voice_config": {"prebuilt_voice_config": {"voice_name": "Puck"}}, "language_code": "en-US"},
     }
     assert client.aio.live.connect.call_args.kwargs["config"] == exp_config
+    await model.stop()
+
+
+# JSON Schema keywords reach Gemini Live unchanged. Regression test for #7657.
+@pytest.mark.asyncio
+async def test_start_keeps_json_schema_keywords(model, client, tool_spec):
+    schema = {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+            "address": {"$ref": "#/$defs/Address"},
+            "mode": {"type": "string", "const": "fast"},
+            "level": {"type": "integer", "enum": [1, 2]},
+        },
+        "$defs": {"Address": {"type": "object", "properties": {"city": {"type": "string"}}}},
+    }
+    await model.start(tools=[{**tool_spec, "inputSchema": {"json": schema}}])
+
+    tru_declaration = client.aio.live.connect.call_args.kwargs["config"]["tools"][0].function_declarations[0]
+    exp_declaration = genai_types.FunctionDeclaration(
+        name="calculator", description="Calculate an expression", parameters_json_schema=schema
+    )
+    assert tru_declaration == exp_declaration
+    await model.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model_id", ["gemini-2.5-flash-native-audio-preview-12-2025", "gemini-live-2.5-flash-native-audio"]
+)
+async def test_start_sends_structured_parameters_to_gemini_2_5(client, tool_spec, model_id):
+    model = google_live.GoogleGeminiLiveModel(model_id=model_id)
+    await model.start(tools=[tool_spec])
+
+    tru_declaration = client.aio.live.connect.call_args.kwargs["config"]["tools"][0].function_declarations[0]
+    exp_declaration = genai_types.FunctionDeclaration(
+        name="calculator",
+        description="Calculate an expression",
+        parameters=genai_types.Schema(
+            type="OBJECT", properties={"x": genai_types.Schema(type="NUMBER")}, required=["x"]
+        ),
+    )
+    assert tru_declaration == exp_declaration
     await model.stop()
 
 
