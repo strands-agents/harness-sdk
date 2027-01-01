@@ -97,8 +97,8 @@ else:
   })
 
   it('applies model and effort overrides to direct generated source', async () => {
-    const backend = await openAgent(undefined, { model: 'openai/gpt-5' })
-    expect(backend.info().model).toBe('openai/gpt-5')
+    const backend = await openAgent(undefined, { model: 'openai/gpt-5.4' })
+    expect(backend.info().model).toBe('openai/gpt-5.4')
     await expect(backend.setEffort('none')).resolves.toBe('Off')
     expect(backend.modelSelection().thinking).toBe('off')
   })
