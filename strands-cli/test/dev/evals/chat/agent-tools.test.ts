@@ -9,8 +9,6 @@ import type {
   ExperimentsState,
   ExperimentSummary,
   GenerationSettings,
-  Knob,
-  OptimizePlan,
   OptimizeReview,
   OptimizeRunState,
   OptimizeState,
@@ -21,12 +19,14 @@ import { evalsDevChatPart } from '../../../../src/dev/evals/chat/agent-tools.js'
 import {
   EVALS_DECISION_CHOICES,
   EVALS_DECISION_DEFAULTS,
+  EVALS_OPTIMIZE_DEFAULTS,
   EVALS_TEST_SHARES,
 } from '../../../../src/dev/evals/tuning/plan.js'
 import type { AutoOptimizeStatus } from '../../../../src/dev/evals/sessions/auto-optimize.js'
 import type { AnsweredOptimizeReview, AppliedOptimizeEdits } from '../../../../src/dev/evals/sessions/review-run.js'
-import type { EvalsAppliedChange } from '../../../../src/dev/evals/sessions/optimize-session.js'
+import type { EvalsAppliedChange, EvalsOptimizePlan } from '../../../../src/dev/evals/sessions/optimize-session.js'
 import type { EvalsDevSessions } from '../../../../src/dev/evals/sessions/sessions.js'
+import type { EvalsKnob } from '../../../../src/dev/evals/tuning/knobs.js'
 import { temporaryDirectory } from '../../../fixtures/tempdir.js'
 
 const REFUNDS: ExperimentSummary = {
@@ -69,22 +69,24 @@ const results = (): EvaluationResults => ({
   ],
 })
 
-const KNOBS: readonly Knob[] = [
-  { key: 'instructions', label: 'instructions', detail: '', group: 'prompt', kind: 'text', enabled: true },
-  { key: 'effort', label: 'effort', detail: '', group: 'model', kind: 'choice', enabled: false, notInCall: true },
-  { key: 'model', label: 'model', detail: '', group: 'model', kind: 'models', enabled: false },
-  {
-    key: 'skills',
-    label: 'skills',
-    detail: '',
-    group: 'skills',
-    kind: 'switches',
-    enabled: false,
-    unavailable: 'not yet',
-  },
+const knob = (key: EvalsKnob['key'], group: EvalsKnob['group'], kind: EvalsKnob['kind']): EvalsKnob => ({
+  key,
+  label: key,
+  detail: '',
+  group,
+  kind,
+  enabled: false,
+  option: key,
+})
+
+const KNOBS: readonly EvalsKnob[] = [
+  { ...knob('instructions', 'prompt', 'text'), enabled: true },
+  { ...knob('effort', 'model', 'choice'), notInCall: true },
+  knob('model', 'model', 'models'),
+  { ...knob('skills', 'skills', 'switches'), unavailable: 'not yet' },
 ]
 
-const plan = (): OptimizePlan => ({
+const plan = (): EvalsOptimizePlan => ({
   experiment: REFUNDS,
   knobs: KNOBS,
   objective: { expression: '', constraints: '' },
@@ -100,6 +102,10 @@ const plan = (): OptimizePlan => ({
     },
   ],
   metrics: ['OutputEvaluator', 'tokens'],
+  evaluators: ['OutputEvaluator'],
+  judgeEvaluators: 1,
+  models: { current: 'bedrock/us.current', picked: [] },
+  shares: EVALS_OPTIMIZE_DEFAULTS.split,
   split: { train: 1, validation: 1, test: 0 },
   splitChoices: [{ train: 1, validation: 1, test: 0 }],
   testShare: EVALS_TEST_SHARES[0]!,
@@ -184,25 +190,12 @@ const fakeSessions = () => {
     },
     optimize: {
       ...optimize,
-      reset: vi.fn(() => optimize.set({ step: 'pick', runs: optimize.snapshot().runs ?? [] })),
       autoApplies: vi.fn((): boolean => false),
       appliedChanges: vi.fn((): readonly EvalsAppliedChange[] => []),
       stop: vi.fn(),
-      plan: vi.fn(() => setTimeout(() => optimize.set({ step: 'setup', plan: plan() }), 0)),
-      toggleKnob: vi.fn(),
-      pickModel: vi.fn(),
-      setIterations: vi.fn(),
-      setWidth: vi.fn(),
-      setRepetitions: vi.fn(),
-      setWorkers: vi.fn(),
-      setObjective: vi.fn(),
-      setDecision: vi.fn(),
-      setMaxRollouts: vi.fn(),
-      setSplit: vi.fn(),
-      setPassed: vi.fn(),
-      setSeed: vi.fn(),
-      setRerunPasses: vi.fn(),
-      start: vi.fn((): string => {
+      plan: vi.fn(async (_experiment: ExperimentSummary): Promise<EvalsOptimizePlan> => plan()),
+      showPlan: vi.fn(),
+      start: vi.fn((_plan: EvalsOptimizePlan, _how: { fromAutoOptimize: boolean }): string | undefined => {
         finishRun({ step: 'running', progress: progress() })
         return 'run-1'
       }),
@@ -665,21 +658,14 @@ describe('dev chat part', () => {
   })
 
   it('shouldGiveTheSplitWarningAndTheObjectiveWarningTogetherWhenItPlans', async () => {
-    const { tool, optimize, sessions } = setup()
-    vi.mocked(sessions.optimize.plan).mockImplementation(() =>
-      setTimeout(
-        () =>
-          optimize.set({
-            step: 'setup',
-            plan: { ...plan(), warning: 'The split warning.', objectiveWarning: 'The objective warning.' },
-          }),
-        0
-      )
-    )
+    const { tool, sessions } = setup()
+    const warned = { ...plan(), warning: 'The split warning.', objectiveWarning: 'The objective warning.' }
+    sessions.optimize.plan.mockResolvedValue(warned)
 
     const planned = JSON.parse(await tool('strands_dev_optimization_plan').run({ experiment: 'refunds' }))
 
     expect(planned.warning).toBe('The split warning. The objective warning.')
+    expect(sessions.optimize.showPlan.mock.calls).toEqual([[warned]])
   })
 
   it('shouldGiveTheFileChangeWarningInTheStatusAndInThePlanWhenTheAgentCanChangeFiles', async () => {
@@ -770,6 +756,13 @@ describe('background strands-evals runs', () => {
     args,
   })
 
+  type FakeSessions = ReturnType<typeof setup>['sessions']
+  const startedPlan = ({ optimize }: FakeSessions): EvalsOptimizePlan => optimize.start.mock.calls.at(-1)![0]
+  const tuned = (sessions: FakeSessions): string[] =>
+    startedPlan(sessions)
+      .knobs.filter(({ enabled }) => enabled)
+      .map(({ key }) => key)
+
   it('shouldApplyTheFlagsOfTheOptimizeSkillAndReturnAtOnceWhenItStartsAnOptimization', async () => {
     const { call, sessions, optimize } = setup()
     optimize.set({ step: 'running', progress: progress() })
@@ -806,21 +799,19 @@ describe('background strands-evals runs', () => {
     )
 
     expect(sessions.optimize.plan).toHaveBeenCalledWith(REFUNDS)
-    expect(sessions.optimize.toggleKnob.mock.calls).toEqual([['effort']])
-    expect(sessions.optimize.setIterations).toHaveBeenCalledWith(3)
-    expect(sessions.optimize.setWidth).toHaveBeenCalledWith(7)
-    expect(sessions.optimize.setRepetitions).toHaveBeenCalledWith(2)
-    expect(sessions.optimize.setWorkers).toHaveBeenCalledWith(6)
-    expect(sessions.optimize.setDecision.mock.calls).toEqual([
-      ['feasibility', 0.95],
-      ['crashScore', 'none'],
-      ['finalists', 7],
-    ])
-    expect(sessions.optimize.setMaxRollouts).toHaveBeenCalledWith(900)
-    expect(sessions.optimize.setSplit).toHaveBeenCalledWith([0.6, 0.2, 0.2])
-    expect(sessions.optimize.setSeed).toHaveBeenCalledWith(3)
-    expect(sessions.optimize.setRerunPasses).toHaveBeenCalledWith(1)
-    expect(sessions.optimize.setPassed).toHaveBeenCalledWith(['--reflection-model', 'bedrock/proposer'])
+    expect(startedPlan(sessions)).toMatchObject({
+      iterations: 3,
+      width: 7,
+      repetitions: 2,
+      workers: 6,
+      decision: { feasibility: 0.95, crashScore: 'none', finalists: 7 },
+      maxRollouts: 900,
+      shares: [0.6, 0.2, 0.2],
+      seed: 3,
+      rerunPasses: 1,
+      passed: ['--reflection-model', 'bedrock/proposer'],
+    })
+    expect(tuned(sessions)).toEqual(['instructions', 'effort'])
     expect(started).toMatchObject({
       status: 'started',
       command: 'optimize run',
@@ -832,17 +823,24 @@ describe('background strands-evals runs', () => {
   })
 
   it('shouldPickTheModelsToTryAndSayWhyWhenTheRunCannotBePlannedOrStarted', async () => {
-    const { call, tool, sessions, optimize } = setup()
+    const { call, tool, sessions } = setup()
 
-    await call('strands_dev_run_background', optimizeRun(['--tune', 'model=["bedrock/us.other"]']))
-    sessions.optimize.start.mockReturnValueOnce(undefined as never)
+    await call(
+      'strands_dev_run_background',
+      optimizeRun(['--tune', 'model=["bedrock/us.current", "bedrock/us.other", "bedrock/us.other"]'])
+    )
+    sessions.optimize.start.mockReturnValueOnce(undefined)
     const unstarted = tool('strands_dev_run_background').run(optimizeRun([]))
     await expect(unstarted).rejects.toThrow('The optimization did not start.')
-    sessions.optimize.plan.mockImplementationOnce(() =>
-      setTimeout(() => optimize.set({ step: 'failed', message: 'The agent file cannot be read.' }), 0)
-    )
+    sessions.optimize.plan.mockRejectedValueOnce(new Error('The agent file cannot be read.'))
 
-    expect(sessions.optimize.pickModel).toHaveBeenCalledWith('bedrock/us.other', true)
+    expect(sessions.optimize.start.mock.calls[0]![0].models).toEqual({
+      current: 'bedrock/us.current',
+      picked: ['bedrock/us.other'],
+    })
+    expect(sessions.optimize.start.mock.calls[0]![0].knobs).toContainEqual(
+      expect.objectContaining({ key: 'model', enabled: true })
+    )
     await expect(tool('strands_dev_run_background').run(optimizeRun([]))).rejects.toThrow(
       'The agent file cannot be read.'
     )
@@ -853,7 +851,7 @@ describe('background strands-evals runs', () => {
 
     await call('strands_dev_run_background', optimizeRun(['--no-tune-instructions', '--tune', 'effort']))
 
-    expect(sessions.optimize.toggleKnob.mock.calls).toEqual([['instructions'], ['effort']])
+    expect(tuned(sessions)).toEqual(['effort'])
   })
 
   it.each<[string, string[], string]>([
@@ -886,31 +884,19 @@ describe('background strands-evals runs', () => {
   })
 
   it('shouldSayWhyAndNotStartWhenThePlanNeedsMoreRolloutsThanOneRunCanUse', async () => {
-    const { tool, sessions, optimize } = setup()
-    const budgetProblem =
-      'Needs about 620 rollouts with re-run headroom, but this run can use 500. Lower the steps, candidates, or runs, or raise --max-rollouts.'
-    sessions.optimize.setRepetitions.mockImplementation(() => {
-      const current = optimize.snapshot()
-      if (current.step === 'setup') optimize.set({ ...current, plan: { ...current.plan, budgetProblem } })
-    })
+    const { tool, sessions } = setup()
 
-    await expect(tool('strands_dev_run_background').run(optimizeRun(['--runs-per-candidate', '5']))).rejects.toThrow(
-      budgetProblem
+    await expect(tool('strands_dev_run_background').run(optimizeRun(['--runs-per-candidate', '50']))).rejects.toThrow(
+      /^Needs about \d+ rollouts with re-run headroom, but this run can use 500\./u
     )
     expect(sessions.optimize.start).not.toHaveBeenCalled()
   })
 
   it('shouldSayWhyAndNotStartWhenTheSplitLeavesNoValidationCase', async () => {
-    const { tool, sessions, optimize } = setup()
-    const splitProblem =
-      'The split leaves 2 train cases and 0 validation cases of 2; the optimizer needs at least 1 of each.'
-    sessions.optimize.setSplit.mockImplementation(() => {
-      const current = optimize.snapshot()
-      if (current.step === 'setup') optimize.set({ ...current, plan: { ...current.plan, splitProblem } })
-    })
+    const { tool, sessions } = setup()
 
     await expect(tool('strands_dev_run_background').run(optimizeRun(['--split', '0.9,0.05,0.05']))).rejects.toThrow(
-      splitProblem
+      'The split leaves 2 train cases and 0 validation cases of 2; the optimizer needs at least 1 of each.'
     )
     expect(sessions.optimize.start).not.toHaveBeenCalled()
   })
@@ -942,7 +928,7 @@ describe('background strands-evals runs', () => {
 
     await call('strands_dev_run_background', optimizeRun(args))
 
-    expect(sessions.optimize.setObjective).toHaveBeenCalledWith({ expression, constraints })
+    expect(startedPlan(sessions).objective).toEqual({ expression, constraints })
   })
 
   it('shouldRefuseAnObjectiveThatIsNotAnEvaluatorOfTheExperiment', async () => {
@@ -952,7 +938,7 @@ describe('background strands-evals runs', () => {
     await expect(
       tool('strands_dev_run_background').run(optimizeRun(['--objective', 'maximize:Helpfulness']))
     ).rejects.toThrow('Helpfulness is not an evaluator of this experiment or a usage number')
-    expect(sessions.optimize.reset).not.toHaveBeenCalled()
+    expect(sessions.optimize.plan).not.toHaveBeenCalled()
   })
 
   it('shouldRunTheWholeExperimentWhenItEvaluatesWithoutCases', async () => {

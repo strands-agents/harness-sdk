@@ -1,17 +1,19 @@
 import { existsSync } from 'node:fs'
 import { readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
+import { DEFAULT_HARNESS_AGENT_CONFIG } from '@strands-agents/harness'
+import type { JSONValue } from '@strands-agents/sdk'
 import { describe, expect, it, vi } from 'vitest'
 import { CliConfigStore, savedHarnessPath } from '../../../../src/config/store.js'
 import { createDevWorkspace } from '../../../../src/dev/create.js'
-import type { ExperimentSummary, OptimizePlan } from '../../../../src/dev/evals/model.js'
+import type { ExperimentSummary } from '../../../../src/dev/evals/model.js'
 import * as installer from '../../../../src/project/archive.js'
 import { readEvalsOptimizeRecords } from '../../../../src/dev/evals/runs/background-runs.js'
 import { evalsVenvPython } from '../../../../src/dev/evals/runs/environment.js'
 import type { EvalsProcess } from '../../../../src/dev/evals/runs/evals-process.js'
 import type { EvalsSessionDependencies } from '../../../../src/dev/evals/host.js'
+import { startEvalsOptimizationWithDefaults } from '../../../../src/dev/evals/chat/agent-tools.js'
 import { evalsDevChatPart, evalsDevCommands } from '../../../../src/dev/evals/chat/command.js'
-import { EvalsExperiments } from '../../../../src/dev/evals/sessions/experiments-session.js'
 import type { EvalsSessionHost } from '../../../../src/dev/evals/host.js'
 import type { AutoOptimizeRun, AutoOptimizeWorker } from '../../../../src/dev/evals/sessions/auto-optimize.js'
 import {
@@ -19,7 +21,11 @@ import {
   applyOptimizeEdits,
   optimizeReviewContext,
 } from '../../../../src/dev/evals/sessions/review-run.js'
-import { EvalsOptimize, evalsOptimizeJobs } from '../../../../src/dev/evals/sessions/optimize-session.js'
+import {
+  configuredEvalsPlan,
+  EvalsOptimize,
+  evalsOptimizeJobs,
+} from '../../../../src/dev/evals/sessions/optimize-session.js'
 import { evalsDevSessions } from '../../../../src/dev/evals/sessions/sessions.js'
 import type { DevWorkspace } from '../../../../src/dev/workspace.js'
 import { watchAgentProject } from '../../../../src/project/watch.js'
@@ -66,12 +72,6 @@ vi.mock('../../../../src/dev/evals/tuning/apply.js', async (importOriginal) => {
 })
 
 const WINNER = 'Answer in one word.\nName the capital city.'
-
-const setupPlan = ({ optimize }: { readonly optimize: EvalsOptimize }): OptimizePlan => {
-  const state = optimize.snapshot()
-  if (state.step !== 'setup') throw new Error('the plan closed')
-  return state.plan
-}
 
 const recordOf = (args: readonly string[]): string =>
   args[3] === 'resume' ? dirname(args[4]!) : flagValue(args, '--base-dir')
@@ -135,19 +135,14 @@ const optimizationFiles = (workspace: DevWorkspace, stamp = '20261111-150405') =
   }
 }
 
-const restartedOptimize = (
-  workspace: DevWorkspace,
-  dependencies?: Partial<EvalsSessionDependencies>
-): EvalsOptimize => {
-  const host = restartedHost(workspace, dependencies)
-  return new EvalsOptimize(host, new EvalsExperiments(host))
-}
+const restartedOptimize = (workspace: DevWorkspace, dependencies?: Partial<EvalsSessionDependencies>): EvalsOptimize =>
+  new EvalsOptimize(restartedHost(workspace, dependencies))
 
 const CASES = ['c0', 'c1', 'c2', 'c3']
 
 const TWENTY_CASES = Array.from({ length: 20 }, (_, index) => `c${index}`)
 
-/** The sessions of a workspace with a saved experiment whose optimize plan is open. */
+/** The sessions of a workspace with a saved experiment and the plan to optimize it. */
 const plannedSessions = async (
   dependencies: Partial<EvalsSessionDependencies> = {},
   {
@@ -158,9 +153,7 @@ const plannedSessions = async (
 ) => {
   const made = await sessionsFor(dependencies, host)
   const experiment = await savedExperiment(made.workspace, names, 'capital', evaluators)
-  made.sessions.optimize.plan(experiment)
-  await vi.waitFor(() => expect(made.sessions.optimize.snapshot().step).toBe('setup'))
-  return { ...made, experiment }
+  return { ...made, experiment, plan: await made.sessions.optimize.plan(experiment) }
 }
 
 /** An optimizer that finishes once its record holds its process, with what the record said then. */
@@ -181,7 +174,7 @@ const recordingOptimizer = () => {
 /** A finished run with its first edit on the developer's screen as a question. */
 const reviewOnScreen = async (optimizing = optimizingProcess(), host?: Pick<EvalsSessionHost, 'settings'>) => {
   const made = await plannedSessions({ spawnOptimizer: optimizing }, host ? { host } : {})
-  const run = made.sessions.optimize.start()!
+  const run = made.sessions.optimize.start(made.plan)!
   await vi.waitFor(() => expect(made.sessions.ask.pending()).toBeDefined())
   return { ...made, optimizing, run }
 }
@@ -218,14 +211,12 @@ const interruptedRun = async (workspace: DevWorkspace, experiment: ExperimentSum
 
 describe('optimization session', () => {
   it('shouldPlanTheSplitAndUpdateTheEstimateWhenTheBudgetChanges', async () => {
-    const { sessions } = await plannedSessions({}, { names: TWENTY_CASES })
-    const before = sessions.optimize.snapshot()
-    sessions.optimize.setIterations(2)
+    const { plan } = await plannedSessions({}, { names: TWENTY_CASES })
 
-    const after = sessions.optimize.snapshot()
-    if (before.step !== 'setup' || after.step !== 'setup') throw new Error('expected the setup')
-    expect(before.plan.split).toEqual({ train: 10, validation: 5, test: 5 })
-    expect(before.plan.knobs.map(({ key, enabled }) => [key, enabled])).toEqual([
+    const after = configuredEvalsPlan(plan, { iterations: 2 })
+
+    expect(plan.split).toEqual({ train: 10, validation: 5, test: 5 })
+    expect(plan.knobs.map(({ key, enabled }) => [key, enabled])).toEqual([
       ['instructions', true],
       ['systemPrompt', false],
       ['model', false],
@@ -241,8 +232,104 @@ describe('optimization session', () => {
       ['plugins', false],
       ['interventions', false],
     ])
-    expect(after.plan.iterations).toBe(2)
-    expect(after.plan.rollouts).toBeLessThan(before.plan.rollouts)
+    expect(after.iterations).toBe(2)
+    expect(after.rollouts).toBeLessThan(plan.rollouts)
+  })
+
+  /** Two saved experiments, and the agent's tools with plans that end in the order the test lets them. */
+  const twoExperiments = async (dependencies: Partial<EvalsSessionDependencies> = {}) => {
+    const plans: (() => void)[] = []
+    const made = await sessionsFor({
+      ...dependencies,
+      harnessDefaults: () =>
+        new Promise((resolve) =>
+          plans.push(() => resolve({ options: { ...DEFAULT_HARNESS_AGENT_CONFIG }, webSearch: false }))
+        ),
+    })
+    const { workspace } = made
+    await savedExperiment(workspace, CASES, 'alpha')
+    await savedExperiment(workspace, TWENTY_CASES, 'beta')
+    const { tools } = evalsDevChatPart(
+      workspace,
+      { root: workspace.root, entrypoint: workspace.entrypoint, language: 'python' },
+      () => ({})
+    )
+    const call = async (name: string, input: Record<string, JSONValue>): Promise<unknown> =>
+      JSON.parse(await tools.find((tool) => tool.name === name)!.run(input))
+    const planning = (count: number): Promise<void> => vi.waitFor(() => expect(plans).toHaveLength(count))
+    return { ...made, plans, call, planning }
+  }
+
+  it('shouldGiveEachRequestThePlanOfItsOwnExperimentWhenTheLaterOneIsReadFirst', async () => {
+    const { plans, call, planning } = await twoExperiments()
+    const alpha = call('strands_dev_optimization_plan', { experiment: 'alpha' })
+    await planning(1)
+    const beta = call('strands_dev_optimization_plan', { experiment: 'beta' })
+    await planning(2)
+
+    plans[1]!()
+    await new Promise((done) => setTimeout(done, 20))
+    plans[0]!()
+
+    expect(await alpha).toMatchObject({
+      experiment: { name: 'alpha', cases: 4 },
+      cases: { split: { train: 2, validation: 1, test: 1 } },
+    })
+    expect(await beta).toMatchObject({
+      experiment: { name: 'beta', cases: 20 },
+      cases: { split: { train: 10, validation: 5, test: 5 } },
+    })
+  })
+
+  it('shouldKeepTheExperimentAndTheSettingsOfEachRunWhenAnAutomaticOneStartsDuringARequest', async () => {
+    const end = held()
+    const optimizing = vi.fn(async ({ args }: EvalsProcess) => {
+      await writeOptimizerRun(recordOf(args), studyLines(0.7))
+      await end.promise
+      await writeOptimizerRun(recordOf(args), [...studyLines(0.9), optimizerStop()])
+      return exit
+    })
+    const { sessions, plans, call, planning } = await twoExperiments({ spawnOptimizer: optimizing })
+    const manual = call('strands_dev_run_background', {
+      command: 'optimize run',
+      experiment: 'alpha',
+      args: ['--max-iterations', '2', '--tune', 'effort'],
+    })
+    await planning(1)
+    const automatic = startEvalsOptimizationWithDefaults(() => sessions, 'beta')
+    await planning(2)
+
+    plans[1]!()
+    await new Promise((done) => setTimeout(done, 20))
+    plans[0]!()
+    const started = (await manual) as { run: string }
+    const byItself = await automatic
+
+    await vi.waitFor(() => expect(optimizing).toHaveBeenCalledTimes(2))
+    const given = await Promise.all(
+      optimizing.mock.calls.map(async ([{ args }]) => {
+        const { variables } = JSON.parse(await readFile(await spaceOf(args), 'utf8')) as {
+          variables: { option: string }[]
+        }
+        return [
+          basename(dirname(dirname(dirname(recordOf(args))))),
+          flagValue(args, '--max-iterations'),
+          variables.map(({ option }) => option),
+        ]
+      })
+    )
+    expect(given.sort()).toEqual([
+      ['alpha', '2', ['instructions', 'effort']],
+      ['beta', '4', ['instructions']],
+    ])
+    const runs = sessions.optimize.snapshot().runs ?? []
+    expect(runs.find(({ id }) => id === started.run)).toMatchObject({ experiment: 'alpha' })
+    expect(runs.find(({ id }) => id === started.run)).not.toHaveProperty('fromAutoOptimize')
+    expect(runs.find(({ id }) => id === byItself)).toMatchObject({ experiment: 'beta', fromAutoOptimize: true })
+    end.resolve()
+    await vi.waitFor(() =>
+      expect(sessions.optimize.snapshot().runs?.map(({ state }) => state.step)).not.toContain('running')
+    )
   })
 
   it('shouldReviewAndApplyTheWinningInstructionsAndSayWhichOptionIsNewInTheCallWhenTheRunFinishes', async () => {
@@ -254,10 +341,9 @@ describe('optimization session', () => {
       ])
       return exit
     })
-    const { workspace, sessions } = await plannedSessions({ spawnOptimizer: optimizing })
-    sessions.optimize.toggleKnob('backgroundTasks')
+    const { workspace, sessions, plan } = await plannedSessions({ spawnOptimizer: optimizing })
 
-    sessions.optimize.start()
+    sessions.optimize.start(configuredEvalsPlan(plan, { tune: ['instructions', 'backgroundTasks'] }))
     await vi.waitFor(() => expect(sessions.optimize.snapshot().step).toBe('review'))
     const state = sessions.optimize.snapshot()
     if (state.step !== 'review') throw new Error('expected the review')
@@ -304,9 +390,8 @@ describe('optimization session', () => {
     const { workspace, sessions, notices } = await sessionsFor({ spawnOptimizer: optimizing })
     root = workspace.root
     const experiment = await savedExperiment(workspace, ['c0', 'c1', 'c2', 'c3'])
-    sessions.optimize.plan(experiment)
-    await vi.waitFor(() => expect(sessions.optimize.snapshot().step).toBe('setup'))
-    sessions.optimize.start()
+    const plan = await sessions.optimize.plan(experiment)
+    sessions.optimize.start(plan)
     await vi.waitFor(() => expect(sessions.optimize.snapshot().step).toBe('review'))
     return { workspace, sessions, notices, bestDiff: (): string => bestDiff }
   }
@@ -395,9 +480,8 @@ describe('optimization session', () => {
       dependencies: { run: environmentRunner(), spawnOptimizer: optimizingProcess() },
     })
     const experiment = await savedExperiment(workspace, ['c0', 'c1', 'c2', 'c3'])
-    sessions.optimize.plan(experiment)
-    await vi.waitFor(() => expect(sessions.optimize.snapshot().step).toBe('setup'))
-    sessions.optimize.start()
+    const plan = await sessions.optimize.plan(experiment)
+    sessions.optimize.start(plan)
     await vi.waitFor(() => expect(sessions.optimize.snapshot().step).toBe('review'))
     const state = sessions.optimize.snapshot()
     if (state.step !== 'review') throw new Error('expected the review')
@@ -421,9 +505,9 @@ describe('optimization session', () => {
 
   it('shouldKeepARecordWhileTheRunIsActiveAndUntilItsEditIsAnswered', async () => {
     const { optimizing, recorded } = recordingOptimizer()
-    const { workspace, sessions, experiment } = await plannedSessions({ spawnOptimizer: optimizing })
+    const { workspace, sessions, experiment, plan } = await plannedSessions({ spawnOptimizer: optimizing })
 
-    sessions.optimize.start()
+    sessions.optimize.start(plan)
 
     await vi.waitFor(() => expect(sessions.optimize.snapshot().step).toBe('review'))
     const record = recordOf(optimizing.mock.calls[0]![0].args)
@@ -534,21 +618,20 @@ describe('optimization session', () => {
 
   it('shouldWarnAboutAChosenSplitAndRefuseToStartWhenItLeavesNoValidationCase', async () => {
     const optimizing = optimizingProcess()
-    const { sessions } = await plannedSessions({ spawnOptimizer: optimizing }, { names: TWENTY_CASES })
+    const { sessions, plan } = await plannedSessions({ spawnOptimizer: optimizing }, { names: TWENTY_CASES })
 
-    sessions.optimize.setSplit([0.85, 0.05, 0.1])
-    expect(setupPlan(sessions)).toMatchObject({
+    const small = configuredEvalsPlan(plan, { shares: [0.85, 0.05, 0.1] })
+    const empty = configuredEvalsPlan(small, { shares: [0.97, 0.01, 0.02] })
+
+    expect(small).toMatchObject({
       split: { train: 17, validation: 1, test: 2 },
       warning: expect.stringContaining('so the scores can be luck'),
     })
-    expect(setupPlan(sessions).splitProblem).toBeUndefined()
-
-    sessions.optimize.setSplit([0.97, 0.01, 0.02])
-
-    expect(setupPlan(sessions).splitProblem).toBe(
+    expect(small.splitProblem).toBeUndefined()
+    expect(empty.splitProblem).toBe(
       'The split leaves 19 train cases and 0 validation cases of 20; the optimizer needs at least 1 of each. Raise the train or validation share, or add cases.'
     )
-    expect(sessions.optimize.start()).toBeUndefined()
+    expect(sessions.optimize.start(empty)).toBeUndefined()
     expect(optimizing).not.toHaveBeenCalled()
   })
 
@@ -574,9 +657,9 @@ describe('optimization session', () => {
 
   it('shouldGiveTheOptimizerTheSplitAndRecordItWhenARunStartsSoThatItCanResumeWithIt', async () => {
     const { optimizing, recorded } = recordingOptimizer()
-    const { sessions } = await plannedSessions({ spawnOptimizer: optimizing }, { names: TWENTY_CASES })
+    const { sessions, plan } = await plannedSessions({ spawnOptimizer: optimizing }, { names: TWENTY_CASES })
 
-    sessions.optimize.start()
+    sessions.optimize.start(plan)
 
     await vi.waitFor(() => expect(sessions.optimize.snapshot().step).toBe('review'))
     expect(recorded()).toMatchObject({ split: [0.5, 0.25, 0.25] })
@@ -585,10 +668,9 @@ describe('optimization session', () => {
 
   it('shouldGiveTheOptimizerTheBudgetOfThePlanWhenTheRunStarts', async () => {
     const optimizing = optimizingProcess()
-    const { sessions } = await plannedSessions({ spawnOptimizer: optimizing })
-    sessions.optimize.setIterations(2)
+    const { sessions, plan } = await plannedSessions({ spawnOptimizer: optimizing })
 
-    sessions.optimize.start()
+    sessions.optimize.start(configuredEvalsPlan(plan, { iterations: 2 }))
 
     await vi.waitFor(() => expect(optimizing).toHaveBeenCalledTimes(1))
     const { args } = optimizing.mock.calls[0]![0]
@@ -599,13 +681,9 @@ describe('optimization session', () => {
 
   it('shouldGiveTheOptimizerTheRunsPerCaseTheCandidatesPerStepAndTheParallelTrialsWhenTheRunStarts', async () => {
     const optimizing = optimizingProcess()
-    const { sessions } = await plannedSessions({ spawnOptimizer: optimizing })
-    sessions.optimize.setRepetitions(3)
-    sessions.optimize.setWidth(7)
-    sessions.optimize.setWorkers(6)
-    sessions.optimize.setWidth(0)
+    const { sessions, plan } = await plannedSessions({ spawnOptimizer: optimizing })
 
-    sessions.optimize.start()
+    sessions.optimize.start(configuredEvalsPlan(plan, { repetitions: 3, width: 7, workers: 6 }))
 
     await vi.waitFor(() => expect(optimizing).toHaveBeenCalledTimes(1))
     const { args } = optimizing.mock.calls[0]![0]
@@ -617,35 +695,24 @@ describe('optimization session', () => {
   })
 
   it('shouldCountTheRunsPerCaseAndTheCandidatesPerStepInTheEstimate', async () => {
-    const { sessions } = await plannedSessions()
-    const rollouts = (): number => {
-      const state = sessions.optimize.snapshot()
-      if (state.step !== 'setup') throw new Error('the plan closed')
-      return state.plan.rollouts
-    }
-    const first = rollouts()
+    const { plan } = await plannedSessions()
 
-    sessions.optimize.setWidth(8)
-    const wider = rollouts()
-    sessions.optimize.setRepetitions(2)
+    const wider = configuredEvalsPlan(plan, { width: 8 })
+    const twice = configuredEvalsPlan(wider, { repetitions: 2 })
 
-    expect(wider).toBeGreaterThan(first)
-    expect(rollouts()).toBe(2 * wider)
+    expect(wider.rollouts).toBeGreaterThan(plan.rollouts)
+    expect(twice.rollouts).toBe(2 * wider.rollouts)
   })
 
   it('shouldRefuseToStartAndSayWhyWhenThePlanNeedsMoreRolloutsThanOneRunCanUse', async () => {
     const optimizing = optimizingProcess()
-    const { sessions } = await plannedSessions({ spawnOptimizer: optimizing }, { names: TWENTY_CASES })
-    sessions.optimize.setRepetitions(5)
-    sessions.optimize.setWidth(8)
-    sessions.optimize.setIterations(8)
+    const { sessions, plan } = await plannedSessions({ spawnOptimizer: optimizing }, { names: TWENTY_CASES })
+    const large = configuredEvalsPlan(plan, { repetitions: 5, width: 8, iterations: 8 })
 
-    const started = sessions.optimize.start()
+    const started = sessions.optimize.start(large)
 
-    const state = sessions.optimize.snapshot()
-    if (state.step !== 'setup') throw new Error('the plan closed')
-    expect(state.plan.rollouts).toBeGreaterThan(500)
-    expect(state.plan.budgetProblem).toMatch(
+    expect(large.rollouts).toBeGreaterThan(500)
+    expect(large.budgetProblem).toMatch(
       /^Needs about \d+ rollouts with re-run headroom, but this run can use 500\. Lower the steps, candidates, or runs, or raise --max-rollouts\.$/u
     )
     expect(started).toBeUndefined()
@@ -654,17 +721,19 @@ describe('optimization session', () => {
 
   it('shouldStartALargerRunAndGiveTheOptimizerItsRolloutCapSplitAndPassedFlagsWhenTheCapIsRaised', async () => {
     const { optimizing, recorded } = recordingOptimizer()
-    const { sessions } = await plannedSessions({ spawnOptimizer: optimizing }, { names: TWENTY_CASES })
-    sessions.optimize.setRepetitions(5)
-    sessions.optimize.setWidth(8)
-    sessions.optimize.setIterations(8)
-    sessions.optimize.setMaxRollouts(5000)
-    sessions.optimize.setSplit([0.6, 0.2, 0.2])
-    sessions.optimize.setSeed(-3)
-    sessions.optimize.setRerunPasses(1)
-    sessions.optimize.setPassed(['--reflection-model', 'bedrock/proposer'])
+    const { sessions, plan } = await plannedSessions({ spawnOptimizer: optimizing }, { names: TWENTY_CASES })
+    const large = configuredEvalsPlan(plan, {
+      repetitions: 5,
+      width: 8,
+      iterations: 8,
+      maxRollouts: 5000,
+      shares: [0.6, 0.2, 0.2],
+      seed: -3,
+      rerunPasses: 1,
+      passed: ['--reflection-model', 'bedrock/proposer'],
+    })
 
-    expect(sessions.optimize.start()).toBeDefined()
+    expect(sessions.optimize.start(large)).toBeDefined()
 
     await vi.waitFor(() => expect(sessions.optimize.snapshot().step).toBe('review'))
     const { args } = optimizing.mock.calls[0]![0]
@@ -683,38 +752,30 @@ describe('optimization session', () => {
     })
   })
 
-  it('shouldChangeADecisionSettingOnlyToOneOfItsChoicesAndCountTheFinalistsInTheEstimate', async () => {
-    const { sessions } = await plannedSessions()
-    const before = setupPlan(sessions).rollouts
+  it('shouldKeepTheRestOfTheDecisionAndCountTheFinalistsInTheEstimateWhenTheyChange', async () => {
+    const { plan } = await plannedSessions()
 
-    sessions.optimize.setDecision('finalists', 5)
-    sessions.optimize.setDecision('finalists', 0)
-    sessions.optimize.setDecision('feasibility', 0.5)
+    const more = configuredEvalsPlan(plan, { decision: { finalists: 5 } })
 
-    const plan = setupPlan(sessions)
-    expect(plan.decision).toEqual({ feasibility: 0.9, crashScore: 'worst', pickRule: 'mean', finalists: 5 })
-    expect(plan.rollouts).toBe(before + 2)
+    expect(more.decision).toEqual({ feasibility: 0.9, crashScore: 'worst', pickRule: 'mean', finalists: 5 })
+    expect(more.rollouts).toBe(plan.rollouts + 2)
   })
 
   it('shouldCountTheParetoEndPhaseInTheEstimateWhenTheObjectiveIsAParetoFront', async () => {
-    const { sessions } = await plannedSessions({}, { evaluators: ['Contains', 'Equals'] })
-    const before = setupPlan(sessions).rollouts
+    const { plan } = await plannedSessions({}, { evaluators: ['Contains', 'Equals'] })
 
-    sessions.optimize.setObjective({
-      expression: 'Pareto(Maximize(Contains), Minimize(tokens, scale=1000))',
-      constraints: '',
+    const front = configuredEvalsPlan(plan, {
+      objective: { expression: 'Pareto(Maximize(Contains), Minimize(tokens, scale=1000))', constraints: '' },
     })
 
-    expect(setupPlan(sessions).rollouts).toBe(before + 6)
+    expect(front.rollouts).toBe(plan.rollouts + 6)
   })
 
   it('shouldGiveTheOptimizerTheDecisionAndRecordItWhenTheRunStarts', async () => {
     const { optimizing, recorded } = recordingOptimizer()
-    const { sessions } = await plannedSessions({ spawnOptimizer: optimizing })
-    sessions.optimize.setDecision('feasibility', 0.95)
-    sessions.optimize.setDecision('crashScore', 'none')
+    const { sessions, plan } = await plannedSessions({ spawnOptimizer: optimizing })
 
-    sessions.optimize.start()
+    sessions.optimize.start(configuredEvalsPlan(plan, { decision: { feasibility: 0.95, crashScore: 'none' } }))
 
     await vi.waitFor(() => expect(sessions.optimize.snapshot().step).toBe('review'))
     const { args } = optimizing.mock.calls[0]![0]
@@ -728,36 +789,36 @@ describe('optimization session', () => {
   })
 
   it('shouldStartFromTheMeanOfEveryEvaluatorAndOfferPresetsAndEveryMetric', async () => {
-    const { sessions } = await plannedSessions({}, { evaluators: ['Contains', 'Equals'] })
-    const state = sessions.optimize.snapshot()
-    if (state.step !== 'setup') throw new Error('expected the setup')
-    expect(state.plan.objective).toEqual({ expression: '', constraints: '' })
-    expect(state.plan.objectivePresets.map(({ label }) => label).slice(0, 4)).toEqual([
+    const { plan } = await plannedSessions({}, { evaluators: ['Contains', 'Equals'] })
+
+    expect(plan.objective).toEqual({ expression: '', constraints: '' })
+    expect(plan.objectivePresets.map(({ label }) => label).slice(0, 4)).toEqual([
       'the mean of every evaluator',
       'Contains only',
       'Equals only',
       'fewer tokens, each evaluator at least 0.8',
     ])
-    expect(state.plan.metrics).toEqual(
-      expect.arrayContaining(['Contains', 'Equals', 'tokens', 'seconds', 'model_calls'])
-    )
-    expect(state.plan).not.toHaveProperty('objectiveProblem')
+    expect(plan.metrics).toEqual(expect.arrayContaining(['Contains', 'Equals', 'tokens', 'seconds', 'model_calls']))
+    expect(plan).not.toHaveProperty('objectiveProblem')
   })
 
   it('shouldNameTheProblemAndNotStartWhenTheObjectiveDoesNotFitTheExperiment', async () => {
     const optimizing = optimizingProcess()
-    const { sessions } = await plannedSessions({ spawnOptimizer: optimizing }, { evaluators: ['Contains', 'Equals'] })
+    const { sessions, plan } = await plannedSessions(
+      { spawnOptimizer: optimizing },
+      { evaluators: ['Contains', 'Equals'] }
+    )
 
-    sessions.optimize.setObjective({ expression: 'Maximize(Helpfulness)', constraints: '' })
-    const started = sessions.optimize.start()
-    sessions.optimize.setObjective({ expression: 'Minimize(tokens)', constraints: '' })
+    const unknown = configuredEvalsPlan(plan, {
+      objective: { expression: 'Maximize(Helpfulness)', constraints: '' },
+    })
+    const started = sessions.optimize.start(unknown)
+    const usageOnly = configuredEvalsPlan(unknown, { objective: { expression: 'Minimize(tokens)', constraints: '' } })
 
     expect(started).toBeUndefined()
     expect(optimizing).not.toHaveBeenCalled()
-    expect(sessions.optimize.snapshot()).toMatchObject({
-      plan: { objectiveWarning: expect.stringContaining('Every goal is a usage number') },
-    })
-    expect(sessions.optimize.snapshot()).not.toHaveProperty('plan.objectiveProblem')
+    expect(usageOnly.objectiveWarning).toContain('Every goal is a usage number')
+    expect(usageOnly).not.toHaveProperty('objectiveProblem')
   })
 
   it.each<[string, { expression: string; constraints: string } | undefined, readonly string[]]>([
@@ -769,10 +830,12 @@ describe('optimization session', () => {
     ['NoObjectiveFlagForTheMeanOfEveryEvaluator', undefined, []],
   ])('shouldGiveTheOptimizer%sWhenTheRunStarts', async (_case, objective, flags) => {
     const optimizing = optimizingProcess()
-    const { sessions } = await plannedSessions({ spawnOptimizer: optimizing }, { evaluators: ['Contains', 'Equals'] })
-    if (objective) sessions.optimize.setObjective(objective)
+    const { sessions, plan } = await plannedSessions(
+      { spawnOptimizer: optimizing },
+      { evaluators: ['Contains', 'Equals'] }
+    )
 
-    sessions.optimize.start()
+    sessions.optimize.start(objective ? configuredEvalsPlan(plan, { objective }) : plan)
 
     await vi.waitFor(() => expect(optimizing).toHaveBeenCalledTimes(1))
     expect(objectiveFlags(optimizing.mock.calls[0]![0].args)).toEqual(flags)
@@ -780,13 +843,16 @@ describe('optimization session', () => {
 
   it('shouldRecordTheObjectiveWhenARunStartsSoThatItCanResumeWithIt', async () => {
     const { optimizing, recorded } = recordingOptimizer()
-    const { sessions } = await plannedSessions({ spawnOptimizer: optimizing }, { evaluators: ['Contains', 'Equals'] })
-    sessions.optimize.setObjective({ expression: 'Maximize(Contains)', constraints: 'tokens <= 4000' })
+    const { sessions, plan } = await plannedSessions(
+      { spawnOptimizer: optimizing },
+      { evaluators: ['Contains', 'Equals'] }
+    )
+    const objective = { expression: 'Maximize(Contains)', constraints: 'tokens <= 4000' }
 
-    sessions.optimize.start()
+    sessions.optimize.start(configuredEvalsPlan(plan, { objective }))
 
     await vi.waitFor(() => expect(sessions.optimize.snapshot().step).toBe('review'))
-    expect(recorded()).toMatchObject({ objective: { expression: 'Maximize(Contains)', constraints: 'tokens <= 4000' } })
+    expect(recorded()).toMatchObject({ objective })
   })
 
   it.each<[string, unknown, readonly string[]]>([
@@ -828,7 +894,7 @@ describe('optimization session', () => {
     expect([flagValue(args, '--feasibility-threshold'), flagValue(args, '--n-finalists')]).toEqual(['0.8', '1'])
   })
 
-  it('shouldKeepTheRunGoingAndListItWhenTheDeveloperGoesBackToTheList', async () => {
+  it('shouldKeepTheRunGoingAndListItWhenAnotherOneIsPlanned', async () => {
     const gate = held()
     const optimizing = vi.fn(async ({ args }: EvalsProcess) => {
       await writeOptimizerRun(recordOf(args), studyLines(0.7))
@@ -836,20 +902,20 @@ describe('optimization session', () => {
       await writeOptimizerRun(recordOf(args), [...studyLines(0.9), optimizerStop(), optimizerPicked('win')])
       return exit
     })
-    const { sessions } = await plannedSessions({ spawnOptimizer: optimizing })
-    const started = sessions.optimize.start()
+    const { sessions, plan } = await plannedSessions({ spawnOptimizer: optimizing })
+    const started = sessions.optimize.start(plan)
     await vi.waitFor(() => expect(optimizing).toHaveBeenCalledTimes(1))
 
-    sessions.optimize.reset()
+    sessions.optimize.showPlan(plan)
     const listed = sessions.optimize.snapshot()
     gate.resolve()
 
     await vi.waitFor(() => expect(sessions.optimize.snapshot().runs?.[0]?.state.step).toBe('review'))
     expect(listed).toMatchObject({
-      step: 'pick',
+      step: 'setup',
       runs: [{ id: started, experiment: 'capital', state: { step: 'running' } }],
     })
-    expect(sessions.optimize.snapshot().step).toBe('pick')
+    expect(sessions.optimize.snapshot().step).toBe('setup')
   })
 
   it('shouldListTheReasonAsASentenceWhenTheOptimizerStopsWithAnError', async () => {
@@ -861,9 +927,9 @@ describe('optimization session', () => {
       )
       return proposerStopped
     })
-    const { sessions, notices } = await plannedSessions({ spawnOptimizer: failing })
+    const { sessions, notices, plan } = await plannedSessions({ spawnOptimizer: failing })
 
-    sessions.optimize.start()
+    sessions.optimize.start(plan)
 
     await vi.waitFor(() => expect(sessions.optimize.snapshot().step).toBe('failed'))
     const record = recordOf(failing.mock.calls[0]![0].args)
@@ -890,9 +956,9 @@ describe('optimization session', () => {
       )
       return proposerStopped
     })
-    const { sessions } = await plannedSessions({ spawnOptimizer: failing })
+    const { sessions, plan } = await plannedSessions({ spawnOptimizer: failing })
 
-    sessions.optimize.start()
+    sessions.optimize.start(plan)
 
     await vi.waitFor(() => expect(sessions.optimize.snapshot().step).toBe('failed'))
     const record = recordOf(failing.mock.calls[0]![0].args)
@@ -910,10 +976,9 @@ describe('optimization session', () => {
     ['AnEvaluatorThatAsksAModel', ['OutputEvaluator'], 1],
     ['OnlyChecksThatAskNoModel', ['Equals', 'Contains'], 0],
   ])('shouldCountTheJudgeCallsOfTheEvaluatorsWhenTheExperimentHas%s', async (_case, evaluators, perRollout) => {
-    const { sessions } = await plannedSessions({}, { evaluators })
-    const state = sessions.optimize.snapshot()
-    if (state.step !== 'setup') throw new Error('the plan did not open')
-    expect(state.plan.judgeCalls).toBe(state.plan.rollouts * perRollout)
+    const { plan } = await plannedSessions({}, { evaluators })
+
+    expect(plan.judgeCalls).toBe(plan.rollouts * perRollout)
   })
 
   it('shouldDropTheRecordOfARunThatFailsSoThatTheNextStartDoesNotRunItAgain', async () => {
@@ -926,8 +991,8 @@ describe('optimization session', () => {
       )
       return { code: 1, stdout: '', stderrTail: ['strands-evals optimize: error: the agent file did not load'] }
     })
-    const { workspace, sessions, notices } = await plannedSessions({ spawnOptimizer: failing })
-    sessions.optimize.start()
+    const { workspace, sessions, notices, plan } = await plannedSessions({ spawnOptimizer: failing })
+    sessions.optimize.start(plan)
     await vi.waitFor(() => expect(sessions.optimize.snapshot().step).toBe('failed'))
     const restarted = restartedOptimize(workspace, { run: environmentRunner(), spawnOptimizer: failing })
 
@@ -958,15 +1023,10 @@ describe('optimization session', () => {
     const { workspace, sessions } = await sessionsFor({ spawnOptimizer: optimizing })
     const capital = await savedExperiment(workspace, ['c0', 'c1', 'c2', 'c3'])
     const cities = await savedExperiment(workspace, ['d0', 'd1', 'd2', 'd3'], 'cities')
-    sessions.optimize.plan(capital)
-    await vi.waitFor(() => expect(sessions.optimize.snapshot().step).toBe('setup'))
-    const first = sessions.optimize.start()
+    const first = sessions.optimize.start(await sessions.optimize.plan(capital))
     await vi.waitFor(() => expect(optimizing).toHaveBeenCalledTimes(1))
-    sessions.optimize.reset()
-    sessions.optimize.plan(cities)
-    await vi.waitFor(() => expect(sessions.optimize.snapshot().step).toBe('setup'))
 
-    const second = sessions.optimize.start()
+    const second = sessions.optimize.start(await sessions.optimize.plan(cities))
     await vi.waitFor(() => expect(optimizing).toHaveBeenCalledTimes(2))
     const both = sessions.optimize.snapshot()
     gates.forEach((gate) => gate.resolve())
@@ -987,15 +1047,10 @@ describe('optimization session', () => {
     const { workspace, sessions } = await sessionsFor({ spawnOptimizer: optimizingProcess() })
     const capital = await savedExperiment(workspace, ['c0', 'c1', 'c2', 'c3'])
     const cities = await savedExperiment(workspace, ['d0', 'd1', 'd2', 'd3'], 'cities')
-    sessions.optimize.plan(capital)
-    await vi.waitFor(() => expect(sessions.optimize.snapshot().step).toBe('setup'))
-    const first = sessions.optimize.start()
+    const first = sessions.optimize.start(await sessions.optimize.plan(capital))
     await vi.waitFor(() => expect(sessions.ask.pending()?.topic).toBe(first))
     const firstQuestion = sessions.ask.pending()!
-    sessions.optimize.reset()
-    sessions.optimize.plan(cities)
-    await vi.waitFor(() => expect(sessions.optimize.snapshot().step).toBe('setup'))
-    const second = sessions.optimize.start()
+    const second = sessions.optimize.start(await sessions.optimize.plan(cities))
     await vi.waitFor(() =>
       expect(sessions.optimize.snapshot().runs?.map(({ state }) => state.step)).toEqual(['review', 'review'])
     )
@@ -1036,8 +1091,8 @@ describe('optimization session', () => {
       await writeOptimizerRun(recordOf(args), [...studyLines(0.9), optimizerStop(), optimizerPicked('win')])
       return exit
     })
-    const { workspace, sessions } = await plannedSessions({ spawnOptimizer: optimizing })
-    const running = sessions.optimize.start()
+    const { workspace, sessions, plan } = await plannedSessions({ spawnOptimizer: optimizing })
+    const running = sessions.optimize.start(plan)
     await vi.waitFor(() => expect(optimizing).toHaveBeenCalledOnce())
     const optimize = devCommand(workspace, 'optimize')
     const { context } = chat()
@@ -1126,9 +1181,9 @@ describe('optimization session', () => {
       ])
       return exit
     })
-    const { sessions } = await plannedSessions({ spawnOptimizer: tested })
+    const { sessions, plan } = await plannedSessions({ spawnOptimizer: tested })
 
-    sessions.optimize.start()
+    sessions.optimize.start(plan)
 
     await vi.waitFor(() => expect(sessions.optimize.snapshot().step).toBe('review'))
     expect(sessions.optimize.snapshot()).toMatchObject({
@@ -1168,9 +1223,8 @@ describe('optimization session', () => {
         ])
         return exit
       })
-      const { workspace, sessions } = await plannedSessions({ spawnOptimizer: optimizing })
-      sessions.optimize.toggleKnob('effort')
-      sessions.optimize.start()
+      const { workspace, sessions, plan } = await plannedSessions({ spawnOptimizer: optimizing })
+      sessions.optimize.start(configuredEvalsPlan(plan, { tune: ['instructions', 'effort'] }))
       await vi.waitFor(() => expect(sessions.ask.pending()?.question).toBe('Apply this change to instructions?'))
       const run = optimizationName(recordOf(optimizing.mock.calls[0]![0].args))
       const instructions = (): Promise<string> => readFile(join(workspace.root, 'instructions.md'), 'utf8')
@@ -1446,7 +1500,7 @@ describe('optimization session', () => {
       dependencies: { run: environmentRunner(), spawnOptimizer: again },
       ...settings,
     })
-    const optimize = new EvalsOptimize(host, new EvalsExperiments(host))
+    const optimize = new EvalsOptimize(host)
     optimize.onReview = vi.fn()
     return { optimize, notices, again }
   }
@@ -1480,8 +1534,8 @@ describe('optimization session', () => {
       })
       return exit
     })
-    const { workspace, sessions } = await plannedSessions({ spawnOptimizer: optimizing })
-    sessions.optimize.start()
+    const { workspace, sessions, plan } = await plannedSessions({ spawnOptimizer: optimizing })
+    sessions.optimize.start(plan)
     await vi.waitFor(() => expect(sessions.ask.pending()).toBeDefined())
     const record = recordOf(optimizing.mock.calls[0]![0].args)
     await vi.waitFor(async () =>
@@ -1588,9 +1642,8 @@ describe('optimization session', () => {
       ])
       return exit
     })
-    const { workspace, sessions, notices } = await plannedSessions({ spawnOptimizer: optimizing })
-    sessions.optimize.toggleKnob('effort')
-    const run = sessions.optimize.start()!
+    const { workspace, sessions, notices, plan } = await plannedSessions({ spawnOptimizer: optimizing })
+    const run = sessions.optimize.start(configuredEvalsPlan(plan, { tune: ['instructions', 'effort'] }))!
     await vi.waitFor(() => expect(sessions.ask.pending()).toBeDefined())
     const record = recordOf(optimizing.mock.calls[0]![0].args)
     const asking = (): (string | undefined)[] => [
@@ -1665,8 +1718,8 @@ describe('optimization session', () => {
 
   it('shouldTellTheReloadedAgentWhatApplyChangedInIt', async () => {
     const optimizing = optimizingProcess()
-    const { workspace, sessions } = await plannedSessions({ spawnOptimizer: optimizing })
-    sessions.optimize.start()
+    const { workspace, sessions, plan } = await plannedSessions({ spawnOptimizer: optimizing })
+    sessions.optimize.start(plan)
     await vi.waitFor(() => expect(sessions.optimize.snapshot().step).toBe('review'))
     const before = sessions.optimize.appliedChanges()
 
@@ -1708,11 +1761,10 @@ describe('optimization session', () => {
       await writeOptimizerRun(recordOf(args), [...searched, optimizerPicked('win')])
       return exit
     })
-    const { sessions } = await plannedSessions({ spawnOptimizer: optimizing })
-    const plan = setupPlan(sessions)
+    const { sessions, plan } = await plannedSessions({ spawnOptimizer: optimizing })
     const job = (): object | undefined => evalsOptimizeJobs(sessions.optimize.snapshot())[0]
 
-    sessions.optimize.start()
+    sessions.optimize.start(plan)
     await vi.waitFor(() => expect(optimizing).toHaveBeenCalledOnce())
     const starting = job()
     begin.resolve()
@@ -1735,8 +1787,8 @@ describe('optimization session', () => {
       await new Promise<void>((resolve) => signal?.addEventListener('abort', () => resolve(), { once: true }))
       return { code: 143, stdout: '', stderrTail: ['terminated'] }
     })
-    const { workspace, sessions } = await plannedSessions({ spawnOptimizer: stopped })
-    sessions.optimize.start()
+    const { workspace, sessions, plan } = await plannedSessions({ spawnOptimizer: stopped })
+    sessions.optimize.start(plan)
     await vi.waitFor(() => expect(stopped).toHaveBeenCalled())
     await vi.waitFor(
       () => expect(sessions.optimize.snapshot()).toMatchObject({ step: 'running', progress: { best: 0.8 } }),
@@ -1830,9 +1882,8 @@ describe('optimization session', () => {
       const reached: string[] = []
       const work = vi.fn<AutoOptimizeRun>(async ({ idle }) => {
         // The developer starts a run of their own while the experiment is made.
-        sessions.optimize.plan(experiment)
-        await vi.waitFor(() => expect(sessions.optimize.snapshot().step).toBe('setup'))
-        sessions.optimize.start()
+        const plan = await sessions.optimize.plan(experiment)
+        sessions.optimize.start(plan)
         await vi.waitFor(() => expect(sessions.ask.pending()).toBeDefined())
         void idle().then(() => reached.push('idle'))
         await new Promise((done) => setTimeout(done, 20))
@@ -1889,9 +1940,7 @@ describe('optimization session', () => {
     ) => {
       const opened = await sessionsFor({ spawnOptimizer: optimizing }, accepting(on))
       const experiment = await savedExperiment(opened.workspace, ['c0', 'c1', 'c2', 'c3'])
-      opened.sessions.optimize.plan(experiment)
-      await vi.waitFor(() => expect(opened.sessions.optimize.snapshot().step).toBe('setup'))
-      return opened
+      return { ...opened, plan: await opened.sessions.optimize.plan(experiment) }
     }
 
     const instructionsOf = (workspace: DevWorkspace): Promise<string> =>
@@ -1924,14 +1973,14 @@ describe('optimization session', () => {
 
     it('shouldWriteTheEditsOfAFinishedRunWithoutShowingThemWhenItIsOn', async () => {
       const optimizing = optimizingProcess()
-      const { workspace, sessions, notices } = await planned(optimizing)
+      const { workspace, sessions, notices, plan } = await planned(optimizing)
       const asked = vi.spyOn(sessions.ask, 'ask')
       const waited: boolean[] = []
       sessions.optimize.subscribe(() =>
         waited.push(evalsOptimizeJobs(sessions.optimize.snapshot()).some(({ waiting }) => waiting === true))
       )
 
-      sessions.optimize.start()
+      sessions.optimize.start(plan)
 
       await vi.waitFor(() =>
         expect(sessions.optimize.snapshot()).toMatchObject({
@@ -1962,8 +2011,8 @@ describe('optimization session', () => {
     it('shouldReadTheSettingWhenTheRunEndsSoTurningItOnWhileARunGoesCounts', async () => {
       let on = false
       const { end, optimizing } = heldRun()
-      const { workspace, sessions } = await planned(optimizing, () => on)
-      sessions.optimize.start()
+      const { workspace, sessions, plan } = await planned(optimizing, () => on)
+      sessions.optimize.start(plan)
       await vi.waitFor(() => expect(optimizing).toHaveBeenCalledOnce())
 
       on = true
@@ -1979,8 +2028,8 @@ describe('optimization session', () => {
     it('shouldShowTheEditsForReviewWhenItWasTurnedOffBeforeTheRunEnded', async () => {
       let on = true
       const { end, optimizing } = heldRun()
-      const { workspace, sessions } = await planned(optimizing, () => on)
-      sessions.optimize.start()
+      const { workspace, sessions, plan } = await planned(optimizing, () => on)
+      sessions.optimize.start(plan)
       await vi.waitFor(() => expect(optimizing).toHaveBeenCalledOnce())
 
       on = false
@@ -1998,8 +2047,8 @@ describe('optimization session', () => {
         await new Promise<void>((resolve) => signal?.addEventListener('abort', () => resolve(), { once: true }))
         return { code: 143, stdout: '', stderrTail: ['terminated'] }
       })
-      const { workspace, sessions, notices } = await planned(stopped)
-      sessions.optimize.start()
+      const { workspace, sessions, notices, plan } = await planned(stopped)
+      sessions.optimize.start(plan)
       await vi.waitFor(
         () => expect(sessions.optimize.snapshot()).toMatchObject({ step: 'running', progress: { best: 0.8 } }),
         { timeout: 5000 }
@@ -2081,9 +2130,8 @@ describe('optimization session', () => {
       [workspace.directory!]
     )
     try {
-      sessions.optimize.plan(experiment)
-      await vi.waitFor(() => expect(sessions.optimize.snapshot().step).toBe('setup'))
-      sessions.optimize.start()
+      const plan = await sessions.optimize.plan(experiment)
+      sessions.optimize.start(plan)
       await vi.waitFor(() => expect(sessions.optimize.snapshot().step).toBe('review'))
 
       sessions.optimize.apply()
@@ -2104,8 +2152,8 @@ describe('optimization session', () => {
       await new Promise<void>((resolve) => signal?.addEventListener('abort', () => resolve(), { once: true }))
       return { code: 143, stdout: '', stderrTail: ['terminated'] }
     })
-    const { sessions, notices, experiment } = await plannedSessions({ spawnOptimizer: neverScored })
-    sessions.optimize.start()
+    const { sessions, notices, experiment, plan } = await plannedSessions({ spawnOptimizer: neverScored })
+    sessions.optimize.start(plan)
     await vi.waitFor(() => expect(neverScored).toHaveBeenCalled())
 
     sessions.optimize.stop()
@@ -2134,10 +2182,8 @@ describe('optimization session', () => {
       const projectPython = evalsVenvPython(join(workspace.root, '.venv'))
       await rm(projectPython)
       await symlink(pythonExecutable, projectPython)
-      sessions.optimize.plan(await savedExperiment(workspace, CASES))
-      await vi.waitFor(() => expect(sessions.optimize.snapshot().step).toBe('setup'))
-      sessions.optimize.toggleKnob('effort')
-      sessions.optimize.start()
+      const plan = await sessions.optimize.plan(await savedExperiment(workspace, CASES))
+      sessions.optimize.start(configuredEvalsPlan(plan, { tune: ['instructions', 'effort'] }))
       await vi.waitFor(() => expect(sessions.optimize.snapshot().step).toBe('review'))
       await writeFileAt(
         join(workspace.root, 'agent.py'),
