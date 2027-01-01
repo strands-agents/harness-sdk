@@ -28,9 +28,25 @@ class TestOffloadPlaceholder:
         )
 
     def test_leaves_out_the_ref_when_the_original_was_not_archived(self):
-        assert offload_placeholder("drop", "[Dropped]", None) == ContentBlock(
+        assert offload_placeholder("drop", "[Dropped]", None, retrieval_tool="retrieve_context") == ContentBlock(
             text="[Dropped]", offloaded={"method": "drop"}
         )
+
+    def test_includes_retrieval_guidance_before_trailing_ref_when_tool_is_mounted(self):
+        block = offload_placeholder(
+            "truncate",
+            "[Truncated: 1 block, 2,000 lines, ~9,503 tokens]\n\nhead",
+            "tu-1",
+            9503,
+            retrieval_tool="retrieve_context",
+        )
+
+        text = block["text"]
+        assert text == (
+            "[Truncated: 1 block, 2,000 lines, ~9,503 tokens]\n\nhead\n\n"
+            "Use retrieve_context for more detail [ref: tu-1]"
+        )
+        assert block["offloaded"] == {"method": "truncate", "ref": "tu-1", "tokens": 9503}
 
 
 class TestMarkers:
@@ -57,6 +73,11 @@ class TestMarkers:
             (format_summarized("media block", 0, "a red square"), "[Summarized: media block]\n\na red square"),
             (format_truncated(1, 7500, "head"), "[Truncated: 1 block, ~7,500 tokens]\n\nhead"),
             (format_truncated(2, 7500, "head"), "[Truncated: 2 blocks, ~7,500 tokens]\n\nhead"),
+            (format_truncated(1, 7500, "head", line_count=1), "[Truncated: 1 block, 1 line, ~7,500 tokens]\n\nhead"),
+            (
+                format_truncated(1, 7500, "head", line_count=2000),
+                "[Truncated: 1 block, 2,000 lines, ~7,500 tokens]\n\nhead",
+            ),
             (format_elided(1200), "[... earlier messages elided, ~1,200 tokens ...]"),
             (format_elided(0), "[... earlier messages elided ...]"),
         ],

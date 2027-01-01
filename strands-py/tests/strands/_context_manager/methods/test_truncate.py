@@ -74,7 +74,12 @@ class TestBuildPreview:
 
     def test_marker_names_the_blocks_and_their_size(self):
         preview = _build_preview("a" * 400, 2, {"preview_tokens": 10})
-        assert preview.startswith("[Truncated: 2 blocks, ~100 tokens]")
+        assert preview.startswith("[Truncated: 2 blocks, 1 line, ~100 tokens]")
+
+    def test_marker_reports_line_count_for_multiline_text(self):
+        text = "\n".join(f"row {i:04d} value" for i in range(1, 501))
+        preview = _build_preview(text, 1, {"preview_tokens": 10})
+        assert preview.startswith("[Truncated: 1 block, 500 lines,")
 
     def test_returns_original_when_preview_longer_than_original(self):
         text = "short text"

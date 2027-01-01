@@ -17,6 +17,7 @@ from ...methods.truncate import (
     _truncate_tool_result_block,
 )
 from ...placeholder import format_elided, format_offloaded, is_offloaded
+from ...retrieval_tool import retrieval_tool_for
 from ...types import ContextState, is_text_block, is_tool_result_block
 from .base import BaseOffloadStrategy
 from .conditions import OffloadConditions
@@ -107,7 +108,15 @@ class TruncateStrategy(BaseOffloadStrategy):
         # A middle of only placeholders has nothing new to elide.
         if all(is_offloaded(block) for message in middle for block in message["content"]):
             return False
-        return await remove_messages(messages, middle, context.agent.model, format_elided, "truncate", context.archive)
+        return await remove_messages(
+            messages,
+            middle,
+            context.agent.model,
+            format_elided,
+            "truncate",
+            context.archive,
+            retrieval_tool=retrieval_tool_for(context.agent),
+        )
 
     async def _select_middle(self, eligible: list[Message], agent: Agent) -> list[Message]:
         """The eligible messages between the head and the tail kept within the preview token budget."""

@@ -33,6 +33,7 @@ from ...placeholder import (
     is_offloaded,
     offload_placeholder,
 )
+from ...retrieval_tool import retrieval_tool_for
 from ...types import ContextState, is_text_block, is_tool_result_block
 from .base import BaseOffloadStrategy, current_turn_opener
 from .conditions import OffloadConditions
@@ -141,7 +142,16 @@ class SummarizeStrategy(BaseOffloadStrategy):
                 continue
             tokens = await removed_tokens([message for message in run if message is not opener], model)
             marker = format_summarized(REMOVED_MESSAGES, tokens, summary)
-            if await _replace_run(messages, run, marker, tokens, "summarize", context.archive, keep=opener):
+            if await _replace_run(
+                messages,
+                run,
+                marker,
+                tokens,
+                "summarize",
+                context.archive,
+                keep=opener,
+                retrieval_tool=retrieval_tool_for(context.agent),
+            ):
                 logger.debug("summarized=<%s>, tokens=<%s> | summarized message run", len(run), tokens)
                 acted = True
         return acted
@@ -226,7 +236,11 @@ class SummarizeStrategy(BaseOffloadStrategy):
             # why it is a block of its own: a provider's summary text is signed, so nothing can be written into it.
             tokens = await removed_tokens(covered, model)
             marker = format_summarized(REMOVED_MESSAGES, tokens)
-            content.append(offload_placeholder(self._method, marker, archive_ref, tokens))
+            content.append(
+                offload_placeholder(
+                    self._method, marker, archive_ref, tokens, retrieval_tool=retrieval_tool_for(context.agent)
+                )
+            )
         if not _holds_run(messages, 0, covered):
             logger.warning(
                 "summarized=<%d> | the summarized messages are no longer the history's start"
@@ -258,6 +272,7 @@ class SummarizeStrategy(BaseOffloadStrategy):
             lambda tokens: format_summarized(REMOVED_MESSAGES, tokens, summary),
             "summarize",
             context.archive,
+            retrieval_tool=retrieval_tool_for(context.agent),
         )
 
     async def _replace_block(

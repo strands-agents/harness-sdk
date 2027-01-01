@@ -230,9 +230,9 @@ class TestTruncateWithArchive:
         acted_again = await Offload.drop("tool_results").apply(context)
 
         assert acted_again is True
-        # The preview is ~32 tokens, so the marker reports the 5,000 the truncate placeholder stood for as well.
+        # The preview is ~34 tokens, so the marker reports the 5,000 the truncate placeholder stood for as well.
         assert _tool_result_content(messages[0]) == [
-            offload_placeholder("drop", "[Dropped: ~5,032 tokens]", "tool-123", 5032)
+            offload_placeholder("drop", "[Dropped: ~5,034 tokens]", "tool-123", 5034)
         ]
         assert (await _retrieve(archive, "tool-123"))["content"] == [{"text": original}]
 
@@ -575,3 +575,71 @@ class TestRetrievalLoopPrevention:
         acted = await Offload.truncate("tool_results").apply(make_context(messages))
 
         assert acted is True
+
+
+class TestPlaceholderRetrievalGuidance:
+    """Truncated placeholders include original line count and retrieve_context guidance when mounted (#7552)."""
+
+    @pytest.mark.parametrize(
+        ("retrieval_tool_enabled", "expected_lines", "output_factory"),
+        [
+            (True, "2,000 lines", lambda: "\n".join(f"row {i:04d} status=ok" for i in range(1, 2001))),
+            (True, "1 line", lambda: "x" * 40_000),
+            (False, "2,000 lines", lambda: "\n".join(f"row {i:04d} status=ok" for i in range(1, 2001))),
+        ],
+        ids=["multiline-with-tool", "single-line-with-tool", "multiline-without-tool"],
+    )
+    def test_agent_truncation_placeholder_includes_line_count_and_tool_hint_only_when_mounted(
+        self, retrieval_tool_enabled, expected_lines, output_factory
+    ):
+        payload = output_factory()
+
+        @tool
+        def emit_large() -> str:
+            return payload
+
+        agent = Agent(
+            model=MockedModelProvider(
+                [
+                    {
+                        "role": "assistant",
+                        "content": [{"toolUse": {"toolUseId": "tu-big", "name": "emit_large", "input": {}}}],
+                    },
+                    {"role": "assistant", "content": [{"text": "done"}]},
+                ]
+            ),
+            tools=[emit_large],
+            callback_handler=None,
+            context_manager=ContextManager(
+                strategies=[Offload.truncate("tool_results").when(block_threshold=2_500)],
+                archive={"retrieval_tool": retrieval_tool_enabled},
+            ),
+        )
+
+        agent("run tool")
+
+        placeholder = agent.messages[2]["content"][0]["toolResult"]["content"][0]["text"]
+        assert f"1 block, {expected_lines}," in placeholder
+        assert placeholder.endswith(" [ref: tu-big]")
+        if retrieval_tool_enabled:
+            assert placeholder.endswith(f"\n\nUse {RETRIEVAL_TOOL_NAME} for more detail [ref: tu-big]")
+        else:
+            assert RETRIEVAL_TOOL_NAME not in placeholder
+
+    @pytest.mark.asyncio
+    async def test_message_level_marker_includes_retrieval_guidance_when_tool_is_mounted(self, archive):
+        messages = [
+            _text_message("user", "task", "m0"),
+            _text_message("assistant", "reply " * 20, "m1"),
+            _text_message("user", "follow-up", "m2"),
+            _text_message("assistant", "answer " * 20, "m3"),
+            _text_message("user", "current request", "m4"),
+        ]
+        context = make_context(messages, archive=archive, utilization=0.9)
+        context.agent.tool_names = [RETRIEVAL_TOOL_NAME]
+
+        await Offload.drop("*").when(context_utilization="50%").apply(context)
+
+        marker = _marker_of(messages)
+        reference = marker["offloaded"]["ref"]
+        assert marker["text"].endswith(f"\n\nUse {RETRIEVAL_TOOL_NAME} for more detail [ref: {reference}]")
