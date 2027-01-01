@@ -1,7 +1,11 @@
+import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
 import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath, URL } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { sessionRows } from '../../src/ui/chat/panel-state.js'
@@ -278,6 +282,65 @@ describe('session catalog', () => {
     } finally {
       await rm(directory, { recursive: true, force: true })
     }
+  })
+
+  it('keeps both names when two processes rename the session and its agent at the same time', async () => {
+    const directory = await temporaryDirectory()
+    const session = join(directory, 'shared')
+    const metadata = join(session, 'cli-session.json')
+    await mkdir(session)
+    await writeFile(metadata, JSON.stringify({ version: 1, name: 'Old session', agentName: 'Old agent' }))
+    const fixture = fileURLToPath(new URL('../fixtures/rename-session-process.mjs', import.meta.url))
+    const children = [
+      ['renameCurrent', 'Release planning'],
+      ['renameAgent', 'Reviewer'],
+    ].map(([method, name]) => {
+      const args = ['--import', 'tsx/esm', fixture, directory, 'shared', method!, name!]
+      const child = spawn(process.execPath, args, { stdio: ['pipe', 'pipe', 'inherit'] })
+      const closed = new Promise<unknown[]>((resolve) => {
+        child.once('error', (error) => resolve([error.message]))
+        child.once('close', (...exit) => resolve(exit))
+      })
+      const failed = closed.then((exit) => {
+        throw new Error(`The process of ${method} ended before it was ready: ${exit.join(', ')}`)
+      })
+      return { child, ready: Promise.race([once(child.stdout, 'data'), failed]), closed }
+    })
+    const kill = (): void => children.forEach(({ child }) => void child.kill('SIGKILL'))
+    const deadline = setTimeout(kill, 15_000)
+    try {
+      await Promise.all(children.map(({ ready }) => ready))
+      for (const { child } of children) child.stdin.write('rename\n')
+      expect(await Promise.all(children.map(({ closed }) => closed))).toEqual([
+        [0, null],
+        [0, null],
+      ])
+      expect(JSON.parse(await readFile(metadata, 'utf8'))).toEqual({
+        version: 1,
+        name: 'Release planning',
+        agentName: 'Reviewer',
+      })
+      expect(await readdir(session)).toEqual(['cli-session.json'])
+    } finally {
+      clearTimeout(deadline)
+      kill()
+      await Promise.all(children.map(({ closed }) => closed))
+    }
+  }, 30_000)
+
+  it('renames a session whose lock was left by a process that is gone', async () => {
+    const directory = await temporaryDirectory()
+    const gone = spawn(process.execPath, ['--version'], { stdio: 'ignore' })
+    await once(gone, 'close')
+    const lock = join(directory, 'left', 'cli-session.json.lock')
+    await mkdir(lock, { recursive: true })
+    await writeFile(join(lock, `${gone.pid}-${randomUUID()}`), '')
+    const host = { sessionId: 'left', sessionDirectory: directory }
+    const sessions = new FileSessionRuntime(host, directory, { workspace: directory })
+
+    await sessions.renameCurrent('Release planning')
+    expect(await sessions.resolve('left')).toMatchObject({ name: 'Release planning' })
+    expect(await readdir(join(directory, 'left'))).toEqual(['cli-session.json'])
   })
 
   it('registers directories concurrently without changing session storage or a malformed legacy catalog', async () => {

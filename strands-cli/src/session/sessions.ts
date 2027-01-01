@@ -2,7 +2,9 @@ import { type HarnessAgentOptions, type SessionConfig } from '@strands-agents/ha
 import { AfterInvocationEvent, SessionManager, type Agent } from '@strands-agents/sdk'
 import { promises as fs, type Stats } from 'node:fs'
 import { basename, join, posix, relative, resolve, win32 } from 'node:path'
+import { writePrivateFile } from '../config/harness-config.js'
 import { isMissingPathError } from '../paths.js'
+import { withProcessLock } from '../process-lock.js'
 import { errorMessage, graphemes, oneLine, sanitizeTerminalText } from '../terminal/text.js'
 import { isRecord } from '../values.js'
 import type { SessionRootCatalog } from './catalog.js'
@@ -110,7 +112,6 @@ const SESSION_REFERENCE_PREFIX = 'strands-session:'
 const SESSION_METADATA_FILE = 'cli-session.json'
 /** Has the folder that last used the session. `project/worker.py` writes it too. */
 const SESSION_FOLDER_FILE = 'cli-folder.json'
-const sessionNameWrites = new Map<string, Promise<void>>()
 export const DEFAULT_SESSION_DIR = './.agent/sessions'
 
 interface SessionInfo extends Partial<SessionMetadata> {
@@ -264,16 +265,7 @@ export class FileSessionRuntime implements ChatSessionRuntime {
       throw new Error(`${field === 'name' ? 'Session' : 'Agent'} names cannot be empty.`)
     }
     const directory = join(resolve(this._host.sessionDirectory), sessionId)
-    const writing = (sessionNameWrites.get(directory) ?? Promise.resolve()).then(() =>
-      writeSessionNames(directory, { [field]: normalizedName })
-    )
-    const pending = writing.catch(() => undefined)
-    sessionNameWrites.set(directory, pending)
-    try {
-      await writing
-    } finally {
-      if (sessionNameWrites.get(directory) === pending) sessionNameWrites.delete(directory)
-    }
+    await writeSessionNames(directory, { [field]: normalizedName })
     return {
       sessionId: sanitizeTerminalText(sessionId),
       name: normalizedName,
@@ -380,10 +372,16 @@ async function writeSessionNames(
   names: Pick<SessionNameDocument, 'name' | 'agentName'>
 ): Promise<void> {
   await fs.mkdir(sessionDirectory, { recursive: true })
-  const document = { ...(await readSessionNames(sessionDirectory)), ...names }
-  await fs.writeFile(join(sessionDirectory, SESSION_METADATA_FILE), `${JSON.stringify(document, null, 2)}\n`, {
-    mode: 0o600,
-  })
+  const path = join(sessionDirectory, SESSION_METADATA_FILE)
+  await withProcessLock(
+    `${path}.lock`,
+    async () => {
+      const document = { ...(await readSessionNames(sessionDirectory)), ...names }
+      await writePrivateFile(path, `${JSON.stringify(document, null, 2)}\n`)
+    },
+    (holders) =>
+      `Another strands process (${holders.join(', ')}) is still renaming this session. Try again when it finishes.`
+  )
 }
 
 /** The latest snapshot of each agent in a session, newest first. */
