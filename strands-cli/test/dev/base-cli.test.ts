@@ -164,13 +164,24 @@ describe('saveBaseCliChoices', () => {
     expect(await view()).toContain("effort: 'low'")
   })
 
-  it('shouldDropAModelModuleWhenDevPicksAnotherModel', async () => {
-    const { path, workspace } = await baseCli()
+  it.each([
+    ['shouldDropTheModelModuleWhenDevPicksAnotherModel', 'bedrock/next-model', false],
+    ['shouldKeepTheModelModuleWhenDevPicksTheSameModel', MODEL, true],
+  ])('%s', async (_name, model, kept) => {
+    const module = join(await temporaryDirectory(), 'model.mjs')
+    await writeFile(module, 'export const model = {}\n')
+    const modelModule = { kind: 'model', module, export: 'model' }
+    const { path, workspace } = await baseCli(
+      profileToml(
+        'Answer briefly.',
+        `modelModule = { kind = "model", module = ${JSON.stringify(module)}, export = "model" }`
+      )
+    )
+    expect((await snapshotOf(path)).profile.modelModule).toEqual(modelModule)
 
-    await saveBaseCliChoices(workspace, { model: 'bedrock/next-model' }, path)
+    await saveBaseCliChoices(workspace, { model }, path)
 
-    const { profile } = await snapshotOf(path)
-    expect([profile.model, profile.modelModule]).toEqual(['bedrock/next-model', null])
+    expect((await snapshotOf(path)).profile).toMatchObject({ model, modelModule: kept ? modelModule : null })
   })
 })
 
