@@ -10,8 +10,8 @@
   ],
   "devDependencies": {
     "husky": "^9.1.7",
-    "markdownlint-cli2": "^0.22.1",
-    "prettier": "^3.9.10"
+    "markdownlint-cli2": "^0.25.0",
+    "prettier": "^3.10.3"
   },
   "scripts": {
     "prepare": "husky",
