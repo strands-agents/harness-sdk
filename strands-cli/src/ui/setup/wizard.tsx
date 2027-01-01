@@ -1284,7 +1284,7 @@ function SetupWizardContent({
                 </>
               ) : (
                 <EditableText
-                  value={activeEditing?.value ?? (row.selectOptions ? row.description : '')}
+                  value={activeEditing?.value ?? (credential ? '' : row.description)}
                   cursor={activeEditing?.cursor ?? graphemes(activeEditing?.value ?? '').length}
                   width={Math.max(1, fieldWidth - (shortControl ? 0 : 4))}
                   active={Boolean(activeEditing)}

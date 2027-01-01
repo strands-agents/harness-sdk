@@ -49,4 +49,21 @@ describe('Python project environment', () => {
       await rm(root, { recursive: true, force: true })
     }
   })
+
+  it('hands an imported agent LITELLM_API_KEY when no LITELLM_BASE_URL is set', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'strands-python-env-'))
+    try {
+      vi.stubEnv('LITELLM_API_KEY', 'fake-litellm-key-0001')
+      vi.stubEnv('LITELLM_BASE_URL', undefined)
+      const project = { root, entrypoint: join(root, 'agent.py'), language: 'python' as const }
+
+      await expect(PythonBackend.open(project, CliConfigStore.memory())).rejects.toThrow('Captured Python spawn')
+
+      const environment = vi.mocked(spawn).mock.calls.at(-1)![2]!.env!
+      expect(environment.LITELLM_API_KEY).toBe('fake-litellm-key-0001')
+      expect(environment.LITELLM_BASE_URL).toBeUndefined()
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
 })

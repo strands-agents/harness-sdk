@@ -72,6 +72,39 @@ describe('ACP server', () => {
     }
   })
 
+  it('stops a built-in agent session on a litellm/ model when LITELLM_API_KEY has no LITELLM_BASE_URL', async () => {
+    vi.stubEnv('LITELLM_API_KEY', 'fake-litellm-key-0001')
+    vi.stubEnv('LITELLM_BASE_URL', undefined)
+    const fetch = vi.spyOn(globalThis, 'fetch')
+    const service = new AcpService({ model: 'litellm/test-model', session: false })
+    try {
+      await expect(service.newSession({ cwd: process.cwd(), mcpServers: [] })).rejects.toThrow(
+        'LITELLM_API_KEY is set, but LITELLM_BASE_URL is not.'
+      )
+      expect(fetch).not.toHaveBeenCalled()
+    } finally {
+      fetch.mockRestore()
+      await service.dispose()
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('leaves an imported agent session on a litellm/ model to the agent when no LITELLM_BASE_URL is set', async () => {
+    vi.stubEnv('LITELLM_API_KEY', 'fake-litellm-key-0001')
+    vi.stubEnv('LITELLM_BASE_URL', undefined)
+    const buildAgent = vi.fn(async () => new Agent({ printer: false }))
+    const service = new AcpService({ model: 'litellm/test-model', session: false }, { buildAgent })
+    try {
+      await service.newSession({ cwd: process.cwd(), mcpServers: [] })
+
+      expect(buildAgent).toHaveBeenCalledOnce()
+      expect(process.env.LITELLM_API_KEY).toBe('fake-litellm-key-0001')
+    } finally {
+      await service.dispose()
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('requests an agent per session and streams messages, reasoning, tools, usage, and media over ACP', async () => {
     let received: ContentBlockData[] | undefined
     const documents = [

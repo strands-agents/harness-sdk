@@ -17,6 +17,7 @@ import {
   type ProviderEnvironmentKey,
 } from '../../config/store.js'
 import { type AwsConfigurationDiscovery, type LiteLlmDiscovery, type OllamaDiscovery } from '../../model/discovery.js'
+import { liteLlmBaseUrl } from '../../model/environment.js'
 import { effortOptions, profileEffort, effortDisplayLabel, effortForModel } from '../../model/selection.js'
 import {
   builtinToolChoices,
@@ -37,6 +38,7 @@ import {
   credentialSetupDescription,
   effectiveProviderEnvironment,
   exaWebSearchActive,
+  liteLlmSetupFields,
   providerAssessment,
   providerSelectOptions,
   sourceLabel,
@@ -227,8 +229,8 @@ export function rowsForStep(
       }
     })
     const fields =
-      selectedProvider === 'litellm' && !liteLlmDiscovery?.authenticationRequired
-        ? []
+      selectedProvider === 'litellm'
+        ? liteLlmSetupFields(environment, liteLlmDiscovery)
         : PROVIDERS[selectedProvider].fields.filter(
             (field) => field.key === 'AWS_PROFILE' || !readyProviders.includes(selectedProvider)
           )
@@ -241,7 +243,8 @@ export function rowsForStep(
         const rejectedLiteLlmKey =
           selectedProvider === 'litellm' &&
           field.key === 'LITELLM_API_KEY' &&
-          liteLlmDiscovery?.authenticationRequired === true
+          liteLlmDiscovery?.authenticationRequired === true &&
+          liteLlmBaseUrl(environment) !== undefined
         const rejectedCredential = rejectedLiteLlmKey || (selectedProvider === credentialRejectedProvider && credential)
         const validatingCredential = selectedProvider === credentialValidationProvider && credential
         const editable = !credential || !detected || rejectedCredential
@@ -267,7 +270,7 @@ export function rowsForStep(
           field: field.key,
           ...(selectOptions ? { selectOptions } : {}),
           activate: editable
-            ? edit(field.key, configured ?? (rejectedCredential ? '' : (detected?.value ?? '')))
+            ? edit(field.key, configured ?? (rejectedCredential ? '' : detected?.value || field.suggestion || ''))
             : noop,
         }
       })

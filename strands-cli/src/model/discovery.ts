@@ -9,7 +9,7 @@ import type { ProviderId } from '../config/store.js'
 import { sanitizeTerminalText } from '../terminal/text.js'
 import { isRecord } from '../values.js'
 import { awsClientConfiguration, listBedrockModels, MODEL_DISCOVERY_TIMEOUT_MS } from './bedrock.js'
-import type { DetectedProviderEnvironment } from './environment.js'
+import { liteLlmBaseUrl, LITELLM_DEFAULT_BASE_URL, type DetectedProviderEnvironment } from './environment.js'
 import { modelDisplayName } from './metadata.js'
 
 export { discoverAwsConfiguration, type AwsConfigurationDiscovery } from './aws-config.js'
@@ -70,15 +70,21 @@ export async function discoverOllama(host: string): Promise<OllamaDiscovery> {
   }
 }
 
+/** `LITELLM_API_KEY` goes only to an address set in `LITELLM_BASE_URL`; the default address is asked without it. */
+function liteLlmEndpoint(environment: DetectedProviderEnvironment): { baseUrl: string; apiKey: string | undefined } {
+  const baseUrl = liteLlmBaseUrl(environment)
+  return baseUrl
+    ? { baseUrl, apiKey: environment.LITELLM_API_KEY?.value }
+    : { baseUrl: LITELLM_DEFAULT_BASE_URL, apiKey: undefined }
+}
+
 export async function discoverLiteLlm(environment: DetectedProviderEnvironment): Promise<LiteLlmDiscovery> {
-  const baseUrl = environment.LITELLM_BASE_URL?.value ?? 'http://127.0.0.1:4000'
-  const root = baseUrl.trim().replace(/\/+$/u, '')
+  const { baseUrl, apiKey } = liteLlmEndpoint(environment)
+  const root = baseUrl.replace(/\/+$/u, '')
   let response: globalThis.Response
   try {
     response = await globalThis.fetch(`${root.endsWith('/v1') ? root : `${root}/v1`}/models`, {
-      headers: environment.LITELLM_API_KEY?.value
-        ? { authorization: `Bearer ${environment.LITELLM_API_KEY.value}` }
-        : {},
+      headers: apiKey ? { authorization: `Bearer ${apiKey}` } : {},
       signal: AbortSignal.timeout(1_000),
     })
   } catch {
@@ -276,11 +282,10 @@ async function listProviderModels(
       }
       return discovery.models.map((id) => ({ id, name: modelDisplayName(id) }))
     }
-    case 'litellm':
-      return listOpenAiCompatibleModels(
-        environment.LITELLM_BASE_URL?.value ?? 'http://127.0.0.1:4000',
-        environment.LITELLM_API_KEY?.value
-      )
+    case 'litellm': {
+      const { baseUrl, apiKey } = liteLlmEndpoint(environment)
+      return listOpenAiCompatibleModels(baseUrl, apiKey)
+    }
   }
 }
 

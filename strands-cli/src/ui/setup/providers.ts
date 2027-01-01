@@ -22,6 +22,7 @@ import {
   type ProviderModelDiscovery,
 } from '../../model/discovery.js'
 import { webSearchFallback, withoutProfileTool } from '../../agent/tools.js'
+import { liteLlmBaseUrl, LITELLM_DEFAULT_BASE_URL } from '../../model/environment.js'
 import { missingProviderPackage } from '../../model/packages.js'
 import { effortForModel, profileEffort } from '../../model/selection.js'
 import { type SelectOption, type SetupDraft } from './steps.js'
@@ -45,6 +46,8 @@ interface ProviderField {
   label: string
   placeholder: string
   selector?: 'aws-region' | 'aws-profile'
+  /** The text an edit starts from when the field has no value yet. */
+  suggestion?: string
 }
 
 const AWS_FIELDS: readonly ProviderField[] = [
@@ -52,6 +55,36 @@ const AWS_FIELDS: readonly ProviderField[] = [
   providerField('AWS_PROFILE', 'AWS profile', 'Default credential chain', 'aws-profile'),
   providerField('AWS_BEARER_TOKEN_BEDROCK', 'Bedrock API token', 'Set AWS_BEARER_TOKEN_BEDROCK'),
 ]
+
+const LITELLM_KEY_FIELD = providerField('LITELLM_API_KEY', 'Enter API Key', 'Enter API key')
+const LITELLM_ADDRESS_FIELD: ProviderField = {
+  ...providerField('LITELLM_BASE_URL', 'Proxy address', LITELLM_DEFAULT_BASE_URL),
+  suggestion: LITELLM_DEFAULT_BASE_URL,
+}
+
+/** A key is used only with an address set in `LITELLM_BASE_URL`, so a proxy found at the default one has to be confirmed. */
+function liteLlmAddressUnconfirmed(environment: DetectedProviderEnvironment, discovery: LiteLlmDiscovery): boolean {
+  const keyInUse = discovery.authenticationRequired || Boolean(environment.LITELLM_API_KEY?.value)
+  return discovery.reachable && keyInUse && !liteLlmBaseUrl(environment)
+}
+
+/**
+ * The key is asked for when the proxy wants one. The address is asked for when a key is or will be used and no
+ * address is set, and when the address saved by setup does not answer.
+ */
+export function liteLlmSetupFields(
+  environment: DetectedProviderEnvironment,
+  discovery: LiteLlmDiscovery | undefined
+): readonly ProviderField[] {
+  if (!discovery) {
+    return []
+  }
+  const savedAddressFailed = !discovery.reachable && environment.LITELLM_BASE_URL?.source === 'config'
+  return [
+    ...(discovery.authenticationRequired ? [LITELLM_KEY_FIELD] : []),
+    ...(savedAddressFailed || liteLlmAddressUnconfirmed(environment, discovery) ? [LITELLM_ADDRESS_FIELD] : []),
+  ]
+}
 
 export const PROVIDERS: Readonly<
   Record<
@@ -80,7 +113,7 @@ export const PROVIDERS: Readonly<
     fields: [],
   },
   litellm: {
-    fields: [providerField('LITELLM_API_KEY', 'Enter API Key', 'Enter API key')],
+    fields: [LITELLM_KEY_FIELD],
   },
 }
 
@@ -285,17 +318,19 @@ New shell exports require restarting strands.`,
           : 'Start the LiteLLM proxy on localhost:4000, then choose Refresh.',
       }
     }
-    if (litellm.authenticationRequired) {
+    if (litellm.authenticationRequired || liteLlmAddressUnconfirmed(environment, litellm)) {
       return {
         description: 'Setup incomplete',
         status: 'warning',
         facts: [
           { label: 'LiteLLM', value: 'Found', status: 'success' },
-          { label: 'Models', value: 'Authentication required', status: 'warning' },
+          {
+            label: 'Models',
+            value: litellm.authenticationRequired ? 'Authentication required' : 'Address not confirmed',
+            status: 'warning',
+          },
         ],
-        warning: environment.LITELLM_API_KEY
-          ? 'Update LITELLM_API_KEY below, then choose Refresh.'
-          : 'Enter LITELLM_API_KEY below, then choose Refresh.',
+        warning: liteLlmAuthenticationWarning(environment),
       }
     }
     if (litellm.status !== undefined && (litellm.status < 200 || litellm.status >= 300)) {
@@ -438,6 +473,16 @@ function shellProfileHint(shell = process.env.SHELL): string {
     return '~/.config/fish/config.fish'
   }
   return 'your shell profile'
+}
+
+function liteLlmAuthenticationWarning(environment: DetectedProviderEnvironment): string {
+  const key = Boolean(environment.LITELLM_API_KEY?.value)
+  if (liteLlmBaseUrl(environment)) {
+    return `${key ? 'Update' : 'Enter'} LITELLM_API_KEY below, then choose Refresh.`
+  }
+  return key
+    ? 'Confirm the proxy address below to use LITELLM_API_KEY with it.'
+    : 'Enter LITELLM_API_KEY and confirm the proxy address below.'
 }
 
 function selectOptions(

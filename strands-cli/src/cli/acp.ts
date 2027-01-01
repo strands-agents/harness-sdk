@@ -9,6 +9,7 @@ import { hasReadyBackgroundResults, interactiveBackgroundTasks, readBackgroundTa
 import { projectAgentEvent, projectAgentResult } from '../agent/events.js'
 import { loadMcp } from '../agent/mcp.js'
 import { requireBedrockRegion } from '../model/aws-config.js'
+import { requireLiteLlmAddress } from '../model/environment.js'
 import { HARNESS_VERSION, readCliVersion } from '../package-version.js'
 import {
   AGENT_DEFINITION_META_KEY,
@@ -217,6 +218,7 @@ export class AcpService {
         ...(options.backgroundUpdates ? { backgroundTasks: interactiveBackgroundTasks(this._agentOptions) } : {}),
       }
       requireBedrockRegion(agentOptions.model)
+      if (this._buildAgent === createHarness) requireLiteLlmAddress(agentOptions)
       agent = await this._buildAgent(agentOptions)
       this._assertOpen()
       if (options.resume && agent.sessionManager?.sessionId !== sessionId) {

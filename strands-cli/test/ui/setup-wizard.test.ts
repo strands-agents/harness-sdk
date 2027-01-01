@@ -1673,14 +1673,19 @@ describe('setup presentation', () => {
     }
   })
 
-  it('asks for a LiteLLM key only when the detected proxy requires one', async () => {
+  it('asks for a LiteLLM key and then the proxy address when the default proxy requires a key', async () => {
     vi.stubEnv('LITELLM_API_KEY', undefined)
-    vi.mocked(discoverLiteLlm).mockResolvedValue({
-      reachable: true,
-      authenticationRequired: true,
-      models: [],
-      status: 401,
-    })
+    vi.stubEnv('LITELLM_BASE_URL', undefined)
+    vi.mocked(discoverLiteLlm).mockImplementation(async (environment) =>
+      environment.LITELLM_BASE_URL && environment.LITELLM_API_KEY
+        ? {
+            reachable: true,
+            authenticationRequired: false,
+            models: [{ id: 'model-alpha', name: 'Alpha' }],
+            status: 200,
+          }
+        : { reachable: true, authenticationRequired: true, models: [], status: 401 }
+    )
     const input = ttyInput()
     const output = ttyOutput(100, 30)
     let frame = ''
@@ -1716,14 +1721,100 @@ describe('setup presentation', () => {
       await vi.waitFor(() =>
         expect(setupPanelText(frame, 'Connection status')).toContain('Models:Authenticationrequired')
       )
-      expect(setupPanelText(frame, 'Connection status')).toContain('EnterLITELLM_API_KEYbelow,thenchooseRefresh.')
+      expect(setupPanelText(frame, 'Connection status')).toContain(
+        'EnterLITELLM_API_KEYandconfirmtheproxyaddressbelow.'
+      )
       expect(frame).toContain('Click to enter text')
-      expect(frame).not.toContain('Base URL')
+      expect(frame).toContain('Proxy address')
 
       await press('\r')
-      await press('proxy-secret')
-      expect(frame).not.toContain('proxy-secret')
-      expect(frame).toContain('••••••••••••')
+      await press('fake-litellm-key-0001')
+      expect(frame).not.toContain('fake-litellm-key-0001')
+      expect(frame).toContain('•••••••••••••••••••••')
+      await press('\r')
+      await vi.waitFor(() =>
+        expect(setupPanelText(frame, 'Connection status')).toContain(
+          'ConfirmtheproxyaddressbelowtouseLITELLM_API_KEYwithit.'
+        )
+      )
+      await press('\u001b[B')
+      await press('\r')
+      await press('\r')
+      await vi.waitFor(() => expect(setupPanelText(frame, 'Models')).toContain('Alpha'))
+      expect(vi.mocked(discoverLiteLlm).mock.lastCall?.[0]).toMatchObject({
+        LITELLM_API_KEY: { value: 'fake-litellm-key-0001', source: 'session' },
+        LITELLM_BASE_URL: { value: 'http://127.0.0.1:4000', source: 'config' },
+      })
+    } finally {
+      instance.unmount()
+      await instance.waitUntilExit()
+      vi.mocked(discoverLiteLlm)
+        .mockReset()
+        .mockResolvedValue({ reachable: false, authenticationRequired: false, models: [] })
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('uses a LiteLLM key with the proxy address once it is confirmed', async () => {
+    vi.stubEnv('LITELLM_API_KEY', 'fake-litellm-key-0001')
+    vi.stubEnv('LITELLM_BASE_URL', undefined)
+    vi.mocked(discoverLiteLlm).mockImplementation(async (environment) =>
+      environment.LITELLM_BASE_URL
+        ? {
+            reachable: true,
+            authenticationRequired: false,
+            models: [{ id: 'model-alpha', name: 'Alpha' }],
+            status: 200,
+          }
+        : { reachable: true, authenticationRequired: true, models: [], status: 401 }
+    )
+    const input = ttyInput()
+    const output = ttyOutput(100, 30)
+    let frame = ''
+    output.on('data', (chunk: Buffer) => {
+      if (chunk.toString().includes('\n')) {
+        frame = sanitizeTerminalText(chunk.toString())
+      }
+    })
+    const instance = render(
+      createElement(SetupWizard, {
+        config: CliConfigStore.memory({}, { animations: false }),
+        onComplete: () => {},
+      }),
+      {
+        stdin: input,
+        stdout: output,
+        stderr: output,
+        interactive: true,
+        debug: true,
+        incrementalRendering: false,
+        patchConsole: false,
+        exitOnCtrlC: false,
+      }
+    )
+    const press = async (key: string): Promise<void> => {
+      input.push(key)
+      await instance.waitUntilRenderFlush()
+    }
+    try {
+      await instance.waitUntilRenderFlush()
+      await press('\r')
+      for (let index = 0; index < 6; index++) await press('\u001b[B')
+      await vi.waitFor(() =>
+        expect(setupPanelText(frame, 'Connection status')).toContain(
+          'ConfirmtheproxyaddressbelowtouseLITELLM_API_KEYwithit.'
+        )
+      )
+      expect(frame).toContain('Proxy address')
+      expect(frame).toContain('http://127.0.0.1:4000')
+      expect(frame).not.toContain('fake-litellm-key-0001')
+      await press('\r')
+      await press('\r')
+      await vi.waitFor(() => expect(setupPanelText(frame, 'Models')).toContain('Alpha'))
+      expect(vi.mocked(discoverLiteLlm).mock.lastCall?.[0]).toMatchObject({
+        LITELLM_API_KEY: { value: 'fake-litellm-key-0001' },
+        LITELLM_BASE_URL: { value: 'http://127.0.0.1:4000', source: 'config' },
+      })
     } finally {
       instance.unmount()
       await instance.waitUntilExit()
