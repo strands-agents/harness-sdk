@@ -134,6 +134,12 @@ class ContextManager(Plugin):
         self._strategies: list[ContextStrategy] = [*user_strategies, EmergencyTruncateStrategy()]
 
         archive_obj: ArchiveConfig | None = archive if isinstance(archive, dict) else None
+        self._max_result_tokens: int | None = None
+        if archive_obj and "max_result_tokens" in archive_obj:
+            budget = archive_obj["max_result_tokens"]
+            if type(budget) is not int or budget <= 0:
+                raise ValueError("max_result_tokens must be a positive integer")
+            self._max_result_tokens = budget
         self._archive_disabled = archive is False
         self._archive_explicit_storage: Storage | None = archive_obj.get("storage") if archive_obj else None
         self._enable_retrieval_tool: bool = archive is not False and (
@@ -410,7 +416,7 @@ class ContextManager(Plugin):
 
         tools: list[AgentTool] = []
         if archive is not None and self._enable_retrieval_tool:
-            tools.append(_create_retrieval_tool(archive))
+            tools.append(_create_retrieval_tool(archive, max_result_tokens=self._max_result_tokens))
 
         state = _AgentContextState(archive=archive, tools=tools)
         self._agent_state[agent] = state

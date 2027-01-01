@@ -252,6 +252,9 @@ Use the matching migration path as a starting point:
 | `NullConversationManager()`                                    | `context_manager=False`                                                                                     |
 | `context_manager="auto"`                                       | Unchanged                                                                                                   |
 
+To keep the same limit on each `retrieve_context` result, also pass
+`archive={"max_result_tokens": 2500}` to `ContextManager`.
+
 </Tab>
 <Tab label="TypeScript">
 

@@ -129,6 +129,29 @@ class TestContextManagerToolRegistration:
 
         assert [tool.tool_name for tool in manager._tools_for(agent)] == [RETRIEVAL_TOOL_NAME]
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "config, limit", [({}, 40_000), ({"max_result_tokens": 5}, 20), ({"max_result_tokens": 30_000}, 120_000)]
+    )
+    async def test_retrieval_tool_respects_archive_budget(self, storage, config, limit):
+        """The mounted tool uses the configured limit for large reads (issue #7554)."""
+        manager = ContextManager(archive={"storage": storage, **config})
+        agent = make_agent()
+        manager.init_agent(agent)
+        text = "x" * 40_001
+        await manager.archive.store_message(_text_message("user", text, "t1"))
+
+        (tool,) = manager._tools_for(agent)
+        result = await tool._tool_func({"toolUseId": "t1", "input": {"reference": "t1_0"}})
+
+        expected = text if len(text) <= limit else text[:limit] + "\n\n[truncated]"
+        assert result["content"] == [{"text": expected}]
+
+    @pytest.mark.parametrize("budget", [None, True, False, 0, -1, 1.5, "100"])
+    def test_rejects_invalid_retrieval_budget(self, budget):
+        with pytest.raises(ValueError, match="max_result_tokens"):
+            ContextManager(archive={"max_result_tokens": budget})
+
     def test_provides_no_retrieval_tool_when_the_archive_is_disabled(self, storage):
         manager = ContextManager(archive=False)
         agent = make_agent()
