@@ -181,9 +181,11 @@ interface OptionValue extends Span {
   open: string
   /** The string that the option is, or that the constant it names is. */
   text?: SourceText | undefined
+  /** The path of the file that the option reads, when the source names it in the same expression. */
+  file?: string | undefined
 }
 
-type OptionShape = Omit<OptionValue, 'start' | 'end' | 'text'>
+type OptionShape = Omit<OptionValue, 'start' | 'end' | 'text' | 'file'>
 
 const CODE: OptionShape = { literal: undefined, value: { kind: 'code' }, parts: [], open: '' }
 
@@ -398,6 +400,24 @@ const buildsTheAgent = (call: CallExpression, ts: typeof import('typescript')): 
   )
 }
 
+const agentFromAnotherFile = (entry: string): AgentOptionsNotEditable =>
+  new AgentOptionsNotEditable(`${entry} takes its agent from another file. Change it there yourself.`)
+
+const importsTheAgent = (file: SourceFile, ts: typeof import('typescript')): boolean =>
+  file.statements.some((statement) => {
+    const bindings = ts.isImportDeclaration(statement)
+      ? statement.importClause?.namedBindings
+      : ts.isExportDeclaration(statement) && statement.moduleSpecifier
+        ? statement.exportClause
+        : undefined
+    return (
+      (ts.isImportDeclaration(statement) && statement.importClause?.name?.text === 'agent') ||
+      (bindings !== undefined &&
+        (ts.isNamedImports(bindings) || ts.isNamedExports(bindings)) &&
+        bindings.elements.some(({ name }) => name.text === 'agent'))
+    )
+  })
+
 const typescriptCall = async (source: string, entry: string, ofAgent: boolean): Promise<OptionCall> => {
   const { ts, file, calls: all } = await harnessCalls(source, entry)
   const calls = ofAgent && all.length > 1 ? all.filter((call) => buildsTheAgent(call, ts)) : all
@@ -405,6 +425,7 @@ const typescriptCall = async (source: string, entry: string, ofAgent: boolean): 
     throw new AgentOptionsNotEditable(
       all.length ? `${entry} calls createHarness more than once.` : `${entry} does not call createHarness.`
     )
+  if (importsTheAgent(file, ts)) throw agentFromAnotherFile(entry)
   const object = calls[0]!.arguments.length === 1 ? calls[0]!.arguments[0] : undefined
   if (!object || !ts.isObjectLiteralExpression(object))
     throw new AgentOptionsNotEditable(`${entry} passes createHarness options that are not an object literal.`)
@@ -494,14 +515,23 @@ def string_of(node, seen=()):
         return string_of(node.func.value, seen)
     value = literal_text(node)
     return None if value is None or has_comment(node) else dict(span(node), value=value)
+def file_of(node):
+    if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+        return None
+    method, opened = node.func.attr, node.func.value
+    if method == 'strip' and not node.args:
+        return file_of(opened)
+    reads = method in ('read', 'read_text') and isinstance(opened, ast.Call) and name_of(opened.func) in ('open', 'Path')
+    return text(opened.args[0]) if reads and len(opened.args) > 0 else None
 agents = [value for name, value in assigned(tree.body) if name == 'agent']
+imports = [alias.asname or alias.name for node in tree.body if isinstance(node, (ast.Import, ast.ImportFrom)) for alias in node.names]
 calls = []
 for node in harness_calls:
     keywords = []
     for keyword in node.keywords:
-        keywords.append(dict(span(keyword.value), name=keyword.arg, literal=text(keyword.value), value=describe(keyword.value), text=string_of(keyword.value)))
+        keywords.append(dict(span(keyword.value), name=keyword.arg, literal=text(keyword.value), value=describe(keyword.value), text=string_of(keyword.value), file=file_of(keyword.value)))
     calls.append({'agent': node in agents, 'open': span(node.func)['end'], 'end': span(node)['end'], 'arguments': [span(argument) for argument in node.args], 'keywords': keywords})
-print(json.dumps({'calls': calls}))
+print(json.dumps({'calls': calls, 'imported': 'agent' in imports and not agents}))
 `
 
 type PythonValue =
@@ -514,12 +544,19 @@ type PythonValue =
   | { kind: 'code' }
 
 interface PythonLocation {
+  imported?: boolean
   calls?: {
     agent: boolean
     open: number
     end: number
     arguments: Span[]
-    keywords: (Span & { name: string | null; literal: string | null; value: PythonValue; text: SourceText | null })[]
+    keywords: (Span & {
+      name: string | null
+      literal: string | null
+      value: PythonValue
+      text: SourceText | null
+      file: string | null
+    })[]
   }[]
 }
 
@@ -581,6 +618,7 @@ const pythonCall = async (
     throw new AgentOptionsNotEditable(
       all.length ? `${entry} calls create_harness more than once.` : `${entry} does not call create_harness.`
     )
+  if (location.imported) throw agentFromAnotherFile(entry)
   const call = calls[0]!
   const values = new Map<string, OptionValue>()
   for (const keyword of call.keywords) {
@@ -590,6 +628,7 @@ const pythonCall = async (
       end: keyword.end,
       ...pythonShape(source, keyword.value, keyword.literal),
       text: keyword.text ?? undefined,
+      file: keyword.file ?? undefined,
     })
   }
   const close = call.end - 1
@@ -641,9 +680,18 @@ const optionCall = (workspace: AgentWorkspace, source: string, ofAgent = false):
     ? pythonCall(source, entryOf(workspace), projectPython(workspace.root), ofAgent)
     : typescriptCall(source, entryOf(workspace), ofAgent)
 
-/** The string in the agent file that the instructions of its agent really are, if there is one. */
-export const findInstructions = async (workspace: AgentWorkspace, source: string): Promise<SourceText | undefined> =>
-  (await optionCall(workspace, source, true)).values.get('instructions')?.text
+/** Where the instructions of the agent come from: a string in the agent file, or a file that it reads. */
+export const findInstructions = async (
+  workspace: AgentWorkspace,
+  source: string
+): Promise<Pick<OptionValue, 'text' | 'file'>> => {
+  try {
+    return (await optionCall(workspace, source, true)).values.get('instructions') ?? {}
+  } catch (error) {
+    if (error instanceof AgentOptionsNotEditable) return {}
+    throw error
+  }
+}
 
 export const readAgentModel = async (workspace: AgentWorkspace): Promise<string | undefined> => {
   const options = await readAgentOptions(workspace)

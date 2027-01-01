@@ -4,7 +4,6 @@ import { extname, join, relative, resolve } from 'node:path'
 import { isRecord } from '../../../values.js'
 import {
   agentOptionEditsProblem,
-  AgentOptionsNotEditable,
   editAgentOptions,
   findInstructions,
   type AgentOptionEdit,
@@ -34,13 +33,7 @@ interface Literal {
   readonly prefix: string
 }
 
-interface NoMatch {
-  readonly unavailable: string
-  /** The agent's instructions are a string in its own file, so they come from no other file. */
-  readonly inEntrypoint?: boolean
-}
-
-type Match = { readonly rewrite: (after: string) => string } | NoMatch
+type Match = { readonly rewrite: (after: string) => string } | { readonly unavailable: string }
 
 type Matcher = (content: string) => Match | Promise<Match>
 
@@ -136,25 +129,16 @@ const rewriteText = (
   return content.slice(0, start) + written + content.slice(end)
 }
 
-const instructionsText = async (workspace: AgentWorkspace, source: string): Promise<SourceText | undefined> => {
-  try {
-    return await findInstructions(workspace, source)
-  } catch (error) {
-    if (error instanceof AgentOptionsNotEditable) return undefined
-    throw error
-  }
-}
-
 const instructionsMatcher =
   (workspace: AgentWorkspace, before: string): Matcher =>
   async (content) => {
     const entry = relative(workspace.root, workspace.entrypoint)
     const paste = `Paste the new instructions into ${entry} yourself`
-    const found = await instructionsText(workspace, content)
+    const { text: found } = await findInstructions(workspace, content)
     const count = found ? occurrences(found.value, before) : 0
     if (found && count === 1) return { rewrite: (after): string => rewriteText(entry, content, found, before, after) }
     const reason = count > 1 ? `the old text is there ${count} times.` : 'the old text is not a plain string there.'
-    return { unavailable: `${paste}; ${reason}`, inEntrypoint: found !== undefined }
+    return { unavailable: `${paste}; ${reason}` }
   }
 
 const textFileMatcher =
@@ -178,7 +162,7 @@ const rewriteFile = async (root: string, file: string, matcher: Matcher, after: 
 
 const located = async (root: string, file: string, matcher: Matcher): Promise<EvalsEditLocation> => {
   const match = await matcher(await readFile(file, 'utf8'))
-  if ('unavailable' in match) return { unavailable: match.unavailable }
+  if ('unavailable' in match) return match
   return { target: relative(root, file), write: (text) => rewriteFile(root, file, matcher, text) }
 }
 
@@ -257,19 +241,18 @@ export const locateEvalsEdit = async ({
   const entry = relative(root, entrypoint)
   if (!before.trim()) return addInstructions(workspace, after)
   const files = await filesHolding(root, before)
-  const names = files.map((path) => relative(root, path))
   const source = await readFile(entrypoint, 'utf8')
-  const matcher = instructionsMatcher(workspace, before)
-  const match = await matcher(source)
-  const writable = 'rewrite' in match
-  const [only] = files
-  const oneFile = only !== undefined && files.length === 1
-  if (oneFile && (writable || source.includes(before)))
+  const { file: named } = await findInstructions(workspace, source)
+  const path = named && resolve(root, named)
+  if (path && files.includes(path)) return located(root, path, textFileMatcher(relative(root, path), before))
+  const names = files.map((held) => relative(root, held))
+  const inEntrypoint = await located(root, entrypoint, instructionsMatcher(workspace, before))
+  const writable = 'write' in inEntrypoint
+  if (files.length === 1 && (writable || source.includes(before)))
     return {
       unavailable: `The old instructions are in ${names[0]} and in ${entry}. Paste the new instructions into the one the agent reads yourself.`,
     }
-  if (writable || match.inEntrypoint || files.length === 0) return located(root, entrypoint, matcher)
-  if (oneFile) return located(root, only, textFileMatcher(relative(root, only), before))
+  if (writable || files.length < 2) return inEntrypoint
   return {
     unavailable: `The old instructions are in ${files.length} files (${names.join(', ')}). Paste the new instructions into the one the agent reads yourself.`,
   }

@@ -566,6 +566,44 @@ describe('the instructions that an optimization changes', () => {
     expect(await locate(root, 'agent.ts', OLD)).toHaveProperty('unavailable')
   })
 
+  it('shouldNotChangeATextFileWhenTheAgentComputesTheSameText', async () => {
+    const source = `export const agent = await createHarness({ instructions: ['Answer in', ' one word.'].join('') })\n`
+    const root = await project({ 'agent.ts': source, 'notes.md': OLD })
+
+    expect(await locate(root, 'agent.ts', OLD)).toEqual({
+      unavailable: 'Paste the new instructions into agent.ts yourself; the old text is not a plain string there.',
+    })
+
+    expect(await read(root, 'agent.ts')).toBe(source)
+    expect(await read(root, 'notes.md')).toBe(OLD)
+  })
+
+  it.each([
+    ['agent.ts', `export { agent } from './actual.js'\nexport const unused = () => createHarness({ OPTION })\n`],
+    [
+      'agent.ts',
+      `import { agent } from './actual.js'\nconst unused = () => createHarness({ OPTION })\nexport { agent }\n`,
+    ],
+    ['agent.py', `from actual import agent\ndef unused():\n    return create_harness(OPTION)\n`],
+  ])('shouldBeLeftToTheUserWhen%sTakesItsAgentFromAnotherFile', async (file, source) => {
+    const option = file === 'agent.py' ? `instructions="${OLD}"` : `instructions: '${OLD}'`
+    const holding = await project({ [file]: source.replace('OPTION', option) })
+    const without = await project({ [file]: source.replace('OPTION', '') })
+
+    expect(await locate(holding, file, OLD)).toHaveProperty('unavailable')
+    expect(await locate(without, file, '', NEXT)).toHaveProperty('unavailable')
+  })
+
+  it('shouldReachTheAgentWhenAFactoryOfTheFileBuildsIt', async () => {
+    const root = await project({
+      'agent.ts': `const build = async () => createHarness({ instructions: '${OLD}' })\nexport const agent = await build()\n`,
+    })
+
+    await target(await locate(root, 'agent.ts', OLD)).write(NEXT)
+
+    expect(await read(root, 'agent.ts')).toContain(`instructions: '${NEXT}'`)
+  })
+
   it('shouldNotChangeATextFileWhenTheAgentHoldsOtherInstructionsItself', async () => {
     const root = await project({
       'agent.ts': `export const agent = await createHarness({ instructions: 'Be kind.' })\n`,
@@ -576,6 +614,32 @@ describe('the instructions that an optimization changes', () => {
   })
 
   describe.skipIf(!existsSync(pythonExecutable))('in Python', () => {
+    it('shouldChangeTheFileThatTheAgentReadsWhenAnotherOneHoldsTheSameText', async () => {
+      const root = await project({
+        'agent.py': 'agent = create_harness(instructions=open("./prompt.md", encoding="utf-8").read().strip())\n',
+        'prompt.md': OLD,
+        'notes.md': OLD,
+      })
+
+      await target(await locate(root, 'agent.py', OLD)).write(NEXT)
+
+      expect(await read(root, 'prompt.md')).toBe(NEXT)
+      expect(await read(root, 'notes.md')).toBe(OLD)
+    })
+
+    it.each([
+      ['another file', 'open("other.md").read()'],
+      ['no file, only its name', '"notes.md".replace("notes.md", "Answer in " + "one word.")'],
+      ['a file through a helper', 'load("notes.md")'],
+    ])('shouldNotChangeATextFileWhenTheAgentReads %s', async (_case, option) => {
+      const root = await project({
+        'agent.py': `agent = create_harness(instructions=${option})\n`,
+        'notes.md': `${OLD}\n`,
+      })
+
+      expect(await locate(root, 'agent.py', OLD)).toHaveProperty('unavailable')
+    })
+
     it.each([
       ['a constant', `PROMPT = """${OLD}"""\nagent = create_harness(instructions=PROMPT)\n`],
       ['a constant with a type', `PROMPT: str = "${OLD}"\nagent = create_harness(instructions=PROMPT)\n`],

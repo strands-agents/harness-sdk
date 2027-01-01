@@ -56,6 +56,14 @@ import {
   sessionsFor,
 } from '../../../fixtures/evals-sessions.js'
 
+// The interpreter of the fixture project is a plain file, so Python of this computer reads the agent's instructions.
+vi.mock('../../../../src/dev/agent-options.js', async (load) => {
+  const options = await load<typeof import('../../../../src/dev/agent-options.js')>()
+  const findInstructions: typeof options.findInstructions = (workspace, source) =>
+    options.findInstructions({ ...workspace, root: join(workspace.root, 'no-environment') }, source)
+  return { ...options, findInstructions }
+})
+
 // What a write of the instructions waits for, so that a test can hold it.
 const writing = vi.hoisted(() => ({ gate: vi.fn(async (): Promise<void> => undefined) }))
 
