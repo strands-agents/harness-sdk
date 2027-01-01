@@ -1,0 +1,8 @@
+name: "Roam Virtual Office"
+description: Give Strands agents the meetings, transcripts, chat, recordings, and calendar in your Roam virtual office through its hosted MCP server.
+integrationType: tool
+languages:
+  python: {}
+github: https://github.com/WonderInventions/roam-plugins
+docsUrl: https://github.com/WonderInventions/roam-plugins/tree/main/strands
+addedDate: 2026-12-25
