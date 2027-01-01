@@ -6,7 +6,7 @@ import { parse, stringify } from 'smol-toml'
 
 import { applyProviderEnvironmentValues, SETUP_VERSION, CliConfigStore } from '../../src/config/store.js'
 import { readProjectArchive } from '../../src/project/archive.js'
-import { exportSavedAgent } from '../../src/project/export.js'
+import { exportAgentProject } from '../../src/project/export.js'
 import { awsClientConfiguration } from '../../src/model/bedrock.js'
 import { configurationFromStore } from '../../src/agent/configuration.js'
 import type { ConfigLayer } from '../../src/config/store.js'
@@ -404,8 +404,15 @@ describe('CliConfigStore', () => {
         profile: { instructions: 'Review carefully.', model: 'bedrock/updated-model', effort: 'low' },
       })
       expect(edited.snapshot().profile).not.toHaveProperty('profileBaseDir')
-      const exported = await exportSavedAgent(edited.snapshot(), 'typescript', join(directory, 'agent.zip'), directory)
-      const files = readProjectArchive(await readFile(exported))
+      const { profile, profileBaseDir } = edited.snapshot()
+      const exported = await exportAgentProject(
+        profile,
+        'typescript',
+        profile.skills as string[],
+        profileBaseDir!,
+        join(directory, 'agent.zip')
+      )
+      const files = readProjectArchive(await readFile(exported!))
       expect(Buffer.from(files.get('agent/skills/review/SKILL.md')!).toString()).toBe(skill)
     }
   )

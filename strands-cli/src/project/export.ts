@@ -13,7 +13,6 @@ import { unzipSync } from 'fflate'
 import { ZipFile } from 'yazl'
 
 import { contextArchive } from '../agent/context.js'
-import { resolveSkillPaths } from '../agent/skills.js'
 import { webFetchModelId } from '../agent/tools.js'
 import { PROVIDER_PACKAGES } from '../model/packages.js'
 import { containsPath, expandHome } from '../paths.js'
@@ -95,33 +94,6 @@ export function exportFileName(name: string, language: AgentProjectLanguage): st
 
 export function exportDirectoryName(name: string): string {
   return slug(name)
-}
-
-/**
- * Exports the saved setup profile to `destination`, resolved against `cwd`. Agents authored in code keep
- * their session and memory paths in source, so they export from chat, where those paths are loaded.
- */
-export async function exportSavedAgent(
-  saved: { profile: HarnessAgentConfig; profileBaseDir?: string | null; agentProject?: string },
-  language: AgentProjectLanguage,
-  destination: string,
-  cwd = process.cwd()
-): Promise<string> {
-  if (saved.agentProject) {
-    throw new Error('This agent is authored in code. Export it from chat with /export.')
-  }
-  const baseDir = saved.profileBaseDir ?? cwd
-  const skills = saved.profile.skills
-  const path = resolve(cwd, expandHome(destination))
-  const zipPath = path.toLowerCase().endsWith('.zip') ? path : `${path}.zip`
-  return writeAgentProject(
-    saved.profile,
-    language,
-    resolveSkillPaths(typeof skills === 'object' ? [...skills] : skills, baseDir, false),
-    zipPath,
-    baseDir,
-    false
-  )
 }
 
 interface ProjectTarget {

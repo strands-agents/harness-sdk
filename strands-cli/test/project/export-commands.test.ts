@@ -21,7 +21,6 @@ vi.mock('../../src/terminal/directory-picker.js', () => ({
 import { ChatController, type ChatControllerApi, type ChatPanelRow } from '../../src/ui/chat/controller.js'
 import { CliConfigStore } from '../../src/config/store.js'
 import { createInteractiveChat } from '../../src/ui/chat/runtime.js'
-import { exportSavedAgent } from '../../src/project/export.js'
 import { agentLaunchCommand } from '../../src/project/import.js'
 import { unquote } from '../../src/ui/chat/commands.js'
 import { idleBackend } from '../fixtures/chat-backend.js'
@@ -109,23 +108,29 @@ function row(controller: ChatController, label: string): ChatPanelRow {
   return result!
 }
 
-it.each(['typescript', 'python'] as const)('writes a %s profile ZIP to an explicit path', async (language) => {
+it.each([
+  ['typescript', 'my typescript agent.zip'],
+  ['python', 'my python agent'],
+] as const)('writes a %s profile ZIP to the explicit path %s', async (language, name) => {
   const skill = join(workspace, '.agent', 'skills', 'review')
   const skillSource = '---\nname: review\ndescription: Review changes\n---\n\n# Review\n'
   await mkdir(skill, { recursive: true })
   await writeFile(join(skill, 'SKILL.md'), skillSource)
   const controller = await profileChat(defineHarnessAgentConfig({ ...profile, skills: true }))
-  const name = `my ${language} agent.zip`
   await controller.submit(`/export ${language} ${name}`)
 
-  const path = join(workspace, name)
+  const path = join(workspace, `my ${language} agent.zip`)
   const entries = unzipSync(await readFile(path))
   expect(controller.getSnapshot().panel).toMatchObject({
     title: 'Export complete',
     body: 'Saved a copy. No automatic updates.',
     rows: expect.arrayContaining([expect.objectContaining({ value: 'export:copy-path', description: path })]),
   })
-  expect(entries).toHaveProperty(language === 'typescript' ? 'agent/agent.ts' : 'agent/agent.py')
+  expect(Object.keys(entries)).toEqual(
+    expect.arrayContaining(
+      language === 'typescript' ? ['package.json', 'agent/agent.ts'] : ['requirements.txt', 'agent/agent.py']
+    )
+  )
   expect(Buffer.from(entries['agent/skills/review/SKILL.md']!).toString('utf8')).toBe(skillSource)
   expect(picker.chooseSaveFile).not.toHaveBeenCalled()
 })
@@ -267,30 +272,4 @@ describe('export completion', () => {
       expect(controller.busy).toBe(false)
     }
   )
-})
-
-describe('exportSavedAgent', () => {
-  it('writes the saved profile to a path relative to the working directory', async () => {
-    const skill = join(workspace, '.agent', 'skills', 'review')
-    await mkdir(skill, { recursive: true })
-    await writeFile(join(skill, 'SKILL.md'), '# Review')
-    const skillsProfile = defineHarnessAgentConfig({ ...profile, skills: true })
-    const archive = await exportSavedAgent(
-      { profile: skillsProfile, profileBaseDir: workspace },
-      'typescript',
-      'saved-agent',
-      workspace
-    )
-    const entries = unzipSync(await readFile(archive))
-
-    expect(archive).toBe(join(workspace, 'saved-agent.zip'))
-    expect(Object.keys(entries)).toContain('package.json')
-    expect(Buffer.from(entries['agent/skills/review/SKILL.md']!).toString('utf8')).toBe('# Review')
-  })
-
-  it('sends agents authored in code to /export', async () => {
-    await expect(
-      exportSavedAgent({ profile, agentProject: join(workspace, 'agent.ts') }, 'typescript', 'agent.zip', workspace)
-    ).rejects.toThrow('/export')
-  })
 })
