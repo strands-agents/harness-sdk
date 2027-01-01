@@ -8,8 +8,11 @@ export const KEYBOARD_QUERY = '\u001b[?u'
  */
 const PUSH_KEYBOARD_PROTOCOL = '\u001b[>5u'
 export const POP_KEYBOARD_PROTOCOL = '\u001b[<u'
-/** The older request of xterm for Shift+Enter. tmux passes it on when its `extended-keys` option is on. */
-const MODIFY_OTHER_KEYS = { enable: '\u001b[>4;1m', disable: '\u001b[>4m' } as const
+/**
+ * The older request of xterm for Shift+Enter, which WezTerm follows by default and tmux when its `extended-keys` option
+ * is on. A terminal that does not know it can take it for underlined text, so each form ends with a style reset.
+ */
+const MODIFY_OTHER_KEYS = { enable: '\u001b[>4;1m\u001b[m', disable: '\u001b[>4m\u001b[m' } as const
 
 let protocolSupported = false
 let protocol: 'off' | 'on' | 'unusable' = 'off'
@@ -36,17 +39,20 @@ export function setProtocolSupported(): void {
 export function pushKeyboardProtocol(): string {
   if (protocol === 'unusable') return ''
   protocol = 'on'
-  return PUSH_KEYBOARD_PROTOCOL + (modifiesOtherKeys() ? MODIFY_OTHER_KEYS.enable : '')
+  return PUSH_KEYBOARD_PROTOCOL + MODIFY_OTHER_KEYS.enable
 }
 
 export function popKeyboardProtocol(): string {
   if (protocol !== 'on') return ''
   protocol = 'off'
-  return POP_KEYBOARD_PROTOCOL + (modifiesOtherKeys() ? MODIFY_OTHER_KEYS.disable : '')
+  return POP_KEYBOARD_PROTOCOL + MODIFY_OTHER_KEYS.disable
 }
 
-/** Only these get the request, because others can take it for underlined text. */
-const modifiesOtherKeys = (): boolean => Boolean(process.env.TMUX || process.env.XTERM_VERSION)
+/** These follow the older request without a setting, but do not say so. In tmux, the variable of xterm can be stale. */
+const modifiesOtherKeys = (): boolean => {
+  const { TERM_PROGRAM, TMUX, XTERM_VERSION } = process.env
+  return !TMUX && (TERM_PROGRAM === 'WezTerm' || Boolean(XTERM_VERSION))
+}
 
 /**
  * Some terminals, such as Alacritty, report Ctrl with a non-Latin letter but not the key's position, so no shortcut
@@ -65,7 +71,7 @@ export function dropUnusableProtocol(
 
 /** The newline key to name in hints. Where a terminal cannot report Shift+Enter, pressing it sends the message. */
 export function newlineKeyLabel(): string {
-  if (protocolSupported && protocol === 'on') return 'Shift+Enter'
+  if (protocol === 'on' && (protocolSupported || modifiesOtherKeys())) return 'Shift+Enter'
   if (keepsAltEnter()) return 'Ctrl+J'
   // Other terminals may keep the chord too, so the key that always works is named beside it.
   return process.platform === 'darwin' ? 'Option+Enter/Ctrl+J' : 'Alt+Enter/Ctrl+J'

@@ -3,7 +3,7 @@ import { ChildProcess, spawn } from 'node:child_process'
 import { PassThrough } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
-import { resetKeyboardSupport } from '../../src/terminal/keyboard.js'
+import { newlineKeyLabel, resetKeyboardSupport } from '../../src/terminal/keyboard.js'
 import {
   copyTerminalText,
   enterAlternateScreen,
@@ -91,21 +91,23 @@ describe('terminal lifecycle', () => {
   })
 
   it.each([
-    ['TMUX', true],
-    ['XTERM_VERSION', true],
-    ['', false],
-  ])('asks for Shift+Enter the way %s understands it', (variable, asks) => {
+    ['a terminal that does not say what it is', {}, false],
+    ['WezTerm', { TERM_PROGRAM: 'WezTerm' }, true],
+    ['xterm', { XTERM_VERSION: 'XTerm(394)' }, true],
+    ['tmux started from xterm', { XTERM_VERSION: 'XTerm(394)', TMUX: '/tmp/tmux,1,0' }, false],
+  ])('asks %s for Shift+Enter in the older form too', (_terminal, environment, named) => {
     resetKeyboardSupport()
     onTestFinished(resetKeyboardSupport)
     onTestFinished(() => void vi.unstubAllEnvs())
-    vi.stubEnv('TMUX', undefined)
-    vi.stubEnv('XTERM_VERSION', undefined)
-    if (variable) vi.stubEnv(variable, 'set')
+    for (const name of ['TERM_PROGRAM', 'TMUX', 'XTERM_VERSION']) vi.stubEnv(name, undefined)
+    for (const [name, value] of Object.entries(environment)) vi.stubEnv(name, value)
     let written = ''
     const leave = enterAlternateScreen({ write: (value: string) => (written += value) })
-    expect(written.includes('\u001b[>4;1m')).toBe(asks)
+    // The reset keeps a terminal that takes the request for a text style from underlining everything.
+    expect(written).toContain('\u001b[>4;1m\u001b[m')
+    expect(newlineKeyLabel() === 'Shift+Enter').toBe(named)
     leave()
-    expect(written.includes('\u001b[>4m')).toBe(asks)
+    expect(written).toContain('\u001b[>4m\u001b[m')
   })
 
   it('enables all-motion reporting only for hoverable surfaces', () => {

@@ -576,9 +576,9 @@ and its output is rendered inline without compact summarization. Ctrl-C cancels 
 CLI. Output past the inline safety limit is saved to a file whose path is shown inline. Interactive shell sessions and
 prompts are not supported.
 
-In Ink, Shift+Enter adds a line. In tmux, this needs `set -s extended-keys on` in `~/.tmux.conf`. Apple's Terminal sends
-the same byte for Enter and Shift+Enter, so use Ctrl+J there. Escape before a response appears also returns the message
-you sent to the prompt, unless another message waits.
+In Ink, Shift+Enter adds a line. In tmux, this needs `set -s extended-keys on` in `~/.tmux.conf`. Apple's Terminal and
+GNOME Terminal send the same byte for Enter and Shift+Enter, so use Ctrl+J there. Escape before a response appears also
+returns the message you sent to the prompt, unless another message waits.
 
 ## Options
 
