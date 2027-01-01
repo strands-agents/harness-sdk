@@ -253,6 +253,8 @@ def _block_text(block: ContentBlock | ToolResultContent) -> str | None:
     data: Mapping[str, Any] = block
     if "text" in data:
         return cast("str", data["text"])
+    if "summary" in data:
+        return cast("str | None", data["summary"].get("text"))
     if "json" in data:
         return json.dumps(data["json"], indent=2, ensure_ascii=False)
     if "toolResult" in data:
