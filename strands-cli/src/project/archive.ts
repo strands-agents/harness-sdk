@@ -33,6 +33,8 @@ export const AGENT_ENTRYPOINTS = ['ts', 'mts', 'js', 'mjs', 'py'].flatMap((exten
   `agent/agent.${extension}`,
 ])
 export const AGENT_ENTRYPOINT_FILE = '.strands-entrypoint'
+/** Written after the CLI has installed the packages of a project. */
+export const INSTALL_MARKER = '.strands-dependencies'
 export const SOURCE_EXTENSION = /\.(?:ts|mts|js|mjs|py)$/u
 
 function archiveCache(): string {
@@ -378,7 +380,7 @@ async function installDependencies(root: string, language: AgentProjectLanguage,
   const pythonDependencies = language === 'python' && Boolean(contents[0] || contents[1])
   const npmCommand = contents.slice(-2).some((content) => content !== undefined) ? 'ci' : 'install'
   const fingerprint = createHash('sha256').update(JSON.stringify(contents)).digest('hex')
-  const marker = join(root, '.strands-dependencies')
+  const marker = join(root, INSTALL_MARKER)
   const python = join(root, '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python')
   try {
     if ((await readFile(marker, 'utf8')) === fingerprint) {

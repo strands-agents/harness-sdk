@@ -4,6 +4,7 @@ import { homedir } from 'node:os'
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path'
 
 import { containsPath } from '../paths.js'
+import { INSTALL_MARKER } from './archive.js'
 import type { ImportedAgentProject } from './import.js'
 import { IGNORED_DIRECTORIES } from './packaging.js'
 import { PREPARATION_INPUTS } from './preparation-plan.js'
@@ -20,6 +21,7 @@ const SOURCE_EXTENSIONS = new Set([...CODE_EXTENSIONS, ...INSTRUCTION_EXTENSIONS
 const DATA_EXTENSIONS = new Set(['.json', '.csv', '.tsv', '.xml', '.html', '.sql', '.graphql'])
 const SETUP_FILES = new Set([...PREPARATION_INPUTS, 'Pipfile'])
 const TYPESCRIPT_CONFIG = /^tsconfig.*\.json$/u
+const LOCKFILE = 'package-lock.json'
 const RELOAD_DEBOUNCE_MS = 200
 const MAX_COMPARED_BYTES = 4 * 1024 * 1024
 const MAX_EXTRA_LOADS = 3
@@ -83,6 +85,8 @@ export class ProjectWatch {
   private readonly _sources: ReadonlySet<string>
   private readonly _folders = new Set<string>()
   private readonly _changed = new Set<string>()
+  /** Whether the install that comes before the first load can still create the lockfile. */
+  private _lockfileExpected: boolean
   private _watcher: FSWatcher | undefined
   private _timer: ReturnType<typeof setTimeout> | undefined
   private _error: Error | undefined
@@ -94,6 +98,7 @@ export class ProjectWatch {
   /** `sources` are files that the agent loads whatever their names are. */
   constructor(project: ImportedAgentProject, sources: readonly string[] = []) {
     this._root = project.root
+    this._lockfileExpected = !existsSync(join(project.root, LOCKFILE))
     this._sources = new Set([project.entrypoint, ...sources].map((path) => resolve(project.root, path)))
     try {
       this._watcher = watch(project.root, { recursive: true, persistent: false }, (event, filename) =>
@@ -125,6 +130,8 @@ export class ProjectWatch {
   /** The files that changed and that the listener does not know of yet. */
   take(): readonly string[] {
     clearTimeout(this._timer)
+    if (this._lockfileExpected && existsSync(join(this._root, INSTALL_MARKER))) this._changed.delete(LOCKFILE)
+    this._lockfileExpected = false
     const paths = [...this._changed].filter(
       (path) => !this._privatePaths.some((privatePath) => containsPath(privatePath, resolve(this._root, path)))
     )

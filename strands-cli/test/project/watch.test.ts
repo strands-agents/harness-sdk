@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { watch, type FSWatcher } from 'node:fs'
+import { writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -86,6 +87,20 @@ it('reloads for every file that the agent is started from, also when it changed 
     vi.useRealTimers()
     vi.restoreAllMocks()
   }
+})
+
+it('does not reload for the lockfile that the first install creates, but for each later change of it', async () => {
+  vi.mocked(watch).mockReturnValue({ on: vi.fn(), close: vi.fn() } as unknown as FSWatcher)
+  const root = await temporaryDirectory('strands-install-')
+  const started = new ProjectWatch({ root, entrypoint: join(root, 'agent.ts'), language: 'typescript' })
+  const notify = vi.mocked(watch).mock.calls.at(-1)!.at(-1) as (event: string, filename: string) => void
+  await writeFile(join(root, 'package-lock.json'), '{}')
+  await writeFile(join(root, '.strands-dependencies'), '')
+  notify('rename', 'package-lock.json')
+  notify('change', 'agent.ts')
+  expect(started.take()).toEqual(['agent.ts'])
+  notify('change', 'package-lock.json')
+  expect(started.take()).toEqual(['package-lock.json'])
 })
 
 it.skipIf(process.platform === 'win32')('does not read a named pipe that changed, which would block', async () => {
