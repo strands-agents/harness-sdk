@@ -115,6 +115,29 @@ const startupCardLayout = (
   return { top, padding, contentRows: Math.max(1, terminalHeight - top - frameRows) }
 }
 
+/** What the mouse is over. A row and the control in it are both lit. */
+export interface HoveredParts {
+  hoveredPanelRow?: number | undefined
+  hoveredPanelControl?: string | undefined
+  hoveredPanelFilter?: string | undefined
+  hoveredSuggestion?: number | undefined
+  hoveredAction?: FooterAction | undefined
+  hoveredJumpToBottom?: boolean | undefined
+  hoveredMetadata?: MetadataTarget | undefined
+  hoveredBackgroundTask?: boolean | undefined
+  hoveredDevJobs?: boolean | undefined
+}
+
+/** What the mouse button went down on. */
+export interface PressedParts {
+  pressedMetadata?: MetadataTarget | undefined
+  pressedPanelFilter?: string | undefined
+  pressedPanelRow?: number | undefined
+  pressedPanelControl?: string | undefined
+  pressedSuggestion?: number | undefined
+  pressedQueuedPrompt?: QueuedPromptTarget | undefined
+}
+
 export function ChatView(props: Parameters<typeof ChatViewContent>[0]): ReactElement {
   return (
     <ThemeProvider settings={props.snapshot.settings}>
@@ -245,25 +268,11 @@ function ChatViewContent({
   onTranscriptMeasure?: (maximum: number, shift: number) => void
   /** The composer and what rises from it, which can cover the end of the transcript. */
   onDeckElement?: (element: DOMElement | null) => void
-  pressedMetadata?: MetadataTarget
-  hoveredMetadata?: MetadataTarget
-  hoveredAction?: FooterAction
   availableUpdate?: string
-  pressedPanelFilter?: string
-  hoveredPanelFilter?: string
-  pressedPanelRow?: number
-  hoveredPanelRow?: number
-  pressedPanelControl?: string
-  hoveredPanelControl?: string
-  pressedSuggestion?: number
-  hoveredSuggestion?: number
-  pressedQueuedPrompt?: QueuedPromptTarget
   editingQueuedPromptId?: string
   focusedQueuedPrompt?: QueuedPromptTarget
   focusedBackgroundTask?: string
-  hoveredBackgroundTask?: boolean
   focusedDevJob?: DevJobTarget
-  hoveredDevJobs?: boolean
   onDevJobsElement?: (element: DOMElement | null) => void
   devPanelClicks?: DevPanelClicks
   panelKeyboard?: boolean
@@ -282,7 +291,6 @@ function ChatViewContent({
   onStatusElement?: (element: DOMElement | null) => void
   onFrogElement?: (element: DOMElement | null) => void
   onJumpToBottomElement?: (element: DOMElement | null) => void
-  hoveredJumpToBottom?: boolean
   expandedToolGroups?: ReadonlySet<string>
   onToolGroupElement?: (id: string, element: DOMElement | null) => void
   frogBrandAnimationId?: number
@@ -299,7 +307,8 @@ function ChatViewContent({
   attachments?: readonly ChatAttachment[]
   attachmentRemoval?: AttachmentRemoval
   party?: boolean
-}): ReactElement {
+} & HoveredParts &
+  PressedParts): ReactElement {
   const { canvas, foreground, accent, panel, selection: selectionBackground } = useTheme()
   const resolvedCommandAssistance =
     commandAssistance ??

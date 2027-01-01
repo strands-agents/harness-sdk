@@ -62,6 +62,8 @@ import {
   ChatView,
   queuedPromptActions,
   stackedDevJobs,
+  type HoveredParts,
+  type PressedParts,
   type QueuedPromptAction,
   type QueuedPromptTarget,
 } from './view.js'
@@ -221,30 +223,16 @@ export function ChatApp({
   const [panelViewportStart, panelViewportStartRef, setPanelViewportStart] = useLatestState(0)
   const [detailScroll, setDetailScroll] = useState(0)
   const [statusScroll, setStatusScroll] = useState(0)
-  const [pressedMetadata, setPressedMetadata] = useState<MetadataTarget>()
-  const [hoveredMetadata, setHoveredMetadata] = useState<MetadataTarget>()
-  const [pressedPanelFilter, setPressedPanelFilter] = useState<string>()
-  const [pressedPanelRow, setPressedPanelRow] = useState<number>()
-  const [pressedPanelControl, setPressedPanelControl] = useState<string>()
-  const [pressedSuggestion, setPressedSuggestion] = useState<number>()
-  const [hoveredPanelRow, setHoveredPanelRow] = useState<number>()
-  const [hoveredPanelControl, setHoveredPanelControl] = useState<string>()
-  const [hoveredPanelFilter, setHoveredPanelFilter] = useState<string>()
-  const [hoveredSuggestion, setHoveredSuggestion] = useState<number>()
-  const [hoveredAction, setHoveredAction] = useState<FooterAction>()
-  const [hoveredJumpToBottom, setHoveredJumpToBottom] = useState(false)
+  const [hovered, hoveredRef, setHovered, resetHover] = useMouseParts(NOTHING_HOVERED)
+  const [pressed, , setPressed, resetPressed] = useMouseParts(NOTHING_PRESSED)
   const [updatePromptVersion, setUpdatePromptVersion] = useState<string>()
-  const [pressedQueuedPrompt, setPressedQueuedPrompt] = useState<QueuedPromptTarget>()
   const [focusedQueuedPrompt, focusedQueuedPromptRef, setFocusedQueuedPrompt] = useLatestState<
     QueuedPromptTarget | undefined
   >(undefined)
   const [focusedStatus, setFocusedStatus] = useState<StatusFocus>()
-  const [hoveredBackgroundTask, setHoveredBackgroundTask] = useState(false)
-  const [hoveredDevJobs, setHoveredDevJobs] = useState(false)
   const focusedBackgroundTask = focusedStatus?.kind === 'background' ? focusedStatus.id : undefined
   const focusedDevJob = focusedStatus?.kind === 'dev' ? focusedStatus.job : undefined
   const [focusedAttachment, setFocusedAttachment] = useState<string>()
-  const [hoveredAttachment, setHoveredAttachment] = useState<string>()
   const attachmentPressRef = useRef<string | undefined>(undefined)
   // Every change of it changes the editor too, which draws it.
   const editingQueuedPromptId = composer.editing?.id
@@ -501,26 +489,6 @@ export function ChatApp({
     },
     [revealSelectedRow]
   )
-  const resetHover = useCallback((): void => {
-    setHoveredPanelRow(undefined)
-    setHoveredPanelControl(undefined)
-    setHoveredPanelFilter(undefined)
-    setHoveredSuggestion(undefined)
-    setHoveredAction(undefined)
-    setHoveredJumpToBottom(false)
-    setHoveredMetadata(undefined)
-    setHoveredBackgroundTask(false)
-    setHoveredDevJobs(false)
-    setHoveredAttachment(undefined)
-  }, [])
-  const resetPressed = useCallback((): void => {
-    setPressedMetadata(undefined)
-    setPressedPanelFilter(undefined)
-    setPressedPanelRow(undefined)
-    setPressedPanelControl(undefined)
-    setPressedSuggestion(undefined)
-    setPressedQueuedPrompt(undefined)
-  }, [])
   const commandTokens = controller.commandTokens(editor.input)
   // An unedited recalled `/command` keeps the arrow keys on history instead of opening the palette.
   const recalledEntry = browsingHistory(editor) && editor.input === editor.history[editor.historyIndex]
@@ -626,12 +594,10 @@ export function ChatApp({
     attachments: composer.filesIn(editor.input),
     attachmentRemoval: {
       ...(focusedAttachment ? { focused: focusedAttachment } : {}),
-      ...(hoveredAttachment ? { hovered: hoveredAttachment } : {}),
+      ...(hovered.hoveredAttachment ? { hovered: hovered.hoveredAttachment } : {}),
     },
     ...(focusedBackgroundTask ? { focusedBackgroundTask } : {}),
-    hoveredBackgroundTask,
     ...(focusedDevJob ? { focusedDevJob } : {}),
-    hoveredDevJobs,
   }
   const viewPropsRef = useRef(viewProps)
   viewPropsRef.current = viewProps
@@ -646,7 +612,7 @@ export function ChatApp({
   const removeAttachment = useCallback(
     (marker: string): void => {
       setFocusedAttachment(undefined)
-      setHoveredAttachment(undefined)
+      setHovered({ ...hoveredRef.current, hoveredAttachment: undefined })
       setEditor(removeFileMarker(composer.editor, marker))
     },
     [composer, setEditor]
@@ -1139,16 +1105,18 @@ export function ChatApp({
           : false
       if (mouse.action === 'move' && !leftMouseDownRef.current) {
         if (snapshot.panel?.kind === 'dev') devPanelClicks.hoverAt(mouse)?.()
-        setHoveredPanelRow(panelRowIndex)
-        setHoveredPanelControl(panelControlTarget)
-        setHoveredPanelFilter(panelFilterId)
-        setHoveredSuggestion(suggestionIndex)
-        setHoveredAction(footerAction)
-        setHoveredJumpToBottom(jumpToBottomHit)
-        setHoveredMetadata(metadataTarget)
-        setHoveredBackgroundTask(backgroundTaskHit)
-        setHoveredDevJobs(devJobsHit)
-        setHoveredAttachment(attachmentTarget)
+        setHovered({
+          hoveredPanelRow: panelRowIndex,
+          hoveredPanelControl: panelControlTarget,
+          hoveredPanelFilter: panelFilterId,
+          hoveredSuggestion: suggestionIndex,
+          hoveredAction: footerAction,
+          hoveredJumpToBottom: jumpToBottomHit,
+          hoveredMetadata: metadataTarget,
+          hoveredBackgroundTask: backgroundTaskHit,
+          hoveredDevJobs: devJobsHit,
+          hoveredAttachment: attachmentTarget,
+        })
       }
       if (mouse.action === 'press' && button === 0) {
         resetHover()
@@ -1182,12 +1150,14 @@ export function ChatApp({
                   ? sanitizeTerminalText(elementText(screenRef.current, overlayRef.current)).split('\n')
                   : [],
               }
-        setPressedMetadata(metadataTarget)
-        setPressedPanelFilter(panelFilterId)
-        setPressedPanelRow(panelRowIndex)
-        setPressedPanelControl(panelControlTarget)
-        setPressedSuggestion(suggestionIndex)
-        setPressedQueuedPrompt(queuedPromptTarget)
+        setPressed({
+          pressedMetadata: metadataTarget,
+          pressedPanelFilter: panelFilterId,
+          pressedPanelRow: panelRowIndex,
+          pressedPanelControl: panelControlTarget,
+          pressedSuggestion: suggestionIndex,
+          pressedQueuedPrompt: queuedPromptTarget,
+        })
         setFocusedQueuedPrompt(undefined)
         if (!backgroundTaskHit && !devJobsHit) setFocusedStatus(undefined)
         if (searchHit) {
@@ -1400,7 +1370,7 @@ export function ChatApp({
     (character: string, key: Key): void => {
       const view = { ...viewPropsRef.current, panelSelection: panelSelectionRef.current }
       const panel = view.snapshot.panel!
-      const modelId = panelModelId(panel, view.panelRows?.[hoveredPanelRow ?? view.panelSelection])
+      const modelId = panelModelId(panel, view.panelRows?.[hovered.hoveredPanelRow ?? view.panelSelection])
       if (modelId && isCopyShortcut(character, key)) {
         copyText(modelId)
         return
@@ -1482,7 +1452,7 @@ export function ChatApp({
       controller,
       copyText,
       fixErrorInNewTab,
-      hoveredPanelRow,
+      hovered.hoveredPanelRow,
       openConfigurationProject,
       rememberDetailParent,
       resetPanelPosition,
@@ -1868,6 +1838,8 @@ export function ChatApp({
   return (
     <ChatView
       {...viewProps}
+      {...hovered}
+      {...pressed}
       entranceFade={fadesIn}
       {...(restartedIntroAt.current !== undefined || introStartedAt !== undefined
         ? { introStartedAt: restartedIntroAt.current ?? introStartedAt }
@@ -1876,9 +1848,7 @@ export function ChatApp({
       screenRef={screenRef}
       overlayRef={overlayRef}
       onActionElement={registerFooterElement}
-      {...(hoveredAction !== undefined ? { hoveredAction } : {})}
       {...(installableUpdate ? { availableUpdate: installableUpdate } : {})}
-      {...(hoveredMetadata ? { hoveredMetadata } : {})}
       {...(controller.voice ? { voice: controller.voice } : {})}
       onTranscriptElement={transcript.setViewport}
       onTranscriptMeasure={transcript.measured}
@@ -1892,16 +1862,6 @@ export function ChatApp({
       onPanelSearchElement={registerPanelSearchElement}
       onPanelSliderElement={registerPanelSliderElement}
       onSuggestionElement={registerSuggestionElement}
-      {...(pressedMetadata ? { pressedMetadata } : {})}
-      {...(pressedPanelFilter ? { pressedPanelFilter } : {})}
-      {...(pressedPanelRow !== undefined ? { pressedPanelRow } : {})}
-      {...(pressedPanelControl ? { pressedPanelControl } : {})}
-      {...(hoveredPanelControl ? { hoveredPanelControl } : {})}
-      {...(pressedSuggestion !== undefined ? { pressedSuggestion } : {})}
-      {...(hoveredPanelRow !== undefined ? { hoveredPanelRow } : {})}
-      {...(hoveredPanelFilter ? { hoveredPanelFilter } : {})}
-      {...(hoveredSuggestion !== undefined ? { hoveredSuggestion } : {})}
-      {...(pressedQueuedPrompt ? { pressedQueuedPrompt } : {})}
       {...(focusedQueuedPrompt ? { focusedQueuedPrompt } : {})}
       {...(editingQueuedPromptId ? { editingQueuedPromptId } : {})}
       {...(frog ? { frog, onFrogComplete: finishFrog } : {})}
@@ -1918,7 +1878,6 @@ export function ChatApp({
       onStatusElement={registerStatusElement}
       onFrogElement={registerFrogElement}
       onJumpToBottomElement={registerJumpToBottomElement}
-      hoveredJumpToBottom={hoveredJumpToBottom}
       onToolGroupElement={registerToolGroupElement}
     />
   )
@@ -1956,6 +1915,25 @@ function useLatestState<T>(initial: T): [T, { readonly current: T }, (next: T) =
     setValue(next)
   }, [])
   return [value, latest, set]
+}
+
+type Hovered = HoveredParts & { hoveredAttachment?: string | undefined }
+
+const NOTHING_HOVERED: Hovered = {
+  hoveredJumpToBottom: false,
+  hoveredBackgroundTask: false,
+  hoveredDevJobs: false,
+}
+const NOTHING_PRESSED: PressedParts = {}
+
+/** Setting parts that are all as they were draws nothing, because the mouse reports every cell it crosses. */
+function useMouseParts<T extends object>(nothing: T): [T, { readonly current: T }, (next: T) => void, () => void] {
+  const [parts, latest, setParts] = useLatestState(nothing)
+  const set = useCallback((next: T): void => {
+    const keys = Object.keys({ ...latest.current, ...next }) as (keyof T)[]
+    if (keys.some((key) => latest.current[key] !== next[key])) setParts(next)
+  }, [])
+  return [parts, latest, set, useCallback(() => set(nothing), [])]
 }
 
 function useElementSetter(ref: { current: DOMElement | undefined }): (element: DOMElement | null) => void {
