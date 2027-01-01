@@ -187,6 +187,8 @@ describe('HarnessPicker', () => {
     await vi.waitFor(() => expect(text()).toContain('DELETE workspace and replace?'))
     expect(text()).toContain('Current workspace: Strands harness (/desk/agent.py)')
     expect(text()).toContain('Replacement: Base CLI · Saved profile')
+    // The question is on screen before its input reads keys.
+    await vi.waitFor(() => expect(text()).toContain('Type DELETE to confirm: ▏'))
     input.write('DELET')
     await vi.waitFor(() => expect(text()).toContain('Type DELETE to confirm: DELET▏'))
     input.write('\r')

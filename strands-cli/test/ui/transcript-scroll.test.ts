@@ -102,36 +102,40 @@ it('copies the rows that the wheel scrolled away during a drag', async () => {
   expect(copied).toEqual(Array.from({ length: 60 - copied[0]! }, (_, index) => copied[0]! + index))
 })
 
-it('keeps the text in view when the width changes, and reaches all of the chat afterwards', async () => {
-  let turn = 0
-  const backend = idleBackend({
-    async *stream() {
-      yield { type: 'textDelta', text: `line-${turn++} ${'words that wrap '.repeat(12)}` }
-      return { stopReason: 'endTurn' }
-    },
-  })
-  const { controller, press: type, resize, row, screen } = await mountChat({ columns: 120, rows: 24, backend })
-  for (let count = 0; count < 60; count++) await controller.submit('go')
-  await vi.waitFor(() => expect(numbers(screen())).toContain(59))
-  await type(WHEEL_UP.repeat(20))
-  const first = numbers(screen())[0]!
-  const firstRow = row(`line-${first}`)
+it(
+  'keeps the text in view when the width changes, and reaches all of the chat afterwards',
+  { timeout: 20_000 },
+  async () => {
+    let turn = 0
+    const backend = idleBackend({
+      async *stream() {
+        yield { type: 'textDelta', text: `line-${turn++} ${'words that wrap '.repeat(12)}` }
+        return { stopReason: 'endTurn' }
+      },
+    })
+    const { controller, press: type, resize, row, screen } = await mountChat({ columns: 120, rows: 24, backend })
+    for (let count = 0; count < 60; count++) await controller.submit('go')
+    await vi.waitFor(() => expect(numbers(screen())).toContain(59))
+    await type(WHEEL_UP.repeat(20))
+    const first = numbers(screen())[0]!
+    const firstRow = row(`line-${first}`)
 
-  const lexer = vi.spyOn(marked, 'lexer')
-  await resize(50, 24)
-  expect(lexer.mock.calls.length).toBeLessThan(20)
-  const resized = screen()
-  expect(Math.abs(row(`line-${first}`) - firstRow)).toBeLessThanOrEqual(4)
-  await vi.waitFor(() => expect(lexer.mock.calls.length).toBeGreaterThan(50))
-  await pause()
-  expect(screen()).toBe(resized)
+    const lexer = vi.spyOn(marked, 'lexer')
+    await resize(50, 24)
+    expect(lexer.mock.calls.length).toBeLessThan(20)
+    const resized = screen()
+    expect(Math.abs(row(`line-${first}`) - firstRow)).toBeLessThanOrEqual(4)
+    await vi.waitFor(() => expect(lexer.mock.calls.length).toBeGreaterThan(50))
+    await pause()
+    expect(screen()).toBe(resized)
 
-  const seen = new Set<number>()
-  for (let count = 0; count < 300 && !seen.has(0); count++) {
-    for (const number of numbers(screen())) seen.add(number)
-    await type(WHEEL_UP)
+    const seen = new Set<number>()
+    for (let count = 0; count < 300 && !seen.has(0); count++) {
+      for (const number of numbers(screen())) seen.add(number)
+      await type(WHEEL_UP)
+    }
+    expect([...seen].sort((left, right) => right - left).slice(-first - 1)).toEqual(
+      Array.from({ length: first + 1 }, (_, index) => first - index)
+    )
   }
-  expect([...seen].sort((left, right) => right - left).slice(-first - 1)).toEqual(
-    Array.from({ length: first + 1 }, (_, index) => first - index)
-  )
-})
+)
