@@ -16,7 +16,6 @@ import {
   type PromptViewportRow,
   type TextRange,
 } from '../../terminal/composer.js'
-import { shortNewlineKey } from '../../terminal/keyboard.js'
 import { useNewlineKey } from '../input.js'
 import { mixHexColors } from '../../terminal/colors.js'
 import { Cursor, InputCursor } from '../text-input.js'
@@ -248,13 +247,11 @@ export function attachmentsWidth(editorWidth: number): number {
 }
 
 function promptPlaceholder(width: number, newline: string): string {
-  const short = shortNewlineKey(newline)
   return (
     [
       `Enter to send • ${newline} for newline • / for commands`,
       `Enter send • ${newline} newline • / commands`,
-      `Enter send • ${short} newline • / commands`,
-      `Enter send • ${short} newline`,
+      `Enter send • ${newline} newline`,
       'Enter send • / commands',
       'Enter send',
     ].find((hint) => stringWidth(hint) <= width) ?? 'Enter'

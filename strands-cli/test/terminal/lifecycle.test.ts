@@ -91,11 +91,11 @@ describe('terminal lifecycle', () => {
   })
 
   it.each([
-    ['a terminal that does not say what it is', {}, false],
-    ['WezTerm', { TERM_PROGRAM: 'WezTerm' }, true],
-    ['xterm', { XTERM_VERSION: 'XTerm(394)' }, true],
-    ['tmux started from xterm', { XTERM_VERSION: 'XTerm(394)', TMUX: '/tmp/tmux,1,0' }, false],
-  ])('asks %s for Shift+Enter in the older form too', (_terminal, environment, named) => {
+    ['a terminal that does not say what it is', {}, 'Ctrl+J'],
+    ['WezTerm', { TERM_PROGRAM: 'WezTerm' }, 'Shift+Enter'],
+    ['xterm', { XTERM_VERSION: 'XTerm(394)' }, 'Shift+Enter'],
+    ['tmux started from xterm', { XTERM_VERSION: 'XTerm(394)', TMUX: '/tmp/tmux,1,0' }, 'Ctrl+J'],
+  ])('asks %s for Shift+Enter in the older form too', (_terminal, environment, key) => {
     resetKeyboardSupport()
     onTestFinished(resetKeyboardSupport)
     onTestFinished(() => void vi.unstubAllEnvs())
@@ -105,7 +105,7 @@ describe('terminal lifecycle', () => {
     const leave = enterAlternateScreen({ write: (value: string) => (written += value) })
     // The reset keeps a terminal that takes the request for a text style from underlining everything.
     expect(written).toContain('\u001b[>4;1m\u001b[m')
-    expect(newlineKeyLabel() === 'Shift+Enter').toBe(named)
+    expect(newlineKeyLabel()).toBe(key)
     leave()
     expect(written).toContain('\u001b[>4m\u001b[m')
   })

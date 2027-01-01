@@ -30,7 +30,7 @@ import type { ChatPanelSlider, ChatSettings } from '../chat/types.js'
 import { type SettingsCategory, DEFAULT_SETTINGS_CATEGORY, SETTINGS_CATEGORIES } from '../../config/settings.js'
 import { parseMouseInput, type MouseInput } from '../../terminal/mouse-input.js'
 import { emptyEditor, reduceInputSequence } from '../../terminal/composer.js'
-import { isNewlineKey, shortNewlineKey } from '../../terminal/keyboard.js'
+import { isNewlineKey } from '../../terminal/keyboard.js'
 import { errorMessage, graphemes, normalizeLineBreaks, sanitizeTerminalText, wrapLines } from '../../terminal/text.js'
 import { canUseNativePicker, chooseAgentProject, chooseDirectory } from '../../terminal/directory-picker.js'
 import { setTerminalMouseMotion } from '../../terminal/terminal.js'
@@ -2720,7 +2720,7 @@ function SetupWizardContent({
         width < 32 ? 'Enter save · Tab move' : 'Enter save · Tab/Shift+Tab move',
         editing.field === 'instructions'
           ? width < 44
-            ? `${shortNewlineKey(newlineKey)} newline · Esc`
+            ? `${newlineKey} newline · Esc`
             : `${newlineKey} newline · Esc cancel`
           : width < 60
             ? 'Click focus · Esc cancel'

@@ -69,22 +69,12 @@ export function dropUnusableProtocol(
   for (const listener of listeners) listener()
 }
 
-/** The newline key to name in hints. Where a terminal cannot report Shift+Enter, pressing it sends the message. */
-export function newlineKeyLabel(): string {
-  if (protocol === 'on' && (protocolSupported || modifiesOtherKeys())) return 'Shift+Enter'
-  if (keepsAltEnter()) return 'Ctrl+J'
-  // Other terminals may keep the chord too, so the key that always works is named beside it.
-  return process.platform === 'darwin' ? 'Option+Enter/Ctrl+J' : 'Alt+Enter/Ctrl+J'
-}
-
-/** The one key of a `newlineKeyLabel` that fits a narrow hint. */
-export const shortNewlineKey = (label: string): string => (label === 'Shift+Enter' ? label : 'Ctrl+J')
-
-/** Apple's Terminal needs a setting for Option as Meta; the others bind Alt+Enter to full screen by default. */
-function keepsAltEnter(): boolean {
-  const { TERM_PROGRAM, WT_SESSION, XTERM_VERSION } = process.env
-  return TERM_PROGRAM === 'Apple_Terminal' || TERM_PROGRAM === 'WezTerm' || Boolean(WT_SESSION || XTERM_VERSION)
-}
+/**
+ * The newline key to name in hints. Where a terminal cannot report Shift+Enter, pressing it sends the message. So can
+ * Alt+Enter, depending on the settings of the terminal, which leaves Ctrl+J as the one that always works.
+ */
+export const newlineKeyLabel = (): string =>
+  protocol === 'on' && (protocolSupported || modifiesOtherKeys()) ? 'Shift+Enter' : 'Ctrl+J'
 
 /** Ctrl+J is a line feed by the time it gets here; see `resolveControlAlias`. */
 export function isNewlineKey(character: string, key: Partial<Key>): boolean {

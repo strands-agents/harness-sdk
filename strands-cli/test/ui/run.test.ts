@@ -62,7 +62,7 @@ describe('runInkChat', () => {
     const count = (sequence: string): number => (written.split('?1049h')[1] ?? '').split(sequence).length
     const extended = (): boolean => kitty && count('\u001b[>5u') > count('\u001b[<u')
     const shows = (text: string): Promise<void> => vi.waitFor(() => expect(lines().join('\n')).toContain(text))
-    await shows(`${kitty ? 'Shift+Enter' : 'Enter/Ctrl+J'} for newline`)
+    await shows(`Enter to send • ${kitty ? 'Shift+Enter' : 'Ctrl+J'} for newline`)
     return {
       controller,
       cancel,
