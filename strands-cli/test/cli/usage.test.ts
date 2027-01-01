@@ -205,6 +205,16 @@ describe('delegated run usage', () => {
     expect(totals).toEqual([166, 8])
   })
 
+  it('counts each turn on its own when the turns share one state object', async () => {
+    const agent = new Agent({ model: new MeteredModel(5, 3), printer: false })
+    const invocationState = { tenant: 'one' }
+    const first = RunUsage.start(agent)
+    await agent.invoke('first', { invocationState })
+    const second = RunUsage.start(agent)
+    await agent.invoke('second', { invocationState })
+    expect([first, second].map((usage) => usage.total()?.totalTokens)).toEqual([8, 8])
+  })
+
   it.each(['backend', 'effort rebuild', 'failed effort rebuild', 'acp', 'plain'] as const)(
     'includes subagent and background grandchild usage through %s without using their context size',
     async (mode) => {
