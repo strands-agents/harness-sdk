@@ -288,7 +288,7 @@ aws logs tail /aws/bedrock-agentcore/runtimes/my_agent_service-XXXXXXXXXX-DEFAUL
 
 ## Additional Resources
 
-- [Full Documentation](../../../user-guide/deploy/deploy_to_bedrock_agentcore/typescript.md) - Complete deployment guide with detailed explanations
+- [Full Documentation](../../../../src/content/docs/user-guide/sdk/deploy/deploy_to_bedrock_agentcore/typescript.mdx) - Complete deployment guide with detailed explanations
 - [Amazon Bedrock AgentCore Documentation](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/what-is-bedrock-agentcore.html)
 - [Strands TypeScript SDK](https://github.com/strands-agents/harness-sdk/tree/main/strands-ts)
 - [Express.js Documentation](https://expressjs.com/)
@@ -298,5 +298,5 @@ aws logs tail /aws/bedrock-agentcore/runtimes/my_agent_service-XXXXXXXXXX-DEFAUL
 
 For issues or questions:
 
-- Check the [full documentation](../../../user-guide/deploy/deploy_to_bedrock_agentcore/typescript.md) for detailed troubleshooting
+- Check the [full documentation](../../../../src/content/docs/user-guide/sdk/deploy/deploy_to_bedrock_agentcore/typescript.mdx) for detailed troubleshooting
 - Consult the [Strands documentation](https://strandsagents.com)
