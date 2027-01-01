@@ -27,6 +27,7 @@ import {
   propertyKey,
   readPythonAgent,
   saveAgentOptions,
+  unwrapped,
   type AgentOptions,
   type AgentWorkspace,
   type Span,
@@ -100,14 +101,6 @@ const removal = (source: string, { start, end }: Span): TextEdit => {
   const before = source.slice(0, start).trimEnd()
   return before.endsWith(',') ? { start: before.length - 1, end, text: '' } : { start, end, text: '' }
 }
-
-const unwrapped = (node: Expression, ts: TypeScript): Expression =>
-  ts.isParenthesizedExpression(node) ||
-  ts.isAsExpression(node) ||
-  ts.isSatisfiesExpression(node) ||
-  ts.isNonNullExpression(node)
-    ? unwrapped(node.expression, ts)
-    : node
 
 const jsonValue = (node: Expression, ts: TypeScript): { value: unknown } | undefined => {
   const inner = unwrapped(node, ts)

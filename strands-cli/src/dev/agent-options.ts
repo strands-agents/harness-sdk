@@ -6,6 +6,7 @@ import { join, relative } from 'node:path'
 import { DEFAULT_HARNESS_AGENT_CONFIG } from '@strands-agents/harness'
 import type {
   CallExpression,
+  Expression,
   Node,
   ObjectLiteralElementLike,
   ObjectLiteralExpression,
@@ -168,14 +169,21 @@ export const readPythonSource = <T>(script: string, source: string, interpreter:
     child.stdin.end(source)
   })
 
+/** A string in the source, as one expression, and the text it stands for. */
+export interface SourceText extends Span {
+  readonly value: string
+}
+
 interface OptionValue extends Span {
   literal: string | undefined
   value: AgentOptionValue
   parts: readonly Span[]
   open: string
+  /** The string that the option is, or that the constant it names is. */
+  text?: SourceText | undefined
 }
 
-type OptionShape = Omit<OptionValue, 'start' | 'end'>
+type OptionShape = Omit<OptionValue, 'start' | 'end' | 'text'>
 
 const CODE: OptionShape = { literal: undefined, value: { kind: 'code' }, parts: [], open: '' }
 
@@ -208,6 +216,14 @@ export const propertyKey = (name: PropertyName | undefined, ts: typeof import('t
 
 export const calleeName = (node: Node, ts: typeof import('typescript')): string | undefined =>
   ts.isIdentifier(node) ? node.text : ts.isPropertyAccessExpression(node) ? node.name.text : undefined
+
+export const unwrapped = (node: Expression, ts: typeof import('typescript')): Expression =>
+  ts.isParenthesizedExpression(node) ||
+  ts.isAsExpression(node) ||
+  ts.isSatisfiesExpression(node) ||
+  ts.isNonNullExpression(node)
+    ? unwrapped(node.expression, ts)
+    : node
 
 const setsUnknownKeys = (property: ObjectLiteralElementLike, ts: typeof import('typescript')): boolean =>
   ts.isSpreadAssignment(property) || (property.name !== undefined && ts.isComputedPropertyName(property.name))
@@ -288,11 +304,104 @@ export const harnessCalls = async (
   return { ts, file, calls }
 }
 
-const typescriptCall = async (source: string, entry: string): Promise<OptionCall> => {
-  const { ts, file, calls } = await harnessCalls(source, entry)
+// No comment or cast between the strings, which replacing the whole expression would lose.
+const ONLY_JOINS = /^[\s+()]*$/u
+
+const typescriptLiteralText = (
+  node: Expression,
+  file: SourceFile,
+  ts: typeof import('typescript')
+): SourceText | undefined => {
+  const inner = unwrapped(node, ts)
+  const span = { start: inner.getStart(file), end: inner.getEnd() }
+  const value = typescriptString(inner, ts)
+  if (value !== undefined) return { ...span, value }
+  if (!ts.isBinaryExpression(inner) || inner.operatorToken.kind !== ts.SyntaxKind.PlusToken) return undefined
+  const left = typescriptLiteralText(inner.left, file, ts)
+  const right = typescriptLiteralText(inner.right, file, ts)
+  if (!left || !right) return undefined
+  const around = [
+    [span.start, left.start],
+    [left.end, right.start],
+    [right.end, span.end],
+  ]
+  return around.every(([from, to]) => ONLY_JOINS.test(file.text.slice(from, to)))
+    ? { ...span, value: left.value + right.value }
+    : undefined
+}
+
+/** The value of the constant `name`, when nothing else in the file has that name. */
+const typescriptConstant = (
+  name: string,
+  file: SourceFile,
+  ts: typeof import('typescript')
+): Expression | undefined => {
+  const declarations: Node[] = []
+  const visit = (node: Node): void => {
+    if (
+      (ts.isVariableDeclaration(node) ||
+        ts.isBindingElement(node) ||
+        ts.isParameter(node) ||
+        ts.isFunctionDeclaration(node) ||
+        ts.isFunctionExpression(node) ||
+        ts.isClassLike(node) ||
+        ts.isImportClause(node) ||
+        ts.isImportSpecifier(node) ||
+        ts.isNamespaceImport(node)) &&
+      node.name &&
+      ts.isIdentifier(node.name) &&
+      node.name.text === name
+    )
+      declarations.push(node)
+    ts.forEachChild(node, visit)
+  }
+  visit(file)
+  const [only, ...others] = declarations
+  return only && others.length === 0 && ts.isVariableDeclaration(only) && only.parent.flags & ts.NodeFlags.Const
+    ? only.initializer
+    : undefined
+}
+
+const typescriptText = (
+  node: Expression,
+  file: SourceFile,
+  ts: typeof import('typescript'),
+  seen: readonly string[] = []
+): SourceText | undefined => {
+  const inner = unwrapped(node, ts)
+  if (ts.isIdentifier(inner) && !seen.includes(inner.text)) {
+    const constant = typescriptConstant(inner.text, file, ts)
+    return constant && typescriptText(constant, file, ts, [...seen, inner.text])
+  }
+  if (
+    ts.isCallExpression(inner) &&
+    inner.arguments.length === 0 &&
+    ts.isPropertyAccessExpression(inner.expression) &&
+    inner.expression.name.text === 'trim'
+  )
+    return typescriptText(inner.expression.expression, file, ts, seen)
+  return typescriptLiteralText(inner, file, ts)
+}
+
+/** Whether the value of `call` is the module's `agent`, which is the agent that strands dev runs. */
+const buildsTheAgent = (call: CallExpression, ts: typeof import('typescript')): boolean => {
+  let node: Node = call
+  while (ts.isAwaitExpression(node.parent) || ts.isParenthesizedExpression(node.parent)) node = node.parent
+  const { parent } = node
+  return (
+    ts.isVariableDeclaration(parent) &&
+    ts.isIdentifier(parent.name) &&
+    parent.name.text === 'agent' &&
+    ts.isSourceFile(parent.parent.parent.parent)
+  )
+}
+
+const typescriptCall = async (source: string, entry: string, ofAgent: boolean): Promise<OptionCall> => {
+  const { ts, file, calls: all } = await harnessCalls(source, entry)
+  const calls = ofAgent && all.length > 1 ? all.filter((call) => buildsTheAgent(call, ts)) : all
   if (calls.length !== 1)
     throw new AgentOptionsNotEditable(
-      calls.length ? `${entry} calls createHarness more than once.` : `${entry} does not call createHarness.`
+      all.length ? `${entry} calls createHarness more than once.` : `${entry} does not call createHarness.`
     )
   const object = calls[0]!.arguments.length === 1 ? calls[0]!.arguments[0] : undefined
   if (!object || !ts.isObjectLiteralExpression(object))
@@ -303,11 +412,13 @@ const typescriptCall = async (source: string, entry: string): Promise<OptionCall
     if (!key) continue
     if (values.has(key)) throw new AgentOptionsNotEditable(`${entry} sets ${key} more than once.`)
     const initializer = ts.isPropertyAssignment(property) ? property.initializer : undefined
+    const named = ts.isShorthandPropertyAssignment(property) ? property.name : initializer
     const final = !mayBeReplaced(object, property, ts)
     values.set(key, {
       start: (initializer ?? property).getStart(file),
       end: (initializer ?? property).getEnd(),
       ...(initializer && final ? typescriptShape(initializer, file, ts) : CODE),
+      text: named && final ? typescriptText(named, file, ts) : undefined,
     })
   }
   const complete = !object.properties.some((property) => setsUnknownKeys(property, ts))
@@ -315,7 +426,7 @@ const typescriptCall = async (source: string, entry: string): Promise<OptionCall
 }
 
 const PYTHON_PARSER = `
-import ast, json, re, sys
+import ast, io, json, re, sys, tokenize
 source = sys.stdin.buffer.read().decode('utf-8')
 lines = re.findall(r'[^\\r\\n]*(?:\\r\\n|\\r|\\n)|[^\\r\\n]+$', source) or ['']
 def offset(line, column):
@@ -351,12 +462,43 @@ def describe(node):
     if isinstance(node, ast.Dict) and all(text(key) is not None for key in node.keys):
         return {'kind': 'map', 'entries': [dict(start=span(key)['start'], end=span(value)['end'], key=key.value) for key, value in zip(node.keys, node.values)]}
     return {'kind': 'code'}
+def literal_text(node):
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        parts = [literal_text(node.left), literal_text(node.right)]
+    elif isinstance(node, ast.JoinedStr):
+        parts = [text(part) for part in node.values]
+    else:
+        return text(node)
+    return None if None in parts else ''.join(parts)
+def has_comment(node):
+    lines = io.StringIO('(' + ast.get_source_segment(source, node) + '\\n)').readline
+    return any(token.type == tokenize.COMMENT for token in tokenize.generate_tokens(lines))
+def names_bound(node):
+    if isinstance(node, ast.Name):
+        return [] if isinstance(node.ctx, ast.Load) else [node.id]
+    return [] if isinstance(node, ast.keyword) else [getattr(node, field, None) for field in ('name', 'asname', 'arg', 'rest')]
+bound = [name for node in ast.walk(tree) for name in names_bound(node)]
+def assigned(nodes):
+    for node in nodes:
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(node, ast.AnnAssign) else []
+        for target in targets:
+            if isinstance(target, ast.Name):
+                yield target.id, node.value
+constants = {name: value for name, value in assigned(ast.walk(tree)) if value is not None and bound.count(name) == 1}
+def string_of(node, seen=()):
+    if isinstance(node, ast.Name) and node.id in constants and node.id not in seen:
+        return string_of(constants[node.id], seen + (node.id,))
+    if isinstance(node, ast.Call) and not node.args and not node.keywords and isinstance(node.func, ast.Attribute) and node.func.attr == 'strip':
+        return string_of(node.func.value, seen)
+    value = literal_text(node)
+    return None if value is None or has_comment(node) else dict(span(node), value=value)
+agents = [value for name, value in assigned(tree.body) if name == 'agent']
 calls = []
 for node in harness_calls:
     keywords = []
     for keyword in node.keywords:
-        keywords.append(dict(span(keyword.value), name=keyword.arg, literal=text(keyword.value), value=describe(keyword.value)))
-    calls.append({'open': span(node.func)['end'], 'end': span(node)['end'], 'arguments': [span(argument) for argument in node.args], 'keywords': keywords})
+        keywords.append(dict(span(keyword.value), name=keyword.arg, literal=text(keyword.value), value=describe(keyword.value), text=string_of(keyword.value)))
+    calls.append({'agent': node in agents, 'open': span(node.func)['end'], 'end': span(node)['end'], 'arguments': [span(argument) for argument in node.args], 'keywords': keywords})
 print(json.dumps({'calls': calls}))
 `
 
@@ -371,10 +513,11 @@ type PythonValue =
 
 interface PythonLocation {
   calls?: {
+    agent: boolean
     open: number
     end: number
     arguments: Span[]
-    keywords: (Span & { name: string | null; literal: string | null; value: PythonValue })[]
+    keywords: (Span & { name: string | null; literal: string | null; value: PythonValue; text: SourceText | null })[]
   }[]
 }
 
@@ -423,12 +566,18 @@ export const readPythonAgent = async <Reading>(
   return reading
 }
 
-const pythonCall = async (source: string, entry: string, interpreter: string): Promise<OptionCall> => {
+const pythonCall = async (
+  source: string,
+  entry: string,
+  interpreter: string,
+  ofAgent: boolean
+): Promise<OptionCall> => {
   const location = await readPythonAgent<PythonLocation>(PYTHON_LOCATOR, source, entry, interpreter)
-  const calls = location.calls ?? []
+  const all = location.calls ?? []
+  const calls = ofAgent && all.length > 1 ? all.filter(({ agent }) => agent) : all
   if (calls.length !== 1)
     throw new AgentOptionsNotEditable(
-      calls.length ? `${entry} calls create_harness more than once.` : `${entry} does not call create_harness.`
+      all.length ? `${entry} calls create_harness more than once.` : `${entry} does not call create_harness.`
     )
   const call = calls[0]!
   const values = new Map<string, OptionValue>()
@@ -438,6 +587,7 @@ const pythonCall = async (source: string, entry: string, interpreter: string): P
       start: keyword.start,
       end: keyword.end,
       ...pythonShape(source, keyword.value, keyword.literal),
+      text: keyword.text ?? undefined,
     })
   }
   const close = call.end - 1
@@ -483,10 +633,15 @@ const setOptions = async (
   return applyEdits(source, edits)
 }
 
-const optionCall = (workspace: AgentWorkspace, source: string): Promise<OptionCall> =>
+// With `ofAgent`, a file with more calls is read by the one that builds its `agent`.
+const optionCall = (workspace: AgentWorkspace, source: string, ofAgent = false): Promise<OptionCall> =>
   workspace.config.language === 'python'
-    ? pythonCall(source, entryOf(workspace), projectPython(workspace.root))
-    : typescriptCall(source, entryOf(workspace))
+    ? pythonCall(source, entryOf(workspace), projectPython(workspace.root), ofAgent)
+    : typescriptCall(source, entryOf(workspace), ofAgent)
+
+/** The string in the agent file that the instructions of its agent really are, if there is one. */
+export const findInstructions = async (workspace: AgentWorkspace, source: string): Promise<SourceText | undefined> =>
+  (await optionCall(workspace, source, true)).values.get('instructions')?.text
 
 export const readAgentModel = async (workspace: AgentWorkspace): Promise<string | undefined> => {
   const options = await readAgentOptions(workspace)
