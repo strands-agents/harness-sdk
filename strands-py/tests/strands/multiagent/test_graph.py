@@ -16,6 +16,8 @@ from strands.multiagent.base import MultiAgentBase, MultiAgentResult, NodeResult
 from strands.multiagent.graph import Graph, GraphBuilder, GraphEdge, GraphNode, GraphResult, GraphState, Status
 from strands.session.file_session_manager import FileSessionManager
 from strands.session.session_manager import SessionManager
+from strands.session.snapshot_session_manager import SnapshotSessionManager
+from strands.storage.in_memory_storage import InMemoryStorage
 from strands.types._events import MultiAgentNodeCancelEvent
 from tests.fixtures.mocked_model_provider import MockedModelProvider
 
@@ -39,6 +41,7 @@ def _make_graph(
     graph._resume_from_session = False
     graph._resume_next_nodes = []
     graph.id = "test_graph"
+    graph.entry_points = {node for node in nodes.values() if not any(edge.to_node is node for edge in graph.edges)}
     return graph
 
 
@@ -4726,3 +4729,128 @@ async def test_graph_max_concurrency_executes_join_once_on_resume_after_failure(
     await graph2.invoke_async("go")
 
     assert agents2["c"].stream_async.call_count == 1
+
+
+def _left_right_join_graph(entry_points=None, session_manager=None, graph_id=None):
+    """Build left/right → join with independent mock executors."""
+    agents = {
+        "left": create_mock_agent("left", "left done"),
+        "right": create_mock_agent("right", "right done"),
+        "join": create_mock_agent("join", "join done"),
+    }
+    builder = GraphBuilder()
+    builder.add_node(agents["left"], "left")
+    builder.add_node(agents["right"], "right")
+    builder.add_node(agents["join"], "join")
+    builder.add_edge("left", "join")
+    builder.add_edge("right", "join")
+    if entry_points:
+        for node_id in entry_points:
+            builder.set_entry_point(node_id)
+    if session_manager is not None:
+        builder.set_session_manager(session_manager)
+    if graph_id is not None:
+        builder.set_graph_id(graph_id)
+    return builder.build(), agents
+
+
+def _node_input_text(agent) -> str:
+    """Flatten a mock executor's last stream_async content-block input."""
+    blocks = agent.stream_async.call_args.args[0]
+    return " ".join(block.get("text", "") for block in blocks)
+
+
+class TestUnselectedRootRestore:
+    """Unselected roots must not occupy the resume frontier.
+
+    Guards strands-agents/harness-sdk#7563: a completed selected-root run, or an older
+    snapshot that listed an unused root in next_nodes_to_execute, starts the next task
+    at the configured entry points.
+    """
+
+    @pytest.mark.asyncio
+    async def test_snapshot_manager_second_run_starts_at_selected_root(self):
+        """A second Graph on the same storage runs left+join for the new task, never right."""
+        storage = InMemoryStorage()
+
+        def build():
+            return _left_right_join_graph(
+                entry_points=("left",),
+                session_manager=SnapshotSessionManager("s1", storage=storage),
+                graph_id="g1",
+            )
+
+        graph1, _agents1 = build()
+        result1 = await graph1.invoke_async("one")
+        tru_next = graph1.serialize_state()["next_nodes_to_execute"]
+        exp_next: list[str] = []
+        assert result1.status == Status.COMPLETED
+        assert tru_next == exp_next
+
+        graph2, agents2 = build()
+        executed: list[str] = []
+        graph2.add_hook(lambda event: executed.append(event.node_id), BeforeNodeCallEvent)
+        result2 = await graph2.invoke_async("two")
+
+        tru_executed = executed
+        exp_executed = ["left", "join"]
+        assert result2.status == Status.COMPLETED
+        assert tru_executed == exp_executed
+        assert agents2["right"].stream_async.call_count == 0
+        assert _node_input_text(agents2["left"]) == "two"
+        assert "two" in _node_input_text(agents2["join"])
+
+    @pytest.mark.asyncio
+    async def test_deserialize_ignores_unselected_root_in_stale_frontier(self):
+        """A snapshot that listed an unselected root as next is treated as complete."""
+        graph, agents = _left_right_join_graph(entry_points=("left",))
+        graph.deserialize_state(
+            {
+                "type": "graph",
+                "id": "default_graph",
+                "status": "completed",
+                "completed_nodes": ["left", "join"],
+                "failed_nodes": [],
+                "interrupted_nodes": [],
+                "node_results": {},
+                "next_nodes_to_execute": ["right"],
+                "current_task": "one",
+                "execution_order": ["left", "join"],
+                "accumulated_usage": {},
+                "accumulated_metrics": {},
+                "execution_count": 2,
+                "execution_time": 10,
+                "_internal_state": {"interrupt_state": {"activated": False, "context": {}, "interrupts": {}}},
+            }
+        )
+        assert graph._resume_from_session is False
+
+        executed: list[str] = []
+        graph.add_hook(lambda event: executed.append(event.node_id), BeforeNodeCallEvent)
+        result = await graph.invoke_async("two")
+
+        tru_executed = executed
+        exp_executed = ["left", "join"]
+        assert result.status == Status.COMPLETED
+        assert tru_executed == exp_executed
+        assert agents["right"].stream_async.call_count == 0
+        assert _node_input_text(agents["left"]) == "two"
+        assert "two" in _node_input_text(agents["join"])
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("entry_points", [None, ("left", "right")])
+    async def test_multi_root_entry_points_still_join(self, entry_points):
+        """Auto-detected and explicit multi-root entry points both run; join sees both parents."""
+        graph, agents = _left_right_join_graph(entry_points=entry_points)
+        executed: list[str] = []
+        graph.add_hook(lambda event: executed.append(event.node_id), BeforeNodeCallEvent)
+        result = await graph.invoke_async("task")
+
+        tru_executed = set(executed)
+        exp_executed = {"left", "right", "join"}
+        assert result.status == Status.COMPLETED
+        assert tru_executed == exp_executed
+        assert graph.serialize_state()["next_nodes_to_execute"] == []
+        join_text = _node_input_text(agents["join"])
+        assert "From left:" in join_text
+        assert "From right:" in join_text

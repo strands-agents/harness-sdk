@@ -1527,6 +1527,9 @@ class Graph(MultiAgentBase):
         2. If the graph execution was interrupted mid-execution (has next_nodes_to_execute or interrupted nodes),
            restores the persisted state and prepares to resume execution from the next ready nodes.
 
+        Roots that are not configured entry points are ignored in ``next_nodes_to_execute``, so a completed
+        selected-root run whose persisted frontier still lists an unused root resets rather than resuming that root.
+
         Args:
             payload: Dictionary containing persisted state data including status,
                     completed nodes, results, and next nodes to execute.
@@ -1535,7 +1538,8 @@ class Graph(MultiAgentBase):
             internal_state = payload["_internal_state"]
             self._interrupt_state = _InterruptState.from_dict(internal_state["interrupt_state"])
 
-        if not payload.get("next_nodes_to_execute") and not payload.get("interrupted_nodes"):
+        next_nodes = self._resume_nodes_from_ids(payload.get("next_nodes_to_execute"))
+        if not next_nodes and not payload.get("interrupted_nodes"):
             # Reset all nodes
             for node in self.nodes.values():
                 node.reset_executor_state()
@@ -1546,6 +1550,20 @@ class Graph(MultiAgentBase):
         else:
             self._from_dict(payload)
             self._resume_from_session = True
+
+    def _is_unselected_root(self, node: GraphNode) -> bool:
+        """Return whether ``node`` is a root that is not a configured entry point."""
+        return node not in self.entry_points and not any(edge.to_node is node for edge in self.edges)
+
+    def _resume_nodes_from_ids(self, node_ids: list[str] | None) -> list[GraphNode]:
+        """Resolve persisted node ids, dropping roots that are not configured entry points."""
+        resume_nodes: list[GraphNode] = []
+        for node_id in node_ids or []:
+            node = self.nodes.get(node_id)
+            if node is None or self._is_unselected_root(node):
+                continue
+            resume_nodes.append(node)
+        return resume_nodes
 
     def _compute_ready_nodes_for_resume(self) -> list[GraphNode]:
         if self.state.status == Status.PENDING:
@@ -1558,7 +1576,8 @@ class Graph(MultiAgentBase):
                 continue
             incoming = [edge for edge in self.edges if edge.to_node is node]
             if not incoming:
-                ready_nodes.append(node)
+                if node in self.entry_points:
+                    ready_nodes.append(node)
             elif self._is_node_ready_for_resume(node, incoming, completed_nodes, pending_sources):
                 ready_nodes.append(node)
 
@@ -1734,5 +1753,4 @@ class Graph(MultiAgentBase):
         self.state.execution_time = int(payload.get("execution_time") or 0)
 
         # next nodes to execute
-        next_nodes = [self.nodes[nid] for nid in (payload.get("next_nodes_to_execute") or []) if nid in self.nodes]
-        self._resume_next_nodes = next_nodes
+        self._resume_next_nodes = self._resume_nodes_from_ids(payload.get("next_nodes_to_execute"))
