@@ -72,9 +72,14 @@ export const showOptimizeReview = (sessions: EvalsDevSessions, runId: string): b
   return sessions.ask.bringForward(runId)
 }
 
-const waitingReview = ({ optimize }: EvalsDevSessions, runId: string): OptimizeReview | undefined => {
+const reviewOf = ({ optimize }: EvalsDevSessions, runId: string): OptimizeReview | undefined => {
   const run = optimize.snapshot().runs?.find((candidate) => candidate.id === runId)
-  return run?.state.step === 'review' && !run.state.review.reviewed ? run.state.review : undefined
+  return run?.state.step === 'review' ? run.state.review : undefined
+}
+
+const waitingReview = (sessions: EvalsDevSessions, runId: string): OptimizeReview | undefined => {
+  const review = reviewOf(sessions, runId)
+  return review?.reviewed ? undefined : review
 }
 
 const walkRun = async (sessions: EvalsDevSessions, runId: string): Promise<void> => {
@@ -110,7 +115,7 @@ const walkRun = async (sessions: EvalsDevSessions, runId: string): Promise<void>
     optimize.accept(next.index, verdict, runId)
     if (verdict) accepted += 1
   }
-  if (accepted > 0) optimize.apply(runId)
+  if (accepted > 0) void optimize.apply(runId)
   optimize.finishReview(runId)
 }
 
@@ -197,27 +202,12 @@ export interface AnsweredOptimizeReview extends SettledOptimizeReview {
 
 const nextTurn = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
 
-/** What a settled run wrote, once the edits it accepted are written or the run is gone. */
-const written = ({ optimize }: EvalsDevSessions, runId: string, run: string): Promise<SettledOptimizeReview> =>
-  new Promise((resolve) => {
-    const look = (): boolean => {
-      const found = optimize.snapshot().runs?.find((candidate) => candidate.id === runId)
-      const review = found?.state.step === 'review' ? found.state.review : undefined
-      const writes = review?.edits.some((edit) => edit.decided && edit.accepted && edit.unavailable === undefined)
-      if (review && writes && !review.applied) return false
-      resolve({
-        run,
-        settled: true,
-        ...(review?.applied ? { applied: review.applied } : {}),
-        ...(review?.applyError ? { applyError: review.applyError } : {}),
-      })
-      return true
-    }
-    if (look()) return
-    const stop = optimize.subscribe(() => {
-      if (look()) stop()
-    })
-  })
+const settledReview = (run: string, review?: OptimizeReview): SettledOptimizeReview => ({
+  run,
+  settled: true,
+  ...(review?.applied ? { applied: review.applied } : {}),
+  ...(review?.applyError ? { applyError: review.applyError } : {}),
+})
 
 /**
  * Picks a choice of the diff on screen in the developer's place, when they answered it in a chat message. It is the
@@ -252,7 +242,9 @@ export const answerOptimizeReview = async (
         : {}),
     }
   }
-  return written(sessions, runId, review.run)
+  // The walk began to write when an edit was accepted, so this waits for that.
+  const writes = reviewOf(sessions, runId)?.edits.some((edit) => edit.decided && edit.accepted && !edit.unavailable)
+  return settledReview(review.run, writes ? await sessions.optimize.apply(runId) : undefined)
 }
 
 export interface AppliedOptimizeEdits extends SettledOptimizeReview {
@@ -276,8 +268,9 @@ export const applyOptimizeEdits = async (
   if (found?.state.step !== 'review')
     throw new Error(`No finished optimization is named ${run}. strands_dev_status names the runs.`)
   const { review } = found.state
-  if (review.applied)
-    throw new Error(`The edits of run ${run} were written already: ${review.applied.join(', ') || 'none of them'}.`)
+  const writtenAlready = ({ applied = [] }: OptimizeReview): Error =>
+    new Error(`The edits of run ${run} were written already: ${applied.join(', ') || 'none of them'}.`)
+  if (review.applied) throw writtenAlready(review)
   if (edits.length === 0) throw new Error('Name at least one edit to apply.')
   for (const index of edits) {
     const edit = review.edits[index]
@@ -296,6 +289,8 @@ export const applyOptimizeEdits = async (
     }
     return { run, settled: false, waiting: left, shown: showOptimizeReview(sessions, found.id) }
   }
-  optimize.apply(found.id)
-  return written(sessions, found.id, run)
+  const applied = await optimize.apply(found.id)
+  // A run that was being written when an edit was named keeps the answer that edit had.
+  if (applied && edits.some((index) => !applied.edits[index]?.accepted)) throw writtenAlready(applied)
+  return settledReview(run, applied)
 }

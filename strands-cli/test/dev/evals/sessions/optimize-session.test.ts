@@ -50,6 +50,21 @@ import {
   sessionsFor,
 } from '../../../fixtures/evals-sessions.js'
 
+// What a write of the instructions waits for, so that a test can hold it.
+const writing = vi.hoisted(() => ({ gate: vi.fn(async (): Promise<void> => undefined) }))
+
+vi.mock('../../../../src/dev/evals/tuning/apply.js', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../../../../src/dev/evals/tuning/apply.js')>()
+  return {
+    ...original,
+    locateEvalsEdit: async (...change: Parameters<typeof original.locateEvalsEdit>) => {
+      const located = await original.locateEvalsEdit(...change)
+      if (!('write' in located)) return located
+      return { ...located, write: (after: string) => writing.gate().then(() => located.write(after)) }
+    },
+  }
+})
+
 const WINNER = 'Answer in one word.\nName the capital city.'
 
 const setupPlan = ({ optimize }: { readonly optimize: EvalsOptimize }): OptimizePlan => {
@@ -1360,6 +1375,34 @@ describe('optimization session', () => {
       })
     })
 
+    it('shouldRefuseAnEditThatIsNamedWhileTheRunIsWrittenWithoutIt', async () => {
+      const { sessions, run } = await twoEditsOnScreen()
+      const { release, writes } = heldWrite()
+      await answerOptimizeReview(sessions, { run, edit: 0, apply: true })
+      const answered = answerOptimizeReview(sessions, { run, edit: 1, apply: false })
+      await vi.waitFor(() => expect(writes()).toBe(1))
+
+      const named = [
+        applyOptimizeEdits(sessions, { run, edits: [0] }),
+        applyOptimizeEdits(sessions, { run, edits: [1] }),
+      ]
+      const outcomes = Promise.allSettled(named)
+      release()
+
+      expect(await answered).toEqual({ run, settled: true, applied: ['instructions.md'] })
+      expect(await outcomes).toEqual([
+        { status: 'fulfilled', value: { run, settled: true, applied: ['instructions.md'] } },
+        {
+          status: 'rejected',
+          reason: new Error(`The edits of run ${run} were written already: instructions.md.`),
+        },
+      ])
+      expect(writes()).toBe(1)
+      expect(sessions.optimize.snapshot()).toMatchObject({
+        review: { edits: [{ accepted: true }, { accepted: false }] },
+      })
+    })
+
     it('shouldRefuseAnAnswerWhenTheDeveloperClosedTheDiff', async () => {
       const { sessions, run } = await twoEditsOnScreen()
       sessions.ask.respond(sessions.ask.pending()!.id, undefined)
@@ -1584,17 +1627,26 @@ describe('optimization session', () => {
     expect(evalsOptimizeJobs(sessions.optimize.snapshot())).toEqual([])
   })
 
-  it('shouldWriteTheEditsOfARunOnlyOnceWhenApplyIsReachedTwice', async () => {
+  /** Holds the next write of the instructions until the gate resolves, and counts the writes from now on. */
+  const heldWrite = () => {
+    const gate = held()
+    writing.gate.mockClear()
+    writing.gate.mockImplementationOnce(() => gate.promise)
+    return { release: gate.resolve, writes: (): number => writing.gate.mock.calls.length }
+  }
+
+  it('shouldWriteTheEditsOfARunOnlyOnceWhenApplyIsReachedWhileItWrites', async () => {
     const { sessions, run } = await closedOnAReview()
+    const { release, writes } = heldWrite()
     sessions.optimize.accept(0, true, run)
-    sessions.optimize.apply(run)
-    await vi.waitFor(() =>
-      expect(sessions.optimize.snapshot()).toMatchObject({ review: { applied: ['instructions.md'] } })
-    )
 
-    sessions.optimize.apply(run)
-    await new Promise((done) => setTimeout(done, 50))
+    const both = [sessions.optimize.apply(run), sessions.optimize.apply(run)]
+    await new Promise((done) => setTimeout(done, 20))
+    release()
+    await Promise.all(both)
+    await sessions.optimize.apply(run)
 
+    expect(writes()).toBe(1)
     expect(sessions.optimize.appliedChanges()).toHaveLength(1)
     expect(sessions.optimize.snapshot()).toMatchObject({ review: { applied: ['instructions.md'] } })
     expect(sessions.optimize.snapshot()).not.toMatchObject({ review: { applyError: expect.anything() } })

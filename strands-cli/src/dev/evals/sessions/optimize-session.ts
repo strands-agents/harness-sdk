@@ -239,6 +239,8 @@ interface RunEntry {
   abort: AbortController | undefined
   stopping: boolean
   writers: Map<number, EvalsEditTarget['write']>
+  /** The one application of its edits, with the review as it ends. From its start on, no answer changes. */
+  applying?: Promise<OptimizeReview>
   changes: readonly EvalsKnobChange[]
   sources: FSWatcher | undefined
   /** Auto-optimize started the run, so its line and its notices say so. */
@@ -457,7 +459,7 @@ export class EvalsOptimize extends Store<OptimizeState> {
 
   accept(index: number, accepted: boolean, run?: string): void {
     const entry = this.reviewedEntry(run)
-    if (entry?.state.step !== 'review' || entry.state.review.applied) return
+    if (entry?.state.step !== 'review' || entry.applying) return
     if (entry.state.review.edits[index]?.unavailable) {
       if (accepted) void this.recheck(entry, true, index)
       return
@@ -473,9 +475,10 @@ export class EvalsOptimize extends Store<OptimizeState> {
     })
   }
 
-  apply(run?: string): void {
+  /** Writes the accepted edits of a run, once: every caller gets the review as that one application ends it. */
+  async apply(run?: string): Promise<OptimizeReview | undefined> {
     const entry = this.reviewedEntry(run)
-    if (entry) void this.applyAccepted(entry)
+    return entry && this.applyOnce(entry)
   }
 
   autoApplies(): boolean {
@@ -598,7 +601,7 @@ export class EvalsOptimize extends Store<OptimizeState> {
   }
 
   private async recheck(entry: RunEntry, accept: boolean, only?: number): Promise<void> {
-    if (entry.state.step !== 'review' || entry.state.review.applied) return
+    if (entry.state.step !== 'review' || entry.applying) return
     const indexes = entry.state.review.edits.flatMap((edit, index) =>
       edit.unavailable && (only === undefined || only === index) ? [index] : []
     )
@@ -611,7 +614,7 @@ export class EvalsOptimize extends Store<OptimizeState> {
         return { index, location }
       })
     )
-    if (entry.state.step !== 'review') return
+    if (entry.state.step !== 'review' || entry.applying) return
     const { review } = entry.state
     const edits = review.edits.map((edit, index): ProposedEdit => {
       const location = located.find((found) => found.index === index)?.location
@@ -1000,7 +1003,7 @@ export class EvalsOptimize extends Store<OptimizeState> {
     }
     if (ready === 0) return
     // With auto-accept the edits are answered already, so there is nothing to show: they are written here.
-    if (auto) await this.applyAccepted(entry, ended)
+    if (auto) await this.applyOnce(entry, ended)
     else this.onReview?.(entry.id)
   }
 
@@ -1102,10 +1105,13 @@ export class EvalsOptimize extends Store<OptimizeState> {
   }
 
   /** `ended` is the run that just finished under auto-accept, which this notice then tells the end of as well. */
-  private async applyAccepted(entry: RunEntry, ended?: RunEnding): Promise<void> {
-    // A run's edits are written once: the walk on screen and the agent's apply tool can both reach here for one run.
-    if (entry.state.step !== 'review' || entry.state.review.applied) return
-    const { review } = entry.state
+  private applyOnce(entry: RunEntry, ended?: RunEnding): Promise<OptimizeReview> | undefined {
+    if (entry.state.step !== 'review') return undefined
+    entry.applying ??= this.writeAccepted(entry, entry.state.review, ended)
+    return entry.applying
+  }
+
+  private async writeAccepted(entry: RunEntry, review: OptimizeReview, ended?: RunEnding): Promise<OptimizeReview> {
     const accepted = review.edits.flatMap((edit, index) => {
       const write = entry.writers.get(index)
       return edit.accepted && write ? [{ edit, write }] : []
@@ -1142,10 +1148,8 @@ export class EvalsOptimize extends Store<OptimizeState> {
     // The writes are awaited, and the review moves on meanwhile (the walk marks it reviewed), so add to what it is now.
     const current = entry.state.step === 'review' ? entry.state.review : review
     // Writing ends the review, whoever asked for it: the walk on screen, or the agent's apply tool.
-    this.updateRun(entry, {
-      step: 'review',
-      review: { ...current, applied, reviewed: true, ...(applyError ? { applyError } : {}) },
-    })
+    const done = { ...current, applied, reviewed: true, ...(applyError ? { applyError } : {}) }
+    this.updateRun(entry, { step: 'review', review: done })
     this.settleReview(entry)
     const did = applied.length > 0 ? `applied ${applied.join(', ')}` : 'changed nothing'
     // Nobody saw these edits before they were written, so the notice says who applied them.
@@ -1157,5 +1161,6 @@ export class EvalsOptimize extends Store<OptimizeState> {
       applyError ?? 'run the experiment again from /experiment to check your agent',
     ].filter((part) => part !== undefined)
     announce(this.host(), applyError ? 'error' : 'success', `${told.join(' · ')}${ended?.link ?? ''}`)
+    return done
   }
 }
