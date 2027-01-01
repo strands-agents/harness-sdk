@@ -627,6 +627,59 @@ describe('the instructions that an optimization changes', () => {
     expect(await locate(without, file, '', NEXT)).toHaveProperty('unavailable')
   })
 
+  const UNCONNECTED = [
+    {
+      file: 'agent.ts',
+      source: (text: string) =>
+        `import { buildAgent } from './actual.js'\nconst unused = () => createHarness({ ${text && `instructions: '${text}'`} })\nexport const agent = await buildAgent()\n`,
+    },
+    {
+      file: 'agent.py',
+      source: (text: string) =>
+        `from actual import build_agent\ndef unused():\n    return create_harness(${text && `instructions="${text}"`})\nagent = build_agent()\n`,
+    },
+    {
+      file: 'agent.py',
+      source: (text: string) =>
+        `def build():\n    helper = create_harness(${text && `instructions="${text}"`})\n    bot = other(helper)\n    return bot\nagent = build()\n`,
+    },
+  ]
+
+  it.each(
+    UNCONNECTED.flatMap(({ file, source }, index) => [OLD, ''].map((before) => ({ index, file, source, before })))
+  )(
+    'shouldLeaveCall $index in $file to the user when it does not build the agent and holds "$before"',
+    async ({ file, source, before }) => {
+      const root = await project({ [file]: source(before) })
+
+      expect(await locate(root, file, before, NEXT)).toHaveProperty('unavailable')
+
+      expect(await read(root, file)).toBe(source(before))
+    }
+  )
+
+  it.each([
+    ['agent.ts', `const bot = await createHarness({ OPTION })\nexport { bot as agent }\n`],
+    ['agent.ts', `const bot = await createHarness({ OPTION })\nexport const agent = bot\n`],
+    [
+      'agent.ts',
+      `async function build() {\n  const agent = await createHarness({ OPTION, tools: [() => { return 1 }] })\n  agent.name = 'x'\n  return agent\n}\nexport const agent = await build()\n`,
+    ],
+    ['agent.py', `bot = create_harness(OPTION)\nagent = bot\n`],
+    [
+      'agent.py',
+      `def build():\n    def tool():\n        return 1\n    agent = create_harness(OPTION, tools=[tool])\n    agent.name = "x"\n    return agent\nagent = build()\n`,
+    ],
+  ])('shouldReachTheAgentWhenTheCallIn %s builds it: %s', async (file, source) => {
+    const filled = (text: string): string =>
+      source.replace('OPTION', file === 'agent.py' ? `instructions="${text}"` : `instructions: '${text}'`)
+    const root = await project({ [file]: filled(OLD) })
+
+    await target(await locate(root, file, OLD)).write(NEXT)
+
+    expect(await read(root, file)).toBe(filled(NEXT))
+  })
+
   it('shouldReachTheAgentWhenAFactoryOfTheFileBuildsIt', async () => {
     const root = await project({
       'agent.ts': `const build = async () => createHarness({ instructions: '${OLD}' })\nexport const agent = await build()\n`,

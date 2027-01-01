@@ -8,11 +8,13 @@ import { DEFAULT_HARNESS_AGENT_CONFIG } from '@strands-agents/harness'
 import type {
   CallExpression,
   Expression,
+  FunctionDeclaration,
   Node,
   ObjectLiteralElementLike,
   ObjectLiteralExpression,
   PropertyName,
   SourceFile,
+  VariableDeclaration,
 } from 'typescript'
 
 import type { ProfileEffort } from '../config/store.js'
@@ -335,12 +337,12 @@ const typescriptLiteralText = (
     : undefined
 }
 
-/** The value of the constant `name`, when nothing else in the file has that name. */
-const typescriptConstant = (
+/** The constant or the function `name`, when nothing else in the file has that name. */
+const typescriptDefinition = (
   name: string,
   file: SourceFile,
   ts: typeof import('typescript')
-): Expression | undefined => {
+): Expression | FunctionDeclaration | undefined => {
   const declarations: Node[] = []
   const visit = (node: Node): void => {
     if (
@@ -362,9 +364,9 @@ const typescriptConstant = (
   }
   visit(file)
   const [only, ...others] = declarations
-  return only && others.length === 0 && ts.isVariableDeclaration(only) && only.parent.flags & ts.NodeFlags.Const
-    ? only.initializer
-    : undefined
+  if (!only || others.length > 0) return undefined
+  if (ts.isFunctionDeclaration(only)) return only
+  return ts.isVariableDeclaration(only) && only.parent.flags & ts.NodeFlags.Const ? only.initializer : undefined
 }
 
 const typescriptText = (
@@ -375,8 +377,10 @@ const typescriptText = (
 ): SourceText | undefined => {
   const inner = unwrapped(node, ts)
   if (ts.isIdentifier(inner) && !seen.includes(inner.text)) {
-    const constant = typescriptConstant(inner.text, file, ts)
-    return constant && typescriptText(constant, file, ts, [...seen, inner.text])
+    const constant = typescriptDefinition(inner.text, file, ts)
+    return constant && !ts.isFunctionDeclaration(constant)
+      ? typescriptText(constant, file, ts, [...seen, inner.text])
+      : undefined
   }
   if (
     ts.isCallExpression(inner) &&
@@ -419,36 +423,70 @@ const typescriptFile = (
   return literal === undefined ? undefined : fileBeside(entrypoint, literal)
 }
 
-/** Whether the value of `call` is the module's `agent`, which is the agent that strands dev runs. */
-const buildsTheAgent = (call: CallExpression, ts: typeof import('typescript')): boolean => {
-  let node: Node = call
-  while (ts.isAwaitExpression(node.parent) || ts.isParenthesizedExpression(node.parent)) node = node.parent
-  const { parent } = node
-  return (
-    ts.isVariableDeclaration(parent) &&
-    ts.isIdentifier(parent.name) &&
-    parent.name.text === 'agent' &&
-    ts.isSourceFile(parent.parent.parent.parent)
-  )
+/** The value of the module's `agent`, which is the agent that strands dev runs. */
+const typescriptAgent = (file: SourceFile, ts: typeof import('typescript')): Expression | undefined => {
+  let name: string | undefined = 'agent'
+  for (const statement of file.statements) {
+    if (!ts.isExportDeclaration(statement) || !statement.exportClause || !ts.isNamedExports(statement.exportClause))
+      continue
+    const exported = statement.exportClause.elements.find((element) => element.name.text === 'agent')
+    if (exported) name = statement.moduleSpecifier ? undefined : (exported.propertyName ?? exported.name).text
+  }
+  return file.statements
+    .flatMap((statement) => (ts.isVariableStatement(statement) ? [...statement.declarationList.declarations] : []))
+    .find((declaration) => ts.isIdentifier(declaration.name) && declaration.name.text === name)?.initializer
 }
 
-const agentFromAnotherFile = (entry: string): AgentOptionsNotEditable =>
-  new AgentOptionsNotEditable(`${entry} takes its agent from another file. Change it there yourself.`)
+const awaited = (node: Expression, ts: typeof import('typescript')): Expression => {
+  const inner = unwrapped(node, ts)
+  return ts.isAwaitExpression(inner) ? awaited(inner.expression, ts) : inner
+}
 
-const importsTheAgent = (file: SourceFile, ts: typeof import('typescript')): boolean =>
-  file.statements.some((statement) => {
-    const bindings = ts.isImportDeclaration(statement)
-      ? statement.importClause?.namedBindings
-      : ts.isExportDeclaration(statement) && statement.moduleSpecifier
-        ? statement.exportClause
-        : undefined
-    return (
-      (ts.isImportDeclaration(statement) && statement.importClause?.name?.text === 'agent') ||
-      (bindings !== undefined &&
-        (ts.isNamedImports(bindings) || ts.isNamedExports(bindings)) &&
-        bindings.elements.some(({ name }) => name.text === 'agent'))
-    )
-  })
+/** What a function returns: its only return, or the constant of its body that every return names. */
+const typescriptReturned = (
+  factory: Expression | FunctionDeclaration,
+  ts: typeof import('typescript')
+): Expression | undefined => {
+  if (!ts.isFunctionDeclaration(factory) && !ts.isArrowFunction(factory) && !ts.isFunctionExpression(factory))
+    return undefined
+  const { body } = factory
+  if (!body || !ts.isBlock(body)) return body && awaited(body, ts)
+  const returns: (Expression | undefined)[] = []
+  const declarations: VariableDeclaration[] = []
+  const visit = (node: Node): void => {
+    if (ts.isReturnStatement(node)) returns.push(node.expression && awaited(node.expression, ts))
+    if (ts.isVariableDeclaration(node)) declarations.push(node)
+    if (!ts.isFunctionLike(node)) ts.forEachChild(node, visit)
+  }
+  visit(body)
+  const [first] = returns
+  if (!first || !ts.isIdentifier(first)) return returns.length === 1 ? first : undefined
+  if (returns.some((value) => !value || !ts.isIdentifier(value) || value.text !== first.text)) return undefined
+  const [named, ...others] = declarations.filter(({ name }) => ts.isIdentifier(name) && name.text === first.text)
+  if (!named?.initializer || others.length > 0 || named.parent.parent.parent !== body) return undefined
+  return named.parent.flags & ts.NodeFlags.Const ? awaited(named.initializer, ts) : undefined
+}
+
+/** Whether a call is the value of the module's `agent`, or what the factory of this file behind it returns. */
+const buildsTheAgent = (file: SourceFile, ts: typeof import('typescript')): ((call: CallExpression) => boolean) => {
+  const bound = typescriptAgent(file, ts)
+  const named = bound && awaited(bound, ts)
+  const defined = named && ts.isIdentifier(named) ? typescriptDefinition(named.text, file, ts) : named
+  const value = defined && !ts.isFunctionDeclaration(defined) ? awaited(defined, ts) : undefined
+  const factory =
+    value && ts.isCallExpression(value) && ts.isIdentifier(value.expression)
+      ? typescriptDefinition(value.expression.text, file, ts)
+      : undefined
+  const returned = factory && typescriptReturned(factory, ts)
+  return (call) => call === value || call === returned
+}
+
+const callProblem = (entry: string, name: string, calls: number): AgentOptionsNotEditable => {
+  if (calls > 1) return new AgentOptionsNotEditable(`${entry} calls ${name} more than once.`)
+  return new AgentOptionsNotEditable(
+    calls ? `${entry} does not show that its ${name} call builds the agent.` : `${entry} does not call ${name}.`
+  )
+}
 
 const typescriptCall = async (
   source: string,
@@ -457,12 +495,8 @@ const typescriptCall = async (
   ofAgent: boolean
 ): Promise<OptionCall> => {
   const { ts, file, calls: all } = await harnessCalls(source, entry)
-  const calls = ofAgent && all.length > 1 ? all.filter((call) => buildsTheAgent(call, ts)) : all
-  if (calls.length !== 1)
-    throw new AgentOptionsNotEditable(
-      all.length ? `${entry} calls createHarness more than once.` : `${entry} does not call createHarness.`
-    )
-  if (importsTheAgent(file, ts)) throw agentFromAnotherFile(entry)
+  const calls = ofAgent ? all.filter(buildsTheAgent(file, ts)) : all
+  if (calls.length !== 1) throw callProblem(entry, 'createHarness', all.length)
   const object = calls[0]!.arguments.length === 1 ? calls[0]!.arguments[0] : undefined
   if (!object || !ts.isObjectLiteralExpression(object))
     throw new AgentOptionsNotEditable(`${entry} passes createHarness options that are not an object literal.`)
@@ -561,15 +595,37 @@ def file_of(node):
         return file_of(opened)
     reads = method in ('read', 'read_text') and isinstance(opened, ast.Call) and name_of(opened.func) in ('open', 'Path')
     return text(opened.args[0]) if reads and len(opened.args) > 0 else None
+functions = (ast.FunctionDef, ast.AsyncFunctionDef)
+factories = {node.name: node for node in ast.walk(tree) if isinstance(node, functions) and bound.count(node.name) == 1}
+def awaited(node):
+    return node.value if isinstance(node, ast.Await) else node
+def own_nodes(node):
+    for child in ast.iter_child_nodes(node):
+        yield child
+        if not isinstance(child, functions + (ast.Lambda, ast.ClassDef)):
+            yield from own_nodes(child)
+def returned(call):
+    name = call.func if isinstance(call, ast.Call) else None
+    factory = factories.get(name.id) if isinstance(name, ast.Name) else None
+    own = list(own_nodes(factory)) if factory else []
+    returns = [awaited(node.value) for node in own if isinstance(node, ast.Return)]
+    names = {value.id if isinstance(value, ast.Name) else None for value in returns}
+    if names == {None} or len(names) != 1:
+        return returns[0] if len(returns) == 1 else None
+    values = [value for name, value in assigned(own) if name in names]
+    once = sum(name in names for node in own for name in names_bound(node) if name) == 1
+    return awaited(values[0]) if once and values else None
 agents = [value for name, value in assigned(tree.body) if name == 'agent']
-imports = [alias.asname or alias.name for node in tree.body if isinstance(node, (ast.Import, ast.ImportFrom)) for alias in node.names]
+agent = awaited(agents[-1]) if agents else None
+agent = awaited(constants.get(agent.id)) if isinstance(agent, ast.Name) else agent
+built = [agent, returned(agent)]
 calls = []
 for node in harness_calls:
     keywords = []
     for keyword in node.keywords:
         keywords.append(dict(span(keyword.value), name=keyword.arg, literal=text(keyword.value), value=describe(keyword.value), text=string_of(keyword.value), file=file_of(keyword.value)))
-    calls.append({'agent': node in agents, 'open': span(node.func)['end'], 'end': span(node)['end'], 'arguments': [span(argument) for argument in node.args], 'keywords': keywords})
-print(json.dumps({'calls': calls, 'imported': 'agent' in imports and not agents}))
+    calls.append({'agent': node in built, 'open': span(node.func)['end'], 'end': span(node)['end'], 'arguments': [span(argument) for argument in node.args], 'keywords': keywords})
+print(json.dumps({'calls': calls}))
 `
 
 type PythonValue =
@@ -582,7 +638,6 @@ type PythonValue =
   | { kind: 'code' }
 
 interface PythonLocation {
-  imported?: boolean
   calls?: {
     agent: boolean
     open: number
@@ -651,12 +706,8 @@ const pythonCall = async (
 ): Promise<OptionCall> => {
   const location = await readPythonAgent<PythonLocation>(PYTHON_LOCATOR, source, entry, interpreter)
   const all = location.calls ?? []
-  const calls = ofAgent && all.length > 1 ? all.filter(({ agent }) => agent) : all
-  if (calls.length !== 1)
-    throw new AgentOptionsNotEditable(
-      all.length ? `${entry} calls create_harness more than once.` : `${entry} does not call create_harness.`
-    )
-  if (location.imported) throw agentFromAnotherFile(entry)
+  const calls = ofAgent ? all.filter(({ agent }) => agent) : all
+  if (calls.length !== 1) throw callProblem(entry, 'create_harness', all.length)
   const call = calls[0]!
   const values = new Map<string, OptionValue>()
   for (const keyword of call.keywords) {
@@ -712,7 +763,7 @@ const setOptions = async (
   return applyEdits(source, edits)
 }
 
-// With `ofAgent`, a file with more calls is read by the one that builds its `agent`.
+// With `ofAgent`, only a call that the file shows to build its `agent` counts.
 const optionCall = (workspace: AgentWorkspace, source: string, ofAgent = false): Promise<OptionCall> =>
   workspace.config.language === 'python'
     ? pythonCall(source, entryOf(workspace), projectPython(workspace.root), ofAgent)
@@ -902,7 +953,11 @@ const editedSource = async (
 ): Promise<string> => {
   const entry = entryOf(workspace)
   const python = workspace.config.language === 'python'
-  const call = await optionCall(workspace, source)
+  const call = await optionCall(
+    workspace,
+    source,
+    edits.some(({ option }) => option === 'instructions')
+  )
   const replacements: TextEdit[] = []
   const insertions: string[] = []
   for (const edit of edits) {
