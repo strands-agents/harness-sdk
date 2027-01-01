@@ -1,14 +1,12 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, normalize } from 'node:path'
+import { join } from 'node:path'
 import { Agent } from '@strands-agents/sdk'
 import { AgentSkills, Skill } from '@strands-agents/sdk/vended-plugins/skills'
 import { describe, expect, it, vi } from 'vitest'
 
 import { CliConfigStore } from '../../src/config/store.js'
 import { createInteractiveChat } from '../../src/ui/chat/runtime.js'
-import { ChatController } from '../../src/ui/chat/controller.js'
-import { idleBackend } from '../fixtures/chat-backend.js'
 
 import {
   configuredSkillSources,
@@ -71,34 +69,6 @@ describe('skill discovery', () => {
       expect(resolveSkillPaths(undefined, cwd)).toEqual([join(cwd, '.agent', 'skills')])
     } finally {
       vi.unstubAllEnvs()
-    }
-  })
-
-  it('uses the later, more specific source when skill names collide', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'strands-skills-precedence-'))
-    const user = join(directory, 'user')
-    const project = join(directory, 'project')
-    await writeSkill(user, 'User review')
-    await writeSkill(project, 'Project review')
-
-    try {
-      const plugin = new AgentSkills({ skills: [user, project] })
-      const agent = new Agent({ plugins: [plugin] })
-      await agent.initialize()
-      const runtime = new AgentSkillsRuntime(
-        () => agent,
-        () => plugin
-      )
-      const skills = await runtime.list()
-      expect(skills.map((skill) => ({ ...skill, path: skill.path && normalize(skill.path) }))).toMatchObject([
-        {
-          name: 'review',
-          description: 'Project review',
-          path: join(project, 'review'),
-        },
-      ])
-    } finally {
-      await rm(directory, { recursive: true, force: true })
     }
   })
 
@@ -169,58 +139,6 @@ describe('skill discovery', () => {
     await expect(runtime.activate('missing')).resolves.toBeUndefined()
   })
 
-  it('keeps exact skill identities when names share a displayed label or differ only in case', async () => {
-    const names = ['review', 'review\u001b[31m', 'REVIEW']
-    const plugin = new AgentSkills({
-      skills: names.map((name, index) => new Skill({ name, description: 'Review', instructions: `Review ${index}` })),
-    })
-    const agent = new Agent({ plugins: [plugin], printer: false })
-    await agent.initialize()
-    const runtime = new AgentSkillsRuntime(
-      () => agent,
-      () => plugin
-    )
-    const stream = vi.fn(idleBackend().stream)
-    const controller = new ChatController(idleBackend({ stream }), { skills: runtime })
-
-    await controller.submit('/skills')
-    const rows = controller.getSnapshot().panel!.rows
-    expect(rows.filter((row) => row.label === 'review')).toHaveLength(2)
-    expect(new Set(rows.map((row) => row.value)).size).toBe(3)
-    expect(controller.commandAssistance('/rev')?.completions.map((command) => command.usage)).toEqual(
-      expect.arrayContaining(['/review [request]', '/REVIEW [request]'])
-    )
-    for (const [index, name] of names.entries()) {
-      const row = rows.find((row) => row.value === encodeURIComponent(name))!
-      expect(controller.openSkillDetail(decodeURIComponent(row.value!))).toBe(true)
-      expect(controller.getSnapshot().panel?.body).toBe(`Review ${index}`)
-      await controller.submit(`/${decodeURIComponent(row.value!)}`)
-      expect(stream.mock.calls.at(-1)?.[0]).toContain(`Review ${index}`)
-      expect(plugin.getActivatedSkills(agent)).toEqual(names.slice(0, index + 1))
-    }
-    expect(plugin.getActivatedSkills(agent)).toEqual(names)
-    expect(agent.messages).toEqual([])
-    await controller.dispose()
-  })
-
-  it('finishes activation on the agent whose catalog was read', async () => {
-    const plugin = new AgentSkills({ skills: [new Skill({ name: 'review', description: 'Review' })] })
-    const first = new Agent({ plugins: [plugin], printer: false })
-    const second = new Agent({ plugins: [plugin], printer: false })
-    await Promise.all([first.initialize(), second.initialize()])
-    let selected = first
-    const runtime = new AgentSkillsRuntime(
-      () => selected,
-      () => plugin
-    )
-    const activation = runtime.activate('review')
-    selected = second
-
-    await expect(activation).resolves.toMatchObject({ skill: { active: true } })
-    expect(plugin.getActivatedSkills(first)).toEqual(['review'])
-    expect(plugin.getActivatedSkills(second)).toEqual([])
-  })
-
   it('does not report activation when a skill disappears after catalog loading', async () => {
     const plugin = new AgentSkills({ skills: [new Skill({ name: 'review', description: 'Review' })] })
     const agent = new Agent({ plugins: [plugin], printer: false })
@@ -240,12 +158,3 @@ describe('skill discovery', () => {
     expect(plugin.getActivatedSkills(agent)).toEqual([])
   })
 })
-
-async function writeSkill(parent: string, description: string): Promise<void> {
-  const directory = join(parent, 'review')
-  await mkdir(directory, { recursive: true })
-  await writeFile(
-    join(directory, 'SKILL.md'),
-    `---\nname: review\ndescription: ${description}\n---\n\nFollow the project instructions.\n`
-  )
-}

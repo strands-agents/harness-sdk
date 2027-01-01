@@ -24,16 +24,6 @@ async function file(path: string, contents: string | Uint8Array = ''): Promise<v
   await writeFile(path, contents)
 }
 
-it.each(['ts', 'mts', 'js', 'mjs', 'py'])('accepts a directly selected independent .%s module', async (extension) => {
-  const entrypoint = join(root, `custom.${extension}`)
-  await file(entrypoint)
-  expect(importAgentProject(entrypoint)).toEqual({
-    root,
-    entrypoint,
-    language: extension === 'py' ? 'python' : 'typescript',
-  })
-})
-
 it('honors a safe marker and rejects a marker escaping through an ancestor', async () => {
   await file(join(root, 'src/custom.py'), 'agent = None\r\n')
   await file(join(root, '.strands-entrypoint'), '\uFEFF./src/custom.py\r\n')

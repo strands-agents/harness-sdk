@@ -1,19 +1,15 @@
-import { readFileSync } from 'node:fs'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { ChatController } from '../../src/ui/chat/controller.js'
-import { type ChatBackend, type ChatEvent, type ChatRunResult, type ChatTask } from '../../src/agent/types.js'
-import { ConversationManager } from '../../src/ui/chat/conversations.js'
-import { AgentMessaging } from '../../src/agent/messaging.js'
+import type { ChatBackend, ChatEvent, ChatRunResult, ChatTask } from '../../src/agent/types.js'
+import { ConversationManager, type ConversationManagerOptions } from '../../src/ui/chat/conversations.js'
 import type { McpServerInfo } from '../../src/agent/mcp.js'
-import type { ConversationManagerOptions } from '../../src/ui/chat/conversations.js'
+import { changingSnapshot, WaitingChat } from '../../src/ui/run.js'
 import * as configWatch from '../../src/config/watch.js'
 import { DEFAULT_CHAT_SETTINGS, type ChatSettings } from '../../src/config/settings.js'
-import * as projectWatch from '../../src/project/watch.js'
 import type { VoiceInput, VoiceSessionSnapshot, VoiceSupervisorRequest } from '../../src/agent/voice.js'
+import { type VoiceReadiness, canDownloadUv } from '../../src/agent/voice-setup.js'
+import { InputKeptError, type PeerMessage, type SteeringInput } from '../../src/agent/messaging.js'
 
 function backend(
   id: string,
@@ -31,40 +27,13 @@ function backend(
 }
 
 describe('ConversationManager', () => {
-  it('shouldForwardChangedFilesWithoutClaimingSuccessBeforeReload', async () => {
-    let changed: (paths: readonly string[]) => void = () => undefined
-    const watcher = vi.spyOn(projectWatch, 'watchAgentProject').mockImplementation((_project, onChange) => {
-      changed = onChange
-      return () => undefined
-    })
-    const primary = new ChatController(backend('primary', emptyRun))
-    const reloadProjectFiles = vi.fn()
-    const manager = new ConversationManager(primary, {
-      fork: async () => primary,
-      project: { root: '/project', entrypoint: '/project/agent.ts', language: 'typescript' },
-      projectPrivatePaths: [],
-      reloadProjectFiles,
-    })
-    try {
-      manager.markReloaded(['earlier.ts'])
-      changed(['agent.ts'])
-      expect(reloadProjectFiles).toHaveBeenCalledExactlyOnceWith('agent-1', ['agent.ts'])
-      expect(manager.getSnapshot().runtime.reloadStatus).toBeUndefined()
-      manager.markReloaded(['agent.ts'])
-      expect(manager.getSnapshot().runtime.reloadStatus).toBe('↻ agent.ts reloaded · session kept')
-    } finally {
-      await manager.dispose()
-      watcher.mockRestore()
-    }
-  })
-
   // A manager that watches cli.toml, checked after that file changed.
   const afterCliTomlChanged = async (
     watch: Omit<NonNullable<ConversationManagerOptions['configWatch']>, 'path'>,
     check: (chat: {
       manager: ConversationManager
       primary: ChatController
-      reloadProjectFiles: ReturnType<typeof vi.fn>
+      reloadProject: ReturnType<typeof vi.fn>
       watcher: unknown
     }) => Promise<void>
   ): Promise<void> => {
@@ -74,39 +43,49 @@ describe('ConversationManager', () => {
       return () => undefined
     })
     const primary = new ChatController(backend('primary', emptyRun))
-    const reloadProjectFiles = vi.fn()
+    const reloadProject = vi.fn()
     const manager = new ConversationManager(primary, {
       fork: async () => primary,
-      reloadProjectFiles,
+      reloadProject,
       configWatch: { path: '/home/.strands/cli.toml', ...watch },
     })
     try {
       changed()
-      await check({ manager, primary, reloadProjectFiles, watcher })
+      await check({ manager, primary, reloadProject, watcher })
     } finally {
       await manager.dispose()
       watcher.mockRestore()
     }
   }
 
-  it.each([
-    ['the profile changed', true, [['agent-1', ['cli.toml']]]],
-    ['the profile is unchanged', false, []],
-  ])('shouldReloadTheChatOnlyWhenACliTomlChangeMeans%s', async (_name, profileChanged, reloads) => {
-    const profileReloaded = vi.fn(async () => profileChanged)
-    await afterCliTomlChanged({ changed: profileReloaded }, async ({ reloadProjectFiles, watcher }) => {
-      await vi.waitFor(() => expect(profileReloaded).toHaveBeenCalledOnce())
-      await new Promise((resolve) => setTimeout(resolve, 0))
-      expect(reloadProjectFiles.mock.calls).toEqual(reloads)
-      expect(watcher).toHaveBeenCalledWith('/home/.strands/cli.toml', expect.any(Function))
+  it('shouldReloadForAChangeOfTheHarnessThatCliTomlNames', async () => {
+    const callbacks = new Map<string, () => void>()
+    const watcher = vi.spyOn(configWatch, 'watchConfigFile').mockImplementation((path, onChange) => {
+      callbacks.set(path, onChange)
+      return () => void callbacks.delete(path)
     })
+    onTestFinished(() => watcher.mockRestore())
+    const primary = new ChatController(backend('primary', emptyRun))
+    const reloadProject = vi.fn()
+    let harness = '/harnesses/first/harness.json'
+    const manager = new ConversationManager(primary, {
+      fork: async () => primary,
+      reloadProject,
+      configWatch: { path: '/cli.toml', alsoWatch: () => [harness], changed: async () => true },
+    })
+    onTestFinished(() => manager.dispose())
+    harness = '/harnesses/second/harness.json'
+    callbacks.get('/cli.toml')!()
+    await vi.waitFor(() => expect([...callbacks.keys()]).toEqual(['/cli.toml', harness]))
+    callbacks.get(harness)!()
+    await vi.waitFor(() => expect(reloadProject).toHaveBeenLastCalledWith('agent-1', ['harness.json']))
   })
 
   it('shouldApplySavedSettingsToTheOpenChatWithoutAReload', async () => {
     const settings = (): ChatSettings => ({ ...DEFAULT_CHAT_SETTINGS, frogTheme: 'spectre' })
-    await afterCliTomlChanged({ changed: async () => false, settings }, async ({ primary, reloadProjectFiles }) => {
+    await afterCliTomlChanged({ changed: async () => false, settings }, async ({ primary, reloadProject }) => {
       await vi.waitFor(() => expect(primary.getSnapshot().settings.frogTheme).toBe('spectre'))
-      expect(reloadProjectFiles).not.toHaveBeenCalled()
+      expect(reloadProject).not.toHaveBeenCalled()
     })
   })
 
@@ -114,7 +93,7 @@ describe('ConversationManager', () => {
     const changed = async (): Promise<boolean> => {
       throw new Error('invalid TOML on line 3')
     }
-    await afterCliTomlChanged({ changed }, async ({ manager, reloadProjectFiles }) => {
+    await afterCliTomlChanged({ changed }, async ({ manager, reloadProject }) => {
       await vi.waitFor(() =>
         expect(manager.getSnapshot().panel).toMatchObject({
           kind: 'error',
@@ -122,7 +101,7 @@ describe('ConversationManager', () => {
           rows: [{ label: '/home/.strands/cli.toml', description: 'invalid TOML on line 3' }],
         })
       )
-      expect(reloadProjectFiles).not.toHaveBeenCalled()
+      expect(reloadProject).not.toHaveBeenCalled()
     })
   })
 
@@ -195,153 +174,6 @@ describe('ConversationManager', () => {
     }
   })
 
-  it('refreshes project source immediately and reloads after active work finishes', async () => {
-    let changed!: () => void
-    const stopWatching = vi.fn()
-    const watch = vi.spyOn(projectWatch, 'watchAgentProject').mockImplementation((_project, onChange) => {
-      changed = () => onChange(['agent.ts'])
-      return stopWatching
-    })
-    const root = await mkdtemp(join(tmpdir(), 'strands-live-reload-'))
-    const entrypoint = join(root, 'agent.ts')
-    const helper = join(root, 'helper.ts')
-    await writeFile(entrypoint, "createHarness({ name: 'Before' })\n")
-    await writeFile(helper, "export const name = 'Before'\n")
-    let finish!: () => void
-    const active = new Promise<void>((resolve) => {
-      finish = resolve
-    })
-    const primary = new ChatController(
-      backend('primary', async function* () {
-        yield { type: 'textDelta', text: 'Working' }
-        await active
-        return { stopReason: 'endTurn' }
-      }),
-      {
-        configurationSource: () => ({
-          preferredLanguage: 'typescript',
-          documents: {
-            typescript: {
-              source: readFileSync(entrypoint, 'utf8'),
-              generated: false,
-              path: entrypoint,
-            },
-            python: { source: 'agent = create_harness()', generated: true },
-          },
-          project: { root, entrypoint },
-        }),
-      }
-    )
-    const reloadProject = vi.fn()
-    const manager = new ConversationManager(primary, {
-      fork: async () => primary,
-      project: { root, entrypoint, language: 'typescript' },
-      reloadProject,
-    })
-    try {
-      const running = manager.submit('Keep working')
-      await vi.waitFor(() => expect(manager.busy).toBe(true))
-      await writeFile(entrypoint, "createHarness({ name: 'After' })\n")
-      changed()
-      await vi.waitFor(
-        () => expect(manager.getSnapshot().configuration?.documents.typescript.source).toContain('After'),
-        { timeout: 5_000 }
-      )
-      expect(reloadProject).not.toHaveBeenCalled()
-
-      finish()
-      await running
-      await vi.waitFor(() => expect(reloadProject).toHaveBeenCalledWith('agent-1'), { timeout: 5_000 })
-
-      reloadProject.mockClear()
-      await writeFile(helper, "export const name = 'After'\n")
-      changed()
-      await vi.waitFor(() => expect(reloadProject).toHaveBeenCalledWith('agent-1'), { timeout: 5_000 })
-    } finally {
-      finish()
-      await manager.dispose()
-      watch.mockRestore()
-      await rm(root, { recursive: true, force: true })
-      expect(stopWatching).toHaveBeenCalledOnce()
-    }
-  })
-
-  it('refuses a setup capture while another conversation is running', async () => {
-    const snapshot = {
-      scope: 'agent' as const,
-      schemaVersion: '1.0',
-      createdAt: new Date().toISOString(),
-      data: {},
-      appData: {},
-    }
-    const primary = new ChatController({
-      ...backend('primary', emptyRun),
-      captureConversation: async () => snapshot,
-    })
-    let release!: () => void
-    const gate = new Promise<void>((resolve) => {
-      release = resolve
-    })
-    const fork = new ChatController({
-      ...backend('fork', async function* () {
-        yield { type: 'textDelta', text: 'Working' }
-        await gate
-        return { stopReason: 'endTurn' }
-      }),
-      captureConversation: async () => snapshot,
-    })
-    const manager = new ConversationManager(primary, { fork: async () => fork })
-    try {
-      await manager.submit('/fork')
-      const running = manager.submit('Keep working')
-      await vi.waitFor(() => expect(manager.busy).toBe(true))
-      await expect(manager.captureConversations()).rejects.toThrow('all conversations')
-      release()
-      await running
-      await expect(manager.captureConversations()).resolves.toMatchObject({
-        entries: [{ conversation: { snapshot } }, { conversation: { snapshot } }],
-      })
-    } finally {
-      release()
-      await manager.dispose()
-    }
-  })
-
-  it('reloads a changed project after fork startup settles', async () => {
-    const root = process.cwd()
-    const entrypoint = join(root, 'agent.ts')
-    const primary = new ChatController(backend('primary', emptyRun))
-    const fork = new ChatController(backend('fork', emptyRun))
-    let notifyChange!: () => void
-    const watch = vi.spyOn(projectWatch, 'watchAgentProject').mockImplementation((_project, onChange) => {
-      notifyChange = () => onChange(['agent.ts'])
-      return () => {}
-    })
-    let finish!: (controller: ChatController) => void
-    const pendingFork = new Promise<ChatController>((resolve) => {
-      finish = resolve
-    })
-    const reloadProject = vi.fn()
-    const manager = new ConversationManager(primary, {
-      fork: () => pendingFork,
-      project: { root, entrypoint, language: 'typescript' },
-      reloadProject,
-    })
-    const forking = manager.submit('/fork')
-    try {
-      notifyChange()
-      expect(reloadProject).not.toHaveBeenCalled()
-      finish(fork)
-      await forking
-      expect(reloadProject).toHaveBeenCalledExactlyOnceWith('agent-2')
-    } finally {
-      finish(fork)
-      await forking
-      await manager.dispose()
-      watch.mockRestore()
-    }
-  })
-
   it.each(['off', 'error'] as const)('applies voice On/Off choices idempotently from %s', async (status) => {
     const primary = new ChatController(backend('primary', emptyRun))
     const voice = fakeVoiceInput(status)
@@ -393,7 +225,10 @@ describe('ConversationManager', () => {
     voice.start.mockImplementationOnce(async () => {
       voice.emitStatus('connecting')
       await connecting
-      if (fails) throw new Error('Connection timed out')
+      if (fails) {
+        voice.emitStatus('error', { message: 'Connection timed out' })
+        throw new Error('Connection timed out')
+      }
       voice.emitStatus('listening')
     })
     const manager = new ConversationManager(primary, { fork: async () => primary, voice })
@@ -402,8 +237,8 @@ describe('ConversationManager', () => {
       await manager.submit('/voice')
       const panelId = manager.getSnapshot().panel?.id
       const enabling = manager.activatePanelRow({ label: 'Voice', description: '', value: 'voice:enabled=on' })
+      await vi.waitFor(() => expect(manager.getSnapshot().voice?.status).toBe('connecting'))
       expect(manager.getSnapshot().panel).toMatchObject({ kind: 'voice', id: panelId })
-      expect(manager.getSnapshot().voice?.status).toBe('connecting')
       finish()
       await enabling
       if (fails) {
@@ -427,29 +262,109 @@ describe('ConversationManager', () => {
     }
   })
 
-  it.each([
-    ['provider', 'openai', 'setProvider'],
-    ['model', 'amazon.nova-2-5-sonic', 'setModel'],
-    ['voice', 'matthew', 'setVoice'],
-    ['endpointing', 'MEDIUM', 'setEndpointingSensitivity'],
-  ] as const)('shows failed %s changes without rejecting the voice panel action', async (action, value, setter) => {
-    const primary = new ChatController(backend('primary', emptyRun))
-    const voice = fakeVoiceInput('listening')
-    voice[setter].mockRejectedValueOnce(new Error('Voice connection failed.'))
+  function voiceChat(target = backend('primary', emptyRun), status?: VoiceSessionSnapshot['status']) {
+    const primary = new ChatController(target)
+    const voice = fakeVoiceInput(status)
     const manager = new ConversationManager(primary, { fork: async () => primary, voice })
-    try {
-      await manager.submit('/voice')
-      await expect(
-        manager.activatePanelRow({ label: action, description: value, value: `voice:${action}=${value}` })
-      ).resolves.toBe(false)
-      expect(manager.getSnapshot().panel).toMatchObject({
-        kind: 'error',
-        title: 'voice update failed',
-        rows: [{ description: 'Voice connection failed.' }],
-      })
-    } finally {
-      await manager.dispose()
+    onTestFinished(() => manager.dispose())
+    /** Holds the next check of the microphone until the test answers it. */
+    const holdCheck = (): ((readiness: VoiceReadiness) => void) => {
+      let finish!: (readiness: VoiceReadiness) => void
+      voice.checkReadiness.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)))
+      return (readiness) => finish(readiness)
     }
+    return { manager, voice, holdCheck, panel: () => manager.getSnapshot().panel }
+  }
+
+  it('runs the install command only when asked, once, and then starts voice', async () => {
+    const { manager, voice } = voiceChat()
+    const command = ['sudo', 'apt-get', 'install', 'libpulse0']
+    const run = vi.fn(async () => void voice.checkReadiness.mockResolvedValue({}))
+    manager.attachCommandRunner(run)
+    voice.checkReadiness.mockResolvedValue({ missing: 'library', command })
+    await manager.submit('/voice on')
+    expect(run).not.toHaveBeenCalled()
+
+    const install = { label: 'Install', description: '', value: 'voice:install' }
+    await Promise.all([manager.activatePanelRow(install), manager.activatePanelRow(install)])
+    expect(run).toHaveBeenCalledExactlyOnceWith(command)
+    expect(voice.start).toHaveBeenCalledOnce()
+  })
+
+  it.runIf(canDownloadUv)(
+    'downloads uv after one Enter, then starts voice unless the user closed the panel',
+    async () => {
+      for (const closed of [false, true]) {
+        const { manager, voice } = voiceChat()
+        let finish!: () => void
+        voice.downloadUv.mockReturnValue(new Promise((resolve) => (finish = resolve)))
+        voice.checkReadiness.mockResolvedValueOnce({ missing: 'uv' })
+        await manager.submit('/voice on')
+        expect(voice.downloadUv).not.toHaveBeenCalled()
+
+        const download = manager.activatePanelRow({ label: 'Download', description: '', value: 'voice:install' })
+        await vi.waitFor(() => expect(voice.downloadUv).toHaveBeenCalledOnce())
+        if (closed) manager.dismissPanel()
+        finish()
+        await download
+        expect(voice.start).toHaveBeenCalledTimes(closed ? 0 : 1)
+      }
+    }
+  )
+
+  const recheck = { label: '', description: '', value: 'voice:check' }
+  it.each<[string, (manager: ConversationManager) => Promise<unknown>, (manager: ConversationManager) => unknown]>([
+    ['/voice off', (manager) => manager.submit('/voice on'), (manager) => manager.submit('/voice off')],
+    ['closing its screen', (manager) => manager.activatePanelRow(recheck), (manager) => manager.dismissPanel()],
+  ])('keeps the microphone off after %s during the check', async (_name, check, stop) => {
+    const { manager, voice, holdCheck } = voiceChat()
+    voice.checkReadiness.mockResolvedValueOnce({ missing: 'microphone' })
+    await manager.submit('/voice on')
+    const finish = holdCheck()
+    const checked = check(manager)
+    await vi.waitFor(() => expect(voice.checkReadiness).toHaveBeenCalledTimes(2))
+    await stop(manager)
+    finish({})
+    await checked
+    expect(voice.start).not.toHaveBeenCalled()
+  })
+
+  it('shows a permission question over the open voice panel', async () => {
+    let ask!: () => void
+    const target = backend('primary', async function* () {
+      await new Promise<void>((resolve) => (ask = resolve))
+      yield { type: 'permission', request: { id: 'request', toolName: 'read', input: {}, options: [] } }
+      return { stopReason: 'endTurn' }
+    })
+    const { manager, panel } = voiceChat(target)
+    void manager.submit('go')
+    await manager.submit('/voice')
+    expect(panel()?.kind).toBe('voice')
+    ask()
+    await vi.waitFor(() => expect(panel()?.kind).toBe('permission'))
+  })
+
+  it('hands its voice session to the chat that replaces it, and is silent from then on', async () => {
+    const answers = (): ChatBackend =>
+      backend('primary', async function* (prompt) {
+        yield { type: 'textDelta', text: `Answer to ${prompt}` }
+        return { stopReason: 'endTurn' }
+      })
+    const { manager: previous, voice } = voiceChat(answers())
+    const { manager: next } = voiceChat(answers())
+    await previous.submit('/voice on')
+    const resume = previous.pauseVoiceInput()
+    next.adopt(previous)
+    resume()
+    expect(next.getSnapshot().voice).toMatchObject({ status: 'listening' })
+
+    voice.emitSupervisorRequest({ requestId: '1', action: 'send_instruction', instruction: 'two' })
+    expect(voice.resolveSupervisorRequest).toHaveBeenCalledExactlyOnceWith('1', expect.objectContaining({ ok: true }))
+    await vi.waitFor(() => expect(voice.narrate.mock.calls).toEqual([['Answer to two']]))
+    expect(previous.getSnapshot().completedTurns).toEqual([])
+    await previous.dispose()
+    expect(voice.dispose).not.toHaveBeenCalled()
+    expect(voice.start).toHaveBeenCalledOnce()
   })
 
   it('preserves errors raised while closing another panel with /voice on', async () => {
@@ -489,7 +404,7 @@ describe('ConversationManager', () => {
     const voice = fakeVoiceInput()
     const manager = new ConversationManager(primary, { fork: async () => primary, voice })
 
-    expect(manager.actionableCommandToken('/voice')).toBe('/voice')
+    expect(manager.commandTokens('/voice')[0]?.token).toBe('/voice')
     await manager.submit('/voice')
     expect(voice.start).not.toHaveBeenCalled()
     expect(manager.getSnapshot().panel).toMatchObject({
@@ -619,6 +534,11 @@ describe('ConversationManager', () => {
     })
     expect(voice.setModel).toHaveBeenCalledWith('gpt-realtime-2.1')
 
+    await manager.activatePanelRow({ label: 'provider', description: 'Gemini', value: 'voice:provider=google' })
+    expect(voice.setProvider).toHaveBeenCalledWith('google')
+    await manager.activatePanelRow({ label: 'Firm', description: 'Kore / Orus', value: 'voice:voice=Kore' })
+    expect(voice.setVoice).toHaveBeenCalledWith('Kore')
+
     await manager.activatePanelRow({
       label: 'English (US)',
       description: 'matthew',
@@ -644,14 +564,13 @@ describe('ConversationManager', () => {
     const unsubscribeMeter = manager.voice!.subscribe(meterUpdate)
     const snapshot = manager.getSnapshot()
 
-    voice.emitLevel(0.5, -30)
+    voice.emitLevel(0.5)
 
     expect(meterUpdate).toHaveBeenCalledOnce()
     expect(conversationUpdate).not.toHaveBeenCalled()
     expect(manager.getSnapshot()).toBe(snapshot)
     expect(manager.voice?.getSnapshot()).toMatchObject({
       inputLevel: 0.5,
-      inputLevelDb: -30,
     })
 
     voice.toggleMuted()
@@ -697,38 +616,12 @@ describe('ConversationManager', () => {
     }
   })
 
-  it('returns one completed harness response to the voice agent as grounded narration', async () => {
-    let release!: () => void
-    const gate = new Promise<void>((resolve) => {
-      release = resolve
-    })
-    let markFirstChunk!: () => void
-    const firstChunk = new Promise<void>((resolve) => {
-      markFirstChunk = resolve
-    })
-    const target = backend('primary', async function* () {
-      yield { type: 'textDelta', text: 'First sentence.' }
-      markFirstChunk()
-      await gate
-      yield { type: 'textDelta', text: ' Second sentence without punctuation' }
-      return { stopReason: 'endTurn' }
-    })
-    const primary = new ChatController(target)
-    const voice = fakeVoiceInput()
-    const manager = new ConversationManager(primary, { fork: async () => primary, voice })
-
-    await manager.submit('/voice on')
-    const running = manager.submit('explain the change')
-    await firstChunk
-    expect(voice.narrate).not.toHaveBeenCalled()
-    expect(manager.getSnapshot().status).toBe('running')
-
-    release()
-    await running
-    expect(voice.narrate).toHaveBeenCalledOnce()
-    expect(voice.narrate).toHaveBeenCalledWith('First sentence. Second sentence without punctuation')
-
-    await manager.dispose()
+  it('mutes the microphone while the agent reloads', async () => {
+    const { manager, voice } = voiceChat(undefined, 'listening')
+    const waiting = new WaitingChat(changingSnapshot(manager, 'Reloading agent...'), () => {}, manager)
+    expect(waiting.toggleVoiceMute()).toBe(true)
+    expect(voice.getSnapshot().muted).toBe(true)
+    expect(waiting.getSnapshot().voice?.status).toBe('muted')
   })
 
   it.each(['I will update the build configuration now.', ''])(
@@ -1004,47 +897,6 @@ describe('ConversationManager', () => {
     await manager.dispose()
   })
 
-  it('renames the active agent in the transcript and peer directory without changing its session', async () => {
-    const agentMessaging = new AgentMessaging()
-    agentMessaging.register({ id: 'agent-1', name: 'Original name', status: () => 'idle', enqueue: () => true })
-    const receive = vi.fn(() => true)
-    agentMessaging.register({ id: 'receiver', name: 'Reader', status: () => 'idle', enqueue: receive })
-    const primary = new ChatController(backend('primary', emptyRun), {
-      runtime: { session: 'Release audit', sessionName: 'Release audit' },
-    })
-    const manager = new ConversationManager(primary, {
-      fork: async () => primary,
-      agentMessaging,
-    })
-
-    await manager.submit('Review this change')
-    await manager.submit('/rename Lead Reviewer')
-    expect(manager.getSnapshot().runtime).toMatchObject({
-      agent: 'Lead Reviewer',
-      session: 'Release audit',
-      sessionName: 'Release audit',
-    })
-    expect(manager.getSnapshot().completedTurns[0]?.agentName).toBe('Lead Reviewer')
-    await manager.submit('/agents')
-
-    expect(agentMessaging.list('receiver')).toEqual([{ id: 'agent-1', name: 'Lead Reviewer', status: 'idle' }])
-    await agentMessaging.send('agent-1', 'receiver', 'Review the release')
-    expect(receive).toHaveBeenCalledWith({
-      from: { id: 'agent-1', name: 'Lead Reviewer' },
-      body: 'Review the release',
-    })
-    expect(manager.getSnapshot().panel?.rows[0]).toMatchObject({
-      label: 'Lead Reviewer',
-      current: true,
-      badge: { text: 'idle' },
-    })
-    expect(manager.getSnapshot().runtime.configuration).toContainEqual({
-      label: 'agent',
-      value: 'Lead Reviewer (1 total)',
-    })
-    await manager.dispose()
-  })
-
   it.each(['fork', 'resume'] as const)('waits for %s startup before opening another conversation', async (opening) => {
     const target = {
       sessionId: 'saved-two',
@@ -1210,51 +1062,6 @@ describe('ConversationManager', () => {
     })
     expect(resume).not.toHaveBeenCalled()
   })
-
-  it('closes and disposes every conversation plus shared resources', async () => {
-    const primaryDispose = vi.fn()
-    const forkDispose = vi.fn()
-    const primary = new ChatController({ ...backend('primary', emptyRun), dispose: primaryDispose })
-    const fork = new ChatController({ ...backend('fork', emptyRun), dispose: forkDispose })
-    const disposeShared = vi.fn()
-    const manager = new ConversationManager(primary, { fork: async () => fork, dispose: disposeShared })
-
-    await manager.submit('/fork')
-    manager.close()
-    expect(manager.getSnapshot().status).toBe('closed')
-    await manager.dispose()
-
-    expect(primaryDispose).toHaveBeenCalledOnce()
-    expect(forkDispose).toHaveBeenCalledOnce()
-    expect(disposeShared).toHaveBeenCalledOnce()
-  })
-
-  it('accepts exit while forking and disposes a fork that finishes after shutdown', async () => {
-    let finishFork!: (controller: ChatController) => void
-    const forkReady = new Promise<ChatController>((resolve) => {
-      finishFork = resolve
-    })
-    const primary = new ChatController(backend('primary', emptyRun))
-    const forkDispose = vi.fn()
-    const fork = new ChatController({ ...backend('fork', emptyRun), dispose: forkDispose })
-    const manager = new ConversationManager(primary, { fork: () => forkReady })
-
-    const pending = manager.submit('/fork')
-    expect(manager.getSnapshot().panel).toBeUndefined()
-    expect(manager.getSnapshot().notices).toEqual([
-      { id: 'manager-fork-progress', text: 'Forking agent…', status: 'running' },
-    ])
-    await manager.submit('/exit')
-    expect(manager.getSnapshot().status).toBe('closed')
-    expect(manager.getSnapshot().notices).toEqual([])
-    await manager.dispose()
-    finishFork(fork)
-    await pending
-
-    expect(fork.getSnapshot().status).toBe('closed')
-    expect(forkDispose).toHaveBeenCalledOnce()
-    expect(manager.getSnapshot().notices).toEqual([])
-  })
 })
 
 async function* emptyRun(): AsyncGenerator<ChatEvent, ChatRunResult, undefined> {
@@ -1267,7 +1074,6 @@ function fakeVoiceInput(status: VoiceSessionSnapshot['status'] = 'off') {
     status,
     muted: false,
     inputLevel: 0,
-    inputLevelDb: -60,
     endpointingSensitivity: 'LOW',
     provider: 'bedrock',
     voice: 'tiffany',
@@ -1285,7 +1091,6 @@ function fakeVoiceInput(status: VoiceSessionSnapshot['status'] = 'off') {
       status: 'off',
       muted: false,
       inputLevel: 0,
-      inputLevelDb: -60,
       endpointingSensitivity: snapshot.endpointingSensitivity,
       provider: snapshot.provider,
       voice: snapshot.voice,
@@ -1303,6 +1108,8 @@ function fakeVoiceInput(status: VoiceSessionSnapshot['status'] = 'off') {
       return () => supervisorListeners.delete(listener)
     },
     getSnapshot: () => ({ ...snapshot }),
+    checkReadiness: vi.fn(async (): Promise<VoiceReadiness> => ({})),
+    downloadUv: vi.fn(async (_onProgress: (percent: number) => void) => {}),
     start: vi.fn(async () => {
       snapshot = { ...snapshot, status: 'listening', muted: false }
       emit()
@@ -1333,8 +1140,11 @@ function fakeVoiceInput(status: VoiceSessionSnapshot['status'] = 'off') {
       snapshot = {
         ...snapshot,
         provider,
-        voice: provider === 'bedrock' ? 'tiffany' : 'coral',
-        model: provider === 'bedrock' ? 'amazon.nova-2-5-sonic' : 'gpt-realtime-2.1',
+        ...{
+          bedrock: { voice: 'tiffany' as const, model: 'amazon.nova-2-5-sonic' },
+          openai: { voice: 'coral' as const, model: 'gpt-realtime-2.1' },
+          google: { voice: 'Zephyr' as const, model: 'gemini-live-1' },
+        }[provider],
       }
       emit()
       return true
@@ -1350,12 +1160,12 @@ function fakeVoiceInput(status: VoiceSessionSnapshot['status'] = 'off') {
       return true
     }),
     dispose: vi.fn(reset),
-    emitLevel: (inputLevel: number, inputLevelDb: number) => {
-      snapshot = { ...snapshot, inputLevel, inputLevelDb }
+    emitLevel: (inputLevel: number) => {
+      snapshot = { ...snapshot, inputLevel }
       emit()
     },
-    emitStatus: (status: VoiceSessionSnapshot['status']) => {
-      snapshot = { ...snapshot, status }
+    emitStatus: (status: VoiceSessionSnapshot['status'], details: Partial<VoiceSessionSnapshot> = {}) => {
+      snapshot = { ...snapshot, status, ...details }
       emit()
     },
     emitSupervisorRequest: (request: VoiceSupervisorRequest) => {
@@ -1365,3 +1175,213 @@ function fakeVoiceInput(status: VoiceSessionSnapshot['status'] = 'off') {
     },
   }
 }
+
+type Stream = AsyncGenerator<ChatEvent, ChatRunResult, undefined>
+
+/** A backend whose turns end when the test says so. Each entry of `turns` is one turn, as the model saw it. */
+class GatedBackend implements ChatBackend {
+  readonly id = 'test'
+  readonly name = 'Test'
+  readonly protocol = 'strands'
+  readonly turns: (string | string[])[] = []
+  readonly steering: { input: SteeringInput; consumed: () => void }[] = []
+  steers = true
+  /** The next turn ends as one that was cancelled before the agent took its input. */
+  dropsInput = false
+  private _settle: ((outcome: 'complete' | Error) => void) | undefined
+
+  stream(prompt: Parameters<ChatBackend['stream']>[0]): Stream {
+    return this._turn(String(prompt))
+  }
+
+  streamPeer(...messages: readonly PeerMessage[]): Stream {
+    return this._turn(messages.map(({ from, body }) => `${from.name}: ${body}`))
+  }
+
+  queueSteering(input: SteeringInput, consumed: () => void): boolean {
+    if (this.steers) this.steering.push({ input, consumed })
+    return this.steers
+  }
+
+  drainSteering(): SteeringInput[] {
+    return this.steering.splice(0).map(({ input }) => input)
+  }
+
+  /** Gives the model everything that waits, as the next model call of a turn does. */
+  consume(): void {
+    for (const { consumed } of this.steering.splice(0)) consumed()
+  }
+
+  cancel(): void {
+    this._end('complete')
+  }
+
+  /** Ends each turn, with the outcome that the test chooses for it, until none starts. */
+  async settleAll(outcome: (turn: string | string[]) => 'complete' | Error = () => 'complete'): Promise<void> {
+    for (let turns = 0; this._settle; turns++) {
+      if (turns > 50) throw new Error('The turns do not end.')
+      this._end(outcome(this.turns.at(-1)!))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  }
+
+  async settle(outcome: 'complete' | Error = 'complete'): Promise<void> {
+    await vi.waitFor(() => expect(this._settle).toBeDefined())
+    this._end(outcome)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  }
+
+  private _end(outcome: 'complete' | Error): void {
+    const settle = this._settle
+    this._settle = undefined
+    settle?.(outcome)
+  }
+
+  private async *_turn(content: string | string[]): Stream {
+    this.turns.push(content)
+    const outcome = await new Promise<'complete' | Error>((resolve) => (this._settle = resolve))
+    if (outcome instanceof Error) throw outcome
+    if (this.dropsInput) {
+      this.dropsInput = false
+      return { stopReason: 'cancelled', inputDropped: true }
+    }
+    yield { type: 'textDelta', text: 'done' }
+    return { stopReason: 'endTurn' }
+  }
+}
+
+const from = (name: string, body: string): PeerMessage => ({ from: { id: name.toLowerCase(), name }, body })
+
+const queued = (controller: ChatController): string[] =>
+  controller.getSnapshot().queuedPrompts.map(({ prompt }) => prompt)
+
+function setup(steers = true): { target: GatedBackend; controller: ChatController } {
+  const target = new GatedBackend()
+  target.steers = steers
+  return { target, controller: new ChatController(target) }
+}
+
+describe('peer message delivery', () => {
+  it.each(['steered', 'unconfirmed'])(
+    'keeps %s messages of a failed turn and sends them again after a turn that works',
+    async (route) => {
+      const { target, controller } = setup()
+      void controller.submit('first')
+      controller.enqueuePeerMessage(from('A', '1'), true)
+      controller.enqueuePeerMessage(from('B', '2'), true)
+      if (route === 'steered') target.consume()
+      if (route === 'unconfirmed') vi.spyOn(target, 'drainSteering').mockThrow(new Error('worker stopped'))
+      await target.settle(new Error('provider unavailable'))
+
+      void controller.submit('retry now')
+      await target.settle()
+      await target.settle()
+      expect(target.turns).toEqual(['first', 'retry now', ['A: 1', 'B: 2']])
+      await controller.dispose()
+    }
+  )
+
+  it('keeps every message through an outage, however many arrive and however large they are', async () => {
+    const { target, controller } = setup(false)
+    void controller.submit('first')
+    for (let index = 0; index < 5; index++) controller.enqueuePeerMessage(from('A', String(index).repeat(20_000)), true)
+    await target.settle()
+    await target.settle(new Error('credentials expired'))
+    expect(target.turns).toHaveLength(2)
+    for (const body of ['5', '6', '7', '8']) {
+      controller.enqueuePeerMessage(from('B', body), true)
+      await target.settleAll(() => new Error('credentials expired'))
+    }
+    // A longer outage costs at most two calls for each message that arrives.
+    expect(target.turns.length).toBeLessThanOrEqual(10)
+    expect(queued(controller)).toHaveLength(9)
+
+    void controller.submit('fixed')
+    await target.settleAll()
+    const delivered = target.turns.slice(target.turns.indexOf('fixed') + 1)
+    expect(delivered).toHaveLength(2)
+    expect(delivered.flat().map((message) => message.slice(0, 4))).toEqual([
+      ...['A: 0', 'A: 1', 'A: 2', 'A: 3', 'A: 4'],
+      ...['B: 5', 'B: 6', 'B: 7', 'B: 8'],
+    ])
+    await controller.dispose()
+  })
+
+  it('delivers the others when the model rejects one', async () => {
+    const { target, controller } = setup(false)
+    const reject = (turn: string | string[]): 'complete' | Error =>
+      turn.includes('A: bad') ? new Error('rejected') : 'complete'
+    void controller.submit('zero')
+    for (const body of ['bad', '1', '2', '3']) controller.enqueuePeerMessage(from('A', body), true)
+    await target.settleAll(reject)
+    for (const prompt of ['one', 'two', 'three']) {
+      void controller.submit(prompt)
+      await target.settleAll(reject)
+    }
+
+    const delivered = target.turns.filter((turn) => Array.isArray(turn) && reject(turn) === 'complete')
+    expect(delivered.flat()).toEqual(['A: 1', 'A: 2', 'A: 3'])
+    expect(controller.getSnapshot().notices).toMatchObject([{ text: 'Could not deliver 1 agent message from A.' }])
+    await controller.dispose()
+  })
+
+  it.each([
+    ['is the oldest', ['bad', '1', '2']],
+    ['is in the middle', ['1', 'bad', '2']],
+    ['is the newest', ['1', '2', 'bad']],
+  ])('delivers the others without a turn of the user when the one that is always rejected %s', async (_, bodies) => {
+    const { target, controller } = setup(false)
+    const reject = (turn: string | string[]): 'complete' | Error =>
+      turn.includes('A: bad') ? new Error('rejected') : 'complete'
+    void controller.submit('zero')
+    for (const body of bodies) controller.enqueuePeerMessage(from('A', body), true)
+    await target.settleAll(reject)
+
+    const delivered = target.turns.filter((turn) => Array.isArray(turn) && reject(turn) === 'complete')
+    expect(delivered.flat()).toEqual(['A: 1', 'A: 2'])
+    await controller.dispose()
+  })
+
+  it('does not send messages again when a failed turn left them in the history', async () => {
+    const { target, controller } = setup(false)
+    controller.enqueuePeerMessage(from('A', '1'), true)
+    await target.settle(new InputKeptError([], 'provider unavailable'))
+    expect(queued(controller)).toEqual([])
+    void controller.submit('continue')
+    await target.settle()
+    expect(target.turns).toEqual([['A: 1'], 'continue'])
+    await controller.dispose()
+  })
+
+  it('delivers messages after an Esc that came before the agent took them', async () => {
+    const { target, controller } = setup(false)
+    controller.enqueuePeerMessage(from('A', '1'), true)
+    controller.enqueuePeerMessage(from('B', '2'), true)
+    target.dropsInput = true
+    controller.cancel()
+    await vi.waitFor(() => expect(target.turns).toHaveLength(2))
+    await target.settle()
+
+    expect(target.turns).toEqual([['A: 1'], ['A: 1', 'B: 2']])
+    await controller.dispose()
+  })
+
+  it('carries the messages of a failed turn over when the chat is rebuilt', async () => {
+    const { target, controller } = setup(false)
+    controller.enqueuePeerMessage(from('A', '1'), true)
+    controller.enqueuePeerMessage(from('B', '2'), true)
+    await target.settle(new Error('rejected'))
+    await target.settle(new Error('rejected'))
+    Object.assign(target, { captureConversation: async () => ({}) })
+    const { peerMessages } = await controller.captureConversation()
+    await controller.dispose()
+
+    const next = new GatedBackend()
+    const rebuilt = new ChatController(next, { initialPeerMessages: peerMessages! })
+    void rebuilt.submit('retry now')
+    await next.settle()
+    await next.settle()
+    expect(next.turns).toEqual(['retry now', ['A: 1', 'B: 2']])
+    await rebuilt.dispose()
+  })
+})

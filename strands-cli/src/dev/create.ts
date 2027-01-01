@@ -15,7 +15,9 @@ import { errorMessage } from '../terminal/text.js'
 import { importAgentProject, type AgentProjectLanguage } from '../project/import.js'
 import { installAgentProject, installProjectDependencies, type ProjectInstallation } from '../project/install.js'
 import { moduleLanguage } from '../project/portability.js'
+import { systemPython } from '../project/python-runtime.js'
 import { isRecord } from '../values.js'
+import { readPythonSource } from './agent-options.js'
 import {
   bindWorkspace,
   boundDevWorkspace,
@@ -95,7 +97,10 @@ interface ModuleFiles {
 }
 
 const optionalFile = async (path: string): Promise<boolean> => {
-  const details = await optionalDetails(path)
+  const details = await optionalDetails(path).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOTDIR') throw error
+    return undefined
+  })
   if (details?.isSymbolicLink()) throw new Error(`A local module cannot use a symbolic link: ${path}`)
   return details?.isFile() ?? false
 }
@@ -202,19 +207,81 @@ const includeModule = async (path: string, state: ModuleFiles): Promise<void> =>
   }
 }
 
-const pythonModuleFiles = async (path: string, state: ModuleFiles): Promise<void> => {
+interface PythonImport {
+  /** The dots of a relative import: 0 for an absolute one. */
+  level: number
+  module: string
+  names: string[]
+}
+
+const PYTHON_IMPORTS = `
+import ast, json, sys
+imports = []
+for node in ast.walk(ast.parse(sys.stdin.read())):
+    if isinstance(node, ast.Import):
+        imports += [{'level': 0, 'module': alias.name, 'names': []} for alias in node.names]
+    elif isinstance(node, ast.ImportFrom):
+        names = [alias.name for alias in node.names]
+        imports.append({'level': node.level, 'module': node.module or '', 'names': names})
+print(json.dumps(imports))
+`
+
+// Creating a workspace does not need Python, so without one this finds only `from module import`.
+const pythonImports = (source: string): Promise<PythonImport[]> =>
+  readPythonSource<PythonImport[]>(PYTHON_IMPORTS, source, systemPython()).catch(() =>
+    [...source.matchAll(/^\s*from\s+(\.*)([\w.]+)\s+import\s/gmu)].map(([, dots, module]) => ({
+      level: dots!.length,
+      module: module!,
+      names: [],
+    }))
+  )
+
+const pythonFile = async (path: string): Promise<string | undefined> => {
+  for (const file of [join(path, '__init__.py'), `${path}.py`]) {
+    if (!(await optionalFile(file))) continue
+    const actual = await realpath(file)
+    // On macOS and Windows, the class in `from .models import Model` would also match models/model.py.
+    if (actual === file || actual.toLowerCase() !== file.toLowerCase()) return file
+  }
+  return undefined
+}
+
+/** The files in `directory` that an import runs, and whether nothing that it names is missing. */
+const importedFiles = async (
+  directory: string,
+  { module, names }: PythonImport
+): Promise<{ files: string[]; complete: boolean }> => {
+  const init = join(directory, '__init__.py')
+  const chain = [(await optionalFile(init)) ? init : undefined]
+  let path = directory
+  for (const part of module.split('.').filter(Boolean)) {
+    path = join(path, part)
+    chain.push(await pythonFile(path))
+  }
+  const submodules = await Promise.all(names.map((name) => pythonFile(join(path, name))))
+  return {
+    files: [...chain, ...submodules].filter((file) => file !== undefined),
+    // A name that is not a file can be a value of the module.
+    complete: chain.at(-1) !== undefined || (names.length > 0 && !submodules.includes(undefined)),
+  }
+}
+
+const pythonModuleFiles = async (path: string, state: ModuleFiles, root = dirname(path)): Promise<void> => {
   const sourcePath = await addModuleFile(path, state)
   if (!sourcePath) return
-  const source = await readFile(sourcePath, 'utf8')
-  for (const match of source.matchAll(/^\s*from\s+(\.*)([\w.]+)\s+import\s/gmu)) {
-    let directory = dirname(sourcePath)
-    for (let depth = 1; depth < match[1]!.length; depth++) directory = dirname(directory)
-    const imported = join(directory, ...match[2]!.split('.'))
-    if (await optionalFile(`${imported}.py`)) await pythonModuleFiles(`${imported}.py`, state)
-    else if (match[1]) throw new Error(`Local Python module ${sourcePath} needs explicit files for ${match[0].trim()}.`)
+  for (const imported of await pythonImports(await readFile(sourcePath, 'utf8'))) {
+    const { level, module, names } = imported
+    let directory = level ? dirname(sourcePath) : root
+    for (let depth = 1; depth < level; depth++) directory = dirname(directory)
+    const { files, complete } = await importedFiles(directory, imported)
+    if (level && !complete) {
+      const statement = `from ${'.'.repeat(level)}${module} import ${names.join(', ')}`.trim()
+      throw new Error(`Local Python module ${sourcePath} needs explicit files for ${statement}.`)
+    }
+    for (const file of files) await pythonModuleFiles(file, state, root)
   }
   const init = join(dirname(sourcePath), '__init__.py')
-  if (basename(sourcePath) !== '__init__.py' && (await optionalFile(init))) await pythonModuleFiles(init, state)
+  if (basename(sourcePath) !== '__init__.py' && (await optionalFile(init))) await pythonModuleFiles(init, state, root)
 }
 
 export const withDevModuleFiles = async (

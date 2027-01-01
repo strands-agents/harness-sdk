@@ -13,7 +13,6 @@ import * as search from '../../src/dev/search.js'
 import type { runInkChat } from '../../src/ui/run.js'
 
 const ui = vi.hoisted(() => ({ run: vi.fn(), typescript: vi.fn() }))
-vi.mock('../../src/terminal/ink.js', () => ({}))
 vi.mock('../../src/ui/run.js', () => ({ runInkChat: ui.run }))
 vi.mock('../../src/ui/chat/runtime.js', () => ({ createTypescriptChat: ui.typescript }))
 const { main } = await import('../../src/cli/run.js')
@@ -164,18 +163,6 @@ describe('dev ingress', () => {
       }
     }
   )
-
-  it.each([true, false])('shouldPlayTheIntroOnlyWhenAnimationsAre%s', async (animations) => {
-    const root = await workspaceFixture()
-    vi.spyOn(CliConfigStore, 'load').mockResolvedValue(CliConfigStore.memory({}, { animations }))
-    vi.spyOn(process.stderr, 'write').mockReturnValue(true)
-    terminal(true)
-    ui.run.mockResolvedValue(0)
-
-    await main(['dev', '--workspace', root])
-
-    expect(ui.run.mock.calls[0]?.[1]).toMatchObject({ intro: animations, setup: false })
-  })
 
   it('shouldStopAfterInitializationWhenDevInitIsRequested', async () => {
     const root = await workspaceFixture()

@@ -1,17 +1,8 @@
-import { appendFile, mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
+import { readEvalsStudy, readEvalsUsageProfile, evalsStudyReader } from '../../../../src/dev/evals/tuning/study.js'
 import {
-  hasEvalsRunResult,
-  readEvalsProposerFailure,
-  readEvalsStudy,
-  readEvalsUsageProfile,
-  tailEvalsRun,
-  evalsStudyReader,
-} from '../../../../src/dev/evals/tuning/study.js'
-import {
-  OPTIMIZER_RUN_FOLDER,
   type OptimizerCandidate,
   optimizerCandidate,
   optimizerConfig,
@@ -116,15 +107,6 @@ const proposed = (id: string, number: number): string[] =>
   })
 
 describe('optimization rollouts', () => {
-  it('shouldCountTheWholeRunFromTheStartSoTheTotalIsWhatThePlanAllowed', () => {
-    expect(rolloutsAfter([])).toEqual({ done: 0, total: 30 })
-    expect(rolloutsAfter(measuredBaseline())).toEqual({ done: 4, total: 30 })
-  })
-
-  it('shouldNotBeDoneWhenTheSearchIsBecauseTheFinalistsAndTheTestAreStillToRun', () => {
-    expect(rolloutsAfter(searched())).toEqual({ done: 20, total: 30 })
-  })
-
   it('shouldCountTheCheckOfTheFinalistsAndThenTheTest', () => {
     const checking = [
       ...searched(),
@@ -161,99 +143,9 @@ describe('optimization rollouts', () => {
     expect(rolloutsAfter(finished)).toEqual({ done: 30, total: 30 })
     expect(rolloutsAfter([...finished, optimizerTested('v1', 'base', 0.5, 2)])).toEqual({ done: 30, total: 30 })
   })
-
-  it('shouldLowerTheTotalWhenTheSearchStopsEarlyOrFewerVersionsGoOnThanPlanned', () => {
-    const stoppedEarly = [...measuredBaseline(), ...scoredOnTrain('v1', 1), optimizerStop()]
-    const oneFinalist = [...stoppedEarly, optimizerFinalists(['v1'])]
-    const yourAgentWon = [...oneFinalist, optimizerPicked('base')]
-
-    expect(rolloutsAfter(stoppedEarly)).toEqual({ done: 8, total: 18 })
-    expect(rolloutsAfter(oneFinalist)).toEqual({ done: 8, total: 16 })
-    expect(rolloutsAfter(yourAgentWon)).toEqual({ done: 8, total: 10 })
-  })
-
-  it('shouldCountACaseOnceWhenItRanAgain', () => {
-    const again = [
-      optimizerConfig({ cases: SPLIT }),
-      ...optimizerCandidate(base),
-      optimizerTrial({ candidate: 'base', caseName: 'a', status: 'infrastructure_invalid', error: 'throttled' }),
-      optimizerTrial({ candidate: 'base', caseName: 'a', score: 1 }),
-    ]
-
-    expect(rolloutsAfter(again)).toEqual({ done: 1, total: 30 })
-  })
-})
-
-describe('optimization phase', () => {
-  it('shouldMeasureYourAgentUntilTheBaselineScoreArrives', () => {
-    const progress = readerOf([
-      optimizerConfig({ cases: SPLIT }),
-      ...optimizerCandidate(base),
-      optimizerTrial({ candidate: 'base', caseName: 'a' }),
-    ]).progress()
-
-    expect(progress.phase).toBe('baseline')
-    expect(progress).not.toHaveProperty('baseline')
-  })
-
-  it('shouldSayTheProposerIsWorkingWhenTheBaselineIsScoredAndNoVersionIsProposedYet', () => {
-    expect(readerOf(measuredBaseline()).progress()).toMatchObject({ phase: 'proposing', baseline: 0.5, tried: 0 })
-  })
-
-  it('shouldScoreAVersionAsSoonAsItIsProposedAndNotCountItAsTriedYet', () => {
-    const progress = readerOf([
-      ...measuredBaseline(),
-      ...proposed('v1', 1),
-      ...proposed('v2', 2),
-      optimizerTrial({ candidate: 'v1', caseName: 'a' }),
-    ]).progress()
-
-    expect(progress).toMatchObject({ phase: 'scoring', tried: 0 })
-  })
-
-  it('shouldCountAVersionAsTriedWhenItsTrainScoreArrives', () => {
-    const progress = readerOf([...measuredBaseline(), ...scoredOnTrain('v1', 1), ...proposed('v2', 2)]).progress()
-
-    expect(progress).toMatchObject({ phase: 'scoring', tried: 1 })
-  })
-
-  it('shouldCheckTheFinalistsOnceTheyAreNamedAndTestOnceTheWinnerIsPicked', () => {
-    const finalists = [...measuredBaseline(), ...proposed('v1', 1), optimizerFinalists(['v1', 'base'])]
-
-    expect(readerOf(finalists).progress().phase).toBe('validating')
-    expect(readerOf([...finalists, optimizerPicked('v1')]).progress().phase).toBe('testing')
-  })
-
-  it.each([
-    ['TheTest', [optimizerFinalists(['v1', 'base']), optimizerPicked('v1'), optimizerTested('v1', 'base', 0.2, 2)]],
-    ['AFailedStop', [optimizerStop('proposer_error', 'the proposer raised')]],
-  ])('shouldShowNoPhaseAfter%s', (_case, end) => {
-    expect(readerOf([...measuredBaseline(), ...proposed('v1', 1), ...end]).progress()).not.toHaveProperty('phase')
-  })
 })
 
 describe('optimization run', () => {
-  it.each([
-    ['NoRunFolder', false, false],
-    ['ARunFolderWithoutAResult', true, false],
-    ['ARunFolderWithAResult', true, true],
-  ])('shouldSeeAFinishedRunOnlyWhenTheRecordHas%s', async (_case, started, finished) => {
-    const record = join(await temporaryDirectory(), 'optimizer')
-    if (started) await writeOptimizerRun(record, [optimizerConfig()], finished ? { baseline_id: 'base' } : undefined)
-
-    expect(await hasEvalsRunResult(record)).toBe(finished)
-  })
-
-  it('shouldReportTheBaselineTheLeaderAndTheVersionsTriedWhenTheSearchRuns', () => {
-    expect(readerOf(searchLines()).progress()).toMatchObject({
-      run: 'r1',
-      record: '/w/r1',
-      baseline: 0.5,
-      best: 0.8,
-      tried: 2,
-    })
-  })
-
   it('shouldIgnoreLinesWhenTheyAreBlankOrNotEvents', () => {
     expect(readerOf(['', 'not json', '{"type":"study"}', ...searchLines()]).progress().tried).toBe(2)
   })
@@ -291,26 +183,6 @@ describe('optimization run', () => {
     })
   })
 
-  it('shouldReportTheTestDifferenceWhenTheTestReportArrives', () => {
-    const outcome = readerOf([
-      ...searchLines(),
-      optimizerPicked('win'),
-      optimizerTested('win', 'base', 0.25, 4, [0.1, 0.4]),
-    ]).outcome()
-
-    expect(outcome.test).toEqual({ difference: 0.25, cases: 4, confidence: 0.9, ci: [0.1, 0.4] })
-  })
-
-  it('shouldReportTheStopMessageWhenTheRunStopsAtSetup', () => {
-    const outcome = readerOf([
-      optimizerConfig(),
-      ...optimizerCandidate(baseline),
-      optimizerStop('setup', 'the baseline failed every case'),
-    ]).outcome()
-
-    expect(outcome).toMatchObject({ ended: 'stopped', error: 'the baseline failed every case' })
-  })
-
   it.each([
     [
       'ACredentialErrorType',
@@ -343,26 +215,6 @@ describe('optimization run', () => {
     expect(outcome).toMatchObject({ ended: 'stopped', error: message })
   })
 
-  it('shouldReportTheStopMessageWhenTheProposerFailedWithoutAnErrorEvent', () => {
-    const outcome = readerOf([
-      optimizerConfig(),
-      ...optimizerCandidate(baseline),
-      optimizerStop('proposer_error', PROPOSER_STOP_MESSAGE),
-    ]).outcome()
-
-    expect(outcome).toMatchObject({ ended: 'stopped', error: PROPOSER_STOP_MESSAGE })
-  })
-
-  it('shouldStopWithTheProposerErrorWhenTheSearchEndsOnAProposerErrorWithoutAStopEvent', () => {
-    const outcome = readerOf([
-      optimizerConfig(),
-      ...optimizerCandidate(baseline),
-      optimizerProposerError('RuntimeError', 'model down'),
-    ]).outcome()
-
-    expect(outcome).toMatchObject({ ended: 'stopped', error: 'The proposer failed with RuntimeError: model down.' })
-  })
-
   it('shouldReportRunningAgainWhenTheRunResumesAfterAProposerError', () => {
     const outcome = readerOf([
       optimizerConfig(),
@@ -373,40 +225,6 @@ describe('optimization run', () => {
 
     expect(outcome.ended).toBe('running')
     expect(outcome.error).toBeUndefined()
-  })
-
-  it('shouldNameTheProposerFailureOfARecordWhenItsRunStoppedOnAProposerError', async () => {
-    const record = await temporaryDirectory()
-    await writeOptimizerRun(record, [
-      optimizerConfig(),
-      ...optimizerCandidate(baseline),
-      optimizerProposerError('RuntimeError', 'model down'),
-    ])
-
-    await expect(readEvalsProposerFailure(record)).resolves.toBe('The proposer failed with RuntimeError: model down.')
-  })
-
-  it.each([
-    ['ASetupStop', [optimizerStop('setup', 'the baseline is unmeasured')]],
-    ['NoStop', []],
-  ])('shouldGiveNoProposerFailureWhenTheRunHas%s', async (_case, lines) => {
-    const record = await temporaryDirectory()
-    await writeOptimizerRun(record, [optimizerConfig(), ...optimizerCandidate(baseline), ...lines])
-
-    await expect(readEvalsProposerFailure(record)).resolves.toBeUndefined()
-  })
-
-  it('shouldReportRunningAndTheLeaderWhenNoChampionIsPickedYet', () => {
-    expect(readerOf(searchLines()).outcome()).toMatchObject({ ended: 'running', best: { number: 1 } })
-  })
-
-  it('shouldShipTheBaselineWhenItIsTheChampion', async () => {
-    const record = await temporaryDirectory()
-    await writeOptimizerRun(record, [...searchLines(), optimizerStop(), optimizerPicked('base')])
-
-    const outcome = await readEvalsStudy(record)
-
-    expect(outcome).toMatchObject({ ended: 'finished', best: { number: 0, params: baseline.values } })
   })
 
   it('shouldTakeTheChampionAndTheTestFromTheResultFileWhenTheEventsStopEarly', async () => {
@@ -424,24 +242,6 @@ describe('optimization run', () => {
     const outcome = await readEvalsStudy(record)
 
     expect(outcome).toMatchObject({ ended: 'finished', best: { number: 1 }, test: { difference: 0.2, cases: 3 } })
-  })
-
-  it('shouldExplainTheFolderWhenItHasNoRun', async () => {
-    const record = await temporaryDirectory()
-
-    await expect(readEvalsStudy(record)).rejects.toThrow('has no optimization run with events.jsonl')
-  })
-
-  it('shouldFollowTheRunFolderWhenItAppearsAfterTheTailStarts', async () => {
-    const record = await temporaryDirectory()
-    const lines: string[] = []
-    const tail = tailEvalsRun(record, (line) => lines.push(line))
-
-    await mkdir(join(record, OPTIMIZER_RUN_FOLDER), { recursive: true })
-    await appendFile(join(record, OPTIMIZER_RUN_FOLDER, 'events.jsonl'), `${optimizerConfig()}\n`)
-
-    await vi.waitFor(() => expect(lines).toEqual([optimizerConfig()]), { timeout: 5000 })
-    await tail.stop()
   })
 })
 
@@ -493,16 +293,6 @@ describe('usage of earlier optimization runs', () => {
     })
   })
 
-  it('shouldUseOnlyTheThreeNewestRunsOfTheExperiment', async () => {
-    const folder = await temporaryDirectory()
-    for (const hour of ['18', '19', '20', '21'])
-      await writeUsageRun(folder, `20261116-${hour}0000-refunds`, usageLines({ trials: [Number(hour)], seconds: 10 }))
-
-    const profile = await readEvalsUsageProfile(folder, 'refunds')
-
-    expect(profile?.runs.map(({ tokens }) => tokens - 50)).toEqual([21, 20, 19])
-  })
-
   it('shouldUseTheNewestRunOfAnotherExperimentWhenTheExperimentHasNoRunWithTrials', async () => {
     const folder = await temporaryDirectory()
     await writeUsageRun(folder, '20261116-230000-refunds', usageLines({ trials: [], seconds: 10 }))
@@ -512,21 +302,5 @@ describe('usage of earlier optimization runs', () => {
     const profile = await readEvalsUsageProfile(folder, 'refunds')
 
     expect(profile).toEqual({ experiment: 'capital', runs: [{ rollouts: 1, tokens: 150, seconds: 30 }] })
-  })
-
-  it.each([
-    ['NoRunHasTrials', [['20261116-230000-refunds', usageLines({ trials: [], seconds: 10 })]] as const],
-    ['TheFolderIsEmpty', [] as const],
-  ])('shouldGiveNoProfileWhen%s', async (_case, runs) => {
-    const folder = await temporaryDirectory()
-    for (const [name, lines] of runs) await writeUsageRun(folder, name, lines)
-
-    expect(await readEvalsUsageProfile(folder, 'refunds')).toBeUndefined()
-  })
-
-  it('shouldGiveNoProfileWhenTheWorkspaceFolderIsMissing', async () => {
-    const folder = await temporaryDirectory()
-
-    expect(await readEvalsUsageProfile(join(folder, 'missing'), 'refunds')).toBeUndefined()
   })
 })

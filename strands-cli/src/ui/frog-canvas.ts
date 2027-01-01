@@ -1,3 +1,6 @@
+import hexToAnsi256 from '#ink/ansi256'
+import { blockGlyphsLeaveGaps, supportsTrueColor } from '../terminal/terminal.js'
+import { hexColor } from '../terminal/colors.js'
 import type { FrogTheme, ResolvedColorMode } from './chat/types.js'
 
 const ESC = '\u001b['
@@ -26,8 +29,7 @@ const BASE_PALETTE = {
 } as const
 
 export type Color = keyof typeof BASE_PALETTE
-type Rgb = readonly [number, number, number]
-type FrogPalette = Record<Color, Rgb>
+type FrogPalette = Record<Color, readonly number[]>
 
 export interface FrogRenderOptions {
   colorMode?: ResolvedColorMode
@@ -168,6 +170,7 @@ interface VisualCell {
   background: number
   character: string
   foreground: number
+  inverse?: boolean
 }
 
 export class Canvas implements PixelSink {
@@ -178,6 +181,7 @@ export class Canvas implements PixelSink {
   private readonly _pixelPriorities: Int16Array
   private readonly _pixelWidth: number
   private readonly _partyOffset: number
+  private readonly _glyphsLeaveGaps = blockGlyphsLeaveGaps()
   private readonly _foregroundCodes: readonly string[]
   private readonly _backgroundCodes: readonly string[]
   readonly theme: FrogTheme
@@ -292,7 +296,14 @@ export class Canvas implements PixelSink {
   private _visualCell(column: number, row: number): VisualCell {
     const cellIndex = row * this.width + column
     const topLeft = row * 2 * this._pixelWidth + column * 2
-    const indexes = [topLeft, topLeft + 1, topLeft + this._pixelWidth, topLeft + this._pixelWidth + 1]
+    const bottomLeft = topLeft + this._pixelWidth
+    // Only a top and bottom split avoids the gaps, so there one pixel of each pair stands for both.
+    const indexes = this._glyphsLeaveGaps
+      ? [topLeft, bottomLeft].flatMap((left) => {
+          const chosen = this._pixelColors[left + 1]! < 0 ? left : left + 1
+          return [chosen, chosen]
+        })
+      : [topLeft, topLeft + 1, bottomLeft, bottomLeft + 1]
     const pixelPriority = Math.max(...indexes.map((index) => this._pixelPriorities[index]!))
     if (this._cellPriorities[cellIndex]! >= pixelPriority) {
       return {
@@ -339,6 +350,7 @@ function renderVisuals(
 ): string {
   let activeForeground = -2
   let activeBackground = -2
+  let activeInverse = false
   let rendered = ''
   for (const cell of visuals) {
     const visual = color ? anchorGlyphToBottom(cell) : cell
@@ -350,6 +362,10 @@ function renderVisuals(
       if (visual.background !== activeBackground) {
         rendered += visual.background >= 0 ? backgroundCodes[visual.background] : `${ESC}49m`
         activeBackground = visual.background
+      }
+      if (Boolean(visual.inverse) !== activeInverse) {
+        activeInverse = !activeInverse
+        rendered += activeInverse ? `${ESC}7m` : `${ESC}27m`
       }
     }
     rendered += visual.character
@@ -367,14 +383,12 @@ function anchorGlyphToBottom(visual: VisualCell): VisualCell {
   if (mask === QUADRANTS.length - 1) {
     return { background: visual.foreground, character: ' ', foreground: visual.foreground }
   }
+  const complement = QUADRANTS[QUADRANTS.length - 1 - mask]!
   if (visual.background < 0) {
-    return visual
+    // Reverse video paints the top as background. Translucent windows would show the glyph half as opaque.
+    return blockGlyphsLeaveGaps() ? { ...visual, character: complement, inverse: true } : visual
   }
-  return {
-    background: visual.foreground,
-    character: QUADRANTS[QUADRANTS.length - 1 - mask]!,
-    foreground: visual.background,
-  }
+  return { background: visual.foreground, character: complement, foreground: visual.background }
 }
 
 function frogPalette(theme: FrogTheme, options: FrogRenderOptions): FrogPalette {
@@ -382,7 +396,7 @@ function frogPalette(theme: FrogTheme, options: FrogRenderOptions): FrogPalette 
   if (options.colorMode === 'light') {
     for (const name of COLOR_NAMES) {
       if (name !== 'ink') {
-        palette[name] = mixColor(palette[name], [0, 0, 0], 0.3)
+        palette[name] = palette[name].map((channel) => Math.round(channel - channel * 0.3))
       }
     }
     palette.gray = [88, 94, 102]
@@ -399,18 +413,11 @@ function frogPalette(theme: FrogTheme, options: FrogRenderOptions): FrogPalette 
   return palette
 }
 
-function mixColor(from: Rgb, to: Rgb, amount: number): Rgb {
-  return [
-    Math.round(from[0] + (to[0] - from[0]) * amount),
-    Math.round(from[1] + (to[1] - from[1]) * amount),
-    Math.round(from[2] + (to[2] - from[2]) * amount),
-  ]
-}
-
 function colorCodes(palette: FrogPalette, prefix: 38 | 48): readonly string[] {
+  const trueColor = supportsTrueColor()
   return COLOR_NAMES.map((name) => {
-    const [red, green, blue] = palette[name]
-    return `${ESC}${prefix};2;${red};${green};${blue}m`
+    const color = palette[name]
+    return trueColor ? `${ESC}${prefix};2;${color.join(';')}m` : `${ESC}${prefix};5;${hexToAnsi256(hexColor(color))}m`
   })
 }
 

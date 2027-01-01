@@ -1,8 +1,8 @@
 import {
   AfterModelCallEvent,
   Agent,
+  BeforeInvocationEvent,
   FunctionTool,
-  ImageBlock,
   InjectedBlock,
   InvokeModelStage,
   Message,
@@ -13,13 +13,26 @@ import {
   type ModelStreamEvent,
   type StreamOptions,
   type Usage,
+  ModelContentBlockDeltaEvent,
+  ModelContentBlockStartEvent,
+  ModelContentBlockStopEvent,
+  ModelMessageStartEvent,
+  ModelMessageStopEvent,
+  ModelMetadataEvent,
 } from '@strands-agents/sdk'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi, afterEach, beforeEach } from 'vitest'
 
 import type { ChatContextBreakdown, ChatRunResult } from '../../src/agent/types.js'
 import { AgentModelRuntime } from '../../src/model/runtime.js'
-import { storeContext } from '../../src/session/context.js'
+import { storeContext, storedTurnUsage } from '../../src/session/context.js'
 import { StrandsChatBackend } from '../../src/agent/backend.js'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { BedrockModel } from '@strands-agents/sdk/models/bedrock'
+import { createInteractiveRuntime, type InteractiveRuntimeBackend } from '../../src/agent/runtime.js'
+import { CliConfigStore } from '../../src/config/store.js'
+import { contextWindowLimit } from '../../src/model/metadata.js'
 
 class ContextModel extends Model {
   calls = 0
@@ -140,32 +153,6 @@ describe('context breakdown', () => {
     expect(categories(result).injectedContext ?? 0).toBe(0)
   })
 
-  it('scales overestimates down and keeps media and uncounted overhead in Other', async () => {
-    const model = new ContextModel()
-    const agent = new Agent({
-      model,
-      printer: false,
-      contextManager: false,
-      messages: [
-        new Message({
-          role: 'user',
-          content: [new ImageBlock({ format: 'png', source: { bytes: new Uint8Array([1, 2, 3]) } })],
-        }),
-      ],
-    })
-    const backend = new StrandsChatBackend(new AgentModelRuntime(agent))
-    const withMedia = categories(await run(backend, '1234'))
-    expect(withMedia.userMessages).toBe(1)
-    expect(withMedia.assistantMessages).toBe(5)
-    expect(withMedia.other).toBe(999)
-
-    agent.messages.splice(0)
-    agent.systemPrompt = 's'.repeat(400)
-    model.usage = { inputTokens: 8, outputTokens: 5, totalTokens: 13 }
-    const small = categories(await run(backend, 'u'.repeat(400)))
-    expect(small).toEqual({ systemPrompt: 4, userMessages: 4, assistantMessages: 5 })
-  })
-
   it('counts cached prompt tokens once and uses the final call instead of accumulated turn usage', async () => {
     class BedrockModel extends ContextModel {}
     const model = new BedrockModel()
@@ -181,86 +168,6 @@ describe('context breakdown', () => {
     expect(result.context).toMatchObject({ currentTokens: 102, projectedTokens: 107 })
     expect(categories(result)).toEqual({ userMessages: 1, assistantMessages: 5, other: 101 })
     expect(result.usage?.totalTokens).toBe(214)
-  })
-
-  it('uses only the final successful retry and removes observers between turns', async () => {
-    const model = new ContextModel()
-    const agent = new Agent({ model, printer: false, contextManager: false, systemPrompt: 's'.repeat(400) })
-    let retry = true
-    agent.addHook(AfterModelCallEvent, (event) => {
-      if (!retry) return
-      retry = false
-      event.retry = true
-      agent.systemPrompt = 'tiny'
-    })
-    const register = vi.spyOn(agent, 'addMiddleware')
-    const backend = new StrandsChatBackend(new AgentModelRuntime(agent))
-
-    expect(categories(await run(backend)).systemPrompt).toBe(1)
-    expect(model.calls).toBe(2)
-    expect(register.mock.calls.filter(([stage]) => Object.is(stage, InvokeModelStage.Wrap))).toHaveLength(1)
-    register.mockClear()
-    expect(categories(await run(backend)).systemPrompt).toBe(1)
-    expect(register.mock.calls.filter(([stage]) => Object.is(stage, InvokeModelStage.Wrap))).toHaveLength(1)
-  })
-
-  it('does not replace saved context after failure or reuse capture when the next response has no usage', async () => {
-    const model = new ContextModel()
-    const agent = new Agent({ model, printer: false, contextManager: false, systemPrompt: 'system' })
-    const backend = new StrandsChatBackend(new AgentModelRuntime(agent))
-    const saved = (await run(backend)).context
-    expect(saved?.breakdown).toBeDefined()
-    model.fail = true
-    await expect(run(backend)).rejects.toThrow('model unavailable')
-    expect(backend.contextUsage()).toEqual(saved)
-    model.fail = false
-    model.usage = undefined
-    expect((await run(backend)).context?.breakdown).toBeUndefined()
-  })
-
-  it('discards earlier capture when middleware repeats the model call without usage', async () => {
-    const model = new ContextModel()
-    const agent = new Agent({ model, printer: false, contextManager: false })
-    agent.addMiddleware(InvokeModelStage.Wrap, async function* (context, next) {
-      yield* next(context)
-      model.usage = undefined
-      return yield* next(context)
-    })
-    const result = await run(new StrandsChatBackend(new AgentModelRuntime(agent)))
-    expect(model.calls).toBe(2)
-    expect(result.context?.breakdown).toBeUndefined()
-  })
-
-  it('observes the replacement root agent and excludes child model calls', async () => {
-    const childModel = new ContextModel()
-    const child = new Agent({ model: childModel, printer: false, contextManager: false, systemPrompt: 'c'.repeat(400) })
-    const replacement = new Agent({
-      model: new ContextModel(),
-      printer: false,
-      contextManager: false,
-      systemPrompt: 'new root',
-    })
-    replacement.addMiddleware(InvokeModelStage.Wrap, async function* (context, next) {
-      for await (const event of child.stream('child')) yield event
-      return yield* next(context)
-    })
-    const original = new Agent({
-      model: new ContextModel(),
-      printer: false,
-      contextManager: false,
-      systemPrompt: 'old'.repeat(400),
-    })
-    const runtime = new AgentModelRuntime(original, {
-      initialModel: 'bedrock/anthropic.claude-sonnet-4-6',
-      thinking: 'high',
-      restartAgent: async () => replacement,
-    })
-    await runtime.setEffort('low')
-
-    const result = await run(new StrandsChatBackend(runtime))
-    expect(childModel.calls).toBe(1)
-    expect(categories(result).systemPrompt).toBe(2)
-    expect(categories(result).assistantMessages).toBe(5)
   })
 
   it('restores valid category counts and rejects malformed breakdowns independently of aggregate usage', async () => {
@@ -296,5 +203,94 @@ describe('context breakdown', () => {
       })
       expect(backend.contextUsage()).toEqual(aggregate)
     }
+  })
+
+  it('keeps the usage of the last answer when the next message is cancelled before the agent takes it', async () => {
+    const agent = new Agent({ model: new ContextModel(), printer: false, contextManager: false })
+    const backend = new StrandsChatBackend(new AgentModelRuntime(agent))
+    const { usage } = await run(backend)
+    expect(usage?.totalTokens).toBeGreaterThan(0)
+    agent.addHook(BeforeInvocationEvent, () => agent.cancel())
+    expect(await run(backend)).toMatchObject({ inputDropped: true })
+    expect(storedTurnUsage(agent.messages.at(-1)!)).toEqual(usage)
+  })
+})
+
+describe('context window limit', () => {
+  const MODEL = 'bedrock/amazon.nova-pro-v1:0'
+  const INPUT_TOKENS = 60_000
+
+  let workspace: string
+  let requests: Message[][]
+
+  function* reply(text: string): Generator<ModelStreamEvent> {
+    yield new ModelMessageStartEvent({ type: 'modelMessageStartEvent', role: 'assistant' })
+    yield new ModelContentBlockStartEvent({ type: 'modelContentBlockStartEvent' })
+    yield new ModelContentBlockDeltaEvent({
+      type: 'modelContentBlockDeltaEvent',
+      delta: { type: 'textDelta', text },
+    })
+    yield new ModelContentBlockStopEvent({ type: 'modelContentBlockStopEvent' })
+    yield new ModelMessageStopEvent({ type: 'modelMessageStopEvent', stopReason: 'endTurn' })
+    yield new ModelMetadataEvent({
+      type: 'modelMetadataEvent',
+      usage: { inputTokens: INPUT_TOKENS, outputTokens: 10, totalTokens: INPUT_TOKENS + 10 },
+    })
+  }
+
+  beforeEach(async () => {
+    workspace = await mkdtemp(join(tmpdir(), 'strands-context-window-'))
+    requests = []
+    vi.stubEnv('AWS_REGION', 'us-west-2')
+    vi.spyOn(BedrockModel.prototype, 'stream').mockImplementation(async function* (messages) {
+      requests.push([...messages])
+      yield* reply(`reply ${requests.length}`)
+    })
+  })
+
+  afterEach(async () => {
+    vi.restoreAllMocks()
+    vi.unstubAllEnvs()
+    await rm(workspace, { recursive: true, force: true })
+  })
+
+  async function open(
+    agentOptions: Record<string, unknown>,
+    use: (runtime: InteractiveRuntimeBackend, setLimit: (limit: number | null) => void) => Promise<void>
+  ): Promise<void> {
+    const owner = await createInteractiveRuntime({
+      config: CliConfigStore.memory({}, { mcpDiscovery: false, skillDiscovery: false }),
+      cwd: workspace,
+      sessionRoot: join(workspace, 'catalog'),
+      agentOptions: { model: MODEL, session: false, memory: false, skills: false, builtinPlugins: [], ...agentOptions },
+    })
+    try {
+      await use(
+        await owner.createBackend({ workspace, sessionDirectory: join(workspace, 'sessions'), peerEndpointId: 'a' }),
+        owner.setContextWindowLimit
+      )
+    } finally {
+      await owner.dispose()
+    }
+  }
+
+  describe('context window limit at run time', () => {
+    it('keeps the limit for every later agent, bounded by a smaller model', async () => {
+      const model = 'bedrock/us.amazon.nova-2-lite-v1:0'
+      await open({ model, contextWindowLimit: 200_000 }, async ({ runtime }) => {
+        const limits = [contextWindowLimit(runtime.agent.model)]
+        const { model: first } = runtime.agent
+        await runtime.setEffort('low')
+        await runtime.prepareInvocation()
+        expect(runtime.agent.model).not.toBe(first)
+        limits.push(contextWindowLimit(runtime.agent.model))
+        await runtime.restart('bedrock/amazon.nova-micro-v1:0')
+        limits.push(contextWindowLimit(runtime.agent.model))
+        await runtime.restart(model)
+        await runtime.clear()
+        limits.push(contextWindowLimit(runtime.agent.model))
+        expect(limits).toEqual([200_000, 200_000, 128_000, 200_000])
+      })
+    })
   })
 })

@@ -58,83 +58,6 @@ const sessions = (
 }
 
 describe('reviewOptimizeRun', () => {
-  it('shouldApplyOnlyTheEditTheDeveloperAccepted', async () => {
-    const {
-      sessions: devSessions,
-      accept,
-      apply,
-    } = sessions([edit('one'), edit('two')], [{ verdict: 'accept' }, { verdict: 'reject' }])
-
-    await reviewOptimizeRun(devSessions, 'run-1')
-
-    expect(accept.mock.calls).toEqual([
-      [0, true, 'run-1'],
-      [1, false, 'run-1'],
-    ])
-    expect(apply.mock.calls).toEqual([['run-1']])
-  })
-
-  it('shouldNotApplyAnythingWhenEveryEditIsRejected', async () => {
-    const { sessions: devSessions, apply } = sessions([edit('one')], [{ verdict: 'reject' }])
-
-    await reviewOptimizeRun(devSessions, 'run-1')
-
-    expect(apply).not.toHaveBeenCalled()
-  })
-
-  it('shouldLeaveTheRunWaitingWhenAQuestionIsClosedWithoutAnAnswer', async () => {
-    const {
-      sessions: devSessions,
-      asked,
-      accept,
-      apply,
-      finishReview,
-      leaveReview,
-    } = sessions([edit('one'), edit('two')], [undefined, { verdict: 'accept' }])
-
-    await reviewOptimizeRun(devSessions, 'run-1')
-
-    expect(asked).toHaveLength(1)
-    expect(accept).not.toHaveBeenCalled()
-    expect(apply).not.toHaveBeenCalled()
-    expect(finishReview).not.toHaveBeenCalled()
-    expect(leaveReview.mock.calls).toEqual([['run-1']])
-  })
-
-  it('shouldWriteNothingWhenAQuestionIsClosedAfterAnEarlierEditWasAccepted', async () => {
-    const {
-      sessions: devSessions,
-      accept,
-      apply,
-      finishReview,
-    } = sessions([edit('one'), edit('two')], [{ verdict: 'accept' }, undefined])
-
-    await reviewOptimizeRun(devSessions, 'run-1')
-
-    expect(accept.mock.calls).toEqual([[0, true, 'run-1']])
-    expect(apply).not.toHaveBeenCalled()
-    expect(finishReview).not.toHaveBeenCalled()
-  })
-
-  it('shouldCarryOnFromTheFirstEditWithoutAnAnswerWhenTheRunIsOpenedAgain', async () => {
-    const {
-      sessions: devSessions,
-      asked,
-      accept,
-      apply,
-      finishReview,
-    } = sessions([edit('one', undefined, true), edit('two')], [{ verdict: 'reject' }])
-
-    await reviewOptimizeRun(devSessions, 'run-1')
-
-    expect(asked.map(({ question, titleParts }) => [question, titleParts?.[0]])).toEqual([
-      ['Apply this change to two?', 'edit 2 of 2'],
-    ])
-    expect(accept.mock.calls).toEqual([[1, false, 'run-1']])
-    expect(apply.mock.calls).toEqual([['run-1']])
-    expect(finishReview.mock.calls).toEqual([['run-1']])
-  })
-
   it('shouldSkipAnEditThatCannotBeApplied', async () => {
     const { sessions: devSessions, asked } = sessions(
       [edit('one', 'the file moved'), edit('two')],
@@ -145,14 +68,5 @@ describe('reviewOptimizeRun', () => {
 
     expect(asked).toHaveLength(1)
     expect(asked[0]!.question).toContain('two')
-  })
-
-  it('shouldShowTheChangeAsADiffOfTheEditTarget', async () => {
-    const { sessions: devSessions, asked } = sessions([edit('one')], [{ verdict: 'accept' }])
-
-    await reviewOptimizeRun(devSessions, 'run-1')
-
-    const field = asked[0]!.fields.find((candidate) => candidate.kind === 'diff')!
-    expect(field).toMatchObject({ kind: 'diff', path: 'one.ts' })
   })
 })

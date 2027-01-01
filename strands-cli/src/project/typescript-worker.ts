@@ -1,8 +1,8 @@
-import { Message } from '@strands-agents/sdk'
+import { Message, type JSONValue, type MessageData } from '@strands-agents/sdk'
 import { resolve } from 'node:path'
 
 import type { SetupChange } from '../agent/configuration.js'
-import { AgentMessaging, type PeerEndpointInfo } from '../agent/messaging.js'
+import { AgentMessaging, InputKeptError, type PeerEndpointInfo } from '../agent/messaging.js'
 import {
   cloneConversation,
   createInteractiveRuntime,
@@ -13,10 +13,11 @@ import type { ChatEvent, ChatRunResult } from '../agent/types.js'
 import { invocationAgentForRun } from '../cli/invocation.js'
 import type { RuntimeConfig } from '../config/store.js'
 import type { DevStateManager } from '../dev/runtime.js'
-import { effortForModel, effortOptions, validateEffortSelection } from '../model/selection.js'
-import { DEFAULT_SESSION_DIR, sessionSettings } from '../session/sessions.js'
+import { effortForModel } from '../model/selection.js'
+import { DEFAULT_SESSION_DIR, lastUsedSession, sessionSettings } from '../session/sessions.js'
 import { errorMessage } from '../terminal/text.js'
 import { prepareArchiveDependencies } from './archive.js'
+import { withoutMedia } from './conversation-copy.js'
 import { agentPrivatePaths } from './export.js'
 import type {
   TypescriptCall,
@@ -47,7 +48,8 @@ let initialization: Promise<unknown> | undefined
 let pendingConfiguration: { token: number; change: SetupChange } | undefined
 const messaging = new AgentMessaging()
 const streams = new Map<number, { generator: Stream; pulling: boolean }>()
-const naming = new Map<number, AbortController>()
+/** The model calls beside the turn. */
+const sideCalls = new Map<number, AbortController>()
 const usageWatches = new Map<number, () => void>()
 const afterResponses = new Map<number, () => void>()
 const activityWatches = new Map<string, () => void>()
@@ -55,6 +57,8 @@ const subscriptions: (() => void)[] = []
 const hostRequests = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>()
 const notifications = new Map<string, Notification>()
 let sendingNotifications: Promise<void> | undefined
+/** The media in the copy of the conversation that the chat has. */
+let sentMedia: ReadonlySet<string> = new Set()
 
 function send(message: TypescriptWorkerMessage): Promise<void> {
   return new Promise((resolveSend, reject) => {
@@ -120,6 +124,7 @@ function metadata(): TypescriptMetadata {
     turnedOffState,
     currentModel: runtime.current,
     provider: runtime.provider,
+    keptEfforts: runtime.keptEfforts,
     selection: runtime.forkConfiguration(),
     sourceSelection: backend.sourceSelection(),
     privatePaths: agentPrivatePaths(runtime.agent),
@@ -138,6 +143,22 @@ function publishConfiguration(): void {
   const token = nextId++
   pendingConfiguration = { token, change }
   publish({ type: 'configuration', value: { token, change: { agentProject: change.agentProject } } })
+}
+
+/** The chat keeps a copy, so that it can reload the agent after this process has stopped. It gets media only once. */
+function publishConversation(): void {
+  const snapshot = current().backend.conversationSnapshot()
+  const media = new Set<string>()
+  const messages = withoutMedia(snapshot.data.messages as unknown as MessageData[], (id, block) => {
+    media.add(id)
+    if (!sentMedia.has(id)) publish({ type: 'media', id, value: block })
+  })
+  sentMedia = media
+  publish({
+    type: 'conversation',
+    media: [...media],
+    value: { ...snapshot, data: { ...snapshot.data, messages: messages as unknown as JSONValue } },
+  })
 }
 
 async function installConfig(value: TypescriptConfig): Promise<void> {
@@ -193,7 +214,12 @@ async function initialize(
       (input.preserveSession ||
         (saved.configured.sessionId === (configured.id ?? null) && saved.configured.sessionDir === initialDirectory))
     const directory = input.sessionDirectory ?? (preserve ? saved.sessionDirectory : initialDirectory)
-    const sessionId = input.freshSession ? undefined : (input.sessionId ?? (preserve ? saved.sessionId : configured.id))
+    const continued =
+      input.args.continueSession && !input.conversation
+        ? await lastUsedSession(initialDirectory, input.initialWorkspace)
+        : undefined
+    const startId = continued ?? configured.id
+    const sessionId = input.freshSession ? undefined : (input.sessionId ?? (preserve ? saved.sessionId : startId))
     const sessionManager =
       input.peerEndpointId === 'agent-1' && !input.freshSession && input.restoreSeedMessages !== false
         ? (invocation.options.sessionManager ?? configured.manager)
@@ -239,6 +265,7 @@ async function initialize(
         ...(input.restoreSeedMessages !== undefined ? { restoreSeedMessages: input.restoreSeedMessages } : {}),
         ...(input.selection ? { selection: input.selection } : {}),
         peerEndpointId: input.peerEndpointId,
+        changeAppearance: (value) => hostCall<string>({ operation: 'changeAppearance', input: value }),
         onConfigurationDiscard: () => {
           pendingConfiguration = undefined
           publish({ type: 'configurationDiscarded' })
@@ -262,6 +289,7 @@ async function initialize(
       subscriptions.push(active.mcp.subscribeTools(() => publish({ type: 'metadata', value: metadata() })))
     }
     publishConfiguration()
+    publishConversation()
     return { metadata: metadata(), messages: active.runtime.agent.messages.map((message) => message.toJSON()) }
   } catch (error) {
     await owner?.dispose()
@@ -291,9 +319,6 @@ async function prepareRotation(
     return { selection, seed: { ...(await captureFork(request.preserveReasoning)), ...selection } }
   }
   const selection = { ...runtime.forkConfiguration(), thinking: input.thinking }
-  if (typeof input.thinking === 'string') {
-    validateEffortSelection(input.thinking, effortOptions(selection.model, runtime.thinking))
-  }
   if (input.kind === 'clear') {
     if (managedSession) {
       throw new Error('The custom session manager owns this session. Start a new session in the agent configuration.')
@@ -321,12 +346,22 @@ function runResult(result: ChatRunResult, responseId: number): TypescriptRunResu
   return { ...data, usageId: id }
 }
 
+async function sideCall<T>(id: number, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController()
+  sideCalls.set(id, controller)
+  try {
+    return await run(controller.signal)
+  } finally {
+    sideCalls.delete(id)
+  }
+}
+
 async function close(): Promise<void> {
   if (shutdown) return shutdown
   closing = true
   shutdown = (async (): Promise<void> => {
     active?.backend.cancel()
-    for (const controller of naming.values()) controller.abort()
+    for (const controller of sideCalls.values()) controller.abort()
     for (const stop of [...subscriptions, ...usageWatches.values(), ...activityWatches.values()]) stop()
     subscriptions.length = 0
     usageWatches.clear()
@@ -368,7 +403,7 @@ async function dispatch(call: TypescriptCall): Promise<unknown> {
         input.kind === 'model'
           ? backend.stream(input.prompt)
           : input.kind === 'peer'
-            ? backend.streamPeer(input.message)
+            ? backend.streamPeer(...input.messages)
             : input.kind === 'shell'
               ? backend.streamShell(input.command)
               : backend.streamBackgroundResults()
@@ -386,6 +421,7 @@ async function dispatch(call: TypescriptCall): Promise<unknown> {
         if (next.done) {
           streams.delete(call.input)
           publishConfiguration()
+          publishConversation()
           publish({ type: 'metadata', value: metadata() })
           return { done: true, value: runResult(next.value, call.id) }
         }
@@ -419,9 +455,11 @@ async function dispatch(call: TypescriptCall): Promise<unknown> {
     case 'drainSteering':
       return backend.drainSteering()
     case 'steer':
-      return backend.queueSteering(call.input.prompt, () => publish({ type: 'consumed', id: call.input.id }))
+      return backend.queueSteering(call.input.content, () => publish({ type: 'consumed', id: call.input.id }))
     case 'listModels':
       return backend.listModels()
+    case 'contextWindowInfo':
+      return backend.contextWindowInfo()
     case 'switchModel':
       return backend.switchModel(call.input)
     case 'setEffort':
@@ -434,19 +472,21 @@ async function dispatch(call: TypescriptCall): Promise<unknown> {
       return backend.captureConversation()
     case 'flush':
       return runtime.agent.memoryManager?.flush()
-    case 'compact':
-      return backend.compact()
-    case 'nameSession': {
-      const controller = new AbortController()
-      naming.set(call.input, controller)
-      try {
-        return await backend.generateSessionName(controller.signal)
-      } finally {
-        naming.delete(call.input)
-      }
+    case 'compact': {
+      const context = await backend.compact()
+      publishConversation()
+      return context
     }
-    case 'cancelNaming':
-      return naming.get(call.input)?.abort()
+    case 'nameSession':
+      return sideCall(call.input, (signal) => backend.generateSessionName(signal))
+    case 'quickQuestion': {
+      const { id, prompt } = call.input
+      return sideCall(id, (signal) =>
+        backend.answerQuickQuestion(prompt, signal, (text) => publish({ type: 'quickAnswer', id, text }))
+      )
+    }
+    case 'cancelSideCall':
+      return sideCalls.get(call.input)?.abort()
     case 'respondPermission':
       return backend.respondPermission(call.input.requestId, call.input.optionId, call.input.rule)
     case 'setPermissionMode':
@@ -521,7 +561,8 @@ async function receive(message: TypescriptParentMessage): Promise<void> {
     if (message.operation === 'close') process.disconnect?.()
   } catch (error) {
     await flushNotifications()
-    await send({ type: 'error', id: message.id, message: errorMessage(error) })
+    const inputKept = error instanceof InputKeptError
+    await send({ type: 'error', id: message.id, message: errorMessage(error), ...(inputKept && { inputKept }) })
   }
 }
 

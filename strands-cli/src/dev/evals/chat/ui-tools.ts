@@ -280,6 +280,7 @@ export const uiTools = (broker: () => UiToolsBroker): DevChatTool[] =>
       required: ['question', ...tool.required],
       additionalProperties: false,
     },
+    readOnly: true,
     run: async (input): Promise<string> => {
       const outcome = await broker().ask(uiRequest(input, tool.fields(input)))
       if (outcome === undefined) return CANCELLED

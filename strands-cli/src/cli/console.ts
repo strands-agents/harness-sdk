@@ -1,20 +1,21 @@
-import { createInterface } from 'node:readline/promises'
+import { createInterface, Interface } from 'node:readline/promises'
 
-import type { CliConfigStore } from '../config/store.js'
-
-import type { PythonOptions } from '../project/python.js'
+import type { PythonBackend } from '../project/python.js'
 
 import {
+  InterventionActions,
   TextBlock,
   type Agent,
   type AgentResult,
   type AgentStreamEvent,
+  type BeforeToolCallEvent,
   type ToolResultContent,
   type Usage,
 } from '@strands-agents/sdk'
 import { stdin, stdout } from 'node:process'
+import { dropPendingInterrupt, type ToolCallApprover, type ToolCallDecision } from '../agent/interventions.js'
 import type { ChatEvent } from '../agent/types.js'
-import { graphemes, sanitizeTerminalText } from '../terminal/text.js'
+import { escapePermissionText, graphemes, sanitizeTerminalText } from '../terminal/text.js'
 import { normalizeUsage, RunUsage, type NormalizedUsage } from '../usage.js'
 
 const EXIT_WORDS = new Set(['exit', 'quit'])
@@ -218,6 +219,41 @@ function summarizeToolResult(content: readonly ToolResultContent[]): string {
     .join('\n')
 }
 
+export function approvalNeeded(toolName: string): string {
+  return `A call to ${sanitizeTerminalText(toolName)} needs approval, and print mode cannot ask for it. Open the agent in the chat to approve it.`
+}
+
+/** The user reads every character of a call before it runs, so nothing is cut or hidden. */
+function approvalQuestion(toolName: string, input: unknown, reason: string | undefined): string {
+  const why = reason ? `Reason: ${escapePermissionText(reason).replaceAll('\n', ' ')}\n` : ''
+  return `\n${why}Allow ${escapePermissionText(`${toolName}(${JSON.stringify(input)})`)}? [y/N] `
+}
+
+function isYes(answer: string): boolean {
+  return ['y', 'yes'].includes(answer.trim().toLowerCase())
+}
+
+/** Approves tool calls in the terminal. Until `question` is set, nobody can, and every call is refused. */
+export class ConsoleApprover implements ToolCallApprover {
+  question?: (query: string) => Promise<string>
+  /** The first tool that needed an approval nobody could give. */
+  refusedTool: string | undefined
+
+  constructor(private readonly _onRefused: () => void) {}
+
+  async confirm({ toolUse }: BeforeToolCallEvent, reason?: string): Promise<ToolCallDecision> {
+    const { question } = this
+    if (!question) {
+      this.refusedTool ??= toolUse.name
+      this._onRefused()
+      return InterventionActions.deny('The call needs approval, and nobody can give it in this mode.')
+    }
+    return isYes(await question(approvalQuestion(toolUse.name, toolUse.input, reason)))
+      ? InterventionActions.proceed()
+      : InterventionActions.deny(`Tool call denied by the user: ${toolUse.name}`)
+  }
+}
+
 async function spin(signal: { stopped: boolean }): Promise<void> {
   if (!STYLED) {
     return
@@ -232,6 +268,8 @@ async function spin(signal: { stopped: boolean }): Promise<void> {
 }
 
 export async function runTurn(agent: Agent, message: string): Promise<void> {
+  const dropped = dropPendingInterrupt(agent)
+  if (dropped) process.stderr.write(`${dropped}\n`)
   const renderer = new TurnRenderer(agent.model)
   const runUsage = RunUsage.start(agent)
   const signal = { stopped: false }
@@ -253,6 +291,9 @@ export async function runTurn(agent: Agent, message: string): Promise<void> {
       next = await stream.next()
     }
     result = next.value
+    if (result?.stopReason === 'interrupt') {
+      process.stderr.write('Stopped: a tool waits for an answer that this mode cannot give.\n')
+    }
   } finally {
     if (!signal.stopped) {
       signal.stopped = true
@@ -262,12 +303,20 @@ export async function runTurn(agent: Agent, message: string): Promise<void> {
   }
 }
 
+interface PlainPrompt {
+  question(query: string, options?: { signal?: AbortSignal }): Promise<string>
+  close(): void
+}
+
 export async function runPlainChat(
   agent: Agent,
   firstRequest: string | undefined,
-  prompt?: { question(query: string): Promise<string>; close(): void }
+  prompt?: PlainPrompt,
+  approver?: ConsoleApprover
 ): Promise<void> {
   const rl = prompt ?? createInterface({ input: stdin, output: stdout })
+  const question = questionOf(rl)
+  if (approver) approver.question = question
   stdout.write("Strands harness: type a message, or 'exit' to quit.\n\n")
   try {
     if (firstRequest) {
@@ -277,7 +326,7 @@ export async function runPlainChat(
     for (;;) {
       let line: string
       try {
-        line = (await rl.question('you > ')).trim()
+        line = (await question('you > ')).trim()
       } catch {
         stdout.write('\n')
         break
@@ -295,18 +344,41 @@ export async function runPlainChat(
   }
 }
 
+/**
+ * Asks one question at a time, because readline drops a second one. Rejects when the input ends, which readline does
+ * not report to a question that is open.
+ */
+function questionOf(rl: Pick<PlainPrompt, 'question'>): PlainPrompt['question'] {
+  const end = rl instanceof Interface ? inputEnd(rl) : new Promise<never>(() => {})
+  let last: Promise<unknown> = Promise.resolve()
+  return (query, options = {}) => {
+    const answer = last.then(() => Promise.race([end, rl.question(query, options)]))
+    last = answer.catch(() => undefined)
+    return answer
+  }
+}
+
+function inputEnd(rl: Interface): Promise<never> {
+  const end = new Promise<never>((_, reject) => {
+    rl.once('close', () => reject(new Error('The input ended before an answer.')))
+  })
+  end.catch(() => undefined)
+  return end
+}
+
 export async function runPythonConsole(
-  path: string,
-  config: CliConfigStore,
-  options: PythonOptions,
+  backend: PythonBackend,
   request: string | undefined,
   interactive: boolean
 ): Promise<void> {
-  const { importAgentProject } = await import('../project/import.js')
-  const { PythonBackend } = await import('../project/python.js')
-  const backend = await PythonBackend.open(importAgentProject(path), config, options)
   const terminal = interactive ? createInterface({ input: process.stdin, output: process.stdout }) : undefined
-  const cancel = (): void => backend.cancel()
+  const ask = terminal && questionOf(terminal)
+  let interrupt = new AbortController()
+  const cancel = (): void => {
+    backend.cancel()
+    interrupt.abort()
+    interrupt = new AbortController()
+  }
   process.on('SIGINT', cancel)
   try {
     let prompt = request
@@ -322,12 +394,17 @@ export async function runPythonConsole(
             streamed = true
           }
           if (event.type === 'permission') {
-            if (!terminal) {
+            if (!ask) {
               backend.respondPermission(event.request.id, 'deny')
-              throw new Error('The agent needs approval. Open it in the strands TUI to respond.')
+              throw new Error(approvalNeeded(event.request.toolName))
             }
-            const answer = await terminal.question(`Allow ${event.request.toolName}? [y/N] `)
-            backend.respondPermission(event.request.id, answer.toLowerCase() === 'y' ? 'allow' : 'deny')
+            const { toolName, input, reason } = event.request
+            const answer = await ask(approvalQuestion(toolName, input, reason), { signal: interrupt.signal }).catch(
+              () => ''
+            )
+            backend.respondPermission(event.request.id, isYes(answer) ? 'allow' : 'deny')
+          } else if (event.type === 'notice') {
+            process.stderr.write(`${event.text}\n`)
           } else {
             renderer.handleChat(event)
           }
@@ -345,8 +422,8 @@ export async function runPythonConsole(
             : undefined
         )
       }
-      if (!terminal) break
-      prompt = await terminal.question('> ')
+      if (!ask) break
+      prompt = await ask('> ', { signal: interrupt.signal }).catch(() => 'exit')
       if (['/exit', '/quit', 'exit', 'quit'].includes(prompt.trim())) break
     }
   } finally {

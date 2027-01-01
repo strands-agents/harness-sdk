@@ -82,7 +82,9 @@ export async function startRemoteMcpServer(
       transport = newTransport
     }
     if (!transport) {
-      response.writeHead(404).end()
+      response
+        .writeHead(404, { 'content-type': 'application/json' })
+        .end('{"jsonrpc":"2.0","error":{"code":-32001,"message":"Session not found"},"id":null}')
       return
     }
     await transport.handleRequest(request, response)
@@ -101,6 +103,8 @@ export async function startRemoteMcpServer(
     // Protocol negotiation can allocate a transport without establishing a session.
     connections: () => httpSessions.size + sseSessions.size,
     pendingSseConnections: () => pendingSseConnections.size,
+    /** Forgets every session, as a server does when it restarts. */
+    dropSessions: () => httpSessions.clear(),
     async close(): Promise<void> {
       await Promise.all(servers.map((server) => server.close()))
       const closed = new Promise<void>((resolve, reject) => {

@@ -10,6 +10,7 @@ import {
   type Agent,
   type AgentResult,
   type AgentStreamEvent,
+  type InvocationContext,
   type LocalAgent,
   type Model,
   type Usage,
@@ -35,13 +36,14 @@ type UsageEvent =
   | ToolStreamUpdateEvent
 
 const agentUsage = new WeakMap<LocalAgent, RunUsage>()
-const invocationUsage = new WeakMap<object, RunUsage>()
+const invocationUsage = new WeakMap<InvocationContext, RunUsage>()
 const watchedAgents = new WeakSet<LocalAgent>()
 
-// Shared callbacks retain no agents or runs; invocation state keeps late work with its originating run.
+// Shared callbacks retain no agents or runs; the invocation context keeps late work with its originating run.
 function observeUsage(event: UsageEvent): void {
+  const { invocationContext } = event
   const usage =
-    invocationUsage.get(event.invocationState) ??
+    (invocationContext && invocationUsage.get(invocationContext)) ??
     (event instanceof BeforeInvocationEvent ? agentUsage.get(event.agent) : undefined)
   usage?.observe(event)
 }
@@ -103,7 +105,7 @@ export class RunUsage {
     }
     this._seen.add(event)
     if (event instanceof BeforeInvocationEvent) {
-      invocationUsage.set(event.invocationState, this)
+      if (event.invocationContext) invocationUsage.set(event.invocationContext, this)
       if (agentUsage.get(event.agent) === this) {
         agentUsage.delete(event.agent)
       }

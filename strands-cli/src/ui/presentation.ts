@@ -2,20 +2,22 @@ import type { JSONValue } from '@strands-agents/sdk'
 import stringWidth from 'string-width'
 
 import type { ChatDetailPanel, ChatPermissionPanel, ChatSnapshot } from './chat/controller.js'
-import type { ChatEntry } from '../agent/types.js'
+import type { ChatEntry, ChatToolResultContent } from '../agent/types.js'
 import { isBackgroundTaskTool, type BackgroundAgentActivity } from '../agent/background.js'
 import { DEFAULT_CHAT_SETTINGS, type ThemeColors } from './chat/types.js'
 import { modelDisplayName } from '../model/metadata.js'
-import { escapePermissionText } from './chat/panel-state.js'
 import { FILE_TOOLS } from '../agent/permission-rules.js'
 import { permissionModeDisplayLabel } from './permission-options.js'
 import {
   expandTabs,
-  graphemes,
   normalizeDetailText,
   sanitizeTerminalText,
+  truncateText,
+  trimBlankLines,
+  trimProse,
   wrapCells,
   wrapWords,
+  escapePermissionText,
 } from '../terminal/text.js'
 import {
   COMPOSER_RESOURCE_PANEL_HEIGHT,
@@ -60,6 +62,8 @@ export interface PermissionLine {
 }
 
 export const PERMISSION_LABEL_WIDTH = 9
+/** The rows that a reason takes before the call's own details; the whole text follows them. */
+const REASON_ROWS = 3
 
 export function permissionLines(
   panel: ChatPermissionPanel,
@@ -69,11 +73,12 @@ export function permissionLines(
 ): PermissionLine[] {
   const { request } = panel
   const lines: PermissionLine[] = []
-  const field = (label: string, value: string, style: Omit<PermissionLine, 'label' | 'text'> = {}): void => {
-    for (const [index, text] of wrapCells(value, Math.max(1, width - PERMISSION_LABEL_WIDTH)).entries()) {
-      lines.push({ label: index === 0 ? label : '', text, ...style })
-    }
+  const textWidth = Math.max(1, width - PERMISSION_LABEL_WIDTH)
+  const add = (label: string, rows: readonly string[], style: Omit<PermissionLine, 'label' | 'text'> = {}): void => {
+    lines.push(...rows.map((text, index) => ({ label: index === 0 ? label : '', text, ...style })))
   }
+  const field = (label: string, value: string, style: Omit<PermissionLine, 'label' | 'text'> = {}): void =>
+    add(label, wrapCells(value, textWidth), style)
   field('Tool', request.toolName, { color: palette.accent, bold: true })
   const scope = panel.stage ? request.scopes?.[selected] : undefined
   if (scope) {
@@ -86,6 +91,12 @@ export function permissionLines(
     field('Action', escapePermissionText(request.action), { bold: true })
   }
   const diff = request.diff
+  const reason = request.reason === undefined ? [] : wrapWords(escapePermissionText(request.reason), textWidth)
+  // Without an action, only the input shows what the call does.
+  const inputFirst = request.action === undefined && !diff
+  if (inputFirst) field('Input', panel.body ?? '')
+  const longReason = !inputFirst && reason.length > REASON_ROWS
+  add('Reason', longReason ? cutRows(reason, REASON_ROWS, textWidth) : reason, { color: palette.warning })
   if (diff && !FILE_TOOLS.has(request.toolName)) {
     field('File', diff.path)
   }
@@ -100,10 +111,14 @@ export function permissionLines(
       dimColor: line.kind === 'header',
     })
   }
-  if (!diff || diff.truncated) {
-    field('Input', panel.body ?? '')
-  }
+  if (diff ? diff.truncated : !inputFirst) field('Input', panel.body ?? '')
+  if (longReason) add('Reason', reason, { color: palette.warning })
   return lines
+}
+
+function cutRows(rows: readonly string[], count: number, width: number): string[] {
+  const last = wrapCells(rows[count - 1]!, Math.max(1, width - 2))[0]
+  return [...rows.slice(0, count - 1), `${last} …`]
 }
 
 export function maxDetailScroll(
@@ -120,7 +135,8 @@ interface DetailLine {
   color?: string
   bold?: boolean
   dimColor?: boolean
-  backgroundColor?: string
+  /** The row of a tool call: the color of its mark, and where the name behind the mark ends. */
+  tool?: { color: string; nameEnd: number }
 }
 
 export function detailLines(
@@ -143,10 +159,10 @@ export function detailLines(
   })
   const body = panel.activity
     ? activityDetailLines(panel.activity, width, palette)
-    : (panel.wrapWords
+    : (panel.wrapWords || panel.kind === 'question'
         ? wrapWords(panel.body ?? '', width)
         : wrapCells(normalizeDetailText(panel.body ?? ''), Math.max(1, width))
-      ).map((text) => ({ text }))
+      ).map((text) => (panel.answer === 'failed' ? { text, color: palette.error } : { text }))
   return metadata.length > 0 ? [...metadata, { text: '' }, ...body] : body
 }
 
@@ -172,30 +188,35 @@ function activityDetailLines(activity: BackgroundAgentActivity, width: number, p
     if (entry.type !== 'tool') {
       if (entry.type === 'reasoning') {
         push('◇ Reasoning', { color: palette.warning, bold: true })
-        push(entry.text, { dimColor: true }, '  ')
+        push(trimProse(entry.text), { dimColor: true }, '  ')
       } else {
         push(`◆ ${activity.name}`, { color: palette.accent, bold: true })
-        push(entry.text, {}, '  ')
+        push(trimBlankLines(entry.text), {}, '  ')
       }
       continue
     }
 
-    const marker = entry.status === 'running' ? '◐' : entry.status === 'success' ? '✓' : '×'
-    const color =
-      entry.status === 'running' ? palette.warning : entry.status === 'success' ? palette.success : palette.error
-    push(`${marker} ${toolAction(entry.name, entry.input)}  ${summarizeToolInput(entry.name, entry.input)}`, {
-      color,
-      bold: true,
-      backgroundColor: palette.surface,
-    })
+    const [marker, color] = entry.denied
+      ? ['○', palette.warning]
+      : entry.status === 'running'
+        ? ['◐', palette.warning]
+        : entry.status === 'success'
+          ? ['✓', palette.success]
+          : ['×', palette.error]
+    const name = toolAction(entry.name, entry.input)
+    const row = lines.length
+    push(`${name}  ${summarizeToolInput(entry.name, entry.input)}`, {}, `${marker} `)
+    lines[row]!.tool = { color, nameEnd: marker.length + 1 + name.length }
     if (entry.result) {
-      push('result', { dimColor: true }, '  ')
       for (const resultLine of normalizeDetailText(entry.result).split('\n')) {
         push(resultLine, { dimColor: true }, '  │ ')
       }
     }
     if (entry.error) {
       push(entry.error, { color: palette.error }, '  × ')
+    }
+    if (entry.denied) {
+      push(`Denied: ${entry.denied}`, { dimColor: true }, '  │ ')
     }
   }
 
@@ -253,8 +274,9 @@ export function metadataPlacements(
   const separatorWidth = 2
   const available = Math.max(0, Math.floor(terminalWidth) - METADATA_START_COLUMN)
   const model = modelDisplayName(snapshot.runtime.model)
-  const effort = model && snapshot.runtime.effort ? ` • ${snapshot.runtime.effort}` : ''
-  const baseModelLabel = model ? `${model}${effort}` : (snapshot.runtime.effort ?? '')
+  const effortText = [snapshot.runtime.effort, snapshot.runtime.ultrafast && 'Ultrafast'].filter(Boolean).join(' · ')
+  const effort = model && effortText ? ` • ${effortText}` : ''
+  const baseModelLabel = model ? `${model}${effort}` : effortText
   const permission = snapshot.permissionMode
     ? permissionModeDisplayLabel(snapshot.permissionMode, snapshot.permissionPreset)
     : ''
@@ -305,7 +327,7 @@ export function metadataPlacements(
   const showPermission = Boolean(permission && modelWidth >= permissionRequiredWidth)
   const visiblePermissionWidth = showPermission ? stringWidth(permissionSuffix) : 0
   const modelName = truncateText(model, modelWidth - (showEffort ? stringWidth(effort) : 0) - visiblePermissionWidth)
-  const effortLabel = showEffort ? truncateText(snapshot.runtime.effort ?? '', modelWidth) : ''
+  const effortLabel = showEffort ? truncateText(effortText, modelWidth) : ''
   const controls = [
     { target: 'model' as const, text: modelName },
     { target: 'effort' as const, text: effortLabel },
@@ -358,42 +380,20 @@ export function metadataPlacements(
   ].filter((placement) => placement.text)
 }
 
-function truncateText(value: string, width: number, middle = false): string {
-  if (width <= 0) {
-    return ''
-  }
-  if (stringWidth(value) <= width) {
-    return value
-  }
-  if (width === 1 && /^[\x20-\x7e]*$/u.test(value)) {
-    return value[0]!
-  }
-  const segments = graphemes(value)
-  let suffix = ''
-  const suffixWidth = middle ? Math.ceil((width - 1) * 0.7) : 0
-  while (segments.length && stringWidth(segments.at(-1)! + suffix) <= suffixWidth) {
-    suffix = segments.pop()! + suffix
-  }
-  let prefix = ''
-  for (const segment of segments) {
-    if (stringWidth(prefix + segment + suffix) > width - 1) {
-      break
-    }
-    prefix += segment
-  }
-  return `${prefix}…${suffix}`
-}
-
 export function formatTurnMetrics(durationMs: number | undefined, totalTokens: number | undefined): string {
   return [
     durationMs !== undefined ? `Worked for ${formatDuration(durationMs)}` : undefined,
-    totalTokens !== undefined ? `${totalTokens.toLocaleString('en-US')} tokens used` : undefined,
+    formatTokensUsed(totalTokens),
   ]
     .filter((value) => value !== undefined)
     .join(' · ')
 }
 
-function formatDuration(durationMs: number): string {
+export function formatTokensUsed(totalTokens: number | undefined): string | undefined {
+  return totalTokens === undefined ? undefined : `${totalTokens.toLocaleString('en-US')} tokens used`
+}
+
+export function formatDuration(durationMs: number): string {
   if (durationMs < 100) {
     return '<0.1s'
   }
@@ -481,6 +481,10 @@ function summarizeStrandsConfigInput(input: Record<string, JSONValue>): string |
       }
     }
     return truncateText(fields.length > 0 ? `update: ${fields.join(', ')}` : 'update', 160)
+  }
+  if (action === 'appearance' && isRecord(input.appearance)) {
+    const changes = Object.entries(input.appearance).map(([key, value]) => `${key}=${String(value)}`)
+    return truncateText(changes.length > 0 ? `appearance: ${changes.join(', ')}` : action, 160)
   }
   return truncateText(action, 160)
 }
@@ -589,7 +593,11 @@ export function backgroundTaskDispatch(
   return undefined
 }
 
-export function summarizeToolResult(result: NonNullable<Extract<ChatEntry, { type: 'tool' }>['result']>): {
+/** Shows the start of a result, or its end, where a command says why it did not succeed. */
+export function summarizeToolResult(
+  result: readonly ChatToolResultContent[],
+  fromEnd = false
+): {
   lines: string[]
   hiddenLines: number
 } {
@@ -612,6 +620,8 @@ export function summarizeToolResult(result: NonNullable<Extract<ChatEntry, { typ
   while (lines.at(-1) === '') {
     lines.pop()
   }
-  const visible = lines.slice(0, 3).map((line) => truncateText(line, 180))
+  // A row that says that one more line is hidden takes the room of that line.
+  const count = lines.length === 4 ? 4 : 3
+  const visible = (fromEnd ? lines.slice(-count) : lines.slice(0, count)).map((line) => truncateText(line, 180))
   return { lines: visible, hiddenLines: lines.length - visible.length }
 }

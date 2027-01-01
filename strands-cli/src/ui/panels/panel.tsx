@@ -1,12 +1,12 @@
 import { type ReactElement } from 'react'
-import { type DOMElement } from 'ink'
+import { type DOMElement } from '#ink'
 import stringWidth from 'string-width'
 import { type ChatPanelRow, type ChatPanel, type ChatSettings } from '../chat/controller.js'
 import { type ChatContextUsage } from '../../agent/types.js'
+import { useSpinner } from '../animation.js'
 import { PanelHelpFooter, panelModelId } from '../footer.js'
-import { badgeColor, TONE_COLORS, type PanelRowsProps, PanelSection } from './shared.js'
+import { badgeColor, LoadingList, PanelSearchHeader, TONE_COLORS, type PanelRowsProps, PanelSection } from './shared.js'
 import { SettingsControl, SettingsPicker } from './settings.js'
-import { Cursor } from '../text-input.js'
 import { Box, Text, useTheme } from '../theme.js'
 import { type ChatDetailPanel } from '../chat/types.js'
 import {
@@ -16,7 +16,6 @@ import {
   COMPOSER_RESOURCE_PANEL_HEIGHT,
   panelRowCapacity,
   type ModelPanelFocus,
-  type SettingsPanelFocus,
 } from '../interaction.js'
 import { detailLines } from '../presentation.js'
 import { ContextPanel } from './context.js'
@@ -26,7 +25,7 @@ import { HelpPanel } from './help.js'
 import { SessionsPanel } from './sessions.js'
 import { PermissionPanel, PermissionsPanel } from './permissions.js'
 import { TasksPanel } from './tasks.js'
-import { VoicePanel } from './voice.js'
+import { VoicePanel, VoiceSetupPanel } from './voice.js'
 
 export function ComposerListPanel({
   panel,
@@ -37,7 +36,7 @@ export function ComposerListPanel({
   width,
   height,
   query,
-  searchFocused = true,
+  focus,
   pressedRow,
   hoveredRow,
   pressedControl,
@@ -45,14 +44,16 @@ export function ComposerListPanel({
   onPanelElement,
   onRowElement,
   onControlElement,
+  onSearchElement,
 }: PanelRowsProps & {
   allRows: readonly ChatPanelRow[]
   height: number
   query: string
-  searchFocused?: boolean
+  focus: ModelPanelFocus
   pressedControl?: string
   hoveredControl?: string
   onControlElement?: (key: string, element: DOMElement | null) => void
+  onSearchElement?: (element: DOMElement | null) => void
 }): ReactElement {
   const { accent, selection } = useTheme()
   const meta =
@@ -78,15 +79,13 @@ export function ComposerListPanel({
         }
       >
         {panel.searchable ? (
-          <Box paddingX={1} flexShrink={0}>
-            <Box flexShrink={0} marginRight={1}>
-              <Text color={accent}>/</Text>
-            </Box>
-            <Text {...(query ? {} : { dimColor: true })} wrap={query ? 'truncate-start' : 'truncate-end'}>
-              {query || searchLabel}
-              {searchFocused ? <Cursor /> : null}
-            </Text>
-          </Box>
+          <PanelSearchHeader
+            query={query}
+            placeholder={searchLabel}
+            focused={focus === 'search'}
+            paddingX={1}
+            {...(onSearchElement ? { onElement: onSearchElement } : {})}
+          />
         ) : null}
         {rows.length === 0 ? (
           <Box paddingX={1} flexDirection="column">
@@ -99,7 +98,7 @@ export function ComposerListPanel({
         ) : (
           rows.map((row, visibleIndex) => {
             const index = start + visibleIndex
-            const active = index === selected && row.value !== undefined
+            const active = focus !== 'search' && index === selected && row.value !== undefined
             const pressed = index === pressedRow
             const background = index === hoveredRow || pressed || active ? selection : undefined
             const rowColor = TONE_COLORS[row.tone ?? 'normal']
@@ -163,12 +162,14 @@ export function DetailPanel({
   width,
   height,
   scroll,
+  animate,
   onElement,
 }: {
   panel: ChatDetailPanel
   width: number
   height: number
   scroll: number
+  animate: boolean
   onElement?: (element: DOMElement | null) => void
 }): ReactElement {
   const palette = useTheme()
@@ -178,28 +179,33 @@ export function DetailPanel({
   const boundedScroll = Math.max(0, Math.min(scroll, maximum))
   const start = panel.followTail ? maximum - boundedScroll : boundedScroll
   const end = Math.min(body.length, start + capacity)
-  const header = (
-    <Text dimColor wrap="truncate-end">
-      {panel.title}
-    </Text>
-  )
+  const pending = panel.answer === 'pending'
+  const meta =
+    maximum > 0
+      ? `${start + 1}-${end} / ${body.length}`
+      : panel.kind === 'question' && width >= 60
+        ? 'stays out of the chat'
+        : undefined
+  const spinner = useSpinner(pending, animate)
+  const header =
+    panel.kind === 'question' ? (
+      <Text wrap="truncate-end">
+        <Text color={palette.accent}>{pending ? spinner : '?'} </Text>
+        <Text bold>{panel.title}</Text>
+      </Text>
+    ) : (
+      <Text dimColor wrap="truncate-end">
+        {panel.title}
+      </Text>
+    )
 
   return (
     <Box ref={onElement} width={width} height={height} flexDirection="column" overflow="hidden">
-      <PanelSection
-        focused
-        width={width}
-        height={Math.max(1, height - 1)}
-        header={header}
-        {...(maximum > 0 ? { meta: `${start + 1}-${end} / ${body.length}` } : {})}
-      >
+      <PanelSection focused width={width} height={Math.max(1, height - 1)} header={header} {...(meta ? { meta } : {})}>
         <Box paddingX={1} height={capacity} flexDirection="column" flexShrink={0} overflow="hidden">
+          {pending && !panel.body ? <Text dimColor>Answering…</Text> : null}
           {body.slice(start, end).map((line, index) => (
-            <Box
-              key={`${panel.id}-${start + index}`}
-              width="100%"
-              {...(line.backgroundColor ? { backgroundColor: line.backgroundColor } : {})}
-            >
+            <Box key={`${panel.id}-${start + index}`} width="100%">
               <Text
                 {...(line.color ? { color: line.color } : {})}
                 {...(line.bold !== undefined ? { bold: line.bold } : {})}
@@ -207,7 +213,15 @@ export function DetailPanel({
                 wrap="truncate-end"
               >
                 {line.label !== undefined ? <Text dimColor>{line.label}</Text> : null}
-                {line.text || ' '}
+                {line.tool ? (
+                  <>
+                    <Text color={line.tool.color}>{line.text.slice(0, 2)}</Text>
+                    <Text bold>{line.text.slice(2, line.tool.nameEnd)}</Text>
+                    {line.text.slice(line.tool.nameEnd)}
+                  </>
+                ) : (
+                  line.text || ' '
+                )}
               </Text>
             </Box>
           ))}
@@ -246,7 +260,7 @@ export function ErrorPanel({
           ))}
         </Box>
       </PanelSection>
-      <PanelHelpFooter width={width} scrollable={layout.maxScroll > 0} />
+      <PanelHelpFooter width={width} />
     </Box>
   )
 }
@@ -264,7 +278,6 @@ export function ResourcePanel({
   filter,
   modelPanelFocus,
   modelProfileSelection = 0,
-  settingsPanelFocus,
   pressedFilter,
   hoveredFilter,
   pressedRow,
@@ -272,6 +285,7 @@ export function ResourcePanel({
   pressedControl,
   hoveredControl,
   detailScroll,
+  permissionNotice,
   rows: allRows,
   energyFrame = 0,
   onPanelElement,
@@ -294,7 +308,6 @@ export function ResourcePanel({
   filter: string
   modelPanelFocus: ModelPanelFocus
   modelProfileSelection?: number
-  settingsPanelFocus: SettingsPanelFocus
   pressedFilter?: string
   hoveredFilter?: string
   pressedRow?: number
@@ -302,6 +315,7 @@ export function ResourcePanel({
   pressedControl?: string
   hoveredControl?: string
   detailScroll: number
+  permissionNotice?: string
   rows: readonly ChatPanelRow[]
   energyFrame?: number
   onPanelElement?: (element: DOMElement | null) => void
@@ -309,7 +323,7 @@ export function ResourcePanel({
   onControlElement?: (key: string, element: DOMElement | null) => void
   onFilterElement?: (id: string, element: DOMElement | null) => void
   onSearchElement?: (element: DOMElement | null) => void
-  onSliderElement?: (element: DOMElement | null) => void
+  onSliderElement?: (key: string, element: DOMElement | null) => void
 }): ReactElement {
   const width = composer?.width ?? Math.max(1, terminalWidth - 4)
   const height = composer?.height ?? COMPOSER_RESOURCE_PANEL_HEIGHT
@@ -317,6 +331,20 @@ export function ResourcePanel({
   const start = clampViewportStart(viewportStart, allRows.length, capacity)
   const rows = allRows.slice(start, start + capacity)
 
+  if (panel.loading) {
+    return (
+      <Box ref={onPanelElement} width={width} height={height} overflow="hidden" flexDirection="column">
+        <LoadingList
+          label={`Loading ${panel.kind === 'mcp' ? 'MCP servers' : panel.kind}`}
+          query={query}
+          focus={modelPanelFocus}
+          height={Math.max(1, height - 1)}
+          animate={settings.animations}
+        />
+        <PanelHelpFooter width={width} />
+      </Box>
+    )
+  }
   if (panel.kind === 'help') {
     return (
       <Box ref={onPanelElement} width={width} height={height} overflow="hidden" flexDirection="column">
@@ -357,13 +385,14 @@ export function ResourcePanel({
     )
   }
 
-  if (panel.kind === 'detail' || panel.kind === 'help-detail') {
+  if (panel.kind === 'detail' || panel.kind === 'help-detail' || panel.kind === 'question') {
     return (
       <DetailPanel
         panel={panel}
         width={width}
         height={height}
         scroll={detailScroll}
+        animate={settings.animations}
         {...(onPanelElement ? { onElement: onPanelElement } : {})}
       />
     )
@@ -372,8 +401,8 @@ export function ResourcePanel({
   if (panel.kind === 'effort') {
     return (
       <EffortPanel
-        slider={panel.slider}
-        {...(panel.body ? { body: panel.body } : {})}
+        panel={panel}
+        row={selected}
         width={width}
         height={composer?.height ?? COMPOSER_RESOURCE_PANEL_HEIGHT - 2}
         energyFrame={energyFrame}
@@ -390,6 +419,7 @@ export function ResourcePanel({
         selected={selected}
         viewportStart={viewportStart}
         scroll={detailScroll}
+        {...(permissionNotice ? { notice: permissionNotice } : {})}
         width={width}
         height={height}
         {...(pressedRow !== undefined ? { pressedRow } : {})}
@@ -413,7 +443,6 @@ export function ResourcePanel({
           query={query}
           filter={filter}
           focus={modelPanelFocus}
-          animate={settings.animations}
           {...(pressedFilter ? { pressedFilter } : {})}
           {...(hoveredFilter ? { hoveredFilter } : {})}
           {...(pressedRow !== undefined ? { pressedRow } : {})}
@@ -424,6 +453,19 @@ export function ResourcePanel({
         />
         <PanelHelpFooter width={width} />
       </Box>
+    )
+  }
+  if (panel.kind === 'voice-setup') {
+    return (
+      <VoiceSetupPanel
+        panel={panel}
+        width={width}
+        height={height}
+        selected={selected === 0}
+        highlighted={pressedRow === 0 || hoveredRow === 0}
+        {...(onPanelElement ? { onPanelElement } : {})}
+        {...(onRowElement ? { onRowElement } : {})}
+      />
     )
   }
   if (panel.kind === 'voice') {
@@ -474,17 +516,17 @@ export function ResourcePanel({
             filter={filter}
             focus={modelPanelFocus}
             profileSelected={modelProfileSelection}
-            animate={settings.animations}
             {...(onSearchElement ? { onSearchElement } : {})}
           />
         ) : (
           <SettingsPicker
             {...sectionProps}
             panel={panel}
-            focus={settingsPanelFocus}
+            focus={modelPanelFocus === 'providers' ? 'categories' : 'settings'}
             {...(pressedControl ? { pressedControl } : {})}
             {...(hoveredControl ? { hoveredControl } : {})}
             {...(onControlElement ? { onControlElement } : {})}
+            {...(onSliderElement ? { onSliderElement } : {})}
           />
         )}
         <PanelHelpFooter width={width} {...(modelId ? { modelId } : {})} />
@@ -566,7 +608,7 @@ export function ResourcePanel({
         width={width}
         height={height}
         query={query}
-        searchFocused={panel.kind !== 'mcp' || modelPanelFocus === 'search'}
+        focus={modelPanelFocus}
         {...(pressedRow !== undefined ? { pressedRow } : {})}
         {...(hoveredRow !== undefined ? { hoveredRow } : {})}
         {...(pressedControl ? { pressedControl } : {})}
@@ -574,6 +616,7 @@ export function ResourcePanel({
         {...(onPanelElement ? { onPanelElement } : {})}
         {...(onRowElement ? { onRowElement } : {})}
         {...(onControlElement ? { onControlElement } : {})}
+        {...(onSearchElement ? { onSearchElement } : {})}
       />
     )
   }

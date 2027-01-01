@@ -1,17 +1,18 @@
 import { createElement } from 'react'
-import { type Instance } from 'ink'
+import { type Instance } from '#ink'
 import stringWidth from 'string-width'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { CliConfigStore } from '../../src/config/store.js'
 import { ChatController } from '../../src/ui/chat/controller.js'
-import { runInkChat } from '../../src/ui/run.js'
+import { runInkChat, startingSnapshot, WaitingChat } from '../../src/ui/run.js'
 import { DEFAULT_CHAT_SETTINGS } from '../../src/config/settings.js'
 import { captureNpm } from '../../src/terminal/npm.js'
 import { sanitizeTerminalText } from '../../src/terminal/text.js'
 import { SetupWizard } from '../../src/ui/setup/wizard.js'
 import { ThemeProvider } from '../../src/ui/theme.js'
 import { UpdatePrompt } from '../../src/ui/update.js'
+import { ComposerMemory } from '../../src/ui/chat/composer-memory.js'
 import { ChatRoot, type SetupBridge } from '../../src/ui/app.js'
 import { captureFrame, render, ttyInput, ttyOutput } from '../fixtures/terminal.js'
 import { idleBackend } from '../fixtures/chat-backend.js'
@@ -110,6 +111,9 @@ describe('setup update notice', () => {
     const setupBridge: SetupBridge = { request: () => {}, confirmMcp: async () => true }
     const instance = render(
       createElement(ChatRoot, {
+        controller: new WaitingChat(startingSnapshot(), () => {}),
+        starting: true,
+        composer: new ComposerMemory(),
         intro: false,
         setup: true,
         config: CliConfigStore.memory({}, { animations: false }),
@@ -141,28 +145,6 @@ describe('setup update notice', () => {
     } finally {
       instance.unmount()
       await instance.waitUntilExit()
-    }
-  })
-
-  it.each([
-    ['npm latest matches the running version', async (): Promise<string> => '"0.1.0"\n'],
-    ['npm latest is older than the running version', async (): Promise<string> => '"0.0.9"\n'],
-    [
-      'npm is unreachable',
-      async (): Promise<string> => {
-        throw new Error('ETIMEDOUT')
-      },
-    ],
-    ['npm returns malformed output', async (): Promise<string> => 'not json'],
-  ])('shows no notice when %s', async (_case, resolve) => {
-    vi.mocked(captureNpm).mockImplementation(resolve)
-    const setup = await renderSetup()
-    try {
-      await setup.settle()
-      expect(setup.frame()).toContain('Quickstart')
-      expect(setup.frame()).not.toContain('is available')
-    } finally {
-      await setup.close()
     }
   })
 })

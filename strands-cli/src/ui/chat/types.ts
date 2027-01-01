@@ -1,7 +1,6 @@
 import type { Message } from '@strands-agents/sdk'
 import type { ComponentType } from 'react'
 import type {
-  ChatAttachmentSummary,
   ChatBackend,
   ChatBuiltinToolsRuntime,
   ChatConfigurationBaseline,
@@ -12,6 +11,7 @@ import type {
   ChatConversations,
   ChatEffortOption,
   ChatInput,
+  ChatInputWithAttachments,
   ChatPermissionMode,
   ChatPermissionPreset,
   ChatPermissionRequest,
@@ -28,11 +28,13 @@ import type { ChatSkillsRuntime } from '../../agent/skills.js'
 import type { VoiceSessionSnapshot } from '../../agent/voice.js'
 import type { ChatSettings, SettingsCategory } from '../../config/settings.js'
 import type { ProfileEffort } from '../../config/store.js'
+import type { ContextWindowSetting } from '../../model/context-window.js'
 import type { AgentProjectOutput } from '../../project/export.js'
 import type { ImportedAgentProject } from '../../project/import.js'
+import type { LoadedSources } from '../../project/watch.js'
 import type { ChatSessionRuntime, ResumeSession } from '../../session/sessions.js'
 import type { LocalCommandSpec } from './commands.js'
-import type { CommandAssistance } from './commands.js'
+import type { CommandAssistance, CommandToken } from './commands.js'
 import type { StreamPresentationOptions } from './stream-presentation.js'
 
 export {
@@ -55,6 +57,8 @@ export interface ChatNotice {
   afterTurnId?: string
   taskId?: string
   text: string
+  /** Shown after the text as a terminal hyperlink. */
+  url?: string
   status: 'running' | 'success' | 'error' | 'delivered'
 }
 
@@ -175,6 +179,8 @@ export interface DevChatCommand {
 export interface ChatPanelRow {
   label: string
   description: string
+  /** What a search looks in, instead of all the text of the row. */
+  searchText?: string
   columns?: readonly string[]
   value?: string
   section?: string
@@ -189,6 +195,8 @@ export interface ChatPanelRow {
       }
     | {
         kind: 'segmented'
+        /** Draws the options as the stops of a slider. */
+        slider?: boolean
         options: readonly {
           label: string
           value: string
@@ -225,11 +233,24 @@ export interface ChatPanelBase {
   searchable?: boolean
   filters?: readonly ChatPanelFilter[]
   body?: string
+  /** What the panel lists is still being discovered. */
+  loading?: boolean
 }
 
 export type NewChatPanel =
   | (ChatPanelBase & {
       kind: 'context' | 'skills' | 'tools' | 'voice' | 'help'
+    })
+  | (ChatPanelBase & {
+      /**
+       * What voice needs before it can start, in place of its settings. The body says it in one sentence. The row is
+       * drawn as a button, except the one that checks again.
+       */
+      kind: 'voice-setup'
+      detail?: string
+      /** What the button runs. */
+      command?: string
+      note?: { text: string; tone: 'muted' | 'danger' }
     })
   | (ChatPanelBase & {
       kind: 'error'
@@ -243,7 +264,8 @@ export type NewChatPanel =
     })
   | (ChatPanelBase & {
       kind: 'mcp'
-      canRetry?: boolean
+      /** Names of the servers whose failed connection can be retried. */
+      retryable?: readonly string[]
     })
   | (ChatPanelBase & {
       kind: 'export'
@@ -251,13 +273,11 @@ export type NewChatPanel =
     })
   | (ChatPanelBase & {
       kind: 'sessions'
-      /** Saved sessions are still being discovered. */
-      loading?: boolean
     })
   | (ChatPanelBase & {
       kind: 'models'
-      /** Models are still being discovered. */
-      loading?: boolean
+      /** Opens on the models of this provider filter instead of the providers. */
+      focusModels?: string
       awsProfile?: {
         value: string
         options: readonly { value: string; label: string }[]
@@ -267,6 +287,9 @@ export type NewChatPanel =
   | (ChatPanelBase & {
       kind: 'effort'
       slider: ChatPanelSlider
+      /** Whether Ultrafast is on; absent when the model does not have it. */
+      ultrafast?: boolean
+      refreshModelNotice?: () => void
     })
   | (ChatPanelBase & {
       kind: 'tasks'
@@ -284,7 +307,9 @@ export type NewChatPanel =
       selected?: number
     })
   | (ChatPanelBase & {
-      kind: 'detail' | 'help-detail'
+      /** A `question` has the question of `/qq` as its title and the answer as its body. */
+      kind: 'detail' | 'help-detail' | 'question'
+      answer?: 'pending' | 'complete' | 'failed'
       followTail?: boolean
       activity?: BackgroundAgentActivity
       wrapWords?: boolean
@@ -308,11 +333,12 @@ export type NewChatPanel =
 
 export type ChatPanel = NewChatPanel & { id: string }
 export type ChatModelPanel = Extract<ChatPanel, { kind: 'models' }>
+export type ChatEffortPanel = Extract<ChatPanel, { kind: 'effort' }>
 export type ChatSessionsPanel = Extract<ChatPanel, { kind: 'sessions' }>
 export type ChatTasksPanel = Extract<ChatPanel, { kind: 'tasks' }>
 export type ChatPermissionsPanel = Extract<ChatPanel, { kind: 'permissions' }>
 export type ChatPermissionPanel = Extract<ChatPanel, { kind: 'permission' }>
-export type ChatDetailPanel = Extract<ChatPanel, { kind: 'detail' | 'help-detail' }>
+export type ChatDetailPanel = Extract<ChatPanel, { kind: 'detail' | 'help-detail' | 'question' }>
 export type ChatDevPanel = Extract<ChatPanel, { kind: 'dev' }>
 
 export interface ChatRuntimeInfo {
@@ -322,6 +348,7 @@ export interface ChatRuntimeInfo {
   protocol: ChatBackend['protocol']
   model: string
   effort?: string
+  ultrafast?: boolean
   session: string
   sessionName?: string
   cwd: string
@@ -354,18 +381,29 @@ export interface ChatSnapshot {
   pendingSteering: readonly string[]
   queuedPrompts: readonly {
     id: string
+    /** What the user wrote, with its file markers; see `readableText`. */
     prompt: string
-    attachments?: readonly ChatAttachmentSummary[]
+    /** The names of the skills that it will run. */
+    skills?: readonly string[]
     source?: 'peer'
     from?: string
   }[]
+  /** The queue waits for the user, because the credentials failed. */
+  queueHeld?: boolean
   notices: readonly ChatNotice[]
   tasks: readonly ChatTask[]
   context: ChatContextUsage
   status: 'idle' | 'running' | 'interrupting' | 'closed'
+  /** What the status line calls the plain work of the running turn. */
+  workingWord?: string
   /** Present only while MCP servers are still connecting. */
   mcpStartup?: ChatMcpStartup
+  /** A change that what the user sends waits for. */
   composerStatus?: string
+  /** Whether `composerStatus` is about the first agent, so that the message box shows it and takes no text yet. */
+  starting?: boolean
+  /** Messages that were not sent because the change they waited for failed. */
+  unsent?: readonly QueuedMessage[]
   panel?: ChatPanel
   configuration?: ChatConfigurationSource
   configurationDiffs?: ChatConfigurationDiffs
@@ -378,9 +416,23 @@ export interface ChatSnapshot {
   exitCode?: number
 }
 
+/** A message of the user that waits to be sent. Its id stays the same when another chat takes it over. */
+export interface QueuedMessage {
+  id: string
+  input: ChatInputWithAttachments
+}
+
+export interface ChatContextWindowControl {
+  /** The saved limit and the model's window, or why this agent has none to change. */
+  read(): ContextWindowSetting | { unavailable: string }
+  /** Applies the limit at once and refreshes every open chat, then saves it. */
+  save(limit: number | null): Promise<void>
+}
+
 export interface ChatControllerOptions {
   project?: ImportedAgentProject
   copyText?: (text: string) => Promise<boolean>
+  openUrl?: (url: string) => void
   runtime?: Partial<ChatRuntimeInfo>
   settings?: Partial<ChatSettings>
   streamPresentation?: StreamPresentationOptions
@@ -391,16 +443,24 @@ export interface ChatControllerOptions {
   mcp?: Omit<LoadedMcp, 'clients'>
   initialMessages?: readonly Message[]
   initialTurns?: readonly ChatTurn[]
+  initialPeerMessages?: readonly PeerMessage[]
   devStateNotice?: string
   failedTurns?: FailedTurnRecord
   initialConfigurationBaseline?: ChatConfigurationBaseline
   setSettings?: (settings: Partial<ChatSettings>) => Promise<void>
+  contextWindow?: ChatContextWindowControl
   requestSetup?: () => void
   workspaceAction?: (action: WorkspaceAction) => void
   devCommands?: readonly DevChatCommand[]
   awsProfile?: {
     get(): Omit<NonNullable<ChatModelPanel['awsProfile']>, 'open'>
     select(profile: string): void
+  }
+  credentials?: {
+    /** Whether the AWS keys come from the shell that started the CLI, so that nothing outside can renew them. */
+    awsFromShell(): boolean
+    /** Reloads the agent if the environment files changed. Returns whether it does. */
+    reloadChanged(): boolean
   }
   builtinTools?: ChatBuiltinToolsRuntime
   exportAgentProject?: (
@@ -413,6 +473,8 @@ export interface ChatControllerOptions {
   useExportedProject?: (path: string) => void
   saveAgentOptions?: (change: { model?: string; effort?: ProfileEffort }) => Promise<unknown>
   peerEndpointId?: string
+  /** Names the plain work of a turn that starts; a random word by default. */
+  nextWorkingWord?: () => string
 }
 
 export interface ChatErrorOptions {
@@ -427,26 +489,51 @@ export interface ChatControllerApi {
   readonly hardExitCode: number | undefined
   readonly resumeSession?: ResumeSession | undefined
   captureConversations?(): Promise<ChatConversations>
-  pauseVoiceInput?(): () => void
+  pauseVoiceInput?(setupChanged?: boolean): () => void
+  /** Takes over the notices and the voice session of the chat that this one replaces. */
+  adopt?(previous: ChatControllerApi): void
   showError?(title: string, message: string, options?: ChatErrorOptions): void
   notify?(status: ChatNotice['status'], text: string): void
   markReloaded?(paths: readonly string[]): void
   clearReloadStatus?(): void
+  /** Collects the edits of the agent's files until `allowReload`, because a reload cannot start now. */
+  holdReload?(): void
+  /** Reloads now, or as soon as nothing runs, if files changed after the agent read them. */
+  allowReload?(loaded: LoadedSources): void
   /** The screen registers how it opens a file in an editor; the returned function removes it. */
   attachFileOpener?(open: (path: string) => Promise<void>): () => void
+  /** The screen registers how a command gets the terminal; the returned function removes it. */
+  attachCommandRunner?(run: (command: readonly string[]) => Promise<void>): () => void
   setSettings?(settings: Partial<ChatSettings>): Promise<boolean>
   toggleVoiceMute?(): boolean
-  actionableCommandToken(input: string): string | undefined
-  commandAssistance?(input: string): CommandAssistance | undefined
+  /** What Enter runs in the text: the shell or a command at its start, or skills anywhere. The message box colors these. */
+  commandTokens(input: string): readonly CommandToken[]
+  /** With a cursor, it also completes a skill inside the message. */
+  commandAssistance?(input: string, cursor?: number): CommandAssistance | undefined
   start(firstRequest?: string): Promise<void>
   submit(input: ChatInput): Promise<ChatTurn | undefined>
   enqueuePeerMessage?(message: PeerMessage): boolean
   steer(input: string): Promise<ChatTurn | undefined>
   steerQueued(id?: string): boolean
-  updateQueuedPrompt(id: string, prompt: string): boolean
+  /** Sends the messages of a queue that is held. */
+  sendHeld?(): void
+  /** Sends messages in order that were written while this chat was not ready, up to the one that is still edited. */
+  queueMessages(messages: readonly QueuedMessage[], editedId?: string): void
+  /** Returns the `unsent` messages and those that wait, and forgets them. */
+  takeUnsent?(): readonly QueuedMessage[]
+  /** The same for the conversations that are not on screen. */
+  takeHiddenUnsent?(): readonly QueuedMessage[]
+  /** Keeps a waiting message from being sent until the user has finished its edit, which the next call tells. */
+  editQueuedPrompt?(id: string | undefined): void
+  updateQueuedPrompt(id: string, input: ChatInput): boolean
   removeQueuedPrompt(id: string): boolean
   moveQueuedPrompt(id: string, direction: -1 | 1): boolean
   cancel(): boolean
+  /**
+   * Cancels the turn, and returns the message the user sent when nothing of its response has appeared. When no turn runs,
+   * returns the newest message that waits.
+   */
+  cancelAndRecall(): ChatInputWithAttachments | undefined
   close(exitCode?: number): void
   dispose(): Promise<void>
   dismissPanel(): boolean
@@ -456,7 +543,7 @@ export interface ChatControllerApi {
   openSkillDetail(name: string): boolean
   openMcpDetail(name: string): boolean
   retryMcpServer(name: string): Promise<boolean>
-  openModelPanel(): Promise<void>
+  openModelPanel(focusModels?: string): Promise<void>
   openContextPanel(): void
   openDevCommand?(name: string, opening?: DevPanelOpening): boolean
 }

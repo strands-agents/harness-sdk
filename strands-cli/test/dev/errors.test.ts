@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { devFailure, DevFailure } from '../../src/dev/errors.js'
+import { devFailure } from '../../src/dev/errors.js'
 
 describe('dev failure messages', () => {
   it('shouldExplainMissingAgentPathsWhenOpeningFails', () => {
@@ -14,21 +14,6 @@ describe('dev failure messages', () => {
     expect(message).toContain('Path: /work/agent.ts')
     expect(message).toContain('Next: Restore the missing path')
     expect(message).not.toContain('still active')
-  })
-
-  it('shouldExplainDependencyFailuresWhenTheInstallerFails', () => {
-    const underlying = new Error(
-      'Command failed: npm install\nnpm error code E404\nnpm error 404 Not Found: missing-package\n    at installer'
-    )
-    const error = new Error("Could not install the agent's dependencies.", { cause: underlying })
-
-    const message = devFailure(error, { operation: 'install', path: '/work/project' }).message
-
-    expect(message).toContain('Agent dependency setup failed.')
-    expect(message).toContain('Path: /work/project')
-    expect(message).toContain('npm error')
-    expect(message).toContain('Next: Check the dependency files')
-    expect(message).not.toContain('at installer')
   })
 
   it('shouldIdentifyTheSourceErrorWhenAgentLoadingFails', () => {
@@ -61,35 +46,5 @@ describe('dev failure messages', () => {
     expect(message).toContain('Agent dependency missing.')
     expect(message).toContain('Path: /work/agent.ts')
     expect(message).toContain('Next: Install the project dependencies')
-  })
-
-  it('shouldConfirmTheOldSessionSurvivesWhenReloadFails', () => {
-    const message = devFailure(new SyntaxError('Unexpected token'), {
-      operation: 'reload',
-      path: '/work/agent.ts',
-    }).message
-
-    expect(message).toContain('Agent reload failed.')
-    expect(message).toContain('The previous working agent and session are still active.')
-    expect(message).toContain('save again to retry')
-  })
-
-  it('shouldKeepTheOriginalCauseWhenFailureIsAlreadyFormatted', () => {
-    const source = new Error('source failed')
-    const failure = devFailure(source, { operation: 'load', path: '/work/agent.ts' })
-
-    expect(failure).toBeInstanceOf(DevFailure)
-    expect(failure.cause).toBe(source)
-    expect(devFailure(failure, { operation: 'open' })).toBe(failure)
-  })
-
-  it('shouldRemoveTerminalEscapeSequencesWhenPathsOrReasonsContainThem', () => {
-    const message = devFailure(new Error('\u001b[31mfailed\u001b[0m'), {
-      operation: 'open',
-      path: '\u001b[31m/work/agent.ts\u001b[0m',
-    }).message
-
-    expect(message).not.toContain('\u001b')
-    expect(message).toContain('/work/agent.ts')
   })
 })

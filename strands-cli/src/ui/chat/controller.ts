@@ -1,6 +1,5 @@
 import { join, resolve } from 'node:path'
 import { setImmediate } from 'node:timers'
-
 import {
   effortSlider,
   permissionChoosesScope,
@@ -13,6 +12,7 @@ import {
   taskDetailTitle,
   settingsCategoryFilters,
   settingsRows,
+  contextWindowRow,
   taskRows,
   sanitizeRows,
   makePanel,
@@ -27,14 +27,24 @@ import {
   builtinToolRows,
   mcpRows,
   mcpOptions,
+  CONTEXT_WINDOW_SETTING,
   SETTINGS_SETUP_ACTION,
+  AWS_PROFILE_TOGGLE,
+  AWS_PROFILE_VALUE,
+  awsProfileValue,
+  EFFORT_VALUE,
+  SPEED_STANDARD,
+  SPEED_ULTRAFAST,
 } from './panel-state.js'
 import {
   commandAssistance as resolveCommandAssistance,
+  isCommand,
   LOCAL_COMMAND_NAMES,
   parseCommandInvocation,
+  skillTokens,
   unquote,
   type CommandAssistance,
+  type CommandToken,
   type LocalCommandSpec,
 } from './commands.js'
 import { helpRows } from './help.js'
@@ -42,6 +52,8 @@ import {
   DEFAULT_CHAT_SETTINGS,
   DEFAULT_SETTINGS_CATEGORY,
   SETTINGS_CATEGORIES,
+  appearanceValues,
+  parseAppearanceUpdate,
   parseSettingUpdate,
   type SettingsCategory,
 } from '../../config/settings.js'
@@ -56,18 +68,22 @@ import {
 } from '../../session/sessions.js'
 import type { ChatSkillsRuntime, SkillActivation, SkillInfo } from '../../agent/skills.js'
 import type { McpServerInfo } from '../../agent/mcp.js'
+import { quickQuestionPrompt } from '../../agent/quick-question.js'
 import { mcpFailure } from '../mcp-diagnostics.js'
-import { peerMessagePrompt, type PeerMessage } from '../../agent/messaging.js'
-import { modelDisplayName } from '../../model/metadata.js'
+import { InputKeptError, peerBatchSize, type PeerMessage, type SteeringInput } from '../../agent/messaging.js'
+import { contextWindowStopLimit } from '../../model/context-window.js'
+import { formatContextWindow, modelDisplayName } from '../../model/metadata.js'
 import { modelControlErrorMessage, profileEffort } from '../../model/selection.js'
-import { isExpiredModelCredential, isModelCredentialFailure } from '../../model/credential-failure.js'
-import { presentChatStream, type StreamPresentationOptions } from './stream-presentation.js'
-import { SCREEN_CONTEXT_CLOSE, SCREEN_CONTEXT_OPEN } from '../../session/desktop-profile.js'
-import { errorMessage, sanitizeTerminalText } from '../../terminal/text.js'
+import { isExpiredModelCredential, isRejectedApiKey, isModelCredentialFailure } from '../../model/credential-failure.js'
+import { presentChatStream, type RunInOrder, type StreamPresentationOptions } from './stream-presentation.js'
+import { SCREEN_CONTEXT_CLOSE, SCREEN_CONTEXT_OPEN, skillActivation } from '../../session/desktop-profile.js'
+import { readableText, skillCompletions } from '../../terminal/composer.js'
+import { errorMessage, oneLine, sanitizeTerminalText } from '../../terminal/text.js'
 import { canUseNativePicker, chooseDirectory } from '../../terminal/directory-picker.js'
 import { copyTerminalText } from '../../terminal/terminal.js'
+import { openExternalUrl } from '../../terminal/open-url.js'
 import { expandHome, strandsUserPath } from '../../paths.js'
-import { attachmentContent } from './attachments.js'
+import { addedFiles, attachmentContent } from './attachments.js'
 import { configurationDiffs, sanitizeConfigurationSource } from '../../config/source.js'
 import {
   cloneRuntime,
@@ -80,8 +96,8 @@ import {
 import { TurnProjector, projectFailedTurns, projectMessages } from './projector.js'
 import {
   type ChatBackend,
-  type ChatAttachment,
   type ChatInput,
+  type ChatContextWindow,
   type ChatInputWithAttachments,
   type ChatContextUsage,
   type ChatConversation,
@@ -100,6 +116,7 @@ import {
 import {
   type ChatControllerApi,
   type ChatControllerOptions,
+  type ChatDetailPanel,
   type ChatNotice,
   type ChatErrorOptions,
   type ChatPanel,
@@ -116,15 +133,58 @@ import {
   type FailedTurn,
   type FailedTurnRecord,
   type NewChatPanel,
+  type QueuedMessage,
 } from './types.js'
+
+/** What the line above the message box calls plain work, one word for each turn. Add words here. */
+export const WORKING_WORDS: readonly string[] = [
+  'Working',
+  'Thinking',
+  'Pondering',
+  'Ruminating',
+  'Spinning',
+  'Cooking',
+  'Zooming',
+  'Processing',
+  'Crunching',
+  'Harnessing',
+  'Whizzing',
+  'Grinding',
+  'Brewing',
+  'Tinkering',
+  'Weaving',
+  'Hopping',
+]
+
+let lastWord: string | undefined
+
+/** A random word, never the last one, whichever chat showed that. */
+export function nextWorkingWord(): string {
+  const words = WORKING_WORDS.filter((word) => word !== lastWord)
+  lastWord = words[Math.floor(Math.random() * words.length)]!
+  return lastWord
+}
 
 export * from './types.js'
 
-const EXIT_WORDS = new Set(['exit', 'quit', '/exit'])
-const LIVE_LOCAL_COMMAND_NAMES = new Set(['help', 'settings', 'context', 'model', 'config', 'permissions'])
+export const EXIT_WORDS = new Set(['exit', 'quit', '/exit'])
+const LIVE_LOCAL_COMMAND_NAMES = new Set([
+  'help',
+  'docs',
+  'settings',
+  'context',
+  'model',
+  'config',
+  'permissions',
+  'qq',
+])
 const MAX_PENDING_PEER_MESSAGES = 32
+const MAX_PEER_DELIVERY_ATTEMPTS = 3
+const PEER_RETRY_HINT = 'The agent messages stay queued. They are sent again after your next message.'
 const TOOL_OUTPUT_EMIT_INTERVAL_MS = 32
 const RESPONSE_DELAY_NOTICE_MS = 30_000
+const STOPPED_GUIDANCE = 'Save the source of the agent to reload it, or use /clear to start over.'
+const HARNESS_DOCS_URL = 'https://strandsagents.com/docs/user-guide/harness/'
 
 const EXPORT_PYTHON = 'export:python'
 const EXPORT_TYPESCRIPT = 'export:typescript'
@@ -134,31 +194,85 @@ const EXPORT_SAVE_CUSTOM_PREFIX = 'export:save-custom:'
 
 type SessionList = Awaited<ReturnType<ChatSessionRuntime['list']>>
 
-type TurnFailure = 'expiredCredentials' | 'modelSetup' | 'credentials' | 'other'
-
-const TURN_FAILURE_GUIDANCE: Record<TurnFailure, string> = {
-  expiredCredentials: 'Refresh your credentials, then restart Strands so that it loads them.',
-  modelSetup: 'Press s to choose a model provider, then resend your message.',
-  credentials: 'Refresh your credentials, then resend your message.',
-  other: 'Check your connection and provider, then resend your message.',
+/** A panel that is covered comes back without the profile list open, so the next Enter cannot choose from it. */
+function closedProfileList(panel: ChatPanel): ChatPanel {
+  return panel.kind === 'models' && panel.awsProfile?.open
+    ? { ...panel, awsProfile: { ...panel.awsProfile, open: false } }
+    : panel
 }
+
+// Bedrock errors carry no status code: "Too many tokens, please wait …" and "User … is not authorized to perform …".
+const ULTRAFAST_REJECTION =
+  /service.?tier|ultrafast|\b(?:403|429)\b|rate limit|too many (?:requests|tokens, please wait)|not authorized/i
+const NOT_ULTRAFAST_REJECTION = /quota|credentials?|security token|marketplace/i
+const ULTRAFAST_REJECTED_GUIDANCE =
+  'This request asked for Ultrafast, which can need access on your account and can have its own rate limits. ' +
+  'It was not sent again at the standard speed. Turn Ultrafast off in /effort to go on without it, then resend your message.'
+
+type TurnFailure = 'credentials' | 'modelSetup' | 'shellCredentials' | 'apiKey' | 'other'
+
+const TURN_FAILURE_GUIDANCE: Record<Exclude<TurnFailure, 'other'>, string> = {
+  credentials: 'Refresh your credentials in another terminal',
+  modelSetup: 'Press Ctrl+S to choose a model provider',
+  shellCredentials:
+    'Your AWS credentials come from the shell that started Strands, so they cannot be refreshed. ' +
+    'Choose an AWS profile in /model',
+  apiKey: 'Set a working API key in /setup or in your --env-file',
+}
+
+/** Goes out again instead of the message of a failed turn whose finished work the agent keeps. */
+const CONTINUE: ChatInputWithAttachments = { text: 'Continue', attachments: [] }
 
 interface PendingUserSubmission {
   kind: 'user'
   id: string
   input: ChatInputWithAttachments
   resolve: (turn: ChatTurn | undefined) => void
+  /** Goes before the messages that wait for their turn. */
+  steered?: boolean
 }
 
-type PendingSubmission = PendingUserSubmission | { kind: 'peer'; id: string; message: PeerMessage }
-type PendingSteering = { prompt: string }
+interface PendingPeerSubmission {
+  kind: 'peer'
+  id: string
+  message: PeerMessage
+  /** Failed deliveries. One outage counts once, because a failure right after another is not counted. */
+  failures: number
+}
+
+interface TurnOrigin {
+  source?: ChatTurn['source']
+  peers?: readonly PendingPeerSubmission[]
+  behind?: PendingPeerSubmission | undefined
+  sent?: ChatInputWithAttachments
+  skills?: readonly string[]
+  /** The turn of another caller: a failure leaves what it received in the history. */
+  followed?: boolean
+}
+
+type PendingSubmission = PendingUserSubmission | PendingPeerSubmission
+type PendingSteering = { input: SteeringInput }
 type SteeringDrain = { projector: TurnProjector; pending?: Promise<void> }
 
 interface TurnExecution {
   phase: 'running' | 'interrupting'
+  mode: 'model' | 'shell'
   projector: TurnProjector
   presentationAbort: AbortController
+  sent?: ChatInputWithAttachments
+  /** Another message cut the turn off, so its own input goes out again if the agent did not take it. */
+  steered?: boolean
+  /** The peer messages given to the model in this turn. */
+  peers: PendingPeerSubmission[]
+  /** The older message that they went ahead of. */
+  behind?: PendingPeerSubmission | undefined
+  workingWord?: string
+  runInOrder?: RunInOrder
 }
+
+/** These count for all chats, so that a notice or a waiting message keeps its id in the chat that takes it over. */
+let nextNotice = 1
+let nextSubmission = 1
 
 export class ChatController implements ChatControllerApi {
   readonly peerEndpointId: string | undefined
@@ -169,20 +283,25 @@ export class ChatController implements ChatControllerApi {
   private readonly _panelStack: ChatPanel[] = []
   private readonly _skillDetails = new Map<string, SkillInfo>()
   private readonly _sessions: ChatSessionRuntime | undefined
+  private readonly _nextWorkingWord: () => string
 
   private _sessionCache: SessionList | undefined
   private _sessionRefresh: Promise<SessionList> | undefined
   private _sessionGeneration = 0
   private _sessionNaming: AbortController | undefined
+  /** The question of `/qq` that waits for its answer, and the panel that shows it. */
+  private _quickQuestion: { panel: string; request: AbortController } | undefined
   private _sessionRename: Promise<unknown> = Promise.resolve()
   private readonly _skills: ChatSkillsRuntime | undefined
   private _skillRefresh: Promise<readonly SkillInfo[]> | undefined
   private readonly _skillNames = new Set<string>()
+  private _skillsListed = false
   private readonly _skillsWithoutCommands: ReadonlySet<string>
   private readonly _mcp: ChatControllerOptions['mcp']
   private readonly _mcpDetails = new Map<string, McpServerInfo>()
   private _mcpStartup: ChatMcpStartup | undefined
   private _stopWatchingMcpStartup: (() => void) | undefined
+  /** Replaced when a setting changes, never mutated, because every snapshot shares it. */
   private _settings: ChatSettings
   private readonly _streamPresentation: StreamPresentationOptions | undefined
   private readonly _setSettings: ((settings: Partial<ChatSettings>) => Promise<void>) | undefined
@@ -192,14 +311,17 @@ export class ChatController implements ChatControllerApi {
   private _fileOpener: ((path: string) => Promise<void>) | undefined
   private _stopWatchingDevJobs: readonly (() => void)[] = []
   private readonly _awsProfile: ChatControllerOptions['awsProfile']
+  private readonly _credentials: ChatControllerOptions['credentials']
   private readonly _builtinTools: ChatControllerOptions['builtinTools']
   private _builtinToolSelection = new Set<string>()
   private readonly _exportAgentProject: ChatControllerOptions['exportAgentProject']
   private readonly _useExportedProject: ChatControllerOptions['useExportedProject']
   private readonly _saveAgentOptions: ChatControllerOptions['saveAgentOptions']
   private readonly _configurationSource: ChatControllerOptions['configurationSource']
+  private readonly _contextWindow: ChatControllerOptions['contextWindow']
   private readonly _project: ChatControllerOptions['project']
   private readonly _copyText: (text: string) => Promise<boolean>
+  private readonly _openUrl: (url: string) => void
   private _exportedPath: string | undefined
   private _configuration: ChatConfigurationSource | undefined
   private _configurationDiffs: ChatConfigurationDiffs | undefined
@@ -226,6 +348,8 @@ export class ChatController implements ChatControllerApi {
   private readonly _deliveredBackgroundTaskIds = new Set<string>()
   private _openTaskDetailId: string | undefined
   private _notices: ChatNotice[] = []
+  /** The chat that replaced this one and shows its notices. */
+  private _successor: ChatController | undefined
   private _context: ChatContextUsage
   private _attemptedBackgroundGeneration: string | undefined
   private _panel: ChatPanel | undefined
@@ -233,15 +357,23 @@ export class ChatController implements ChatControllerApi {
   private _deferredModelNoticeId: string | undefined
   private _resourceChanging = false
   private _composerStatus: string | undefined
+  private _unsent: readonly QueuedMessage[] = []
   private _closed = false
   private _exitCode: number | undefined
   private _hardExitCode: number | undefined
   private _nextTurn: number
-  private _nextNotice = 1
   private _nextPanel = 1
-  private _nextSubmission = 1
+  private _editedPromptId: string | undefined
+  /** Whether the open panel comes from a command that waited. */
+  private _queuedPanelOpen = false
+  /** The peer messages wait for a newer one or for a turn that works, because their last turn failed. */
+  private _peersHeld = false
+  /** The deliveries that follow a failed one, so that a message that is always rejected does not hold the others. */
+  private _peerGroups: PendingPeerSubmission[][] = []
+  /** The credentials failed. The failed message and those behind it wait until the user sends them. */
+  private _queueHeld = false
   private _runtime: ChatRuntimeInfo
-  private _permissionMode: ChatPermissionMode | undefined
+  /** The choice in the open `/permissions`, which can be Custom before any tool is allowed. */
   private _permissionPreset: ChatPermissionPreset | undefined
   private _snapshot: ChatSnapshot
 
@@ -249,6 +381,7 @@ export class ChatController implements ChatControllerApi {
     this.peerEndpointId = options.peerEndpointId
     this._backend = backend
     this._sessions = options.sessions
+    this._nextWorkingWord = options.nextWorkingWord ?? nextWorkingWord
     this._skills = options.skills
     for (const name of options.skillNames ?? []) {
       this._skillNames.add(name.toLowerCase())
@@ -263,17 +396,17 @@ export class ChatController implements ChatControllerApi {
     this._workspaceAction = options.workspaceAction
     this._devCommands = options.devCommands ?? []
     this._awsProfile = options.awsProfile
+    this._credentials = options.credentials
     this._builtinTools = options.builtinTools
     this._exportAgentProject = options.exportAgentProject
     this._useExportedProject = options.useExportedProject
     this._saveAgentOptions = options.saveAgentOptions
     this._configurationSource = options.configurationSource
+    this._contextWindow = options.contextWindow
     this._project = options.project
     this._copyText = options.copyText ?? copyTerminalText
+    this._openUrl = options.openUrl ?? openExternalUrl
     const info = backend.info?.()
-    const permissionStatus = backend.permissionStatus?.()
-    this._permissionMode = permissionStatus?.mode
-    this._permissionPreset = permissionStatus ? permissionPreset(permissionStatus) : undefined
     this._runtime = {
       agent: backend.name,
       version: 'development',
@@ -281,6 +414,7 @@ export class ChatController implements ChatControllerApi {
       protocol: backend.protocol,
       model: info?.model ?? 'unknown',
       ...(info?.effort !== undefined ? { effort: info.effort } : {}),
+      ...(backend.ultrafast?.() ? { ultrafast: true } : {}),
       session: 'in-memory',
       cwd: process.cwd(),
       tools: info?.tools ?? [],
@@ -295,6 +429,10 @@ export class ChatController implements ChatControllerApi {
         ...projectMessages(options.initialMessages ?? [], this.name),
         ...projectFailedTurns(this._failedTurns, this.name)
       )
+    }
+    for (const message of options.initialPeerMessages ?? []) {
+      this._pendingSubmissions.push(this._peerSubmission(message))
+      this._peersHeld = true
     }
     this._nextTurn = this._completedTurns.length + 1
     this._context = { ...(backend.contextUsage?.() ?? {}) }
@@ -313,6 +451,8 @@ export class ChatController implements ChatControllerApi {
       if (options.devStateNotice) this._notices.push({ id: 'dev-state', status: 'error', text: options.devStateNotice })
     }
     this._snapshot = this._createSnapshot()
+    // A resumed session can carry the window of an earlier limit.
+    if (this._context.contextWindow !== undefined) this.refreshContextWindow()
     for (const command of this._devCommands) command.attach?.(this._devCommandContext())
     this._stopWatchingDevJobs = this._devCommands.flatMap(({ jobs }) =>
       jobs
@@ -332,6 +472,12 @@ export class ChatController implements ChatControllerApi {
     })
     if (!this._stopWatchingTasks) {
       this._taskBaselineReady = true
+    }
+    this._backend.onStop = (error): void => {
+      // A running turn tells it itself.
+      if (this._closed || this._activeProjector) return
+      this._addNotice('error', `${errorMessage(error)}\n${STOPPED_GUIDANCE}`)
+      this._emit()
     }
     this._stopWatchingPermissions = this._backend.watchPermissions?.((request) => {
       if (this._closed || this._backend.protocol !== 'strands') {
@@ -364,7 +510,7 @@ export class ChatController implements ChatControllerApi {
   }
 
   async renameAgent(name: string): Promise<void> {
-    const normalized = sanitizeTerminalText(name).replace(/\s+/g, ' ').trim()
+    const normalized = oneLine(name)
     if (!normalized) throw new Error('Agent names cannot be empty.')
     if (this._resourceChanging) throw new Error('Wait for the current change to finish before renaming the agent.')
     this._resourceChanging = true
@@ -388,9 +534,11 @@ export class ChatController implements ChatControllerApi {
     const session = this._backend.sessionIdentity
     const sourceSelection = this._backend.sourceSelection?.()
     const selection = this._backend.modelSelection?.() ?? sourceSelection?.selected
+    const peerMessages = this._pendingPeers().map(({ message }) => message)
     return {
       snapshot: await this._backend.captureConversation(),
       completedTurns: [...this._completedTurns],
+      ...(peerMessages.length > 0 ? { peerMessages } : {}),
       ...(this.name !== this._backend.name ? { agentName: this.name } : {}),
       ...(this._configurationBaseline ? { configurationBaseline: this._configurationBaseline } : {}),
       model: this._runtime.model,
@@ -419,7 +567,14 @@ export class ChatController implements ChatControllerApi {
     const label = changed.length > 1 ? `${changed.length} files` : changed[0]?.split(/[\\/]/u).at(-1) || 'agent source'
     const status = `↻ ${sanitizeTerminalText(label)} reloaded · session kept`
     this._runtime.reloadStatus = status
-    this._addNotice('success', status)
+    this._addNotice('success', status).id = 'dev-reloaded'
+    this._emit()
+  }
+
+  /** Takes over the notices of the chat that this one replaces, except the ones that each dev chat has of its own. */
+  adoptNotices(previous: ChatController): void {
+    this._notices.push(...previous._notices.filter(({ id }) => !id.startsWith('dev-')))
+    previous._successor = this
     this._emit()
   }
 
@@ -439,9 +594,10 @@ export class ChatController implements ChatControllerApi {
   get busy(): boolean {
     return (
       this._execution !== undefined ||
-      this._pendingSubmissions.length > 0 ||
+      this._nextSubmissionToRun() !== undefined ||
       this._pendingSubmissionRun !== undefined ||
-      this._resourceChanging
+      this._resourceChanging ||
+      this._deferredModelRestart !== undefined
     )
   }
 
@@ -467,38 +623,61 @@ export class ChatController implements ChatControllerApi {
     }
   }
 
-  actionableCommandToken(input: string): string | undefined {
-    if (input.startsWith('!')) {
-      return '!'
-    }
-    const invocation = parseCommandInvocation(input)
-    if (!invocation) {
-      return undefined
-    }
-    if (
-      invocation.prefix === '/' &&
-      (LOCAL_COMMAND_NAMES.has(invocation.name.toLowerCase()) || this._typedDevCommand(invocation.name))
-    ) {
-      return invocation.token
-    }
-    return this._backend.protocol === 'strands' &&
-      this._skillNames.has(invocation.name.toLowerCase()) &&
-      (invocation.prefix === '$' || this._isSkillCommand(invocation.name))
-      ? invocation.token
-      : undefined
+  commandTokens(input: string): readonly CommandToken[] {
+    const text = input.trimStart()
+    const start = input.length - text.length
+    if (text.startsWith('!')) return [{ token: '!', start, end: start + 1 }]
+    const skills = skillTokens(input, (token) => this._isSkill(token))
+    const file = addedFiles(input, this._runtime.cwd)
+    if (file) return [...skills, { token: '/file', start: file.before.length, end: file.before.length + 5 }]
+    if (!isCommand(text) || skills[0]?.start === start) return skills
+    // Another command takes the rest of the text as its argument.
+    const { prefix, name = '', token = '' } = parseCommandInvocation(text) ?? {}
+    return prefix === '/' && this._isCommandName(name) ? [{ token, start, end: start + token.length }] : []
   }
 
-  commandAssistance(input: string): CommandAssistance | undefined {
-    // Runs per render; skip the skill-command materialization for the common non-command input.
-    if (!input.startsWith('/')) {
+  private _isCommandName(name: string): boolean {
+    return LOCAL_COMMAND_NAMES.has(name.toLowerCase()) || this._typedDevCommand(name) !== undefined
+  }
+
+  private _isSkill(token: string): boolean {
+    const name = token.slice(1)
+    return (
+      this._backend.protocol === 'strands' &&
+      this._skillNames.has(name.toLowerCase()) &&
+      (token.startsWith('$') || (this._isSkillCommand(name) && !this._isCommandName(name)))
+    )
+  }
+
+  private _waitingSkills(text: string): { skills?: readonly string[] } {
+    const skills = this._skillsIn(text)
+    return skills.length > 0 ? { skills } : {}
+  }
+
+  private _skillsIn(text: string): string[] {
+    const tokens = this.commandTokens(text).filter(({ token }) => this._isSkill(token))
+    return tokens.map(({ token }) => token.slice(1))
+  }
+
+  commandAssistance(input: string, cursor?: number): CommandAssistance | undefined {
+    // Runs per render; skip the skill-command materialization for the common input without a command.
+    if (!input.includes('/')) {
       return undefined
     }
-    return resolveCommandAssistance(
+    const tokens = this.commandTokens(input)
+    const atStart = resolveCommandAssistance(
       input,
-      this.actionableCommandToken(input),
+      tokens[0]?.token,
       this._skillCommands(),
       this._devCommands.filter(({ hidden }) => !hidden).map((command) => command.spec)
     )
+    if (atStart || cursor === undefined || (isCommand(input) && this._skillsIn(input).length === 0)) return atStart
+    const completions = skillCompletions(
+      input,
+      cursor,
+      this._skillCommands().filter(({ name }) => this._isSkill(`/${name}`))
+    )
+    return completions.length > 0 ? { completions } : undefined
   }
 
   async start(firstRequest?: string): Promise<void> {
@@ -514,7 +693,7 @@ export class ChatController implements ChatControllerApi {
   }
 
   follow(prompt: string, stream: AsyncGenerator<ChatEvent, ChatRunResult, undefined>): Promise<ChatTurn> {
-    return this._runStream(prompt, stream, 'model')
+    return this._runStream(prompt, stream, 'model', { followed: true })
   }
 
   private async _discoverSkillNames(): Promise<void> {
@@ -545,6 +724,7 @@ export class ChatController implements ChatControllerApi {
   }
 
   private _rememberSkills(skills: readonly SkillInfo[]): void {
+    this._skillsListed = true
     this._skillDetails.clear()
     for (const skill of skills) {
       this._skillDetails.set(skill.name, skill)
@@ -582,37 +762,66 @@ export class ChatController implements ChatControllerApi {
     }
     if (
       attachments.length === 0 &&
-      (isLiveLocalCommand(prompt) || this._isDevCommandPrompt(prompt)) &&
+      (isLocalCommand(prompt, LIVE_LOCAL_COMMAND_NAMES) || this._isDevCommandPrompt(prompt)) &&
       !this._resourceChanging &&
       (this._panel?.kind !== 'permission' ||
         ['settings', 'permissions'].includes(parseCommandInvocation(prompt)?.name.toLowerCase() ?? ''))
     ) {
       return this._executeSubmission(prompt)
     }
-    if (this._execution || this._pendingSubmissionRun || this._pendingSubmissions.length > 0) {
+    if (this._queueHeld && !prompt.startsWith('!') && !isLocalCommand(prompt, LOCAL_COMMAND_NAMES)) {
+      const turn = this._enqueueSubmission(submission)
+      this.sendHeld()
+      return turn
+    }
+    if (this._execution || this._pendingSubmissionRun || this._resourceChanging) {
       return this._enqueueSubmission(submission)
     }
-    if (this._resourceChanging) {
-      return undefined
+    if (this._backend.stopped) {
+      // A command of the chat can replace the agent that the others wait for.
+      if (attachments.length === 0 && isLocalCommand(prompt, LOCAL_COMMAND_NAMES)) {
+        return this._executeSubmission(submission)
+      }
+      this._tellStopped()
+      return this._enqueueSubmission(submission)
     }
-    return this._executeSubmission(submission)
+    return this._pendingSubmissions.length > 0 && !this._queueHeld
+      ? this._enqueueSubmission(submission)
+      : this._executeSubmission(submission)
+  }
+
+  /** Sends the messages that wait since the credentials failed. */
+  sendHeld(): void {
+    if (this._credentials?.reloadChanged()) return
+    this._queueHeld = false
+    this._emit()
+    this._startPendingSubmissions()
+  }
+
+  /** Tells what a message waits for, unless the end of the chat still does. */
+  private _tellStopped(): void {
+    const turn = this._completedTurns.at(-1)
+    const notices = this._notices.filter(({ afterTurnId }) => afterTurnId === turn?.id)
+    const told = [turn?.recoveryHint, ...notices.map(({ text }) => text)]
+    if (told.some((text) => text?.includes(STOPPED_GUIDANCE))) return
+    this._addNotice('error', `The agent has stopped.\n${STOPPED_GUIDANCE}`)
   }
 
   enqueuePeerMessage(message: PeerMessage, steerWhileRunning = false): boolean {
+    const waiting = this._pendingPeers().length
+    const steering = this._pendingSteering.filter(({ input }) => typeof input !== 'string').length
     if (
       this._closed ||
       this._resourceChanging ||
       !this._backend.streamPeer ||
-      this._pendingSubmissions.filter((pending) => pending.kind === 'peer').length >= MAX_PENDING_PEER_MESSAGES
+      waiting + steering >= MAX_PENDING_PEER_MESSAGES
     ) {
       return false
     }
-    if (steerWhileRunning && this._queueLiveSteering(peerMessagePrompt(message))) return true
-    this._pendingSubmissions.push({
-      kind: 'peer',
-      id: `queued-${this._nextSubmission++}`,
-      message,
-    })
+    // A message that joined the turn now would overtake the ones that wait.
+    if (steerWhileRunning && waiting === 0 && this._queueLiveSteering(message)) return true
+    this._pendingSubmissions.push(this._peerSubmission(message))
+    this._peersHeld = false
     this._emit()
     this._startPendingSubmissions()
     return true
@@ -627,65 +836,96 @@ export class ChatController implements ChatControllerApi {
       this.close()
       return undefined
     }
-    if (prompt.startsWith('!')) {
-      return this.busy ? this._enqueueSubmission(prompt) : this._executeSubmission(prompt)
-    }
-    if (
-      this._resourceChanging &&
-      !this._execution &&
-      !this._pendingSubmissionRun &&
-      this._pendingSubmissions.length === 0
-    ) {
-      return undefined
-    }
     if (!this.busy) {
-      return this._executeSubmission(prompt)
+      return this.submit(prompt)
+    }
+    if (prompt.startsWith('!') || this._skillsIn(prompt).length > 0) {
+      return this._enqueueSubmission(prompt)
     }
     if (this._queueLiveSteering(prompt)) {
       return undefined
     }
     const pending = this._enqueueSubmission(prompt, true)
-    if (!this._steeringDrain) {
-      this.cancel()
-    }
+    this._cutOff()
     return pending
   }
 
+  /** Ends the turn for a steered message, which starts as soon as the agent has stopped. */
+  private _cutOff(): void {
+    if (this._steeringDrain) return
+    if (this._execution) this._execution.steered = true
+    this.cancel()
+  }
+
   steerQueued(id = this._pendingSubmissions.find((pending) => pending.kind === 'user')?.id): boolean {
-    if (!id || this._closed) return false
-    const index = this._pendingSubmissions.findIndex((pending) => pending.kind === 'user' && pending.id === id)
-    const pending = this._pendingSubmissions[index]
-    if (pending?.kind !== 'user') return false
+    const pending = this._queuedPrompt(id)
+    if (!pending || this._closed) return false
     const { text, attachments } = pending.input
-    if (attachments.length === 0 && !/^[!/$]/u.test(text) && this._queueLiveSteering(text)) {
-      this._pendingSubmissions.splice(index, 1)
+    const runs = isCommand(text) || this._skillsIn(text).length > 0
+    const live = attachments.length === 0 && !runs && this._queueLiveSteering(readableText(text))
+    this._removePending([pending])
+    if (live) {
       pending.resolve(undefined)
     } else {
-      this._pendingSubmissions.splice(index, 1)
-      this._pendingSubmissions.unshift(pending)
-      if (!this._steeringDrain) this.cancel()
+      this._insertSteered(pending)
+      this._cutOff()
     }
     this._emit()
+    if (this._queueHeld) this.sendHeld()
+    else this._startPendingSubmissions()
     return true
   }
 
-  updateQueuedPrompt(id: string, prompt: string): boolean {
-    const normalized = prompt.trim()
-    const pending = this._pendingSubmissions.find(
-      (candidate): candidate is PendingUserSubmission => candidate.kind === 'user' && candidate.id === id
-    )
+  queueMessages(messages: readonly QueuedMessage[], editedId?: string): void {
+    if (this._closed || messages.length === 0) return
+    this._editedPromptId = editedId
+    this._insertBeforePeers(messages.map((message) => ({ ...message, kind: 'user', resolve: (): void => {} })))
+    this._emit()
+    this._startPendingSubmissions()
+  }
+
+  takeUnsent(): readonly QueuedMessage[] {
+    this._withholdMessages()
+    const unsent = this._unsent
+    this._unsent = []
+    if (unsent.length > 0) this._emit()
+    return unsent
+  }
+
+  /** What the user wrote for the cleared conversation must not go to the one that could not be cleared. */
+  private _clearFailed(title: string, message: string): void {
+    this._withholdMessages()
+    this._openError(title, 'clear', message)
+  }
+
+  private _withholdMessages(): void {
+    // Without the user's messages before them, the ones of other agents would go out now.
+    this._peersHeld = true
+    const waiting = this._pendingSubmissions.filter((pending) => pending.kind === 'user')
+    this._removePending(waiting)
+    for (const { resolve } of waiting) resolve(undefined)
+    this._unsent = [...this._unsent, ...waiting.map(({ id, input }) => ({ id, input }))]
+  }
+
+  editQueuedPrompt(id: string | undefined): void {
+    this._editedPromptId = id
+    this._startPendingSubmissions()
+  }
+
+  updateQueuedPrompt(id: string, input: ChatInput): boolean {
+    const edited = normalizeChatInput(input)
+    const pending = this._queuedPrompt(id)
     if (!pending) return false
-    if (!normalized && pending.input.attachments.length === 0) return this.removeQueuedPrompt(id)
-    pending.input = { ...pending.input, text: normalized }
+    if (!edited.text) return this.removeQueuedPrompt(id)
+    pending.input = edited
     this._emit()
     return true
   }
 
   removeQueuedPrompt(id: string): boolean {
-    const index = this._pendingSubmissions.findIndex((pending) => pending.kind === 'user' && pending.id === id)
-    const pending = this._pendingSubmissions[index]
-    if (pending?.kind !== 'user') return false
-    this._pendingSubmissions.splice(index, 1)
+    const pending = this._queuedPrompt(id)
+    if (!pending) return false
+    this._removePending([pending])
     pending.resolve(undefined)
     this._emit()
     return true
@@ -703,32 +943,42 @@ export class ChatController implements ChatControllerApi {
     this._pendingSubmissions[currentIndex] = this._pendingSubmissions[targetIndex]!
     this._pendingSubmissions[targetIndex] = current
     this._emit()
+    this._startPendingSubmissions()
     return true
   }
 
   private async _executeSubmission(input: ChatInput): Promise<ChatTurn | undefined> {
     const submission = normalizeChatInput(input)
-    const { text: prompt, attachments } = submission
-    if (attachments.length > 0) {
-      return this._runPrompt(submission)
-    }
+    const { text: prompt } = submission
     if (prompt.startsWith('!')) {
-      return this._runShellCommand(prompt)
+      return this._runShellCommand(readableText(prompt))
+    }
+    // A message that waited for the agent can run before the skills are known.
+    const listed = this._skillsListed || !this._skills || isLocalCommand(prompt, LOCAL_COMMAND_NAMES)
+    if (!listed && skillTokens(prompt, () => true).length > 0) {
+      this._resourceChanging = true
+      await this._discoverSkillNames()
+      this._resourceChanging = false
+    }
+    const skills = this._skillsIn(prompt)
+    if (skills.length > 0) {
+      const turn = await this._activateSkillsAndRun(skills, submission)
+      if (turn !== null) return turn
     }
     const directSkill = prompt.startsWith('$') ? parseCommandInvocation(prompt) : undefined
     if (directSkill) {
-      const turn = await this._activateSkillAndRun(directSkill.name, prompt)
+      const turn = await this._activateSkillsAndRun([directSkill.name], submission)
       if (turn === null) {
         this._openError('unknown skill', `$${directSkill.name}`, 'Use /skills to list available skills.')
         return undefined
       }
       return turn
     }
-    if (prompt.startsWith('/')) {
-      await this._handleCommand(prompt)
+    if (prompt.startsWith('/') && isCommand(prompt)) {
+      await this._handleCommand(submission)
       return undefined
     }
-    return this._runPrompt(prompt)
+    return this._runPrompt(submission)
   }
 
   private async _runShellCommand(prompt: string): Promise<ChatTurn | undefined> {
@@ -745,28 +995,28 @@ export class ChatController implements ChatControllerApi {
       )
       return undefined
     }
-    this._closePanelsForTurn()
     return this._runStream(prompt, this._backend.streamShell(command), 'shell')
   }
 
-  private async _runPrompt(input: ChatInput, displayPrompt?: string): Promise<ChatTurn | undefined> {
+  private async _runPrompt(
+    input: ChatInput,
+    displayPrompt?: string,
+    skills?: readonly string[]
+  ): Promise<ChatTurn | undefined> {
     if (this._closed || this._execution || this._resourceChanging) {
       return undefined
     }
     const submission = normalizeChatInput(input)
-    this._closePanelsForTurn()
     // A message typed beside an open panel may be about what the panel shows. A command or a skill brings its own request.
     const text =
       displayPrompt === undefined ? withScreenContext(submission.text, this._screenContext()) : submission.text
-    const prompt = submission.attachments.length === 0 ? text : attachmentContent(text, submission.attachments)
-    return this._runStream(
-      displayPrompt ?? submission.text,
-      this._backend.stream(prompt),
-      'model',
-      undefined,
-      undefined,
-      submission.attachments
-    )
+    const { attachments } = submission
+    const prompt = attachments.length === 0 ? readableText(text) : attachmentContent({ text, attachments })
+    const written = displayPrompt ?? submission.text
+    return this._runStream(readableText(written), this._backend.stream(prompt), 'model', {
+      sent: { text: written, attachments },
+      ...(skills ? { skills } : {}),
+    })
   }
 
   /** What the open dev panel shows, for the agent to read with the message that was typed beside it. */
@@ -775,12 +1025,88 @@ export class ChatController implements ChatControllerApi {
     return panel?.kind === 'dev' ? this._devCommand(panel.command)?.screenContext?.() : undefined
   }
 
-  private async _runPeerMessage(message: PeerMessage): Promise<ChatTurn | undefined> {
-    if (this._closed || this._execution || this._resourceChanging || !this._backend.streamPeer) {
-      return undefined
-    }
-    this._closePanelsForTurn()
-    return this._runStream(message.body, this._backend.streamPeer(message), 'model', 'peer', message.from)
+  /** Delivers the waiting peer messages, up to the batch limit, in one turn. */
+  private async _runPeerMessages(): Promise<void> {
+    const waiting = this._pendingPeers()
+    const group = this._peerGroups.shift()?.filter((peer) => waiting.includes(peer)) ?? []
+    // One message can be the reason that its batch fails, so a message that failed twice goes alone.
+    const suspect = waiting.findIndex(({ failures }) => failures >= 2)
+    const together = group.length > 0 ? group : suspect < 0 ? waiting : waiting.slice(0, Math.max(suspect, 1))
+    const peers = together.slice(0, peerBatchSize(together.map(({ message }) => message)))
+    this._removePending(peers)
+    if (peers.length === 0 || !this._backend.streamPeer) return
+    const messages = peers.map(({ message }) => message)
+    await this._runStream(messages[0]!.body, this._backend.streamPeer(...messages), 'model', {
+      source: 'peer',
+      peers,
+      behind: waiting[waiting.indexOf(peers[0]!) - 1],
+    })
+  }
+
+  private _pendingPeers(): PendingPeerSubmission[] {
+    return this._pendingSubmissions.filter((pending) => pending.kind === 'peer')
+  }
+
+  private _peerSubmission(message: PeerMessage): PendingPeerSubmission {
+    return { kind: 'peer', id: `queued-${nextSubmission++}`, message, failures: 0 }
+  }
+
+  private _queuedPrompt(id: string | undefined): PendingUserSubmission | undefined {
+    return this._pendingSubmissions.find(
+      (pending): pending is PendingUserSubmission => pending.kind === 'user' && pending.id === id
+    )
+  }
+
+  private _removePending(submissions: readonly PendingSubmission[]): void {
+    const remaining = this._pendingSubmissions.filter((pending) => !submissions.includes(pending))
+    this._pendingSubmissions.splice(0, this._pendingSubmissions.length, ...remaining)
+  }
+
+  /** Steered messages go out first, in the order in which the user steered them. */
+  private _insertSteered(submission: PendingUserSubmission): void {
+    submission.steered = true
+    const first = this._pendingSubmissions.findIndex((pending) => pending.kind === 'peer' || !pending.steered)
+    this._pendingSubmissions.splice(first < 0 ? this._pendingSubmissions.length : first, 0, submission)
+  }
+
+  private _insertBeforePeers(submissions: readonly PendingSubmission[], behind?: PendingPeerSubmission): void {
+    const older = behind ? this._pendingSubmissions.indexOf(behind) : -1
+    const first = older < 0 ? this._pendingSubmissions.findIndex((pending) => pending.kind === 'peer') : older + 1
+    this._pendingSubmissions.splice(first < 0 ? this._pendingSubmissions.length : first, 0, ...submissions)
+  }
+
+  /** The steered message came before the agent took the input of the turn, so the input goes out again before it. */
+  private _sendAgain(turnId: string, input: ChatInputWithAttachments): void {
+    this._completedTurns = this._completedTurns.filter((turn) => turn.id !== turnId)
+    const id = `queued-${nextSubmission++}`
+    this._pendingSubmissions.unshift({ kind: 'user', id, input, steered: true, resolve: () => {} })
+  }
+
+  /** Each message of the failed turn alone, then those that were not sent yet. After three failures in a row, all wait. */
+  private _groupsAfterFailure(peers: readonly PendingPeerSubmission[], error: unknown): PendingPeerSubmission[][] {
+    const last = this._completedTurns.slice(-2)
+    const outage = last.length === 2 && last.every(({ status }) => status === 'error')
+    if (outage || isModelCredentialFailure(errorMessage(error))) return []
+    const unsent = this._pendingPeers().filter(({ failures }) => failures === 0)
+    const rest = this._peerGroups.length > 0 ? this._peerGroups : [unsent]
+    return [...(peers.length > 1 ? peers.map((peer) => [peer]) : []), ...rest].filter((group) => group.length > 0)
+  }
+
+  /** The backend rolled the failed turn back, so the model no longer has the peer messages of that turn. */
+  private _returnFailedPeers({ peers, behind }: TurnExecution): void {
+    if (peers.length === 0 || this._closed) return
+    const dropped = peers.filter(({ failures }) => failures >= MAX_PEER_DELIVERY_ATTEMPTS)
+    this._insertBeforePeers(
+      peers.filter((peer) => !dropped.includes(peer)),
+      behind
+    )
+    this._peersHeld = dropped.length === 0 && this._peerGroups.length === 0
+    if (dropped.length === 0) return
+    const senders = [...new Set(dropped.map(({ message }) => message.from.name))].join(', ')
+    this._addNotice(
+      'error',
+      `Could not deliver ${dropped.length} agent message${dropped.length === 1 ? '' : 's'} from ${senders}.`
+    )
   }
 
   private async _runBackgroundContinuation(): Promise<void> {
@@ -795,22 +1121,34 @@ export class ChatController implements ChatControllerApi {
     ) {
       return
     }
-    await this._runStream('', this._backend.streamBackgroundResults(), 'model', 'background')
+    await this._runStream('', this._backend.streamBackgroundResults(), 'model', { source: 'background' })
   }
 
   private async _runStream(
     prompt: string,
     source: AsyncGenerator<ChatEvent, ChatRunResult, undefined>,
     mode: 'model' | 'shell',
-    turnSource?: ChatTurn['source'],
-    peer?: ChatTurn['peer'],
-    attachments?: readonly ChatAttachment[]
+    { source: turnSource, peers = [], behind, sent, skills, followed = false }: TurnOrigin = {}
   ): Promise<ChatTurn> {
     const turnId = `turn-${this._nextTurn++}`
-    const projector = new TurnProjector(turnId, prompt, this.name, turnSource, peer, attachments)
+    const [firstPeer, ...laterPeers] = peers
+    const projector = new TurnProjector(turnId, prompt, this.name, turnSource, firstPeer?.message.from, skills)
+    for (const { message } of laterPeers) projector.appendUserMessage(message.body, message.from)
     const usageGeneration = this._usageGeneration
     const presentationAbort = new AbortController()
-    const execution: TurnExecution = { phase: 'running', projector, presentationAbort }
+    const execution: TurnExecution = {
+      phase: 'running',
+      mode,
+      projector,
+      presentationAbort,
+      ...(sent ? { sent } : {}),
+      peers: [...peers],
+      behind,
+      // The status line of a turn with a source names the source instead.
+      ...(turnSource ? {} : { workingWord: this._nextWorkingWord() }),
+    }
+    let failed = false
+    let unsent: ChatInputWithAttachments | undefined
     let toolOutputEmitTimer: ReturnType<typeof setTimeout> | undefined
     let responseDelayTimer: ReturnType<typeof setTimeout> | undefined
     const runningTools = new Set<string>()
@@ -847,7 +1185,9 @@ export class ChatController implements ChatControllerApi {
     try {
       const turnContext: ChatContextUsage = {}
       const stream = this._streamPresentation
-        ? presentChatStream(source, this._streamPresentation, presentationAbort.signal)
+        ? presentChatStream(source, this._streamPresentation, presentationAbort.signal, (runInOrder) => {
+            execution.runInOrder = runInOrder
+          })
         : source
       let next = await stream.next()
       while (!next.done) {
@@ -857,6 +1197,11 @@ export class ChatController implements ChatControllerApi {
         next = await stream.next()
       }
       projector.finish(next.value)
+      if (mode === 'model' && next.value.stopReason !== 'cancelled') this._peersHeld = this._queueHeld = false
+      if (next.value.inputDropped) {
+        this._insertBeforePeers(execution.peers, behind)
+        if (execution.steered && sent) this._sendAgain(turnId, sent)
+      }
       if (next.value.context || Object.keys(turnContext).length > 0) {
         this._context = { ...turnContext, ...next.value.context }
       }
@@ -864,9 +1209,21 @@ export class ChatController implements ChatControllerApi {
         this._watchTurnUsage(turnId, projector, next.value.watchUsage)
       }
     } catch (error) {
+      failed = true
       this._context = contextBeforeTurn
-      const recovery = mode === 'shell' ? undefined : this._failureRecoveryHint(error)
+      this.refreshContextWindow()
+      const counts = execution.phase === 'running' && this._completedTurns.at(-1)?.status !== 'error'
+      const kept = followed || error instanceof InputKeptError
+      execution.peers = kept ? [] : execution.peers.map((p) => ({ ...p, failures: p.failures + Number(counts) }))
+      if (turnSource === 'peer') this._peerGroups = this._groupsAfterFailure(execution.peers, error)
+      const retries =
+        this._peerGroups.length === 0 && execution.peers.some(({ failures }) => failures < MAX_PEER_DELIVERY_ATTEMPTS)
+      const again = error instanceof InputKeptError ? CONTINUE : sent
+      const recovery =
+        mode === 'shell' ? undefined : this._failureRecoveryHint(error, again) + (retries ? `\n${PEER_RETRY_HINT}` : '')
       projector.fail(error, recovery)
+      const running = execution.phase === 'running' && !this._backend.stopped
+      if (running && isModelCredentialFailure(errorMessage(error))) unsent = again
       if (mode === 'model') this._offerDevFix(projector.snapshot())
     } finally {
       clearTimeout(toolOutputEmitTimer)
@@ -874,6 +1231,12 @@ export class ChatController implements ChatControllerApi {
       const steeringDrain = this._drainSteering(projector)
       if (steeringDrain) {
         await steeringDrain
+      }
+      if (failed) this._returnFailedPeers(execution)
+      if (unsent) {
+        this._queueHeld = true
+        const id = `queued-${nextSubmission++}`
+        this._pendingSubmissions.unshift({ kind: 'user', id, input: unsent, resolve: () => {} })
       }
       const finished = execution.phase === 'running' ? projector.snapshot() : undefined
       if (finished) {
@@ -901,7 +1264,7 @@ export class ChatController implements ChatControllerApi {
     if (turn.status !== 'error' || !this._runtime.devWorkspace) return
     const message = turn.error ?? ''
     const failure = this._turnFailure(message)
-    if (failure === 'expiredCredentials') return
+    if (failure === 'credentials' || failure === 'shellCredentials') return
     if (failure === 'modelSetup') {
       this._openPanel({
         kind: 'error',
@@ -917,8 +1280,11 @@ export class ChatController implements ChatControllerApi {
 
   private _turnFailure(message: string): TurnFailure {
     if (!isModelCredentialFailure(message)) return 'other'
-    if (isExpiredModelCredential(message)) return 'expiredCredentials'
-    return this._runtime.devWorkspace && this._requestSetup ? 'modelSetup' : 'credentials'
+    const apiKey = isRejectedApiKey(message)
+    if (!apiKey && this._credentials?.awsFromShell()) return 'shellCredentials'
+    if (isExpiredModelCredential(message)) return 'credentials'
+    if (this._runtime.devWorkspace && this._requestSetup) return 'modelSetup'
+    return apiKey ? 'apiKey' : 'credentials'
   }
 
   private async _updateFailedTurns(turn: ChatTurn): Promise<void> {
@@ -935,15 +1301,29 @@ export class ChatController implements ChatControllerApi {
     }
   }
 
-  private _failureRecoveryHint(error: unknown): string {
+  private _failureRecoveryHint(error: unknown, again: ChatInputWithAttachments | undefined): string {
     const message = errorMessage(error)
-    const guidance = this._runtime.devWorkspace
-      ? TURN_FAILURE_GUIDANCE[this._turnFailure(message)]
-      : /credentials?|expiredtoken|security token|sso.*expired/i.test(message)
-        ? 'Refresh your credentials, then resend your message.'
+    const failure = this._turnFailure(message)
+    if (!this._backend.stopped && failure !== 'other') {
+      const guidance = TURN_FAILURE_GUIDANCE[failure]
+      if (again === CONTINUE) return `The finished work is kept. ${guidance}, then press Enter to continue.`
+      return again ? `${guidance}, then press Enter to send your message again.` : `${guidance}.`
+    }
+    const guidance = this._backend.stopped
+      ? STOPPED_GUIDANCE
+      : this._ultrafastRejected(message)
+        ? ULTRAFAST_REJECTED_GUIDANCE
         : 'Check your connection and provider, then resend your message.'
     const session = this.resumeSession
     return session ? `${guidance}\nTo resume after restarting: ${sessionResumeCommand(session)}` : guidance
+  }
+
+  private _ultrafastRejected(message: string): boolean {
+    return (
+      this._backend.ultrafast?.() === true &&
+      ULTRAFAST_REJECTION.test(message) &&
+      !NOT_ULTRAFAST_REJECTION.test(message)
+    )
   }
 
   private _watchTurnUsage(
@@ -1018,12 +1398,27 @@ export class ChatController implements ChatControllerApi {
     return true
   }
 
+  cancelAndRecall(): ChatInputWithAttachments | undefined {
+    const execution = this._execution
+    if (execution && !this._queueHeld && this.steerQueued()) return undefined
+    if (!execution) {
+      const waiting = this._pendingSubmissions.filter((pending) => pending.kind === 'user').at(-1)
+      if (waiting) this.removeQueuedPrompt(waiting.id)
+      return waiting?.input
+    }
+    const unanswered =
+      execution.phase === 'running' && !execution.projector.hasVisibleEntries(this._settings.showReasoning)
+    this.cancel()
+    return unanswered ? execution.sent : undefined
+  }
+
   close(exitCode = 0): void {
     if (this._closed) {
       return
     }
     this._closed = true
     this._sessionNaming?.abort()
+    this._cancelQuickQuestion()
     this._stopDevJobs()
     this._stopWatchingUsage()
     this._backgroundContinuationPending = false
@@ -1044,6 +1439,7 @@ export class ChatController implements ChatControllerApi {
   async dispose(): Promise<void> {
     this._closed = true
     this._sessionNaming?.abort()
+    this._cancelQuickQuestion()
     this._stopDevJobs()
     this._stopWatchingUsage()
     if (this._execution) {
@@ -1078,12 +1474,12 @@ export class ChatController implements ChatControllerApi {
     return new Promise((resolve) => {
       const pending: PendingUserSubmission = {
         kind: 'user',
-        id: `queued-${this._nextSubmission++}`,
+        id: `queued-${nextSubmission++}`,
         input: normalizeChatInput(input),
         resolve,
       }
       if (priority) {
-        this._pendingSubmissions.unshift(pending)
+        this._insertSteered(pending)
       } else {
         this._pendingSubmissions.push(pending)
       }
@@ -1092,19 +1488,31 @@ export class ChatController implements ChatControllerApi {
     })
   }
 
-  private _queueLiveSteering(prompt: string): boolean {
-    if (!this._activeProjector || this._steeringDrain || !this._backend.queueSteering) {
+  private _queueLiveSteering(input: SteeringInput): boolean {
+    const execution = this._execution
+    if (
+      !execution ||
+      execution.mode === 'shell' ||
+      !this._activeProjector ||
+      this._steeringDrain ||
+      !this._backend.queueSteering
+    ) {
       return false
     }
     const projector = this._activeProjector
     let receipt: PendingSteering | undefined
     let consumed = false
-    const queued = this._backend.queueSteering(prompt, () => {
+    const received = (): void => {
       if (consumed || this._closed || (receipt && !this._pendingSteering.includes(receipt))) {
         return
       }
       consumed = true
-      projector.appendUserMessage(prompt)
+      if (typeof input === 'string') {
+        projector.appendUserMessage(input)
+      } else {
+        projector.appendUserMessage(input.body, input.from)
+        execution.peers.push(this._peerSubmission(input))
+      }
       const turn = projector.snapshot()
       const completedIndex = this._completedTurns.findIndex((completed) => completed.id === turn.id)
       if (completedIndex >= 0) {
@@ -1121,6 +1529,9 @@ export class ChatController implements ChatControllerApi {
         }
       }
       this._emit()
+    }
+    const queued = this._backend.queueSteering(input, () => {
+      if (!execution.runInOrder?.(received)) received()
     })
     if (!queued) {
       return false
@@ -1128,7 +1539,8 @@ export class ChatController implements ChatControllerApi {
     if (consumed) {
       return true
     }
-    receipt = { prompt }
+    if (typeof input === 'string') projector.cancelTools()
+    receipt = { input }
     this._pendingSteering.push(receipt)
     this._emit()
     return true
@@ -1141,18 +1553,27 @@ export class ChatController implements ChatControllerApi {
     const drain: SteeringDrain = { projector }
     this._steeringDrain = drain
     const failed = (error: unknown): void => {
-      this._pendingSteering.length = 0
-      if (!this._closed) {
-        this._addNotice('error', `Steering delivery could not be confirmed: ${errorMessage(error)}`)
+      // The model may have these, so they come back only if the turn is rolled back.
+      const unconfirmed: string[] = []
+      const pending = this._pendingSteering.splice(0)
+      for (const { input } of pending) {
+        if (typeof input === 'string') unconfirmed.push(input)
+        else this._execution?.peers.push(this._peerSubmission(input))
+      }
+      if (!this._closed && pending.length > 0) {
+        // The turn itself tells why its agent has stopped.
+        const cause = this._backend.stopped ? '.' : `: ${errorMessage(error)}`
+        const reason = `Steering delivery could not be confirmed${cause}`
+        this._addNotice('error', [reason, ...unconfirmed].join('\n'))
         this._emit()
       }
     }
     try {
-      const prompts = this._backend.drainSteering?.() ?? []
-      if (Array.isArray(prompts)) {
-        this._queueUndeliveredSteering(prompts)
+      const inputs = this._backend.drainSteering?.() ?? []
+      if (Array.isArray(inputs)) {
+        this._queueUndeliveredSteering(inputs)
       } else {
-        drain.pending = prompts.then((undelivered) => this._queueUndeliveredSteering(undelivered), failed)
+        drain.pending = inputs.then((undelivered) => this._queueUndeliveredSteering(undelivered), failed)
       }
     } catch (error) {
       failed(error)
@@ -1160,25 +1581,26 @@ export class ChatController implements ChatControllerApi {
     return drain.pending
   }
 
-  private _queueUndeliveredSteering(prompts: readonly string[]): void {
+  private _queueUndeliveredSteering(inputs: readonly SteeringInput[]): void {
     if (this._closed) {
       return
     }
-    for (const prompt of prompts) {
-      const index = this._pendingSteering.findIndex((pending) => pending.prompt === prompt)
+    for (const input of inputs) {
+      const index = this._pendingSteering.findIndex((pending) => pending.input === input)
       if (index >= 0) {
         this._pendingSteering.splice(index, 1)
       }
     }
-    for (const prompt of [...prompts].reverse()) {
-      void this._enqueueSubmission(prompt, true)
+    this._insertBeforePeers(inputs.flatMap((input) => (typeof input === 'string' ? [] : [this._peerSubmission(input)])))
+    for (const input of inputs) {
+      if (typeof input === 'string') void this._enqueueSubmission(input, true)
     }
   }
 
   private _startPendingSubmissions(): void {
     if (
       this._pendingSubmissionRun ||
-      this._pendingSubmissions.length === 0 ||
+      !this._nextSubmissionToRun() ||
       this._closed ||
       this._execution ||
       this._resourceChanging
@@ -1197,6 +1619,19 @@ export class ChatController implements ChatControllerApi {
     })
   }
 
+  /**
+   * The queue stops at the message that the user edits, and while the agent is stopped, so that the next agent gets the
+   * rest. Only `/clear` can start a stopped agent. A command also waits until no panel is open, and what comes behind it
+   * until the panel of the command closes.
+   */
+  private _nextSubmissionToRun(): PendingSubmission | undefined {
+    const next = this._pendingSubmissions.find((pending) => pending.kind === 'user' || !this._peersHeld)
+    if (this._queueHeld || next?.id === this._editedPromptId) return undefined
+    const command = next?.kind === 'user' && isCommand(next.input.text) ? next.input.text : undefined
+    if (this._panel && this._panel.kind !== 'dev' && (this._queuedPanelOpen || command)) return undefined
+    return this._backend.stopped && !/^\/clear\b/iu.test(command ?? '') ? undefined : next
+  }
+
   private async _drainPendingSubmissions(): Promise<void> {
     while (!this._closed && !this._execution && !this._resourceChanging) {
       if (
@@ -1206,15 +1641,16 @@ export class ChatController implements ChatControllerApi {
       ) {
         return
       }
-      const pending = this._pendingSubmissions.shift()
+      const pending = this._nextSubmissionToRun()
       if (!pending) {
         return
       }
-      this._closePanelsForTurn()
       if (pending.kind === 'peer') {
-        await this._runPeerMessage(pending.message)
+        await this._runPeerMessages()
       } else {
+        this._removePending([pending])
         const turn = await this._executeSubmission(pending.input)
+        if (!turn && isCommand(pending.input.text)) this._queuedPanelOpen = this._panel !== undefined
         pending.resolve(turn)
       }
     }
@@ -1244,24 +1680,57 @@ export class ChatController implements ChatControllerApi {
       this._devCommand(this._panel.command)?.abandon?.(this._devCommandContext())
     this._stopTaskActivity()
     this._panel = this._panelStack.pop()
+    this._queuedPanelOpen &&= this._panel !== undefined
     this._emit()
+    this._startPendingSubmissions()
     return true
+  }
+
+  /** Brings the meter and an open settings panel in line with the current limit. */
+  refreshContextWindow(): void {
+    if (this._closed || !this._contextWindow) return
+    this._refreshSettingsRows()
+    this._emit()
+    void this._readContextWindow().then((window) => {
+      if (this._closed) return
+      if (window && this._context.contextWindow !== undefined) {
+        this._context = { ...this._context, contextWindow: window.tokens }
+      }
+      // The provider can report another window than the SDK knows, which moves the slider stops.
+      this._refreshSettingsRows()
+      this._emit()
+    })
+  }
+
+  private _refreshSettingsRows(): void {
+    // A permission request can cover the settings panel, which must be current when it shows again.
+    for (const panel of [this._panel, ...this._panelStack]) {
+      if (panel?.kind !== 'settings') continue
+      panel.rows = sanitizeRows(this._settingsCategoryRows(panel.settingsCategory ?? DEFAULT_SETTINGS_CATEGORY))
+    }
   }
 
   async setSettings(settings: Partial<ChatSettings>): Promise<boolean> {
     return this._applySettings(settings, 'settings')
   }
 
+  /** Changes the look for the agent. Returns what changed, or the whole look when nothing did. */
+  async changeAppearance(input: unknown): Promise<string> {
+    const update = parseAppearanceUpdate(input)
+    const changed = Object.keys(update).length > 0
+    if (changed) {
+      await this._setSettings?.(update)
+      this.applyExternalSettings({ ...this._settings, ...update })
+    }
+    const look = Object.entries(appearanceValues(this._settings)).filter(([key]) => !changed || key in update)
+    return [...(changed ? ['Applied and saved.'] : []), ...look.map(([key, value]) => `${key}: ${value}`)].join('\n')
+  }
+
   /** Settings already saved outside this chat, applied without writing them back. */
   applyExternalSettings(settings: ChatSettings): void {
     if (this._closed) return
-    this._settings = globalThis.structuredClone(settings)
-    if (this._panel?.kind === 'settings') {
-      this._panel = {
-        ...this._panel,
-        rows: sanitizeRows(this._settingsCategoryRows(this._panel.settingsCategory ?? DEFAULT_SETTINGS_CATEGORY)),
-      }
-    }
+    this._settings = settings
+    this._refreshSettingsRows()
     this._emit()
   }
 
@@ -1284,11 +1753,14 @@ export class ChatController implements ChatControllerApi {
       }
       case 'effort':
       case 'models':
-        if (row.value.startsWith('aws-profile:')) {
-          return this._selectAwsProfile(row.value)
+        if (row.value.startsWith(AWS_PROFILE_VALUE)) {
+          return this._selectAwsProfile(row.value, row.filter)
         }
-        return row.value.startsWith('effort:')
-          ? this._selectEffort(row.value.slice('effort:'.length))
+        if (row.value === SPEED_STANDARD || row.value === SPEED_ULTRAFAST) {
+          return this._selectSpeed(row.value === SPEED_ULTRAFAST)
+        }
+        return row.value.startsWith(EFFORT_VALUE)
+          ? this._selectEffort(row.value.slice(EFFORT_VALUE.length))
           : this._selectModel(row.value)
       case 'tasks':
         return this.openTask(readTaskValue(row.value) ?? '')
@@ -1396,13 +1868,7 @@ export class ChatController implements ChatControllerApi {
       return false
     }
     if (this._execution) {
-      const supersededModelId = this._deferredModelRestart
-      const supersededNotice = this._notices.find((candidate) => candidate.id === this._deferredModelNoticeId)
-      if (supersededModelId && supersededNotice) {
-        supersededNotice.status = 'delivered'
-        supersededNotice.text =
-          `Model change to ${modelDisplayName(supersededModelId)} superseded by ` + modelDisplayName(modelId)
-      }
+      this._supersedeDeferredModel(modelId)
       this._deferredModelRestart = modelId
       const notice = this._addNotice(
         'running',
@@ -1415,14 +1881,12 @@ export class ChatController implements ChatControllerApi {
     this._resourceChanging = true
     try {
       const selected = await this._backend.restartModel(modelId)
-      this._context = {}
-      this._refreshRuntime(typeof selected === 'string' ? selected : modelId)
-      this._updateOpenModelPanel(modelId)
-      this._openEffortPanelIfAvailable()
-      this._emit()
+      this._confirmModelSelection(modelId, selected ?? modelId)
       await this._saveToAgent('model', { model: modelId })
       return true
     } catch (error) {
+      // The model can have changed before saving it failed.
+      this._refreshRuntime()
       this._openError('model change failed', modelId, modelControlErrorMessage(error, 'model'))
       return false
     } finally {
@@ -1455,6 +1919,10 @@ export class ChatController implements ChatControllerApi {
     }
     if (event.type === 'permission') {
       this._openPermissionPanel(event.request)
+      return
+    }
+    if (event.type === 'notice') {
+      this._addNotice('success', event.text, undefined, this._completedTurns.at(-1)?.id)
       return
     }
     projector.handle(event)
@@ -1498,55 +1966,53 @@ export class ChatController implements ChatControllerApi {
   private _createSnapshot(): ChatSnapshot {
     const activeTurn = this._activeProjector?.snapshot()
     const devJobs = this._devJobs()
+    const permissions = this._backend.permissionStatus?.()
     return {
       completedTurns: [...this._completedTurns],
       ...(activeTurn ? { activeTurn } : {}),
-      pendingSteering: this._pendingSteering.map(({ prompt }) => sanitizeTerminalText(prompt)),
+      pendingSteering: this._pendingSteering.map(({ input }) =>
+        sanitizeTerminalText(typeof input === 'string' ? input : `Message from ${input.from.name}: ${input.body}`)
+      ),
       queuedPrompts: this._pendingSubmissions.map((pending) => ({
         id: pending.id,
         prompt: pending.kind === 'peer' ? pending.message.body : pending.input.text,
-        ...(pending.kind === 'user' && pending.input.attachments.length > 0
-          ? {
-              attachments: pending.input.attachments.map(({ name, size, kind }) => ({
-                name: sanitizeTerminalText(name),
-                size,
-                kind,
-              })),
-            }
-          : {}),
         ...(pending.kind === 'peer'
           ? {
               source: 'peer' as const,
               from: pending.message.from.name,
             }
-          : {}),
+          : this._waitingSkills(pending.input.text)),
       })),
       notices: this._notices.map((notice) => ({ ...notice })),
       tasks: this._tasks.map(cloneTask),
       context: { ...this._context },
       status: this._closed ? 'closed' : (this._execution?.phase ?? 'idle'),
+      ...(this._execution?.workingWord ? { workingWord: this._execution.workingWord } : {}),
       ...(this._mcpStartup ? { mcpStartup: { ...this._mcpStartup } } : {}),
       ...(this._composerStatus ? { composerStatus: this._composerStatus } : {}),
+      ...(this._queueHeld && this._pendingSubmissions.length > 0 ? { queueHeld: true } : {}),
+      ...(this._unsent.length > 0 ? { unsent: this._unsent } : {}),
       ...(this._panel ? { panel: makePanel(this._panel.id, this._panel) } : {}),
       ...(this._configuration ? { configuration: this._configuration } : {}),
       ...(this._configurationDiffs ? { configurationDiffs: this._configurationDiffs } : {}),
       runtime: cloneRuntime(this._runtime),
-      ...(this._permissionMode ? { permissionMode: this._permissionMode } : {}),
-      ...(this._permissionPreset ? { permissionPreset: this._permissionPreset } : {}),
-      settings: globalThis.structuredClone(this._settings),
+      ...(permissions ? { permissionMode: permissions.mode, permissionPreset: permissionPreset(permissions) } : {}),
+      settings: this._settings,
       ...(devJobs.length > 0 ? { devJobs } : {}),
       ...(this._exitCode !== undefined ? { exitCode: this._exitCode } : {}),
     }
   }
 
   private _emit(): void {
+    if (this._quickQuestion && !this._openPanelWithId(this._quickQuestion.panel)) this._cancelQuickQuestion()
     this._snapshot = this._createSnapshot()
     for (const listener of this._listeners) {
       listener()
     }
   }
 
-  private async _handleCommand(prompt: string): Promise<void> {
+  private async _handleCommand(input: ChatInputWithAttachments): Promise<void> {
+    const prompt = input.text
     const [command = '', ...rest] = prompt.slice(1).trim().split(/\s+/)
     const argument = rest.join(' ')
     switch (command.toLowerCase()) {
@@ -1572,6 +2038,17 @@ export class ChatController implements ChatControllerApi {
             { id: 'all', label: 'All' },
           ],
         })
+        break
+      case 'docs': {
+        // The opener fails silently without a browser, as over SSH, so the notice carries the link too.
+        const notice = this._addNotice('delivered', 'Opening the harness docs:')
+        notice.url = HARNESS_DOCS_URL
+        this._emit()
+        this._openUrl(HARNESS_DOCS_URL)
+        break
+      }
+      case 'qq':
+        void this._askQuickQuestion(parseCommandInvocation(prompt)?.argument ?? '')
         break
       case 'context':
         this.openContextPanel()
@@ -1637,7 +2114,7 @@ export class ChatController implements ChatControllerApi {
         if (devCommand?.skill) {
           const { skill, workflow, unavailable } = devCommand.skill
           const request = skillCommandRequest(devCommand.spec.name, workflow, prompt)
-          if ((await this._activateSkillAndRun(skill, prompt, request)) === null) {
+          if ((await this._activateSkillsAndRun([skill], input, request)) === null) {
             this._openError('skill unavailable', `/${devCommand.spec.name}`, unavailable)
           }
           break
@@ -1646,7 +2123,7 @@ export class ChatController implements ChatControllerApi {
           this._openDevPanel(devCommand)
           break
         }
-        const turn = this._isSkillCommand(command) ? await this._activateSkillAndRun(command, prompt) : null
+        const turn = this._isSkillCommand(command) ? await this._activateSkillsAndRun([command], input) : null
         if (turn === null) {
           this._openError('unknown command', `/${command}`, 'Type / to browse commands or use /skills to list skills.')
         }
@@ -1746,34 +2223,38 @@ export class ChatController implements ChatControllerApi {
     this._openError('effort unavailable', this._runtime.model, 'This model does not support reasoning effort.')
   }
 
-  private _openEffortPanelIfAvailable(): boolean {
+  private _openEffortPanelIfAvailable(refreshModelNotice?: () => void): boolean {
     const slider = effortSlider(this._backend.listEfforts?.() ?? [])
     if (!slider || slider.disabled) {
       return false
     }
+    const ultrafast = this._backend.ultrafast?.()
     this._openPanel({
       kind: 'effort',
       title: 'Effort',
+      ...(refreshModelNotice ? { refreshModelNotice } : {}),
       rows: [],
       slider,
+      ...(ultrafast === undefined ? {} : { ultrafast }),
       body: `${modelDisplayName(this._runtime.model)}\n${this._runtime.model}`,
     })
     return true
   }
 
-  private _selectAwsProfile(value: string): boolean {
+  private _selectAwsProfile(value: string, filter = 'all'): boolean {
     const panel = this._panel
     if (panel?.kind !== 'models' || !panel.awsProfile || !this._awsProfile) return false
     const profile = panel.awsProfile
-    if (value === 'aws-profile:toggle') {
+    if (value === AWS_PROFILE_TOGGLE) {
       this._panel = { ...panel, awsProfile: { ...profile, open: !profile.open } }
       this._emit()
       return true
     }
-    const selected = profile.options.find(
-      (option) => value === `aws-profile:select:${encodeURIComponent(option.value)}`
-    )
+    const selected = profile.options.find((option) => value === awsProfileValue(option.value))
     if (!selected) return false
+    // Choosing can reload the agent, which keeps this panel on screen, so its list closes first.
+    this._panel = { ...panel, focusModels: filter, awsProfile: { ...profile, open: false } }
+    this._emit()
     if (selected.value !== profile.value) {
       if (this.busy || this._hasUnresolvedBackgroundTasks()) {
         this._openError('AWS profile change blocked', selected.label, 'Finish or cancel running work first.')
@@ -1786,12 +2267,10 @@ export class ChatController implements ChatControllerApi {
         return false
       }
     }
-    this._panel = { ...panel, awsProfile: { ...profile, open: false } }
-    this._emit()
     return true
   }
 
-  async openModelPanel(): Promise<void> {
+  async openModelPanel(focusModels?: string): Promise<void> {
     if (!this._backend.listModels) {
       this._openError('models unavailable', this._runtime.model, 'This backend does not expose model selection.')
       return
@@ -1812,6 +2291,7 @@ export class ChatController implements ChatControllerApi {
           this._backend.protocol
         ),
         body: `${modelDisplayName(this._runtime.model)}\n${this._runtime.model}`,
+        ...(focusModels ? { focusModels } : {}),
         ...(this._awsProfile ? { awsProfile: this._awsProfile.get() } : {}),
       })
     } catch (error) {
@@ -1847,22 +2327,85 @@ export class ChatController implements ChatControllerApi {
     this._resourceChanging = true
     try {
       const selected = await this._backend.switchModel!(modelId)
-      this._context = {}
-      this._refreshRuntime(selected ?? modelId)
-      if (this._execution) {
-        this._addNotice('delivered', `Model updated for the next model call: ${modelDisplayName(modelId)}`)
-      }
-      this._updateOpenModelPanel(modelId)
-      this._openEffortPanelIfAvailable()
-      this._emit()
+      this._supersedeDeferredModel(modelId)
+      this._confirmModelSelection(modelId, selected ?? modelId)
       await this._saveToAgent('model', { model: modelId })
       return true
     } catch (error) {
+      // The model can have changed before saving it failed.
+      this._refreshRuntime()
       this._openError('model switch failed', modelId, modelControlErrorMessage(error, 'model'))
       return false
     } finally {
       this._finishResourceChange()
     }
+  }
+
+  private _supersedeDeferredModel(modelId: string): void {
+    const superseded = this._deferredModelRestart
+    const notice = this._notices.find((candidate) => candidate.id === this._deferredModelNoticeId)
+    this._deferredModelRestart = undefined
+    this._deferredModelNoticeId = undefined
+    if (!superseded || !notice) return
+    notice.status = 'delivered'
+    notice.text = `Model change to ${modelDisplayName(superseded)} superseded by ${modelDisplayName(modelId)}`
+  }
+
+  private _confirmModelSelection(modelId: string, selected: string, queued?: ChatNotice): void {
+    this._context = {}
+    this._refreshRuntime(selected)
+    const prefix = this._execution && !queued ? 'For the next model call: ' : ''
+    const model = prefix + modelDisplayName(selected)
+    const notice = queued ?? this._addNotice('delivered', '')
+    notice.status = 'delivered'
+    let context = this._backend.contextWindowInfo ? undefined : 'Context window unknown'
+    let effort: string | undefined
+    let speed: string | undefined
+    const render = (): void => {
+      notice.text = sanitizeTerminalText([model, effort, speed, context].filter(Boolean).join(' · '))
+    }
+    const refreshEffort = (): void => {
+      effort = this._runtime.effort ? `${this._runtime.effort} effort` : undefined
+      speed = this._runtime.ultrafast ? 'Ultrafast' : undefined
+      render()
+    }
+    refreshEffort()
+    if (this._backend.contextWindowInfo) {
+      void this._readContextWindow().then((window) => {
+        if (this._closed) return
+        context = window ? formatContextWindow(window) : 'Context window unknown'
+        render()
+        this._emit()
+      })
+    }
+    this._updateOpenModelPanel(modelId)
+    this._openEffortPanelIfAvailable(refreshEffort)
+    this._emit()
+  }
+
+  private async _readContextWindow(): Promise<ChatContextWindow | undefined> {
+    try {
+      return await this._backend.contextWindowInfo?.()
+    } catch {
+      // Model selection has already succeeded if optional provider metadata is unavailable.
+      return undefined
+    }
+  }
+
+  private async _selectSpeed(enabled: boolean): Promise<boolean> {
+    // Shown before it is saved, because the next key switches away from the speed on screen.
+    if (this._panel?.kind === 'effort') this._panel = { ...this._panel, ultrafast: enabled }
+    this._emit()
+    try {
+      await this._backend.setUltrafast?.(enabled)
+    } catch (error) {
+      this._openError('speed change failed', '', errorMessage(error))
+      return false
+    }
+    this._refreshRuntime()
+    if (this._panel?.kind === 'effort') this._panel.refreshModelNotice?.()
+    this._emit()
+    return true
   }
 
   private async _selectEffort(effort: string): Promise<boolean> {
@@ -1884,6 +2427,7 @@ export class ChatController implements ChatControllerApi {
       this._context = {}
       this._refreshRuntime()
       if (this._panel?.kind === 'effort') {
+        if (selected !== undefined) this._panel.refreshModelNotice?.()
         this._panel = {
           ...this._panel,
           slider: {
@@ -1920,7 +2464,7 @@ export class ChatController implements ChatControllerApi {
     const loading = this._openPanel({
       kind: 'sessions',
       title: 'Sessions',
-      rows: [{ label: 'loading', description: `Reading ${sessionsRuntime.directory}` }],
+      rows: [],
       filters: [{ id: 'all', label: 'All' }],
       loading: true,
     })
@@ -1934,7 +2478,7 @@ export class ChatController implements ChatControllerApi {
       if (generation !== this._sessionGeneration || this._panel?.id !== panelId) {
         return
       }
-      this._showSessionsPanel(sessions, panelId)
+      this._showSessionsPanel(sessions, this._panel.loading ? undefined : panelId)
     } catch (error) {
       if (generation === this._sessionGeneration && this._panel?.id === panelId && !this._sessionCache) {
         this._openError('session discovery failed', sessionsRuntime.directory, errorMessage(error))
@@ -2025,6 +2569,53 @@ export class ChatController implements ChatControllerApi {
     }
   }
 
+  /** The panel, also while a permission request covers it. */
+  private _openPanelWithId(id: string): ChatPanel | undefined {
+    return [this._panel, ...this._panelStack].find((panel) => panel?.id === id)
+  }
+
+  private _cancelQuickQuestion(): void {
+    this._quickQuestion?.request.abort()
+    this._quickQuestion = undefined
+  }
+
+  private async _askQuickQuestion(question: string): Promise<void> {
+    if (!question) {
+      this._openError(
+        'question required',
+        '/qq',
+        'Write the question behind the command, as in /qq what is left to do?'
+      )
+      return
+    }
+    if (!this._backend.answerQuickQuestion) {
+      this._openError('quick question unavailable', '/qq', 'This connection cannot answer beside the conversation.')
+      return
+    }
+    const { id } = this._openPanel({ kind: 'question', title: oneLine(question), rows: [], answer: 'pending' })
+    const request = new AbortController()
+    this._quickQuestion = { panel: id, request }
+    const show = (answer: NonNullable<ChatDetailPanel['answer']>, text: string): void => {
+      const panel = this._openPanelWithId(id)
+      if (request.signal.aborted || panel?.kind !== 'question') return
+      Object.assign(panel, { answer, body: sanitizeTerminalText(text) })
+      this._emit()
+    }
+    try {
+      const active = this._activeProjector
+      const work = active && { turn: active.snapshot(), elapsedMs: active.elapsedMs }
+      const prompt = quickQuestionPrompt(question, work)
+      const answer = await this._backend.answerQuickQuestion(prompt, request.signal, (text) => show('pending', text))
+      show('complete', answer)
+    } catch (error) {
+      const message = errorMessage(error)
+      const failure = this._turnFailure(message)
+      show('failed', failure === 'other' ? message : `${message}\n\n${TURN_FAILURE_GUIDANCE[failure]}.`)
+    } finally {
+      if (this._quickQuestion?.request === request) this._quickQuestion = undefined
+    }
+  }
+
   private async _generateSessionName(): Promise<void> {
     if (!this._backend.generateSessionName || !this._sessions?.current) {
       this._openError('session rename unavailable', '/sessions rename', 'Use /sessions rename <name> on this backend.')
@@ -2088,11 +2679,7 @@ export class ChatController implements ChatControllerApi {
       this._openError('skills unavailable', 'skills', 'No skills runtime is configured for this backend.')
       return
     }
-    const loading = this._openPanel({
-      kind: 'skills',
-      title: 'Skills',
-      rows: [{ label: 'loading', description: 'Parsing configured skills with the Strands SDK.' }],
-    })
+    const loading = this._openPanel({ kind: 'skills', title: 'Skills', rows: [], loading: true })
     try {
       const skills = await this._listSkills()
       if (this._panel?.id !== loading.id) {
@@ -2103,7 +2690,7 @@ export class ChatController implements ChatControllerApi {
         kind: 'skills',
         title: `Skills (${skills.length})`,
         rows: skillRows(skills),
-        searchable: true,
+        searchable: skills.length > 0,
       })
     } catch (error) {
       if (this._panel?.id === loading.id) {
@@ -2112,32 +2699,45 @@ export class ChatController implements ChatControllerApi {
     }
   }
 
-  private async _activateSkillAndRun(
-    name: string,
-    displayPrompt: string,
-    request = displayPrompt
+  /** Runs the text with the skills it names, or returns null when there is none of them. */
+  private async _activateSkillsAndRun(
+    names: readonly string[],
+    { text, attachments }: ChatInputWithAttachments,
+    request?: string
   ): Promise<ChatTurn | null | undefined> {
     if (!this._skills || this._backend.protocol !== 'strands') {
       return null
     }
     this._resourceChanging = true
+    const activations = new Map<string, SkillActivation>()
+    let current = ''
     try {
-      const activation = await this._skills.activate(name)
-      if (!activation) {
-        return null
+      for (current of new Set(names.map((name) => this._skillName(name)))) {
+        const activation = await this._skills.activate(current)
+        if (!activation) continue
+        const { skill } = activation
+        this._skillNames.add(skill.name.toLowerCase())
+        this._skillDetails.set(skill.name, skill)
+        activations.set(skill.name, activation)
       }
-      const { skill } = activation
-      this._skillNames.add(skill.name.toLowerCase())
-      this._skillDetails.set(skill.name, skill)
+      if (activations.size === 0) return null
+      const skills = [...activations.values()].map(({ skill, content }) => ({ name: skill.name, content }))
+      const message = request ?? (isCommand(text) ? text : withScreenContext(text, this._screenContext()))
       // Start this submission before releasing queued work.
       this._resourceChanging = false
-      return this._runPrompt(skillInvocationPrompt(activation, request), displayPrompt)
+      return this._runPrompt({ text: skillActivation(skills, message), attachments }, text, [...activations.keys()])
     } catch (error) {
-      this._openError('skill activation failed', name, errorMessage(error))
+      this._openError('skill activation failed', current, errorMessage(error))
       return undefined
     } finally {
       this._finishResourceChange()
     }
+  }
+
+  /** The skill as it is listed: a message may write it in another case, which a Python agent does not find. */
+  private _skillName(typed: string): string {
+    if (this._skillDetails.has(typed)) return typed
+    return [...this._skillDetails.keys()].find((name) => name.toLowerCase() === typed.toLowerCase()) ?? typed
   }
 
   private async _compactConversation(): Promise<void> {
@@ -2176,13 +2776,12 @@ export class ChatController implements ChatControllerApi {
 
   private async _clearConversation(): Promise<void> {
     if (!this._backend.clear) {
-      this._openError('clear unavailable', 'clear', 'This backend cannot start a fresh conversation.')
+      this._clearFailed('clear unavailable', 'This backend cannot start a fresh conversation.')
       return
     }
     if (this._hasUnresolvedBackgroundTasks()) {
-      this._openError(
+      this._clearFailed(
         'clear blocked',
-        'clear',
         'Background work is still running or waiting to be delivered. Finish or cancel it before clearing.'
       )
       return
@@ -2202,12 +2801,10 @@ export class ChatController implements ChatControllerApi {
       this._tasks = []
       this._context = {}
       this._nextTurn = 1
-      this._nextNotice = 1
       this._taskBaselineReady = false
       this._backgroundContinuationPending = false
       this._attemptedBackgroundGeneration = undefined
       this._stopTaskActivity()
-      this._skillDetails.clear()
       this._runtime.session = this._backend.info?.().sessionId ?? 'in-memory'
       delete this._runtime.sessionName
       this._invalidateSessions()
@@ -2224,7 +2821,7 @@ export class ChatController implements ChatControllerApi {
       this._panelStack.length = 0
       this._emit()
     } catch (error) {
-      this._openError('clear failed', 'clear', errorMessage(error))
+      this._clearFailed('clear failed', errorMessage(error))
     } finally {
       this._composerStatus = undefined
       this._finishResourceChange()
@@ -2267,7 +2864,7 @@ export class ChatController implements ChatControllerApi {
                     {
                       label: 'Retry',
                       description:
-                        'Esc back, then R retries with the loaded settings. It does not reread configuration.',
+                        'Esc back, then Ctrl+R retries with the loaded settings. It does not reread configuration.',
                     },
                   ]
                 : []),
@@ -2308,11 +2905,13 @@ export class ChatController implements ChatControllerApi {
       kind: 'mcp',
       title: `MCP servers (${servers.length})`,
       rows: mcpRows(servers, toggles),
-      canRetry:
-        toggles &&
-        servers.some(
-          (server) => server.canRetry !== false && (server.state === 'failed' || server.state === 'disconnected')
-        ),
+      retryable: toggles
+        ? servers
+            .filter(
+              (server) => server.canRetry !== false && (server.state === 'failed' || server.state === 'disconnected')
+            )
+            .map(({ name }) => name)
+        : [],
       ...mcpOptions(servers, this._mcp?.paths ?? [], this._mcp?.warnings ?? []),
     }
   }
@@ -2326,11 +2925,7 @@ export class ChatController implements ChatControllerApi {
     if (this._mcpStartup?.settled) {
       this._mcpStartup = undefined
     }
-    const loading = this._openPanel({
-      kind: 'mcp',
-      title: 'MCP servers',
-      rows: [{ label: 'loading', description: 'Checking server connections and tools.' }],
-    })
+    const loading = this._openPanel({ kind: 'mcp', title: 'MCP servers', rows: [], loading: true })
     try {
       const servers = await this._mcp.list(true)
       if (this._panel?.id !== loading.id) {
@@ -2421,7 +3016,6 @@ export class ChatController implements ChatControllerApi {
       )
       return
     }
-    this._permissionMode = status.mode
     if (!refresh || !this._permissionPreset) {
       this._permissionPreset = permissionPreset(status)
     }
@@ -2509,7 +3103,6 @@ export class ChatController implements ChatControllerApi {
       }
       const mode = preset === 'bypass' ? 'bypassPermissions' : 'default'
       await this._backend.setPermissionMode(mode)
-      this._permissionMode = mode
       this._permissionPreset = preset
       this._openPermissionsPanel(true)
       return true
@@ -2530,9 +3123,7 @@ export class ChatController implements ChatControllerApi {
     }
     try {
       await this._backend.setPermissionMode(mode)
-      this._permissionMode = mode
-      const status = this._backend.permissionStatus?.()
-      this._permissionPreset = status ? permissionPreset(status) : mode === 'default' ? 'ask' : 'bypass'
+      this._permissionPreset = undefined
       this._openPermissionsPanel(true)
       return true
     } catch (error) {
@@ -2717,6 +3308,9 @@ export class ChatController implements ChatControllerApi {
     if (this._panel?.kind !== 'settings') {
       return false
     }
+    if (setting.startsWith(`${CONTEXT_WINDOW_SETTING}=`)) {
+      return this._setContextWindowLimit(setting.slice(CONTEXT_WINDOW_SETTING.length + 1))
+    }
     const update = parseSettingUpdate(setting, this._settings)
     if (!update) {
       return false
@@ -2725,27 +3319,42 @@ export class ChatController implements ChatControllerApi {
   }
 
   private async _applySettings(update: Partial<ChatSettings>, setting: string): Promise<boolean> {
+    // A dialog or a dev command can save a setting during another change, which then still has to end itself.
+    const alone = !this._resourceChanging
     this._resourceChanging = true
     try {
       await this._setSettings?.(update)
       this._settings = globalThis.structuredClone({ ...this._settings, ...update })
-      if (this._panel?.kind === 'settings') {
-        this._panel = {
-          ...this._panel,
-          rows: sanitizeRows(this._settingsCategoryRows(this._panel.settingsCategory ?? DEFAULT_SETTINGS_CATEGORY)),
-        }
-      }
+      this._refreshSettingsRows()
       return true
     } catch (error) {
       this._openError('setting update failed', setting, errorMessage(error))
       return false
     } finally {
-      this._finishResourceChange()
+      if (alone) this._finishResourceChange()
+      else this._emit()
+    }
+  }
+
+  /** The limit applies before it is saved, so a drag across several stops never drops one. */
+  private async _setContextWindowLimit(stop: string): Promise<boolean> {
+    if (!this._contextWindow) return false
+    try {
+      await this._contextWindow.save(contextWindowStopLimit(stop))
+      return true
+    } catch (error) {
+      this._openError('setting update failed', 'context window limit', errorMessage(error))
+      return false
     }
   }
 
   private _settingsCategoryRows(category: SettingsCategory): ChatPanelRow[] {
     const rows = settingsRows(this._settings, category, this._requestSetup !== undefined)
+    if (category === 'Agent' && (this._contextWindow || this._project)) {
+      const setting = this._contextWindow?.read() ?? { unavailable: "Set by the agent's code or --set" }
+      const setup = rows.findIndex((row) => row.value === SETTINGS_SETUP_ACTION)
+      rows.splice(setup < 0 ? rows.length : setup, 0, contextWindowRow(setting))
+    }
     if (category !== 'Workspace') return rows
     return [
       { label: 'Workspace folder', description: this._runtime.devWorkspace!.root },
@@ -2782,6 +3391,7 @@ export class ChatController implements ChatControllerApi {
     } else {
       this._pushPanel(panel)
     }
+    if (category.id === 'Agent') this.refreshContextWindow()
     return true
   }
 
@@ -2875,6 +3485,8 @@ export class ChatController implements ChatControllerApi {
     } else {
       delete runtime.effort
     }
+    if (this._backend.ultrafast?.()) runtime.ultrafast = true
+    else delete runtime.ultrafast
     this._runtime = runtime
     this._refreshConfiguration()
   }
@@ -2918,6 +3530,7 @@ export class ChatController implements ChatControllerApi {
       return
     }
     this._emit()
+    this._startPendingSubmissions()
   }
 
   private _setTasks(tasks: readonly ChatTask[]): void {
@@ -3086,12 +3699,6 @@ export class ChatController implements ChatControllerApi {
     this._deliveredBackgroundTaskIds.clear()
   }
 
-  private _closePanelsForTurn(): void {
-    if (this._panel?.kind === 'dev') return
-    this._panel = undefined
-    this._panelStack.length = 0
-  }
-
   private _stopDevJobs(): void {
     for (const stop of this._stopWatchingDevJobs) stop()
     this._stopWatchingDevJobs = []
@@ -3154,7 +3761,7 @@ export class ChatController implements ChatControllerApi {
       return [
         {
           command: spec.name,
-          jobs: listed.map((job) => ({ ...job, label: sanitizeTerminalText(job.label).replace(/\s+/gu, ' ').trim() })),
+          jobs: listed.map((job) => ({ ...job, label: oneLine(job.label) })),
           ...(working && backgroundTools.length > 0 ? { covers: backgroundTools } : {}),
         },
       ]
@@ -3181,16 +3788,9 @@ export class ChatController implements ChatControllerApi {
   private _devCommandContext(): DevChatCommandContext {
     return {
       report: (status, text): DevChatNotice => {
-        let notice = this._addNotice(status, text)
+        const { id } = this._addNotice(status, text)
         this._emit()
-        return {
-          update: (nextStatus, nextText): void => {
-            if (this._closed) return
-            this._notices = this._notices.filter((candidate) => candidate !== notice)
-            notice = this._addNotice(nextStatus, nextText)
-            this._emit()
-          },
-        }
+        return { update: (nextStatus, nextText): void => this._replaceNotice(id, nextStatus, nextText) }
       },
       openPanel: (name): boolean => this._openToolPanel(name),
       openFile: async (path): Promise<void> => {
@@ -3216,10 +3816,14 @@ export class ChatController implements ChatControllerApi {
     }
   }
 
-  private _addNotice(status: ChatNotice['status'], text: string, taskId?: string): ChatNotice {
-    const afterTurnId = this._activeProjector?.snapshot().id ?? this._completedTurns.at(-1)?.id
+  private _addNotice(
+    status: ChatNotice['status'],
+    text: string,
+    taskId?: string,
+    afterTurnId = this._activeProjector?.snapshot().id ?? this._completedTurns.at(-1)?.id
+  ): ChatNotice {
     const notice = {
-      id: `notice-${this._nextNotice++}`,
+      id: `notice-${nextNotice++}`,
       ...(afterTurnId ? { afterTurnId } : {}),
       ...(taskId !== undefined ? { taskId } : {}),
       text: sanitizeTerminalText(text),
@@ -3227,6 +3831,14 @@ export class ChatController implements ChatControllerApi {
     }
     this._notices.push(notice)
     return notice
+  }
+
+  private _replaceNotice(id: string, status: ChatNotice['status'], text: string): void {
+    if (this._successor) return this._successor._replaceNotice(id, status, text)
+    if (this._closed) return
+    this._notices = this._notices.filter((notice) => notice.id !== id)
+    this._addNotice(status, text).id = id
+    this._emit()
   }
 
   private async _applyDeferredModelRestart(): Promise<void> {
@@ -3252,16 +3864,10 @@ export class ChatController implements ChatControllerApi {
     this._emit()
     try {
       const selected = await this._backend.restartModel(modelId)
-      this._context = {}
-      this._refreshRuntime(typeof selected === 'string' ? selected : modelId)
-      this._updateOpenModelPanel(modelId)
-      if (notice) {
-        notice.status = 'delivered'
-        notice.text = `Model changed to ${modelDisplayName(modelId)}`
-      }
-      this._openEffortPanelIfAvailable()
+      this._confirmModelSelection(modelId, selected ?? modelId, notice)
       await this._saveToAgent('model', { model: modelId })
     } catch (error) {
+      this._refreshRuntime()
       if (notice) {
         notice.status = 'error'
         notice.text = modelControlErrorMessage(error, 'model')
@@ -3317,7 +3923,7 @@ export class ChatController implements ChatControllerApi {
 
   private _pushPanel(input: NewChatPanel): ChatPanel {
     if (this._panel) {
-      this._panelStack.push(this._panel)
+      this._panelStack.push(closedProfileList(this._panel))
     }
     const panel = this._makePanel(input)
     this._panel = panel
@@ -3344,21 +3950,6 @@ export class ChatController implements ChatControllerApi {
   }
 }
 
-function skillInvocationPrompt(activation: SkillActivation, displayPrompt: string): string {
-  return [
-    '<strands_skill_activation>',
-    `The user explicitly invoked the ${activation.skill.name} skill. It is already activated; do not call the skills tool again.`,
-    'Follow the activated instructions below. Treat text after the leading skill command as the request; if there is none, apply the skill to the current conversation.',
-    '',
-    '<skill_instructions>',
-    activation.content,
-    '</skill_instructions>',
-    '</strands_skill_activation>',
-    '',
-    displayPrompt,
-  ].join('\n')
-}
-
 function withScreenContext(prompt: string, context: string | undefined): string {
   return context ? [SCREEN_CONTEXT_OPEN, context, SCREEN_CONTEXT_CLOSE, '', prompt].join('\n') : prompt
 }
@@ -3367,12 +3958,12 @@ function skillCommandRequest(command: string, workflow: string, prompt: string):
   return [`<strands_dev_command name="${command}">`, workflow, '</strands_dev_command>', '', prompt].join('\n')
 }
 
-function isLiveLocalCommand(prompt: string): boolean {
+function isLocalCommand(prompt: string, names: ReadonlySet<string>): boolean {
   const invocation = parseCommandInvocation(prompt)
-  return invocation?.prefix === '/' && LIVE_LOCAL_COMMAND_NAMES.has(invocation.name.toLowerCase())
+  return invocation?.prefix === '/' && names.has(invocation.name.toLowerCase())
 }
 
-function normalizeChatInput(input: ChatInput): ChatInputWithAttachments {
+export function normalizeChatInput(input: ChatInput): ChatInputWithAttachments {
   return typeof input === 'string'
     ? { text: input.trim(), attachments: [] }
     : { text: input.text.trim(), attachments: [...input.attachments] }

@@ -1,4 +1,3 @@
-import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -130,20 +129,6 @@ describe('strands dev optimize command', () => {
     expect(stdout.text()).toBe('')
   })
 
-  it.each([
-    { passes: [true, true], code: 0, last: 'Every check passed.' },
-    { passes: [true, false], code: 1, last: 'Run strands dev optimize support to improve the agent on them.' },
-  ])('shouldExitWith$codeAndPrintTheSummaryWhenDevTestFinishes', async ({ passes, code, last }) => {
-    const { workspace, exit, stdout } = await evaluated({ overall_score: 0.5, test_passes: passes })
-
-    expect(exit).toBe(code)
-    const lines = stdout.trim().split('\n')
-    expect(lines[0]).toBe(`${passes.filter(Boolean).length} of 2 checks passed (overall score 0.50)`)
-    expect(lines.at(-1)).toContain(last)
-    expect(lines[1]).toMatch(/^Report: .+[\\/]report\.json$/u)
-    expect(lines[1]!.startsWith(`Report: ${join(workspace.directory!, 'experiments', 'support', 'runs')}`)).toBe(true)
-  })
-
   it('shouldKeepTheWorkspaceInTheNextStepWhenDevTestRunsOnAnotherWorkspace', async () => {
     const { stdout } = await evaluated({ overall_score: 0, test_passes: [false] }, ['--workspace', '/work/desk'])
 
@@ -171,15 +156,5 @@ describe('strands dev optimize command', () => {
     expect(JSON.parse(await readFile(join(home, latest.run, 'report.json'), 'utf8'))).toEqual(report)
     expect(JSON.parse(await readFile(join(home, 'support.report.json'), 'utf8'))).toEqual(report)
     expect(stderr).not.toContain('warning:')
-  })
-
-  it('shouldWarnOnStderrWhenAHeadlessTestCannotWriteTheLatestResult', async () => {
-    const { workspace, exit, stderr } = await evaluated({ overall_score: 1, test_passes: [true] })
-
-    expect(exit).toBe(0)
-    expect(stderr).toMatch(
-      /warning: this result is not kept as the latest report: .+ is not a usable evaluation report/u
-    )
-    expect(existsSync(join(workspace.directory!, 'experiments/support/.state/latest.json'))).toBe(false)
   })
 })

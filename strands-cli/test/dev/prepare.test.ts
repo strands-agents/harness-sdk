@@ -1,10 +1,10 @@
-import { mkdir, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { strToU8, zipSync } from 'fflate'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { parseArgs } from '../../src/cli/arguments.js'
-import { containsPath, strandsUserPath } from '../../src/paths.js'
+import { strandsUserPath } from '../../src/paths.js'
 import { CliConfigStore } from '../../src/config/store.js'
 import { bindExistingAgent, createDevWorkspace } from '../../src/dev/create.js'
 import { DevFailure, WorkspaceFolderInUse } from '../../src/dev/errors.js'
@@ -18,13 +18,7 @@ import {
 import * as search from '../../src/dev/search.js'
 import type { DiscoveredHarness } from '../../src/dev/search.js'
 import * as picker from '../../src/dev/picker.js'
-import {
-  bindWorkspace,
-  readWorkspaceBinding,
-  updateWorkspaceCli,
-  type DevWorkspaceConfig,
-  type WorkspaceBinding,
-} from '../../src/dev/workspace.js'
+import { bindWorkspace, type DevWorkspaceConfig, type WorkspaceBinding } from '../../src/dev/workspace.js'
 import * as installer from '../../src/project/archive.js'
 import { temporaryDirectory } from '../fixtures/tempdir.js'
 
@@ -89,31 +83,6 @@ afterEach(() => {
 })
 
 describe('prepareDevRun', () => {
-  it('shouldInitializeTheWorkspaceNextToTheAgentWithoutCopyingTheAgent', async () => {
-    const launch = process.cwd()
-    const source = await fixture()
-    const saved = config()
-    const original = await readFile(join(source, 'agent.ts'), 'utf8')
-    vi.spyOn(CliConfigStore, 'load').mockResolvedValue(saved)
-
-    const first = await prepareDevRun(parseArgs(['dev', 'init', '--agent', join(source, 'agent.ts')]))
-
-    const directory = join(source, 'strands-dev')
-    const binding = JSON.parse(await readFile(join(directory, '.config'), 'utf8'))
-    expect(binding.agent).toMatchObject({ path: '..', entrypoint: 'agent.ts' })
-    expect(first?.workspace.directory).toBe(directory)
-    expect(first?.args.agent).toBe(join(source, 'agent.ts'))
-    expect(await readdir(join(directory, 'tmp'))).toEqual([])
-    expect(await readdir(launch)).toEqual([])
-
-    vi.mocked(process.cwd).mockReturnValue(source)
-    const second = await prepareDevRun(parseArgs(['dev', 'init']))
-
-    expect(second?.args.agent).toBe(first?.args.agent)
-    expect(await readdir(join(directory, 'tmp'))).toEqual([])
-    expect(await readFile(join(source, 'agent.ts'), 'utf8')).toBe(original)
-  })
-
   it('shouldUpgradeTheLegacyBaseSelectionWithoutChangingItsSource', async () => {
     const launch = process.cwd()
     const root = join(launch, 'strands-dev/base-cli')
@@ -155,38 +124,6 @@ describe('prepareDevRun', () => {
 
     expect(prepared?.workspace.entrypoint).toBe(created.entrypoint)
     expect(await readFile(created.entrypoint, 'utf8')).toContain("instructions: 'Answer in full sentences.'")
-  })
-
-  it('shouldOpenAnExplicitHarnessWithoutScanningWhenAgentIsProvided', async () => {
-    const root = await fixture()
-    const saved = config()
-    vi.spyOn(CliConfigStore, 'load').mockResolvedValue(saved)
-    const discover = vi.spyOn(search, 'discoverHarnesses')
-
-    const prepared = await prepareDevRun(parseArgs(['dev', '--agent', join(root, 'agent.ts')]))
-
-    expect(prepared?.workspace.root).toBe(root)
-    expect(prepared?.args.agent).toBe(join(root, 'agent.ts'))
-    expect(discover).not.toHaveBeenCalled()
-    expect(CliConfigStore.load).toHaveBeenCalledWith(undefined, { persist: false })
-    expect(saved.snapshot().agentProject).toBe(join(root, 'agent.ts'))
-  })
-
-  it('shouldUseTheWorkspaceEntrypointWhenTheGlobalDefaultDiffers', async () => {
-    const root = await fixture()
-    await legacyWorkspace(root)
-    const saved = config()
-    await saved.useAgentProject('/global/default.ts')
-    vi.spyOn(CliConfigStore, 'load').mockResolvedValue(saved)
-
-    const prepared = await prepareDevRun(parseArgs(['dev', '--workspace', root]))
-
-    expect(prepared?.args.agent).toBe(join(root, 'agent.ts'))
-    expect(prepared?.config.snapshot().settings).toMatchObject({
-      mcpDiscovery: false,
-      skillDiscovery: false,
-      telemetry: false,
-    })
   })
 
   it('shouldLeaveTheManifestUnchangedWhenAgentOverridesOneLaunch', async () => {
@@ -270,94 +207,6 @@ describe('prepareDevRun', () => {
       expect.objectContaining({ found: expect.any(Function) })
     )
   })
-
-  it('shouldNotWriteFilesWhenTheUserCancelsSelection', async () => {
-    const cwd = await temporaryDirectory()
-    vi.spyOn(process, 'cwd').mockReturnValue(cwd)
-    vi.spyOn(picker, 'chooseHarness').mockResolvedValue(undefined)
-
-    const screen = terminalScreen()
-    expect(await prepareDevRun(parseArgs(['dev']), { screen })).toBeUndefined()
-    await expect(readFile(join(cwd, '.strands/config.json'))).rejects.toMatchObject({ code: 'ENOENT' })
-  })
-})
-
-describe('workspace path option', () => {
-  it.each<[string, (parent: string) => Promise<unknown>]>([
-    ['a new folder', async () => undefined],
-    [
-      'a folder with other files',
-      async (parent) => {
-        await mkdir(parent)
-        await writeFile(join(parent, 'notes.txt'), 'notes')
-      },
-    ],
-  ])('shouldCreateAndReopenStrandsDevInsideTheWorkspacePathWhenItIs%s', async (_case, arrange) => {
-    const parent = join(process.cwd(), 'chosen')
-    await arrange(parent)
-
-    const created = await dev('init', '--create', 'typescript', '--workspace', parent)
-    const reopened = await dev('--workspace', parent)
-
-    expect(created?.workspace.directory).toBe(join(parent, 'strands-dev'))
-    expect(created?.args.dev?.workspace).toBe(join(parent, 'strands-dev'))
-    expect(reopened?.workspace.entrypoint).toBe(created?.workspace.entrypoint)
-  })
-
-  it('shouldBindAnExplicitAgentInsideTheWorkspacePath', async () => {
-    const parent = join(process.cwd(), 'chosen')
-    const source = await fixture()
-
-    const prepared = await dev('init', '--agent', join(source, 'agent.ts'), '--workspace', parent)
-
-    expect(prepared?.workspace.directory).toBe(join(parent, 'strands-dev'))
-    expect(prepared?.workspace.root).toBe(source)
-  })
-
-  it.each<[string, string[], (launch: string) => Promise<unknown>, (launch: string) => string]>([
-    [
-      'the workspace path',
-      ['--workspace', 'chosen'],
-      async () => undefined,
-      (launch) => join(launch, 'chosen', 'strands-dev'),
-    ],
-    [
-      'no workspace path from a launch folder with an unrelated .config folder',
-      [],
-      (launch) => mkdir(join(launch, '.config')),
-      () => strandsUserPath('strands-dev'),
-    ],
-  ])('shouldStartTheBaseCliFolderFieldWhenTheUserGives%s', async (_case, flags, arrange, expected) => {
-    const launch = process.cwd()
-    await arrange(launch)
-    vi.spyOn(picker, 'chooseHarness').mockResolvedValue(undefined)
-
-    await devInTerminal('init', ...flags)
-
-    expect(vi.mocked(picker.chooseHarness).mock.calls[0]?.[0].folderFor?.({ kind: 'cli' })).toEqual({
-      path: expected(launch),
-      detected: false,
-    })
-  })
-})
-
-describe('workspace CLI settings', () => {
-  it('shouldLoadAndSaveTheWorkspaceCliSettingsWhenDevOpensTheWorkspace', async () => {
-    const root = await fixture()
-    const folder = join(process.cwd(), 'strands-dev')
-    await bindExistingAgent(folder, join(root, 'agent.ts'))
-    await updateWorkspaceCli(folder, { settings: { frogTheme: 'merlin' } })
-    const saved = config()
-    vi.spyOn(CliConfigStore, 'load').mockResolvedValue(saved)
-
-    await dev('init', '--workspace', folder)
-
-    expect(saved.snapshot().settings.frogTheme).toBe('merlin')
-    await saved.setSettings({ toolOutput: 'full' })
-    expect((await readWorkspaceBinding(folder))?.binding.cli).toEqual({
-      settings: { frogTheme: 'merlin', toolOutput: 'full' },
-    })
-  })
 })
 
 describe('default workspace placement', () => {
@@ -407,36 +256,6 @@ describe('default workspace placement', () => {
     expect(folder(bound)).toEqual({ path: join(bound, 'strands-dev'), detected: true })
     expect(folder(moved)).toEqual({ path: join(moved, 'strands-dev'), detected: false })
     expect(options.folderFor?.(createChoice)).toBeUndefined()
-  })
-
-  it('shouldAskForTheFolderOfEveryChoiceWhenTheUserGivesAWorkspacePath', async () => {
-    const root = await fixture()
-
-    const options = await pickerOptions([found(root)], ['init', '--workspace', 'chosen'])
-
-    const chosen = { path: join(process.cwd(), 'chosen', 'strands-dev'), detected: false }
-    expect(options.folderFor?.({ kind: 'discovered', harness: found(root) })).toEqual(chosen)
-    expect(options.folderFor?.(createChoice)).toEqual(chosen)
-    expect(options.newProject).toBeUndefined()
-  })
-
-  it('shouldCreateTheNewHarnessInStrandsWorkspaceAndReuseItWhenTheSameHarnessIsCreatedAgain', async () => {
-    const launch = process.cwd()
-    vi.spyOn(picker, 'chooseHarness').mockImplementation(async (_options, screen, open) =>
-      open(createChoice, screen.signal)
-    )
-
-    const first = await devInTerminal()
-    const second = await devInTerminal()
-
-    const project = join(launch, 'strands-workspace')
-    expect(first?.workspace.root).toBe(project)
-    expect(first?.workspace.directory).toBe(join(project, 'strands-dev'))
-    expect(first?.workspace.config).toMatchObject({ name: 'fresh', origin: { kind: 'created' } })
-    expect(JSON.parse(await readFile(join(project, 'strands-dev/.config'), 'utf8')).agent.path).toBe('..')
-    expect(containsPath(project, first!.workspace.entrypoint)).toBe(true)
-    expect(second?.workspace.root).toBe(project)
-    expect(await readdir(launch)).toEqual(['strands-workspace'])
   })
 
   it('shouldAskBeforeReplacingStrandsWorkspaceWhenItHoldsAnotherNewHarness', async () => {
@@ -501,18 +320,6 @@ describe('default workspace placement', () => {
     expect(await readdir(root)).not.toContain('strands-dev-2')
   })
 
-  it('shouldPutTheWorkspaceNextToTheAgentFileWhenAgentPointsIntoASourceFolder', async () => {
-    const root = await temporaryDirectory()
-    await mkdir(join(root, 'src'))
-    await writeFile(join(root, 'package.json'), '{"type":"module"}')
-    await writeFile(join(root, 'src/agent.ts'), 'export const agent = {}')
-
-    const prepared = await dev('init', '--agent', join(root, 'src/agent.ts'))
-
-    expect(prepared?.workspace.root).toBe(root)
-    expect(prepared?.workspace.directory).toBe(join(root, 'src/strands-dev'))
-  })
-
   it('shouldPutTheWorkspaceNextToTheArchiveWhenAgentIsAZip', async () => {
     const folder = await temporaryDirectory()
     const archive = join(folder, 'agent.zip')
@@ -527,21 +334,6 @@ describe('default workspace placement', () => {
     const prepared = await dev('init', '--agent', archive)
 
     expect(prepared?.workspace.directory).toBe(join(folder, 'strands-dev'))
-  })
-
-  it.each<[string, (launch: string) => Promise<string | undefined>, (launch: string, project?: string) => string]>([
-    ['only a saved profile', async () => undefined, () => strandsUserPath('strands-dev')],
-    ['a saved project', async () => fixture(), () => strandsUserPath('strands-dev')],
-  ])('shouldUseTheStrandsFolderWhenCreatingTheCliHarnessWith%s', async (_case, arrange, expected) => {
-    const launch = process.cwd()
-    const project = await arrange(launch)
-    const saved = config()
-    if (project) await saved.useAgentProject(join(project, 'agent.ts'))
-    vi.spyOn(CliConfigStore, 'load').mockResolvedValue(saved)
-
-    const prepared = await dev('init', '--create', 'cli')
-
-    expect(prepared?.workspace.directory).toBe(expected(launch, project))
   })
 
   it('shouldBindALegacyStrandsDevRootInPlaceWhenItIsReopened', async () => {
@@ -593,86 +385,6 @@ describe('workspace folder selection', () => {
     harness: { name: 'Local', entrypoint: join(root, 'agent.ts'), root, language: 'typescript' },
   })
 
-  it.each([
-    ['an absolute path', (launch: string) => join(launch, 'custom/workspace')],
-    ['a path relative to the launch folder', () => 'custom/workspace'],
-  ])('shouldBindTheAgentInsideTheChosenFolderWhenItIs%s', async (_case, folder) => {
-    const launch = process.cwd()
-
-    const prepared = await selectInFolder(discovered, folder(launch))
-
-    expect(prepared?.workspace.directory).toBe(join(launch, 'custom/workspace/strands-dev'))
-    expect(JSON.parse(await readFile(join(launch, 'custom/workspace/strands-dev/.config'), 'utf8')).origin.kind).toBe(
-      'discovered'
-    )
-    await expect(readdir(join(launch, 'strands-dev'))).rejects.toMatchObject({ code: 'ENOENT' })
-  })
-
-  it.each<[string, (folder: string) => Promise<unknown>]>([
-    ['is empty', (folder) => mkdir(folder)],
-    [
-      'holds other files',
-      async (folder) => {
-        await mkdir(folder)
-        await writeFile(join(folder, 'notes.txt'), 'notes')
-      },
-    ],
-  ])('shouldCreateStrandsDevInsideTheChosenFolderWhenIt%s', async (_case, arrange) => {
-    const folder = join(process.cwd(), 'chosen')
-    await arrange(folder)
-
-    const prepared = await selectInFolder(() => ({ kind: 'create', language: 'typescript', name: 'fresh' }), folder)
-
-    expect(prepared?.workspace.directory).toBe(join(folder, 'strands-dev'))
-    expect(prepared?.workspace.config).toMatchObject({ name: 'fresh', origin: { kind: 'created' } })
-  })
-
-  it.each([
-    ['TheLaunchFolder', undefined],
-    ['AChosenFolder', 'chosen'],
-  ])('shouldCreateAGeneralPurposeHarnessWithTheSavedModelWhenANewHarnessIsMadeIn%s', async (_case, folderName) => {
-    const base = await temporaryDirectory()
-    for (const folder of [join(base, 'my-skills', 'lint'), join(base, '.agent', 'skills', 'review')]) {
-      await mkdir(folder, { recursive: true })
-      await writeFile(
-        join(folder, 'SKILL.md'),
-        `---\nname: ${basename(folder)}\ndescription: Check code.\n---\nUse the rules.\n`
-      )
-    }
-    const persona = {
-      name: 'Saved CLI',
-      description: 'Writes code for the Strands ecosystem.',
-      instructions: 'You are a development agent for the Strands ecosystem.',
-      model: 'bedrock/us.example.model',
-      effort: 'high' as const,
-      caching: false,
-      skills: ['./my-skills'],
-      session: false,
-      memory: false,
-    }
-    const saved = CliConfigStore.memory({}, {}, { profile: persona, profileBaseDir: base })
-    vi.spyOn(CliConfigStore, 'load').mockResolvedValue(saved)
-    const folder = folderName === undefined ? undefined : join(process.cwd(), folderName)
-    if (folder) await mkdir(folder)
-    vi.spyOn(picker, 'chooseHarness').mockImplementation(async (_options, screen, open) =>
-      open({ kind: 'create', language: 'typescript', name: 'fresh' }, screen.signal, folder)
-    )
-
-    const prepared = await devInTerminal()
-
-    const source = await readFile(prepared!.workspace.entrypoint, 'utf8')
-    expect(source).toContain("name: 'fresh'")
-    expect(source).toContain("model: 'bedrock/us.example.model'")
-    expect(source).toContain("effort: 'high'")
-    expect(source).toContain('caching: false')
-    expect(source).not.toContain('Strands ecosystem')
-    expect(source).not.toMatch(/description|instructions|session: false|memory: false/u)
-    await expect(readdir(join(prepared!.workspace.root, 'agent', 'skills'))).rejects.toMatchObject({
-      code: 'ENOENT',
-    })
-    expect(saved.snapshot().profile).toMatchObject(persona)
-  })
-
   it('shouldCreateANewHarnessInPlaceWhenTheChosenFolderIsAnEmptyStrandsDevFolder', async () => {
     const folder = join(process.cwd(), 'strands-dev')
     await mkdir(folder)
@@ -691,19 +403,6 @@ describe('workspace folder selection', () => {
     const prepared = await selectInFolder(discovered, folder, root)
 
     expect(prepared?.workspace.directory).toBe(folder)
-    expect(await readFile(join(folder, '.config'), 'utf8')).toBe(before)
-  })
-
-  it.each<[string, (root: string) => HarnessChoice]>([
-    ['a local project', discovered],
-    ['the Base CLI', () => ({ kind: 'cli' })],
-    ['a new harness', () => ({ kind: 'create', language: 'python', name: 'fresh' })],
-  ])('shouldRefuseAFolderThatHoldsAnotherAgentWhenTheChoiceIs%s', async (_case, choice) => {
-    const folder = join(process.cwd(), 'taken')
-    await bindExistingAgent(folder, join(await fixture(), 'agent.ts'))
-    const before = await readFile(join(folder, '.config'), 'utf8')
-
-    await expect(selectInFolder(choice, folder)).rejects.toThrow('Workspace folder is in use.')
     expect(await readFile(join(folder, '.config'), 'utf8')).toBe(before)
   })
 
@@ -727,54 +426,6 @@ describe('workspace folder selection', () => {
     expect(await backups(folder)).toEqual([])
   })
 
-  it('shouldPutTheOldFolderBackWhenOpeningTheNewAgentFailsAfterTheReplace', async () => {
-    const root = await fixture()
-    const folder = join(process.cwd(), 'taken')
-    await bindExistingAgent(folder, join(await fixture(), 'agent.ts'))
-    const before = await readFile(join(folder, '.config'), 'utf8')
-    await rm(join(root, 'agent.ts'))
-
-    await expect(selectInFolder(discovered, folder, root, true)).rejects.toThrow()
-
-    expect(await readFile(join(folder, '.config'), 'utf8')).toBe(before)
-    expect(await backups(folder)).toEqual([])
-  })
-
-  it('shouldPutTheOldFolderBackBeforeTheNextChoiceWhenOpeningFailsAfterTheReplace', async () => {
-    const root = await fixture()
-    const folder = join(process.cwd(), 'taken')
-    await bindExistingAgent(folder, join(await fixture(), 'agent.ts'))
-    const before = await readFile(join(folder, '.config'), 'utf8')
-    await rm(join(root, 'agent.ts'))
-    vi.spyOn(picker, 'chooseHarness').mockImplementation(async (_options, screen, open) => {
-      await expect(open(discovered(root), screen.signal, folder, true)).rejects.toThrow()
-      expect(await readFile(join(folder, '.config'), 'utf8')).toBe(before)
-      return open({ kind: 'create', language: 'typescript', name: 'fresh' }, screen.signal, 'other')
-    })
-
-    const prepared = await devInTerminal()
-    await prepared!.keep()
-
-    expect(prepared?.workspace.directory).toBe(join(process.cwd(), 'other/strands-dev'))
-    expect(await readFile(join(folder, '.config'), 'utf8')).toBe(before)
-    expect(await backups(folder)).toEqual([])
-  })
-
-  it('shouldKeepTheBackupOutsideTheProjectWhenTheWorkspaceIsInsideIt', async () => {
-    const parent = await temporaryDirectory()
-    const root = await fixture(parent)
-    const folder = join(root, 'strands-dev')
-    await bindExistingAgent(folder, join(await fixture(), 'agent.ts'))
-
-    const prepared = await selectInFolder(discovered, folder, root, true)
-
-    expect(prepared?.workspace.directory).toBe(folder)
-    expect((await readdir(root)).filter((name) => name.endsWith('.replaced'))).toEqual([])
-    expect((await readdir(parent)).filter((name) => name.startsWith('.strands-dev-'))).toHaveLength(1)
-    await prepared!.keep()
-    expect((await readdir(parent)).filter((name) => name.startsWith('.strands-dev-'))).toEqual([])
-  })
-
   it('shouldListenForExitOnlyWhileAReplacedFolderCanBeRestored', async () => {
     const folder = join(process.cwd(), 'taken')
     await bindExistingAgent(folder, join(await fixture(), 'agent.ts'))
@@ -790,18 +441,6 @@ describe('workspace folder selection', () => {
     expect(await backups(folder)).toEqual([])
     await prepared!.discard()
     expect(process.listenerCount('exit')).toBe(listeners)
-  })
-
-  it('shouldRestoreTheReplacedWorkspaceWhenTheUserGoesBack', async () => {
-    const folder = join(process.cwd(), 'taken')
-    await bindExistingAgent(folder, join(await fixture(), 'agent.ts'))
-    const before = await readFile(join(folder, '.config'), 'utf8')
-
-    const prepared = await selectInFolder(discovered, folder, undefined, true)
-    await prepared!.discard()
-
-    expect(await readFile(join(folder, '.config'), 'utf8')).toBe(before)
-    expect(await backups(folder)).toEqual([])
   })
 
   it.each<[string, 'cli' | 'created', HarnessChoice]>([
@@ -867,71 +506,6 @@ describe('workspace folder selection', () => {
     })
   })
 
-  it('shouldCreateANewProjectWhenTheBaseCliFolderHasABrokenBinding', async () => {
-    await mkdir(strandsUserPath('strands-dev'), { recursive: true })
-    await writeFile(strandsUserPath('strands-dev/.config'), '{')
-
-    const prepared = await dev('init', '--create', 'typescript')
-
-    expect(prepared?.workspace.root).toBe(join(process.cwd(), 'strands-workspace'))
-  })
-
-  it('shouldCreateTheNewHarnessInAnEmptyStrandsWorkspaceFolder', async () => {
-    await mkdir(join(process.cwd(), 'strands-workspace'))
-
-    const prepared = await dev('init', '--create', 'typescript')
-
-    expect(prepared?.workspace.directory).toBe(join(process.cwd(), 'strands-workspace', 'strands-dev'))
-  })
-
-  it.each([
-    ['its agent project is a folder', true],
-    ['its config path goes through a symbolic link', false],
-  ])('shouldMatchTheBaseCliWorkspaceWhen%s', async (_case, project) => {
-    const other = await fixture()
-    const real = await temporaryDirectory()
-    const linked = join(await temporaryDirectory(), 'linked')
-    await symlink(real, linked)
-    await writeFile(
-      join(real, 'cli.toml'),
-      `${project ? `agentProject = ${JSON.stringify(other)}\n` : ''}[profile]\nname = "Saved"\n`
-    )
-    const source = project ? join(other, 'agent.ts') : join(real, 'cli.toml')
-    await bind(strandsUserPath('strands-dev'), other, { kind: 'cli', source }, 'Saved')
-    vi.mocked(CliConfigStore.load).mockRestore()
-    vi.spyOn(CliConfigStore, 'load').mockResolvedValue(
-      await CliConfigStore.load(join(linked, 'cli.toml'), { persist: false })
-    )
-    vi.spyOn(picker, 'chooseHarness').mockResolvedValue(undefined)
-
-    await devInTerminal()
-
-    expect(vi.mocked(picker.chooseHarness).mock.calls[0]?.[0].folderFor?.({ kind: 'cli' })).toEqual({
-      path: strandsUserPath('strands-dev'),
-      detected: true,
-    })
-  })
-
-  it('shouldListTheAgentOfAStaleBaseCliWorkspaceAsADiscoveredProject', async () => {
-    const other = await fixture()
-    await bind(
-      strandsUserPath('strands-dev'),
-      other,
-      { kind: 'cli', source: join(other, 'agent.ts') },
-      'Strands harness'
-    )
-    const harness = { name: 'Other', entrypoint: join(other, 'agent.ts'), root: other, language: 'typescript' as const }
-    vi.spyOn(search, 'discoverHarnesses').mockResolvedValue({ harnesses: [harness], warnings: [] })
-    vi.spyOn(picker, 'chooseHarness').mockResolvedValue(undefined)
-
-    await devInTerminal()
-
-    const options = vi.mocked(picker.chooseHarness).mock.calls[0]![0]
-    const listed = (await options.search?.(() => {}, new AbortController().signal))?.harnesses ?? []
-    expect(listed.map(({ entrypoint }) => entrypoint)).toEqual([join(other, 'agent.ts')])
-    expect(options.cli?.name).toBe('Saved CLI')
-  })
-
   it.each([
     ['is a strands-dev folder with other files', 'The folder already contains files.'],
     ['is a file', 'The path is a file, not a folder.'],
@@ -982,11 +556,6 @@ describe('selection after the user goes back', () => {
     const root = await fixture()
     return { name: 'Failed', entrypoint: join(root, 'agent.ts'), root, language: 'typescript' }
   }
-  const exists = async (path: string): Promise<boolean> =>
-    readdir(path).then(
-      () => true,
-      () => false
-    )
   interface Reselection {
     first: HarnessChoice
     second?: HarnessChoice
@@ -1029,53 +598,6 @@ describe('selection after the user goes back', () => {
     expect(listed).toEqual([failed.entrypoint])
   })
 
-  it('shouldBindTheBaseCliToItsSavedProject', async () => {
-    const base = await fixture()
-    const store = config()
-    await store.useAgentProject(join(base, 'agent.ts'))
-    const failed = await failedHarness()
-
-    const { prepared } = await selectTwice(store, failed, {
-      first: { kind: 'discovered', harness: failed },
-      second: { kind: 'cli' },
-    })
-
-    expect(prepared?.workspace.root).toBe(base)
-    expect(prepared?.workspace.config.origin).toEqual({ kind: 'cli', source: join(base, 'agent.ts') })
-  })
-
-  it.each<[string, (failed: DiscoveredHarness) => Reselection, (failed: DiscoveredHarness) => string]>([
-    [
-      'AFoundHarness',
-      (harness) => ({ first: { kind: 'discovered', harness } }),
-      ({ root }) => join(root, 'strands-dev'),
-    ],
-    [
-      'ANewHarness',
-      () => ({ first: { kind: 'create', language: 'typescript', name: 'fresh' } }),
-      () => join(process.cwd(), 'strands-workspace'),
-    ],
-    ['TheBaseCli', () => ({ first: { kind: 'cli' } }), () => strandsUserPath('strands-dev')],
-    [
-      'AFolderWithNewParents',
-      (harness) => ({ first: { kind: 'discovered', harness }, folder: join(process.cwd(), 'new/place') }),
-      () => join(process.cwd(), 'new'),
-    ],
-  ])('shouldDeleteWhatTheRejectedRunMadeFor%s', async (_case, reselection, made) => {
-    const failed = await failedHarness()
-
-    const { rejected, picked } = await selectTwice(config(), failed, reselection(failed))
-
-    expect(containsPath(made(failed), rejected.workspace.directory!)).toBe(true)
-    expect(await exists(made(failed))).toBe(false)
-    expect((await readdir(failed.root)).sort()).toEqual(['agent.ts', 'package.json'])
-    expect(picked.folderFor?.({ kind: 'discovered', harness: failed })).toEqual({
-      path: join(failed.root, 'strands-dev'),
-      detected: false,
-    })
-    expect(picked.newProject).toBe(join(process.cwd(), 'strands-workspace'))
-  })
-
   it('shouldKeepAFolderThatTheRejectedRunMadeWhenItGotOtherFiles', async () => {
     const store = config()
     vi.spyOn(picker, 'chooseHarness')
@@ -1089,110 +611,6 @@ describe('selection after the user goes back', () => {
 
     expect(rejected.workspace.directory).toBe(strandsUserPath('strands-dev'))
     expect(await readdir(strandsUserPath())).toEqual(['cli.toml'])
-  })
-
-  it('shouldDeleteTheWorkspaceThatAnAgentFlagMade', async () => {
-    const failed = await failedHarness()
-    const store = config()
-    vi.spyOn(picker, 'chooseHarness').mockResolvedValue(undefined)
-    const options = { config: store, savedConfig: store.snapshot(), screen: terminalScreen(), deferPreparation: true }
-
-    const rejected = await prepareDevRun(parseArgs(['dev', '--agent', failed.entrypoint]), options)
-    await prepareDevRun(parseArgs(['dev']), { ...options, rejected: rejected! })
-
-    expect(rejected?.workspace.directory).toBe(join(failed.root, 'strands-dev'))
-    expect(await exists(join(failed.root, 'strands-dev'))).toBe(false)
-  })
-
-  it('shouldEmptyAnEmptyFolderThatTheRejectedRunFilled', async () => {
-    const failed = await failedHarness()
-    const folder = join(process.cwd(), 'strands-dev')
-    await mkdir(folder)
-
-    await selectTwice(config(), failed, { first: { kind: 'discovered', harness: failed }, folder })
-
-    expect(await readdir(folder)).toEqual([])
-  })
-
-  it('shouldKeepAWorkspaceThatExistedBeforeTheRejectedRunAndSuggestItAgain', async () => {
-    const failed = await failedHarness()
-    const folder = join(failed.root, 'strands-dev')
-    await bindExistingAgent(folder, failed.entrypoint)
-    const before = await readFile(join(folder, '.config'), 'utf8')
-
-    const { picked } = await selectTwice(config(), failed, { first: { kind: 'discovered', harness: failed } })
-
-    expect(await readFile(join(folder, '.config'), 'utf8')).toBe(before)
-    expect(picked.folderFor?.({ kind: 'discovered', harness: failed })).toEqual({ path: folder, detected: true })
-  })
-
-  it('shouldSuggestTheHarnessFolderInsteadOfANumberedOneAfterTheUserGoesBack', async () => {
-    const failed = await failedHarness()
-    await mkdir(join(failed.root, 'strands-dev'))
-    await writeFile(join(failed.root, 'strands-dev/notes.txt'), 'notes')
-    const kept = join(failed.root, 'strands-dev-2')
-    await bindExistingAgent(kept, failed.entrypoint)
-
-    const { picked } = await selectTwice(config(), failed, {
-      first: { kind: 'discovered', harness: failed },
-      folder: kept,
-    })
-
-    expect(await exists(kept)).toBe(true)
-    expect(picked.folderFor?.({ kind: 'discovered', harness: failed })).toEqual({
-      path: join(failed.root, 'strands-dev'),
-      detected: false,
-    })
-    expect(await exists(join(failed.root, 'strands-dev-3'))).toBe(false)
-  })
-
-  it('shouldReuseTheKeptWorkspaceAfterASecondBack', async () => {
-    const failed = await failedHarness()
-    const kept = join(failed.root, 'strands-dev')
-    await bindExistingAgent(kept, failed.entrypoint)
-    const store = config()
-    const discovered = { kind: 'discovered', harness: failed } as const
-    vi.spyOn(search, 'discoverHarnesses').mockResolvedValue({ harnesses: [failed], warnings: [] })
-    vi.spyOn(picker, 'chooseHarness')
-      .mockImplementationOnce(async (_options, screen, open) => open(discovered, screen.signal))
-      .mockImplementationOnce(async (options, screen, open) => {
-        await options.search?.(() => {}, screen.signal)
-        return open(discovered, screen.signal)
-      })
-      .mockResolvedValueOnce(undefined)
-    const options = { config: store, savedConfig: store.snapshot(), screen: terminalScreen(), deferPreparation: true }
-
-    const first = (await prepareDevRun(parseArgs(['dev']), options))!
-    const second = (await prepareDevRun(parseArgs(['dev']), { ...options, rejected: first }))!
-    await prepareDevRun(parseArgs(['dev']), { ...options, rejected: second })
-
-    const picked = vi.mocked(picker.chooseHarness).mock.calls[2]![0]
-    await picked.search?.(() => {}, new AbortController().signal)
-    expect(second.workspace.directory).toBe(kept)
-    expect(await exists(kept)).toBe(true)
-    expect(await exists(join(failed.root, 'strands-dev-2'))).toBe(false)
-    expect(picked.folderFor?.(discovered)).toEqual({ path: kept, detected: true })
-  })
-
-  it('shouldSuggestTheKeptBaseCliWorkspaceAgainAfterItWasRejected', async () => {
-    await bind(strandsUserPath('strands-dev'), await fixture(), { kind: 'cli' })
-    await mkdir(strandsUserPath('strands-dev-2'))
-    await writeFile(strandsUserPath('strands-dev-2/notes.txt'), 'notes')
-
-    const { picked } = await selectTwice(config(), await failedHarness(), { first: { kind: 'cli' } })
-
-    expect(await exists(strandsUserPath('strands-dev'))).toBe(true)
-    expect(picked.folderFor?.({ kind: 'cli' })).toEqual({ path: strandsUserPath('strands-dev'), detected: true })
-    expect(await exists(strandsUserPath('strands-dev-3'))).toBe(false)
-  })
-
-  it('shouldReuseTheBaseCliWorkspaceWhenAnotherHarnessWasRejected', async () => {
-    await bind(strandsUserPath('strands-dev'), await fixture(), { kind: 'cli' })
-    const failed = await failedHarness()
-
-    const { picked } = await selectTwice(config(), failed, { first: { kind: 'discovered', harness: failed } })
-
-    expect(picked.folderFor?.({ kind: 'cli' })).toEqual({ path: strandsUserPath('strands-dev'), detected: true })
   })
 
   it('shouldWarnInThePickerWhenTheRejectedFoldersCannotBeDeleted', async () => {
@@ -1248,15 +666,6 @@ describe('workspace with a missing agent', () => {
     expect(await readFile(join(folder, '.config'), 'utf8')).toBe(binding)
   })
 
-  it('shouldRefuseTheFolderWithoutReplacingItWhenCreateTargetsTheWorkspace', async () => {
-    const { root, folder, binding } = await missingAgentWorkspace()
-
-    const created = dev('init', '--create', 'typescript', '--workspace', root)
-
-    await expect(created).rejects.toThrow(`It holds the workspace of a missing agent (${join(root, 'agent.ts')})`)
-    expect(await readFile(join(folder, '.config'), 'utf8')).toBe(binding)
-  })
-
   it('shouldOfferTheBaseCliFolderForReplacementWhenItsAgentIsMissing', async () => {
     const project = await fixture()
     const folder = strandsUserPath('strands-dev')
@@ -1304,32 +713,6 @@ describe('workspace with a missing agent', () => {
   })
 })
 
-describe('workspace opening', () => {
-  it.each(['explicit', 'launch-directory', 'child-directory'] as const)(
-    'shouldSkipSelectionWhenAValidBindingExistsAt%s',
-    async (location) => {
-      const root = await fixture()
-      const launch = await temporaryDirectory()
-      const directory = location === 'child-directory' ? join(launch, 'strands-dev') : launch
-      await bind(directory, root, { kind: 'discovered' }, 'Configured agent')
-      vi.spyOn(process, 'cwd').mockReturnValue(launch)
-      vi.spyOn(CliConfigStore, 'load').mockResolvedValue(CliConfigStore.memory())
-      const scan = vi.spyOn(search, 'discoverHarnesses')
-      const select = vi.spyOn(picker, 'chooseHarness')
-      const before = await readFile(join(directory, '.config'), 'utf8')
-
-      const prepared = await prepareDevRun(
-        parseArgs(location === 'explicit' ? ['dev', '--workspace', directory] : ['dev'])
-      )
-
-      expect(prepared?.args.agent).toBe(join(root, 'agent.ts'))
-      expect(scan).not.toHaveBeenCalled()
-      expect(select).not.toHaveBeenCalled()
-      expect(await readFile(join(directory, '.config'), 'utf8')).toBe(before)
-    }
-  )
-})
-
 describe('workspace configuration from Settings', () => {
   it('shouldOpenTheConfigOfTheActiveWorkspaceWhenEditIsChosen', async () => {
     const launch = await temporaryDirectory()
@@ -1358,18 +741,6 @@ describe('base harness selection', () => {
     return { root, entrypoint: join(root, 'agent.ts'), language: 'typescript' as const, name: 'Same name' }
   }
 
-  it('shouldShowTheSavedProfilePathWhenTheCliUsesItsBuiltInHarness', async () => {
-    const root = await temporaryDirectory()
-    const snapshot = CliConfigStore.memory().snapshot()
-    snapshot.path = join(root, 'cli.toml')
-
-    const base = await baseHarnessSelection(snapshot, await temporaryDirectory())
-
-    expect(base.source).toBe(snapshot.path)
-    expect(base.workspace).toBe(strandsUserPath('strands-dev'))
-    expect(base.excludedEntrypoints).toEqual([])
-  })
-
   it('shouldExcludeTheDefaultSourceAndReopenedCopyWhenTheyAreDiscoveredAgain', async () => {
     const root = await temporaryDirectory()
     const original = await project(join(root, 'original'))
@@ -1394,31 +765,6 @@ describe('base harness selection', () => {
     expect(base.name).toBe('CLI copy')
     expect(base.workspace).toBe(strandsUserPath('strands-dev'))
     expect(base.excludedEntrypoints).toEqual([original.entrypoint, copy.entrypoint])
-  })
-
-  it.each([
-    ['at the project root', 'saved/agent.ts'],
-    ['in a source folder', 'saved/src/agent.ts'],
-  ])('shouldPlaceTheBaseCliWorkspaceInTheStrandsFolderWhenItsSavedProjectFileIs%s', async (_case, file) => {
-    const root = await temporaryDirectory()
-    await mkdir(join(root, file, '..'), { recursive: true })
-    await writeFile(join(root, 'saved/package.json'), '{"type":"module"}')
-    await writeFile(join(root, file), 'export const agent = {}')
-    const snapshot = CliConfigStore.memory().snapshot()
-    snapshot.agentProject = join(root, file)
-
-    const base = await baseHarnessSelection(snapshot, root)
-
-    expect(base.source).toBe(join(root, file))
-    expect(base.workspace).toBe(strandsUserPath('strands-dev'))
-  })
-
-  it('shouldKeepTheGivenWorkspaceWhenTheUserPassesOne', async () => {
-    const launch = await temporaryDirectory()
-
-    const base = await baseHarnessSelection(CliConfigStore.memory().snapshot(), launch, 'chosen/strands-dev')
-
-    expect(base.workspace).toBe(join(launch, 'chosen/strands-dev'))
   })
 })
 

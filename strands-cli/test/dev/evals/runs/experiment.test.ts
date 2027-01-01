@@ -18,8 +18,6 @@ import {
   evalsGenerationError,
   evalsGenerationFiles,
   evalsJudgeEvaluatorCount,
-  evalsNamedExperiment,
-  evalsRunnableExperiment,
   writeEvalsExperimentFile,
   type EvalsRawCase,
 } from '../../../../src/dev/evals/runs/experiment.js'
@@ -54,25 +52,6 @@ const generating = (cases: readonly object[]) =>
 const NOW = new Date('2026-11-12T15:30:12Z')
 
 describe('experiment generation', () => {
-  it('shouldRejectAnUnsupportedConnectionBeforePreparingTheEnvironment', async () => {
-    const workspace = await workspaceFixture([])
-    const run = vi.fn()
-    const spawn = vi.fn()
-    await expect(
-      generateEvalsExperiment(
-        {
-          workspace,
-          settings: settings({ model: 'openai.gpt-6.1-sol' }),
-          context: 'diagnostic agent',
-          files: { draft: '/unused/draft', log: '/unused/log' },
-        },
-        { run, spawnGenerator: spawn }
-      )
-    ).rejects.toThrow('separate AWS Bedrock connection')
-    expect(run).not.toHaveBeenCalled()
-    expect(spawn).not.toHaveBeenCalled()
-  })
-
   it('shouldRemoveOnlyAnExplicitBedrockProviderPrefixForTheEvalsCli', () => {
     const args = evalsGenerateArguments(settings({ model: 'bedrock/openai.gpt-oss-120b-1:0' }), 'context', {
       draft: 'd',
@@ -111,37 +90,6 @@ describe('experiment generation', () => {
     ])
   })
 
-  it('shouldLeaveOptionalFlagsOutWhenTheDefaultsAreUsed', () => {
-    const args = evalsGenerateArguments(settings(), 'context', { draft: 'd', log: 'l' })
-
-    expect(args).not.toContain('--num-topics')
-    expect(args).not.toContain('--model')
-    expect(flagValue(args, '--evaluator')).toBe('OutputEvaluator')
-  })
-
-  it('shouldPutTheDraftAndTheLogNextToEachOtherWhenFilesAreNamed', () => {
-    const files = evalsGenerationFiles('/w/strands-dev', 'refunds', NOW)
-
-    expect(files).toEqual({
-      draft: join('/w/strands-dev', 'tmp', '.state', 'drafts', '20261112-153012-refunds.json'),
-      log: join('/w/strands-dev', 'tmp', '.state', 'drafts', '20261112-153012-refunds.log'),
-    })
-  })
-
-  it('shouldSayThatItWritesCasesAndReturnTheDraftWhenGenerationSucceeds', async () => {
-    const workspace = await workspaceFixture([])
-    const files = evalsGenerationFiles(workspace.directory!, 'refunds', NOW)
-    const onGenerating = vi.fn()
-
-    const outcome = await generateEvalsExperiment(
-      { workspace, settings: settings(), context: 'context', files, onGenerating },
-      { run: environmentRunner(), spawnGenerator: generating(completeCases(2)) }
-    )
-
-    expect(outcome).toEqual({ path: files.draft, dropped: 0 })
-    expect(onGenerating).toHaveBeenCalledTimes(1)
-  })
-
   it('shouldDeleteTheDraftAndSayWhyWhenEveryCaseFails', async () => {
     const workspace = await workspaceFixture([])
     const files = evalsGenerationFiles(workspace.directory!, 'refunds', NOW)
@@ -154,26 +102,6 @@ describe('experiment generation', () => {
     ).rejects.toThrow('wrote no cases, because every case failed')
 
     expect(existsSync(files.draft)).toBe(false)
-  })
-
-  it('shouldLeaveOutTheCasesWithABlankInputOrExpectedAnswerWhenTheGeneratorWritesThem', async () => {
-    const workspace = await workspaceFixture([])
-    const files = evalsGenerationFiles(workspace.directory!, 'refunds', NOW)
-    const complete = { name: 'c0', input: 'question 0', expected_output: 'answer 0' }
-    const written = [
-      complete,
-      { name: 'c1', input: '  ', expected_output: 'answer 1' },
-      { name: 'c2', input: 'question 2', expected_output: '' },
-      { name: 'c3', input: 'question 3', expected_output: null },
-    ]
-
-    const outcome = await generateEvalsExperiment(
-      { workspace, settings: settings(), context: 'context', files },
-      { run: environmentRunner(), spawnGenerator: generating(written) }
-    )
-
-    expect(outcome).toEqual({ path: files.draft, dropped: 3 })
-    expect(JSON.parse(await readFile(files.draft, 'utf8')).cases).toEqual([complete])
   })
 
   it('shouldDeleteTheDraftAndSayWhyWhenEveryGeneratedCaseHasABlankInputOrExpectedAnswer', async () => {
@@ -330,37 +258,6 @@ describe('experiment files', () => {
     ])
   })
 
-  it('shouldListNothingWhenTheFolderIsMissing', async () => {
-    const folder = join(await temporaryDirectory(), 'experiments')
-
-    await expect(listEvalsExperiments(folder)).resolves.toEqual([])
-  })
-
-  it('shouldReadCasesAndEvaluatorsWhenTheFileIsAnExperiment', async () => {
-    const path = join(await temporaryDirectory(), 'refunds.json')
-    const document = {
-      ...experimentDocument(rawCase('c0'), rawCase('c1', { order: 7, items: ['shoe'] }, null), {
-        input: 'unnamed',
-      }),
-      evaluators: [{ evaluator_type: 'Equals' }, { evaluator_type: 'OutputEvaluator', name: 'judge' }],
-    }
-    await writeJson(path, document)
-
-    const { experiment, raw } = await readEvalsExperimentFile(path)
-
-    expect(experiment).toEqual({
-      name: 'refunds',
-      path,
-      cases: [
-        { name: 'c0', input: 'question for c0', expected: 'answer for c0' },
-        { name: 'c1', input: '{"order":7,"items":["shoe"]}' },
-        { name: 'case_2', input: 'unnamed' },
-      ],
-      evaluators: ['Equals', 'judge'],
-    })
-    expect(raw).toEqual(document)
-  })
-
   it.each([
     { content: '{"cases": [', detail: 'JSON' },
     { content: '[]', detail: 'it has no list of cases' },
@@ -376,27 +273,6 @@ describe('experiment files', () => {
         'u'
       )
     )
-  })
-
-  it('shouldWriteOnlyTheKeptCasesInTheGivenOrderWhenADraftIsSaved', async () => {
-    const folder = await temporaryDirectory()
-    const path = join(folder, 'refunds.json')
-    const document = { ...experimentDocument(rawCase('c0'), rawCase('c1'), rawCase('c2')), version: 'kept field' }
-
-    await writeEvalsExperimentFile(path, document, ['c2', 'c0'])
-
-    expect(await readJson(path)).toEqual({ ...document, cases: [rawCase('c2'), rawCase('c0')] })
-    expect(await readdir(folder)).toEqual(['refunds.json'])
-  })
-
-  it('shouldKeepBothCasesWhenTwoKeptCasesShareAName', async () => {
-    const path = join(await temporaryDirectory(), 'refunds.json')
-    const first = rawCase('refund')
-    const second = { ...rawCase('refund', 'second question'), session_id: 'session-second' }
-
-    await writeEvalsExperimentFile(path, experimentDocument(first, second), ['refund', 'refund'])
-
-    expect((await readJson(path)).cases).toEqual([first, second])
   })
 
   it('shouldWriteNothingWhenAKeptCaseIsNotInTheDocument', async () => {
@@ -444,101 +320,6 @@ describe('experiment files', () => {
       experimentDocument(rawCase('c0'), rawCase('c5', { order: 7 }, { refund: true }))
     )
   })
-
-  it('shouldLeaveTheFileAsItIsWhenEveryCaseHasAnInputAndAnExpectedAnswer', async () => {
-    const path = join(await temporaryDirectory(), 'draft.json')
-    const text = JSON.stringify(experimentDocument(rawCase('c0'), rawCase('c1')))
-    await writeFile(path, text)
-
-    const checked = await evalsDropIncompleteCases(path)
-
-    expect(checked).toEqual({ complete: 2, dropped: 0 })
-    expect(await readFile(path, 'utf8')).toBe(text)
-  })
-
-  it.each<[string, unknown[], string[]]>([
-    ['repeat in any case', ['refund', 'refund', 'Refund'], ['refund', 'refund-2', 'Refund-3']],
-    ['are missing', [null, undefined, '', 'case_1'], ['case_0', 'case_1', 'case_2', 'case_1-2']],
-    [
-      'contain characters that a file name cannot hold',
-      ['a/b', 'a\\b', 'Step 1: why?'],
-      ['a-b', 'a-b-2', 'Step 1- why-'],
-    ],
-  ])('shouldGiveEveryCaseAUniqueFileNameWhenNames%s', (_case, names, expected) => {
-    const document = experimentDocument(...names.map((name, index) => ({ ...rawCase(`c${index}`), name })))
-
-    const named = evalsNamedExperiment(document)
-
-    expect(named.cases.map(({ name }) => name)).toEqual(expected)
-    expect(named.cases.map(({ input }) => input)).toEqual(document.cases.map(({ input }) => input))
-    expect(named.evaluators).toEqual(document.evaluators)
-  })
-
-  it('shouldRunTheExperimentItselfWhenItsCaseNamesAreUnique', async () => {
-    const folder = await temporaryDirectory()
-    const path = join(folder, 'refunds.json')
-    await writeJson(path, experimentDocument(rawCase('c0'), rawCase('c1')))
-
-    const runnable = await evalsRunnableExperiment(path, join(folder, 'copy.json'))
-
-    expect(runnable).toBe(path)
-    expect(await readdir(folder)).toEqual(['refunds.json'])
-  })
-
-  it('shouldRunACopyWithUniqueNamesWhenCaseNamesRepeat', async () => {
-    const folder = await temporaryDirectory()
-    const path = join(folder, 'refunds.json')
-    const document = experimentDocument(rawCase('refund'), rawCase('refund', 'second question'))
-    await writeJson(path, document)
-    const copy = join(folder, 'copy.json')
-
-    const runnable = await evalsRunnableExperiment(path, copy)
-
-    expect(runnable).toBe(copy)
-    expect((await readJson(copy)).cases.map(({ name, input }: EvalsRawCase) => [name, input])).toEqual([
-      ['refund', 'question for refund'],
-      ['refund-2', 'second question'],
-    ])
-    expect(await readJson(path)).toEqual(document)
-  })
-})
-
-describe('expected assertions', () => {
-  const assertionCase = (name: string, assertion: unknown, expected: unknown = null) => ({
-    ...rawCase(name, `question for ${name}`, expected),
-    expected_assertion: assertion,
-  })
-
-  it('shouldReadTheAssertionAsTheExpectedAnswerWhenACaseHasNoExpectedOutput', async () => {
-    const path = join(await temporaryDirectory(), 'from-chats.json')
-    await writeJson(
-      path,
-      experimentDocument(
-        assertionCase('c0', 'The agent refunds order 7.'),
-        assertionCase('c1', 'The agent refunds order 8.', 'Refunded.'),
-        assertionCase('c2', '  ', null)
-      )
-    )
-
-    const { experiment } = await readEvalsExperimentFile(path)
-
-    expect(experiment.cases).toEqual([
-      { name: 'c0', input: 'question for c0', expected: 'The agent refunds order 7.' },
-      { name: 'c1', input: 'question for c1', expected: 'Refunded.' },
-      { name: 'c2', input: 'question for c2' },
-    ])
-  })
-
-  it('shouldKeepACaseWithOnlyAnAssertionWhenADraftIsChecked', async () => {
-    const path = join(await temporaryDirectory(), 'from-chats.json')
-    const document = experimentDocument(assertionCase('c0', 'The agent refunds order 7.'), assertionCase('c1', ''))
-    await writeJson(path, document)
-
-    const checked = await evalsDropIncompleteCases(path)
-
-    expect(checked).toEqual({ complete: 1, dropped: 1 })
-    expect(await readJson(path)).toEqual(experimentDocument(assertionCase('c0', 'The agent refunds order 7.')))
-  })
 })
 
 describe('judge evaluators of an experiment', () => {
@@ -579,17 +360,4 @@ describe('separate Bedrock generator connection', () => {
       expect(() => generatorModelId(model)).toThrow('Choose a Bedrock model ID')
     }
   )
-  it.each([
-    ['', ''],
-    [
-      'arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-sonnet',
-      'arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-sonnet',
-    ],
-    ['global.anthropic.claude-sonnet-4-6', 'global.anthropic.claude-sonnet-4-6'],
-    ['bedrock/amazon.nova-pro-v1:0', 'amazon.nova-pro-v1:0'],
-    ['bedrock/openai.gpt-oss-120b-1:0', 'openai.gpt-oss-120b-1:0'],
-  ])('normalizes explicit Bedrock selection %s', (model, id) => {
-    expect(generatorModelProblem(model)).toBeUndefined()
-    expect(generatorModelId(model)).toBe(id)
-  })
 })

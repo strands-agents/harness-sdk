@@ -4,8 +4,14 @@ import { isDeepStrictEqual } from 'node:util'
 
 import type { HarnessAgentConfig } from '@strands-agents/harness'
 
-import { parseSettings, SETTING_DEFINITIONS, type ChatSettings, type SettingKey } from '../config/settings.js'
-import { CliConfigStore, savedAgentProject, userConfigPath, type CliConfigSnapshot } from '../config/store.js'
+import { APPEARANCE_SETTINGS, parseSettings, type ChatSettings, type SettingKey } from '../config/settings.js'
+import {
+  CliConfigStore,
+  savedAgentProject,
+  savedHarnessPath,
+  userConfigPath,
+  type CliConfigSnapshot,
+} from '../config/store.js'
 import { containsPath } from '../paths.js'
 import { writeAgentProject } from '../project/export.js'
 import { importAgentProject } from '../project/import.js'
@@ -114,8 +120,13 @@ export const refreshBaseCliView = async (workspace: DevWorkspace, snapshot: CliC
     await writeAgentProject(input.profile, input.language, input.skills, generated, input.baseDir, false, 'directory')
     const { wanted, changed } = await syncView(generated, workspace.root, await readManifest(workspace))
     await writeManifest(workspace, wanted)
-    if (changed.some((file) => DEPENDENCY_FILES.has(file)))
+    if (changed.some((file) => DEPENDENCY_FILES.has(file))) {
+      // A lockfile of the dependencies before makes `npm ci` fail, here and in an older version that opens this view.
+      const lockfile = join(workspace.root, 'package-lock.json')
+      await rm(lockfile, { force: true })
       await installProjectDependencies(importAgentProject(workspace.root))
+      await rm(lockfile, { force: true })
+    }
     return changed.length > 0
   } finally {
     await rm(staging, { recursive: true, force: true })
@@ -200,13 +211,11 @@ interface ProfileBaseCliChat {
   /** Saves a settings change of the dev chat, whose settings are `config`. */
   saveSettings(config: CliConfigStore, change: Partial<ChatSettings>): Promise<void>
   /** With `config`, the settings of the dev chat, `changed` also takes the look that cli.toml holds now into it. */
-  configWatch: { path: string; changed(config?: CliConfigStore): Promise<boolean> }
+  configWatch: { path: string; alsoWatch(): readonly string[]; changed(config?: CliConfigStore): Promise<boolean> }
 }
 
 /** The look of the CLI itself, which the Base CLI's dev workspace saves to cli.toml so plain strands matches. */
-export const BASE_CLI_LOOK: readonly SettingKey[] = SETTING_DEFINITIONS.filter(
-  ({ section }) => section === 'Appearance'
-).map(({ key }) => key)
+export const BASE_CLI_LOOK: readonly SettingKey[] = APPEARANCE_SETTINGS.map(({ key }) => key)
 
 /** The look in `saved`, without a value that is not one the setting can take. */
 const lookOf = (saved: unknown): Partial<ChatSettings> => {
@@ -248,13 +257,23 @@ export const profileBaseCliChat = async (
   path = userConfigPath()
 ): Promise<ProfileBaseCliChat | undefined> => {
   if (!(await isProfileBaseCli(workspace, path))) return undefined
+  // Moves a profile that cli.toml still holds, so the chat names and watches the file that it saves to.
+  let harnessPath = (await CliConfigStore.load(path)).snapshot().harnessPath
+  let saving: Promise<void> = Promise.resolve()
   return {
     saveAgentOptions: (change): Promise<boolean> => saveBaseCliChoices(workspace, change, path),
-    saveSettings: (config, change): Promise<void> => saveBaseCliSettings(config, change, path),
+    // Two quick changes of one setting must be saved in the order they were made.
+    saveSettings: (config, change): Promise<void> => {
+      const save = saving.then(() => saveBaseCliSettings(config, change, path))
+      saving = save.catch(() => {})
+      return save
+    },
     configWatch: {
       path,
+      alsoWatch: () => (harnessPath ? [harnessPath] : []),
       // True hot-reloads the dev chat; a save from dev itself already synced the view, so it changes nothing.
       changed: async (config): Promise<boolean> => {
+        harnessPath = await savedHarnessPath(path)
         if (config) await takeSavedBaseCliLook(config, path)
         return refreshBaseCliFromDisk(workspace, path)
       },

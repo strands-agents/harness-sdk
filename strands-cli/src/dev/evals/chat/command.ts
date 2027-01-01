@@ -138,10 +138,7 @@ const EVALS_COMMANDS: readonly ((sessions: Sessions, auto: AutoOptimizeRun) => D
       STRANDS_EVALS_OPTIMIZE_SKILL
     ),
     attach: (context): void => {
-      const { optimize, auto: counting } = sessions(context)
-      optimize.reannounce()
-      counting.reannounce()
-      void optimize.resume()
+      void sessions(context).optimize.resume()
     },
     // Auto-optimize counts the chat turns. When the cadence comes round, its work goes on away from the chat.
     turnEnded: (context, turn): void => void sessions(context).auto.turnEnded(turn, auto),

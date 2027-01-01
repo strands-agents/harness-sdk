@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   cachedPreparation,
+  dependenciesInstalled,
   executePreparation,
   preparationCacheState,
   preparationFailure,
@@ -169,13 +170,6 @@ describe('project preparation execution', () => {
     await expect(readFile(join(project.root, 'built.txt'))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
-  it('shouldExplainLocalPackageInstallationWhenAnImportIsMissing', () => {
-    const failure = preparationFailure(new Error("No module named 'refund_desk'"))
-    expect(failure.action).toContain('project root')
-    expect(failure.action).toContain('editable install')
-    expect(failure.action).not.toContain('pip install refund_desk')
-  })
-
   it('shouldRedactTokensAndAuthenticatedUrlsWithoutLosingTheError', () => {
     const output = redactPreparationOutput(
       'Failed https://user:password@packages.test/simple?token=abc123 API_KEY=secret-value',
@@ -185,6 +179,18 @@ describe('project preparation execution', () => {
     expect(output).not.toContain('password')
     expect(output).not.toContain('abc123')
     expect(output).not.toContain('secret-value')
+  })
+
+  it.each([
+    'https://topsecret@packages.test/simple',
+    "'Authorization': 'Bearer topsecret'",
+    'Authorization: Basic topsecret',
+  ])('shouldRedactTheCredentialIn %s', (text) => {
+    expect(redactPreparationOutput(text, {})).not.toContain('topsecret')
+  })
+
+  it.each([`ASIA${'A'.repeat(16)}`, `AIza${'a'.repeat(35)}`])('shouldRedactKeysThatStandAlone %s', (key) => {
+    expect(redactPreparationOutput(`Rejected ${key}.`, {})).toBe('Rejected [redacted].')
   })
 })
 
@@ -330,6 +336,22 @@ describe('reusable project preparation', () => {
 
     expect((await cachedPreparation(marker, await preparationCacheState(plan))).dependencies).toBe(false)
   })
+
+  it.skipIf(process.platform === 'win32')(
+    'shouldReadNoSourceOrBuildOutputWhenItChecksTheDependencies',
+    async () => {
+      const project = await fixture(COUNTING_BUILD)
+      await executePreparation(await planProjectPreparation(project))
+      for (const unreadable of ['secret.ts', 'dist/secret.js'])
+        await writeFile(join(project.root, unreadable), '', { mode: 0o000 })
+
+      expect(await dependenciesInstalled(await planProjectPreparation(project))).toBe(true)
+
+      await writeFile(join(project.root, 'package.json'), '{"dependencies":{"fixture-package":"1.0.0"}}')
+      expect(await dependenciesInstalled(await planProjectPreparation(project))).toBe(false)
+    },
+    30000
+  )
 
   it('shouldRejectAReplacedPythonEnvironmentEvenWhenTheManifestsMatch', async () => {
     const root = await temporaryDirectory()

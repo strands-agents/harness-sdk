@@ -1,16 +1,22 @@
 import type { ReactElement } from 'react'
-import type { DOMElement } from 'ink'
+import type { DOMElement } from '#ink'
 import stringWidth from 'string-width'
 
 import type { ChatPanel, ChatPanelRow } from '../chat/controller.js'
 import type { FrogTheme } from '../chat/types.js'
+import { mixHexColors } from '../../terminal/colors.js'
 import {
   PANEL_SECTION_BORDER_COLUMNS,
+  PANEL_SECTION_BORDER_ROWS,
+  PANEL_SECTION_HEADER_GAP,
+  PANEL_SECTION_HEADER_HEIGHT,
   PANEL_SECTION_PADDING_X,
   panelControlTarget,
   sectionedPanelSidebarWidth,
+  rowSlider,
   type SettingsPanelFocus,
 } from '../interaction.js'
+import { EffortSlider } from './models.js'
 import { type PanelRowsProps, PanelSection, PanelSectionList } from './shared.js'
 import { Box, getTheme, Text, useTheme, type Theme } from '../theme.js'
 
@@ -19,10 +25,10 @@ type SegmentedControl = Extract<NonNullable<ChatPanelRow['control']>, { kind: 's
 /** `/settings` inside the prompt editor: categories on the left, the category's settings on the right. */
 export function SettingsPicker({
   panel,
-  rows,
+  rows: listed,
   allRows,
   selected,
-  start,
+  start: listStart,
   width,
   height,
   focus,
@@ -36,6 +42,7 @@ export function SettingsPicker({
   hoveredFilter,
   onRowElement,
   onControlElement,
+  onSliderElement,
   onFilterElement,
   onCategoriesElement,
 }: Omit<PanelRowsProps, 'panel' | 'onPanelElement'> & {
@@ -50,6 +57,7 @@ export function SettingsPicker({
   pressedFilter?: string
   hoveredFilter?: string
   onControlElement?: (key: string, element: DOMElement | null) => void
+  onSliderElement?: (key: string, element: DOMElement | null) => void
   onFilterElement?: (id: string, element: DOMElement | null) => void
   onCategoriesElement?: (element: DOMElement | null) => void
 }): ReactElement {
@@ -60,10 +68,12 @@ export function SettingsPicker({
   )
   const rowWidth = Math.max(1, width - listWidth - PANEL_SECTION_BORDER_COLUMNS - PANEL_SECTION_PADDING_X * 2)
   // Labels take what the widest control leaves, but at least half the row; the marker and gap add three columns.
+  const lines = allRows.filter((row) => !isSliderRow(row))
   const labelWidth = Math.min(
-    Math.max(0, ...allRows.map((row) => stringWidth(row.label))) + 3,
-    Math.max(Math.floor(rowWidth / 2), rowWidth - Math.max(0, ...allRows.map(minimumControlWidth)))
+    Math.max(0, ...lines.map((row) => stringWidth(row.label))) + 3,
+    Math.max(Math.floor(rowWidth / 2), rowWidth - Math.max(0, ...lines.map(minimumControlWidth)))
   )
+  const { rows, start, gap } = fitSettings(listed, listStart, selected, height - SECTION_FRAME_ROWS)
   const focused = focusActive && focus === 'settings'
   const sectionTitle =
     panel.filters?.find(({ id }) => id === `settings:${panel.settingsCategory}`)?.label ?? panel.settingsCategory
@@ -89,6 +99,49 @@ export function SettingsPicker({
             const active = focused && index === selected
             const rowPressed = index === pressedRow
             const highlighted = active || rowPressed || (!paintBackground && index === hoveredRow)
+            const slider = isSliderRow(row) ? rowSlider(row) : undefined
+            const label = (
+              <Text
+                wrap="truncate-end"
+                {...(highlighted ? { color: accent } : {})}
+                bold={active || (!paintBackground && highlighted)}
+              >
+                {active ? '› ' : '  '}
+                {row.label}
+              </Text>
+            )
+            if (slider) {
+              return (
+                <Box
+                  key={`${panel.id}-setting-${index}`}
+                  ref={(element) => onRowElement?.(index, element)}
+                  height={SLIDER_ROWS}
+                  marginBottom={gap}
+                  flexShrink={0}
+                  flexDirection="column"
+                  paddingX={PANEL_SECTION_PADDING_X}
+                >
+                  <Box height={1} overflow="hidden">
+                    <Box flexShrink={0}>{label}</Box>
+                    {row.description ? (
+                      <Text dimColor wrap="truncate-end">
+                        {' · '}
+                        {row.description}
+                      </Text>
+                    ) : null}
+                  </Box>
+                  <Box paddingLeft={2}>
+                    <EffortSlider
+                      slider={slider}
+                      width={Math.min(60, Math.max(5, rowWidth - 2))}
+                      compact
+                      focused={active}
+                      onElement={(element) => onSliderElement?.(`${row.value}=`, element)}
+                    />
+                  </Box>
+                </Box>
+              )
+            }
             return (
               <Box
                 key={`${panel.id}-setting-${index}`}
@@ -100,14 +153,7 @@ export function SettingsPicker({
                 backgroundColor={paintBackground && (index === hoveredRow || rowPressed) ? selection : undefined}
               >
                 <Box width={labelWidth} flexShrink={0} paddingRight={1} overflow="hidden">
-                  <Text
-                    wrap="truncate-end"
-                    {...(highlighted ? { color: accent } : {})}
-                    bold={active || (!paintBackground && highlighted)}
-                  >
-                    {active ? '› ' : '  '}
-                    {row.label}
-                  </Text>
+                  {label}
                 </Box>
                 {row.control?.kind === 'toggle' ? (
                   <SettingToggle
@@ -148,11 +194,11 @@ export function SettingsPicker({
                       {row.description}{' '}
                     </Text>
                   </Box>
-                ) : panel.settingsCategory === 'Workspace' ? (
+                ) : (
                   <Text dimColor wrap="truncate-middle">
                     {row.description}
                   </Text>
-                ) : null}
+                )}
               </Box>
             )
           })}
@@ -160,6 +206,29 @@ export function SettingsPicker({
       </PanelSection>
     </Box>
   )
+}
+
+const SECTION_FRAME_ROWS = PANEL_SECTION_BORDER_ROWS + PANEL_SECTION_HEADER_HEIGHT + PANEL_SECTION_HEADER_GAP
+/** The label of a slider, its track, and the labels of its stops. */
+const SLIDER_ROWS = 3
+
+const isSliderRow = ({ control }: ChatPanelRow): boolean => control?.kind === 'segmented' && control.slider === true
+
+/** The rows that fit beside the selected one, and the empty lines below each slider. */
+function fitSettings(
+  rows: readonly ChatPanelRow[],
+  start: number,
+  selected: number,
+  height: number
+): { rows: readonly ChatPanelRow[]; start: number; gap: number } {
+  const sliders = rows.filter(isSliderRow).length
+  const lines = rows.length + sliders * (SLIDER_ROWS - 1)
+  if (rows.length > 1 && lines > height) {
+    return start + rows.length - 1 > selected
+      ? fitSettings(rows.slice(0, -1), start, selected, height)
+      : fitSettings(rows.slice(1), start + 1, selected, height)
+  }
+  return { rows, start, gap: lines + sliders <= height ? 1 : 0 }
 }
 
 // A toggle, or one option framed by both overflow markers.
@@ -173,7 +242,9 @@ function minimumControlWidth(row: ChatPanelRow): number {
   if (row.control?.kind === 'number') {
     return Math.max(stringWidth('Off'), String(row.control.max).length) + NUMBER_FIELD_FRAME_COLUMNS
   }
-  return row.control ? Math.max(...row.control.options.map((option) => stringWidth(option.label))) + 6 : 0
+  if (!row.control) return 0
+  const widest = Math.max(...row.control.options.map((option) => stringWidth(option.label)))
+  return widest + 6
 }
 
 // Both brackets with their inner spaces, and the cursor.
@@ -451,17 +522,5 @@ export function SettingsControl({
 }
 
 function hoverBackground(color: string, mode: Theme['mode']): string {
-  const channels = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/iu.exec(color)
-  if (!channels) {
-    return color
-  }
-  return `#${channels
-    .slice(1)
-    .map((channel) => {
-      const value = Number.parseInt(channel, 16)
-      return Math.round(value + ((mode === 'light' ? 0 : 255) - value) * 0.2)
-        .toString(16)
-        .padStart(2, '0')
-    })
-    .join('')}`
+  return mixHexColors(color, mode === 'light' ? '#000000' : '#ffffff', 0.2)
 }

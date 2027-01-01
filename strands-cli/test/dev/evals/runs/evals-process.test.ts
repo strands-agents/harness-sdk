@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 import { URL } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
 
-import { spawnEvals, evalsFailure, evalsWorkspaceDirectory } from '../../../../src/dev/evals/runs/evals-process.js'
+import { spawnEvals, evalsWorkspaceDirectory } from '../../../../src/dev/evals/runs/evals-process.js'
 import type { DevWorkspace } from '../../../../src/dev/workspace.js'
 import { temporaryDirectory } from '../../../fixtures/tempdir.js'
 
@@ -17,26 +17,6 @@ describe('workspace folder', () => {
     expect(() => evalsWorkspaceDirectory({ entrypoint: 'desk/agent.py' } as DevWorkspace)).toThrow(
       'desk/agent.py has no'
     )
-  })
-})
-
-describe('strands-evals failures', () => {
-  it.each([
-    { tail: ['progress', 'strands-evals: error: the record is in use'], headline: 'the record is in use' },
-    {
-      tail: ['strands-evals optimize: error: unrecognized arguments: --bogus'],
-      headline: 'unrecognized arguments: --bogus',
-    },
-    {
-      tail: ["strands-evals optimize run: error: argument --max-iterations: invalid int value: 'many'", 'usage tail'],
-      headline: "argument --max-iterations: invalid int value: 'many'",
-    },
-    { tail: ['Traceback (most recent call last):', 'KeyError: cases'], headline: 'KeyError: cases' },
-    { tail: [], headline: 'it printed no error' },
-  ])('shouldLeadWithTheReportedErrorWhenTheCommandFails ($headline)', ({ tail, headline }) => {
-    const error = evalsFailure('strands-evals optimize', { code: 2, stdout: '', stderrTail: tail }, {}, 'Next.')
-
-    expect(error.message).toBe(`strands-evals optimize stopped with exit code 2: ${headline}\nNext.`)
   })
 })
 

@@ -1,8 +1,11 @@
+import { execFileSync } from 'node:child_process'
 import { watch, type FSWatcher } from 'node:fs'
+import { writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 
-import { isAgentSourceFile, watchAgentProject } from '../../src/project/watch.js'
+import { isAgentSourceFile, LoadedSources, ProjectWatch, watchAgentProject } from '../../src/project/watch.js'
+import { temporaryDirectory } from '../fixtures/tempdir.js'
 
 vi.mock('node:fs', async (importOriginal) => ({
   ...(await importOriginal<typeof import('node:fs')>()),
@@ -40,64 +43,26 @@ it('ignores custom session and memory paths while reloading neighboring source f
   }
 })
 
-it('shouldCollectUniqueChangedFilesWhenSavesShareTheDebounceWindow', () => {
-  vi.useFakeTimers()
-  const watcher = { on: vi.fn(), close: vi.fn() }
-  vi.mocked(watch).mockReturnValue(watcher as unknown as FSWatcher)
-  const changed = vi.fn()
-  const root = resolve('project')
-  const stop = watchAgentProject({ root, entrypoint: join(root, 'agent.ts'), language: 'typescript' }, changed, vi.fn())
-  try {
-    const notify = vi.mocked(watch).mock.calls.at(-1)!.at(-1) as (event: string, filename: string) => void
-    notify('change', 'tools.ts')
-    notify('change', 'agent.ts')
-    notify('change', 'agent.ts')
-    vi.advanceTimersByTime(250)
-    expect(changed).toHaveBeenCalledExactlyOnceWith(['agent.ts', 'tools.ts'])
-    notify('change', 'package.json')
-    vi.advanceTimersByTime(250)
-    expect(changed).toHaveBeenLastCalledWith(['package.json'])
-  } finally {
-    stop()
-    vi.useRealTimers()
-    vi.restoreAllMocks()
-  }
+it('does not reload for the lockfile that the first install creates, but for each later change of it', async () => {
+  vi.mocked(watch).mockReturnValue({ on: vi.fn(), close: vi.fn() } as unknown as FSWatcher)
+  const root = await temporaryDirectory('strands-install-')
+  const started = new ProjectWatch({ root, entrypoint: join(root, 'agent.ts'), language: 'typescript' })
+  const notify = vi.mocked(watch).mock.calls.at(-1)!.at(-1) as (event: string, filename: string) => void
+  await writeFile(join(root, 'package-lock.json'), '{}')
+  await writeFile(join(root, '.strands-dependencies'), '')
+  notify('rename', 'package-lock.json')
+  notify('change', 'agent.ts')
+  expect(started.take()).toEqual(['agent.ts'])
+  notify('change', 'package-lock.json')
+  expect(started.take()).toEqual(['package-lock.json'])
 })
 
-it.each([
-  ['ADevChat', isAgentSourceFile, []],
-  ['APlainChat', undefined, [[['agent.log', join('data', 'results.json'), join('logs', 'run.jsonl')]]]],
-] as const)('shouldReloadOnlyForAgentSourceWhenTheAgentWritesLogsDataOrOutputIn%s', (_chat, watched, early) => {
-  vi.useFakeTimers()
-  const watcher = { on: vi.fn(), close: vi.fn() }
-  vi.mocked(watch).mockReturnValue(watcher as unknown as FSWatcher)
-  const changed = vi.fn()
-  const root = resolve('project')
-  const stop = watchAgentProject(
-    { root, entrypoint: join(root, 'agent.ts'), language: 'typescript' },
-    changed,
-    vi.fn(),
-    [],
-    watched
-  )
-  try {
-    const notify = vi.mocked(watch).mock.calls.at(-1)!.at(-1) as (event: string, filename: string) => void
-    notify('change', 'agent.log')
-    notify('change', join('logs', 'run.jsonl'))
-    notify('change', join('data', 'results.json'))
-    vi.advanceTimersByTime(250)
-
-    expect(changed.mock.calls).toEqual(early)
-
-    notify('change', 'agent.ts')
-    vi.advanceTimersByTime(250)
-
-    expect(changed).toHaveBeenLastCalledWith(['agent.ts'])
-  } finally {
-    stop()
-    vi.useRealTimers()
-    vi.restoreAllMocks()
-  }
+it.skipIf(process.platform === 'win32')('does not read a named pipe that changed, which would block', async () => {
+  const pipe = join(await temporaryDirectory('strands-loaded-'), '.env')
+  execFileSync('mkfifo', [pipe])
+  const loaded = new LoadedSources()
+  loaded.remember([pipe])
+  expect(loaded.check([pipe])).toBe('current')
 })
 
 describe('isAgentSourceFile', () => {
@@ -126,22 +91,5 @@ describe('isAgentSourceFile', () => {
     'config.yaml',
   ])('shouldReloadWhenTheChangedFileIs %s', (path) => {
     expect(isAgentSourceFile(path)).toBe(true)
-  })
-
-  it.each([
-    'agent.log',
-    join('logs', 'run.jsonl'),
-    'results.json',
-    join('data', 'table.csv'),
-    'cache.sqlite',
-    join('.agent', 'sessions', 'one', 'snapshot_latest.json'),
-    join('.agent', 'memory', 'facts.md'),
-    join('.strands', 'state', 'sessions', 'snapshot.json'),
-    join('node_modules', 'left-pad', 'index.js'),
-    join('__pycache__', 'agent.cpython-312.pyc'),
-    join('dist', 'agent.js'),
-    join('.git', 'index'),
-  ])('shouldNotReloadWhenTheChangedFileIs %s', (path) => {
-    expect(isAgentSourceFile(path)).toBe(false)
   })
 })

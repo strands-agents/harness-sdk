@@ -8,10 +8,9 @@ import { isRecord } from '../../../values.js'
 import { editAgentOptions } from '../../agent-options.js'
 import { baseCliEditProblem, editBaseCliProfile, isProfileBaseCli } from '../../base-cli.js'
 import type { DevWorkspace } from '../../workspace.js'
-import { userConfigPath } from '../../../config/store.js'
+import { savedHarnessPath, userConfigPath } from '../../../config/store.js'
 import {
   type ExperimentSummary,
-  type DecisionSetting,
   type KnobKey,
   type OptimizeDecision,
   type OptimizeObjective,
@@ -45,7 +44,6 @@ import {
 } from '../layout.js'
 import { evalsWorkspaceReady } from '../runs/layout-migration.js'
 import { readEvalsExperimentFile, evalsCaseCount, evalsJudgeEvaluatorCount } from '../runs/experiment.js'
-import { EvalsExperiments } from './experiments-session.js'
 import { announce, plural, evalsLinkText, type EvalsHost } from '../host.js'
 import { Store, type EvalsTail } from '../jobs.js'
 import {
@@ -61,7 +59,6 @@ import { runEvalsOptimization } from '../runs/optimize.js'
 import {
   EVALS_DECISION_CHOICES,
   EVALS_DECISION_DEFAULTS,
-  isEvalsBudgetValue,
   evalsRolloutCapProblem,
   EVALS_TEST_SHARES,
   EVALS_OPTIMIZE_DEFAULTS,
@@ -72,7 +69,6 @@ import {
   evalsSplitChoices,
   evalsSplitShares,
   evalsRolloutReserve,
-  evalsSharesProblem,
   evalsSplitProblem,
   type EvalsSplitShares,
 } from '../tuning/plan.js'
@@ -108,11 +104,6 @@ const DEFAULT_ITERATIONS = 4
 
 const SOURCE_SETTLE_MS = 300
 
-const RELOAD_WINDOW_MS = 15_000
-
-// Auto-accept writes as the agent starts reporting the run, and the reload waits for that turn to end.
-const AUTO_RELOAD_WINDOW_MS = 120_000
-
 const WIDTH = 4
 
 const REPETITIONS = 1
@@ -138,16 +129,97 @@ type RunPlan = Pick<
 
 const NO_OBJECTIVE: OptimizeObjective = { expression: '', constraints: '' }
 
-const objectiveFields = (
-  objective: OptimizeObjective,
-  evaluators: readonly string[]
-): Pick<OptimizePlan, 'objective' | 'objectiveProblem' | 'objectiveWarning'> => {
-  const { problem, warning } = checkEvalsObjective(objective, evaluators)
-  return {
-    objective,
-    ...(problem ? { objectiveProblem: problem } : {}),
-    ...(warning ? { objectiveWarning: warning } : {}),
+/** A plan with what its estimate and its run are worked out from, so that each request keeps one of its own. */
+export interface EvalsOptimizePlan extends OptimizePlan {
+  readonly knobs: readonly EvalsKnob[]
+  readonly shares: EvalsSplitShares
+  readonly evaluators: readonly string[]
+  readonly judgeEvaluators: number
+  readonly usageProfile?: EvalsUsageProfile
+}
+
+/** Works out the split, the estimate, and the problems of what a plan chooses. */
+const checkedPlan = ({
+  warning: _warning,
+  objectiveProblem: _objectiveProblem,
+  objectiveWarning: _objectiveWarning,
+  usage: _usage,
+  budgetProblem: _budgetProblem,
+  splitProblem: _splitProblem,
+  ...plan
+}: Omit<EvalsOptimizePlan, 'split' | 'rollouts' | 'judgeCalls'>): EvalsOptimizePlan => {
+  const { caseCount } = plan.experiment
+  const split = evalsCaseSplit(caseCount, plan.shares)
+  const shape = {
+    split,
+    repetitions: plan.repetitions,
+    iterations: plan.iterations,
+    width: plan.width,
+    finalists: plan.decision.finalists,
+    pareto: isEvalsPareto(plan.objective),
   }
+  const warning = evalsOptimizeWarning(caseCount, plan.shares)
+  const objective = checkEvalsObjective(plan.objective, plan.evaluators)
+  const reserve = evalsRolloutReserve({ ...shape, rerunPasses: plan.rerunPasses })
+  const budgetProblem = evalsRolloutCapProblem(reserve, plan.maxRollouts)
+  const splitProblem = evalsSplitProblem(split)
+  return {
+    ...plan,
+    split,
+    ...evalsRolloutEstimate({
+      ...shape,
+      evaluators: plan.judgeEvaluators,
+      ...(plan.usageProfile ? { profile: plan.usageProfile } : {}),
+    }),
+    ...(warning ? { warning } : {}),
+    ...(objective.problem ? { objectiveProblem: objective.problem } : {}),
+    ...(objective.warning ? { objectiveWarning: objective.warning } : {}),
+    ...(budgetProblem ? { budgetProblem } : {}),
+    ...(splitProblem ? { splitProblem } : {}),
+  }
+}
+
+type PlanSetting =
+  | 'iterations'
+  | 'width'
+  | 'repetitions'
+  | 'workers'
+  | 'maxRollouts'
+  | 'rerunPasses'
+  | 'seed'
+  | 'objective'
+  | 'shares'
+  | 'passed'
+
+export interface EvalsPlanSettings extends Partial<Pick<EvalsOptimizePlan, PlanSetting>> {
+  readonly decision?: Partial<OptimizeDecision>
+  /** The knobs to tune, in place of the ones the plan has on. */
+  readonly tune?: readonly KnobKey[]
+  /** The models to try, when the model is one of them. */
+  readonly models?: readonly string[]
+}
+
+/** The plan with these settings in place of its own, checked and estimated again. */
+export const configuredEvalsPlan = (
+  plan: EvalsOptimizePlan,
+  {
+    tune = plan.knobs.filter(({ enabled }) => enabled).map(({ key }) => key),
+    models = plan.models?.picked ?? [],
+    decision,
+    ...settings
+  }: EvalsPlanSettings
+): EvalsOptimizePlan => {
+  const picked = [...new Set(models)].filter((id) => id !== plan.models?.current)
+  return checkedPlan({
+    ...plan,
+    ...settings,
+    decision: { ...plan.decision, ...decision },
+    ...(plan.models ? { models: { ...plan.models, picked } } : {}),
+    knobs: plan.knobs.map((knob) => ({
+      ...knob,
+      enabled: tune.includes(knob.key) && (knob.kind !== 'models' || picked.length > 0),
+    })),
+  })
 }
 
 const MEASURED_ON: Record<EvalsMeasurement, string> = {
@@ -244,6 +316,8 @@ interface RunEntry {
   abort: AbortController | undefined
   stopping: boolean
   writers: Map<number, EvalsEditTarget['write']>
+  /** The one application of its edits, with the review as it ends. From its start on, no answer changes. */
+  applying?: Promise<OptimizeReview>
   changes: readonly EvalsKnobChange[]
   sources: FSWatcher | undefined
   /** Auto-optimize started the run, so its line and its notices say so. */
@@ -284,7 +358,7 @@ const testCheck = (test: EvalsTestDifference | undefined): TestCheck | undefined
     ...(test.ci ? { range: test.ci } : {}),
   }
 
-const locateBaseCliEdit = (workspace: DevWorkspace, change: EvalsKnobChange): EvalsEditLocation => {
+const locateBaseCliEdit = async (workspace: DevWorkspace, change: EvalsKnobChange): Promise<EvalsEditLocation> => {
   const edit =
     change.knob.key === 'instructions'
       ? { option: 'instructions', value: change.after, expected: change.before }
@@ -292,7 +366,7 @@ const locateBaseCliEdit = (workspace: DevWorkspace, change: EvalsKnobChange): Ev
   const problem = baseCliEditProblem(edit)
   if (problem) return { unavailable: problem }
   return {
-    target: userConfigPath(),
+    target: (await savedHarnessPath()) ?? userConfigPath(),
     write: async (): Promise<void> => {
       await editBaseCliProfile(workspace, [edit])
     },
@@ -300,157 +374,68 @@ const locateBaseCliEdit = (workspace: DevWorkspace, change: EvalsKnobChange): Ev
 }
 
 export class EvalsOptimize extends Store<OptimizeState> {
-  private evaluators = 1
-  private usageProfile: EvalsUsageProfile | undefined
-  private evaluatorNames: readonly string[] = []
   private resumed: Promise<void> | undefined
-  private carried: { status: 'success' | 'error'; text: string; at: number; lasts: number } | undefined
-  private catalog: readonly EvalsKnob[] = []
   private page: OptimizePage = { step: 'pick' }
   private shown: string | undefined
   private readonly entries = new Map<string, RunEntry>()
   private runCount = 0
   private readonly changes: EvalsAppliedChange[] = []
 
-  constructor(
-    private readonly host: EvalsHost,
-    readonly experiments: EvalsExperiments
-  ) {
+  constructor(private readonly host: EvalsHost) {
     super({ step: 'pick', runs: [] })
   }
 
-  plan(experiment: ExperimentSummary): void {
-    void this.planFor(experiment)
-  }
-
-  reset(): void {
-    this.showPage({ step: 'pick' })
-    this.experiments.refresh()
-  }
-
-  toggleKnob(key: KnobKey): void {
-    this.updatePlan((plan) => ({
-      ...plan,
-      knobs: plan.knobs.map((knob) => {
-        if (knob.key !== key || knob.unavailable) return knob
-        if (knob.kind === 'models' && !knob.enabled && (plan.models?.picked.length ?? 0) === 0) return knob
-        return { ...knob, enabled: !knob.enabled }
-      }),
-    }))
-  }
-
-  pickModel(id: string, picked: boolean): void {
-    this.updatePlan((plan) => {
-      if (!plan.models || id === plan.models.current) return plan
-      const others = picked
-        ? [...new Set([...plan.models.picked, id])]
-        : plan.models.picked.filter((model) => model !== id)
-      return {
-        ...plan,
-        models: { ...plan.models, picked: others },
-        knobs: plan.knobs.map((knob) =>
-          knob.kind === 'models'
-            ? {
-                ...knob,
-                enabled: others.length > 0,
-                detail: others.length > 0 ? `${plural(others.length, 'other model')} to try` : 'choose models to try',
-              }
-            : knob
-        ),
-      }
+  /** Reads what an optimization of the experiment could tune and would cost, and publishes nothing. */
+  async plan(summary: ExperimentSummary): Promise<EvalsOptimizePlan> {
+    const { experiment, raw } = await readEvalsExperimentFile(summary.path)
+    const knobs = await readEvalsKnobs(this.host().workspace, this.host().dependencies?.harnessDefaults)
+    const usageProfile = await readEvalsUsageProfile(this.workspaceDirectory(), summary.name).catch(() => undefined)
+    const model = knobs.find((knob) => knob.kind === 'models' && !knob.unavailable)
+    const caseCount = experiment.cases.length
+    const objectivePresets = evalsObjectivePresets(experiment.evaluators)
+    return checkedPlan({
+      experiment: { ...summary, caseCount },
+      knobs,
+      ...(typeof model?.current === 'string' ? { models: { current: model.current, picked: [] } } : {}),
+      objective: objectivePresets[0]?.objective ?? NO_OBJECTIVE,
+      objectivePresets,
+      metrics: [...experiment.evaluators, ...EVALS_USAGE_METRICS],
+      evaluators: experiment.evaluators,
+      judgeEvaluators: evalsJudgeEvaluatorCount(raw.evaluators),
+      ...(usageProfile ? { usageProfile } : {}),
+      shares: EVALS_OPTIMIZE_DEFAULTS.split,
+      splitChoices: evalsSplitChoices(caseCount),
+      testShare: EVALS_TEST_SHARES[0]!,
+      decision: EVALS_DECISION_DEFAULTS,
+      decisionChoices: EVALS_DECISION_CHOICES,
+      repetitions: REPETITIONS,
+      width: WIDTH,
+      workers: WORKERS,
+      iterations: DEFAULT_ITERATIONS,
+      maxRollouts: EVALS_OPTIMIZE_DEFAULTS.maxRollouts,
+      rerunPasses: EVALS_OPTIMIZE_DEFAULTS.rerunPasses,
     })
   }
 
-  setIterations(iterations: number): void {
-    this.updatePlan((plan) =>
-      isEvalsBudgetValue('iterations', iterations) ? this.estimate({ ...plan, iterations }) : plan
-    )
+  /** Makes this plan the one that the status tells of. */
+  showPlan(plan: OptimizePlan): void {
+    this.showPage({ step: 'setup', plan })
   }
 
-  setRepetitions(repetitions: number): void {
-    this.updatePlan((plan) =>
-      isEvalsBudgetValue('repetitions', repetitions) ? this.estimate({ ...plan, repetitions }) : plan
-    )
-  }
-
-  setWidth(width: number): void {
-    this.updatePlan((plan) => (isEvalsBudgetValue('width', width) ? this.estimate({ ...plan, width }) : plan))
-  }
-
-  setWorkers(workers: number): void {
-    this.updatePlan((plan) => (isEvalsBudgetValue('workers', workers) ? { ...plan, workers } : plan))
-  }
-
-  setMaxRollouts(maxRollouts: number): void {
-    this.updatePlan((plan) =>
-      isEvalsBudgetValue('maxRollouts', maxRollouts) ? this.estimate({ ...plan, maxRollouts }) : plan
-    )
-  }
-
-  setSeed(seed: number): void {
-    this.updatePlan((plan) => (Number.isSafeInteger(seed) ? { ...plan, seed } : plan))
-  }
-
-  setRerunPasses(rerunPasses: number): void {
-    this.updatePlan((plan) =>
-      isEvalsBudgetValue('rerunPasses', rerunPasses) ? this.estimate({ ...plan, rerunPasses }) : plan
-    )
-  }
-
-  setSplit(shares: EvalsSplitShares): void {
-    if (evalsSharesProblem(shares)) return
-    this.updatePlan(({ warning: _earlier, ...plan }) => {
-      const warning = evalsOptimizeWarning(plan.experiment.caseCount, shares)
-      return this.estimate({
-        ...plan,
-        split: evalsCaseSplit(plan.experiment.caseCount, shares),
-        ...(warning ? { warning } : {}),
-      })
-    })
-  }
-
-  /** Flags handed to strands-evals optimize run unchanged, such as --reflection-model. */
-  setPassed(passed: readonly string[]): void {
-    this.updatePlan(({ passed: _earlier, ...plan }) => (passed.length > 0 ? { ...plan, passed } : plan))
-  }
-
-  setObjective(objective: OptimizeObjective): void {
-    this.updatePlan(({ objectiveProblem: _problem, objectiveWarning: _warning, ...plan }) =>
-      this.estimate({ ...plan, ...objectiveFields(objective, this.evaluatorNames) })
-    )
-  }
-
-  setDecision<Setting extends keyof OptimizeDecision>(setting: Setting, value: OptimizeDecision[Setting]): void {
-    this.updatePlan((plan) =>
-      (
-        setting === 'finalists'
-          ? isEvalsBudgetValue('finalists', value as number)
-          : (plan.decisionChoices[setting as DecisionSetting] as readonly unknown[]).includes(value)
-      )
-        ? this.estimate({ ...plan, decision: { ...plan.decision, [setting]: value } })
-        : plan
-    )
-  }
-
-  start({ fromAutoOptimize = false }: { fromAutoOptimize?: boolean } = {}): string | undefined {
-    const page = this.page
-    if (page.step !== 'setup' || page.plan.objectiveProblem || page.plan.budgetProblem || page.plan.splitProblem)
-      return undefined
-    const knobs = this.catalog.map((knob) => ({
-      ...knob,
-      enabled: page.plan.knobs.find(({ key }) => key === knob.key)?.enabled ?? false,
-    }))
-    const variables = evalsSpaceVariables(knobs, page.plan.models?.picked ?? [])
+  /** Starts a run of this plan. Gives its id, or nothing when the plan has a problem or nothing to tune. */
+  start(
+    plan: EvalsOptimizePlan,
+    { fromAutoOptimize = false }: { fromAutoOptimize?: boolean } = {}
+  ): string | undefined {
+    if (plan.objectiveProblem || plan.budgetProblem || plan.splitProblem) return undefined
+    const variables = evalsSpaceVariables(plan.knobs, plan.models?.picked ?? [])
     if (variables.length === 0) return undefined
     const startedAt = Date.now()
-    const entry = this.addRun(page.plan.experiment.name, startedAt, {
-      step: 'running',
-      progress: startingProgress(page.plan),
-    })
+    const entry = this.addRun(plan.experiment.name, startedAt, { step: 'running', progress: startingProgress(plan) })
     entry.fromAutoOptimize = fromAutoOptimize
     this.showPage(entry.state, entry.id)
     recordDevEvent('optimize_run_started')
-    void this.run(entry, page.plan, knobs, variables)
+    void this.run(entry, plan, plan.knobs, variables)
     return entry.id
   }
 
@@ -463,7 +448,7 @@ export class EvalsOptimize extends Store<OptimizeState> {
 
   accept(index: number, accepted: boolean, run?: string): void {
     const entry = this.reviewedEntry(run)
-    if (entry?.state.step !== 'review' || entry.state.review.applied) return
+    if (entry?.state.step !== 'review' || entry.applying) return
     if (entry.state.review.edits[index]?.unavailable) {
       if (accepted) void this.recheck(entry, true, index)
       return
@@ -479,9 +464,10 @@ export class EvalsOptimize extends Store<OptimizeState> {
     })
   }
 
-  apply(run?: string): void {
+  /** Writes the accepted edits of a run, once: every caller gets the review as that one application ends it. */
+  async apply(run?: string): Promise<OptimizeReview | undefined> {
     const entry = this.reviewedEntry(run)
-    if (entry) void this.applyAccepted(entry)
+    return entry && this.applyOnce(entry)
   }
 
   autoApplies(): boolean {
@@ -524,13 +510,6 @@ export class EvalsOptimize extends Store<OptimizeState> {
   resume(): Promise<void> {
     this.resumed ??= this.resumeRecords()
     return this.resumed
-  }
-
-  /** Says the last applied notice once to the chat that the write's reload opens, and to no later one. */
-  reannounce(): void {
-    const notice = this.carried
-    this.carried = undefined
-    if (notice && Date.now() - notice.at < notice.lasts) announce(this.host(), notice.status, notice.text)
   }
 
   /** Called with a run that has edits to read, so a finished run shows them rather than waiting to be found. */
@@ -611,7 +590,7 @@ export class EvalsOptimize extends Store<OptimizeState> {
   }
 
   private async recheck(entry: RunEntry, accept: boolean, only?: number): Promise<void> {
-    if (entry.state.step !== 'review' || entry.state.review.applied) return
+    if (entry.state.step !== 'review' || entry.applying) return
     const indexes = entry.state.review.edits.flatMap((edit, index) =>
       edit.unavailable && (only === undefined || only === index) ? [index] : []
     )
@@ -624,7 +603,7 @@ export class EvalsOptimize extends Store<OptimizeState> {
         return { index, location }
       })
     )
-    if (entry.state.step !== 'review') return
+    if (entry.state.step !== 'review' || entry.applying) return
     const { review } = entry.state
     const edits = review.edits.map((edit, index): ProposedEdit => {
       const location = located.find((found) => found.index === index)?.location
@@ -639,85 +618,6 @@ export class EvalsOptimize extends Store<OptimizeState> {
       entry.sources = undefined
     }
     this.updateRun(entry, { step: 'review', review: { ...review, edits } })
-  }
-
-  private updatePlan(change: (plan: OptimizePlan) => OptimizePlan): void {
-    if (this.page.step === 'setup') this.showPage({ step: 'setup', plan: change(this.page.plan) })
-  }
-
-  private estimate({
-    usage: _earlier,
-    budgetProblem: _over,
-    splitProblem: _split,
-    ...plan
-  }: OptimizePlan): OptimizePlan {
-    const shape = {
-      split: plan.split,
-      repetitions: plan.repetitions,
-      iterations: plan.iterations,
-      width: plan.width,
-      finalists: plan.decision.finalists,
-      pareto: isEvalsPareto(plan.objective),
-    }
-    const { rollouts, judgeCalls, usage } = evalsRolloutEstimate({
-      ...shape,
-      evaluators: this.evaluators,
-      ...(this.usageProfile ? { profile: this.usageProfile } : {}),
-    })
-    const reserve = evalsRolloutReserve({ ...shape, rerunPasses: plan.rerunPasses })
-    const budgetProblem = evalsRolloutCapProblem(reserve, plan.maxRollouts)
-    const splitProblem = evalsSplitProblem(plan.split)
-    return {
-      ...plan,
-      rollouts,
-      judgeCalls,
-      ...(usage ? { usage } : {}),
-      ...(budgetProblem ? { budgetProblem } : {}),
-      ...(splitProblem ? { splitProblem } : {}),
-    }
-  }
-
-  private async planFor(summary: ExperimentSummary): Promise<void> {
-    try {
-      const { experiment, raw } = await readEvalsExperimentFile(summary.path)
-      this.catalog = await readEvalsKnobs(this.host().workspace, this.host().dependencies?.harnessDefaults)
-      this.usageProfile = await readEvalsUsageProfile(this.workspaceDirectory(), summary.name).catch(() => undefined)
-      const model = this.catalog.find((knob) => knob.kind === 'models' && !knob.unavailable)
-      const caseCount = experiment.cases.length
-      const split = evalsCaseSplit(caseCount)
-      const splitChoices = evalsSplitChoices(caseCount)
-      const objectivePresets = evalsObjectivePresets(experiment.evaluators)
-      const warning = evalsOptimizeWarning(caseCount)
-      this.evaluators = evalsJudgeEvaluatorCount(raw.evaluators)
-      this.evaluatorNames = experiment.evaluators
-      this.showPage({
-        step: 'setup',
-        plan: this.estimate({
-          experiment: { ...summary, caseCount },
-          knobs: this.catalog,
-          ...(typeof model?.current === 'string' ? { models: { current: model.current, picked: [] } } : {}),
-          ...objectiveFields(objectivePresets[0]?.objective ?? NO_OBJECTIVE, experiment.evaluators),
-          objectivePresets,
-          metrics: [...experiment.evaluators, ...EVALS_USAGE_METRICS],
-          split,
-          splitChoices,
-          testShare: EVALS_TEST_SHARES[0]!,
-          decision: EVALS_DECISION_DEFAULTS,
-          decisionChoices: EVALS_DECISION_CHOICES,
-          repetitions: REPETITIONS,
-          width: WIDTH,
-          workers: WORKERS,
-          iterations: DEFAULT_ITERATIONS,
-          maxRollouts: EVALS_OPTIMIZE_DEFAULTS.maxRollouts,
-          rerunPasses: EVALS_OPTIMIZE_DEFAULTS.rerunPasses,
-          rollouts: 0,
-          judgeCalls: 0,
-          ...(warning ? { warning } : {}),
-        }),
-      })
-    } catch (error) {
-      this.showPage({ step: 'failed', message: errorMessage(error) })
-    }
   }
 
   private workspaceDirectory(): string {
@@ -1013,7 +913,7 @@ export class EvalsOptimize extends Store<OptimizeState> {
     }
     if (ready === 0) return
     // With auto-accept the edits are answered already, so there is nothing to show: they are written here.
-    if (auto) await this.applyAccepted(entry, ended)
+    if (auto) await this.applyOnce(entry, ended)
     else this.onReview?.(entry.id)
   }
 
@@ -1115,10 +1015,13 @@ export class EvalsOptimize extends Store<OptimizeState> {
   }
 
   /** `ended` is the run that just finished under auto-accept, which this notice then tells the end of as well. */
-  private async applyAccepted(entry: RunEntry, ended?: RunEnding): Promise<void> {
-    // A run's edits are written once: the walk on screen and the agent's apply tool can both reach here for one run.
-    if (entry.state.step !== 'review' || entry.state.review.applied) return
-    const { review } = entry.state
+  private applyOnce(entry: RunEntry, ended?: RunEnding): Promise<OptimizeReview> | undefined {
+    if (entry.state.step !== 'review') return undefined
+    entry.applying ??= this.writeAccepted(entry, entry.state.review, ended)
+    return entry.applying
+  }
+
+  private async writeAccepted(entry: RunEntry, review: OptimizeReview, ended?: RunEnding): Promise<OptimizeReview> {
     const accepted = review.edits.flatMap((edit, index) => {
       const write = entry.writers.get(index)
       return edit.accepted && write ? [{ edit, write }] : []
@@ -1155,10 +1058,8 @@ export class EvalsOptimize extends Store<OptimizeState> {
     // The writes are awaited, and the review moves on meanwhile (the walk marks it reviewed), so add to what it is now.
     const current = entry.state.step === 'review' ? entry.state.review : review
     // Writing ends the review, whoever asked for it: the walk on screen, or the agent's apply tool.
-    this.updateRun(entry, {
-      step: 'review',
-      review: { ...current, applied, reviewed: true, ...(applyError ? { applyError } : {}) },
-    })
+    const done = { ...current, applied, reviewed: true, ...(applyError ? { applyError } : {}) }
+    this.updateRun(entry, { step: 'review', review: done })
     this.settleReview(entry)
     const did = applied.length > 0 ? `applied ${applied.join(', ')}` : 'changed nothing'
     // Nobody saw these edits before they were written, so the notice says who applied them.
@@ -1169,12 +1070,7 @@ export class EvalsOptimize extends Store<OptimizeState> {
       ended?.unwritten,
       applyError ?? 'run the experiment again from /experiment to check your agent',
     ].filter((part) => part !== undefined)
-    const notice = {
-      status: applyError ? ('error' as const) : ('success' as const),
-      text: `${told.join(' · ')}${ended?.link ?? ''}`,
-    }
-    if (applied.length > 0)
-      this.carried = { ...notice, at: Date.now(), lasts: review.auto ? AUTO_RELOAD_WINDOW_MS : RELOAD_WINDOW_MS }
-    announce(this.host(), notice.status, notice.text)
+    announce(this.host(), applyError ? 'error' : 'success', `${told.join(' · ')}${ended?.link ?? ''}`)
+    return done
   }
 }

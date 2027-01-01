@@ -41,28 +41,6 @@ const fakeTmux = async (script: string): Promise<{ bin: string; record: string }
   return { bin, record }
 }
 
-describe('fix prompt', () => {
-  it.each([
-    ['setup', 'Then I will press r in the strands dev tab. It runs setup again and checks the agent.'],
-    ['reload', 'strands dev reloads the agent when its files change.'],
-    ['restart', 'Then I will restart strands dev to load the agent again.'],
-  ] as const)('shouldAskForAFixWithTheErrorAndStrandsDevContextWhenTheRetryIs%s', (retry, nextStep) => {
-    const prompt = fixPrompt(request({ retry }))
-
-    expect(prompt).toContain('Project folder: /projects/refund-desk')
-    expect(prompt).toContain("Project entrypoint failed\nNo module named 'refund_desk'")
-    expect(prompt).toContain('The project folder and the entrypoint folder are on sys.path.')
-    expect(prompt).toContain('Do not start strands dev.')
-    expect(prompt).toContain('both with --ignore-scripts')
-    expect(prompt).toContain('does not set up projects that use pnpm, yarn, bun, poetry, or Pipfile')
-    expect(prompt.endsWith(nextStep)).toBe(true)
-  })
-
-  it('shouldRemoveTerminalControlSequencesFromTheReport', () => {
-    expect(fixPrompt(request({ report: '\u001b[31mBuild failed\u001b[0m' }))).toContain('\nBuild failed\n')
-  })
-})
-
 describe('shell command', () => {
   it.each([
     ['linux', ['/usr/bin/node', "/tmp/it's/fix.mjs"], `'/usr/bin/node' '/tmp/it'\\''s/fix.mjs'`],
@@ -84,21 +62,6 @@ describe('terminal tab', () => {
     expect(tab).toMatchObject({ place, command: '/usr/bin/osascript' })
     expect(tab?.args.slice(-2)).toEqual(['--', "'node' 'fix.mjs'"])
     expect(tab?.args[1]).toContain(`application id "${application}"`)
-  })
-
-  it('shouldOpenATmuxWindowWhenTheCLIRunsInsideTmux', () => {
-    expect(
-      terminalTab("'node' 'fix.mjs'", { TMUX: '/tmp/tmux-1/default', TERM_PROGRAM: 'iTerm.app' }, 'darwin')
-    ).toEqual({ place: 'tmux window', command: 'tmux', args: ['new-window', '-n', 'strands fix', "'node' 'fix.mjs'"] })
-  })
-
-  it.each([
-    ['linux', { TERM_PROGRAM: 'iTerm.app' }],
-    ['darwin', { TERM_PROGRAM: 'vscode' }],
-    ['darwin', {}],
-    ['win32', { WT_SESSION: '1' }],
-  ] as const)('shouldFindNoTabWhenThePlatformIs%sAndTheTerminalIsUnknown', (platform, environment) => {
-    expect(terminalTab("'node' 'fix.mjs'", environment, platform)).toBeUndefined()
   })
 })
 

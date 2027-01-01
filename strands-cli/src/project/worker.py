@@ -3,7 +3,12 @@
 import ast
 import asyncio
 import base64
+import concurrent.futures
 import contextlib
+import contextvars
+import datetime
+import functools
+import hashlib
 import importlib
 import importlib.abc
 import importlib.machinery
@@ -11,19 +16,34 @@ import importlib.util
 import inspect
 import json
 import logging
+import math
 import os
 import re
+import signal
 import sys
 import threading
 import tokenize
-from pathlib import Path
+import weakref
+from decimal import Decimal
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Literal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import strands_harness
+from botocore.credentials import Credentials
+from botocore.exceptions import NoCredentialsError
+from botocore.session import Session
 from strands import Agent, tool
+from strands.event_loop.streaming import stream_messages
 from strands.hooks import HookOrder
-from strands.hooks.events import BeforeModelCallEvent, BeforeToolCallEvent
+from strands.hooks.events import (
+    AfterInvocationEvent,
+    AfterToolsEvent,
+    BeforeModelCallEvent,
+    BeforeToolCallEvent,
+    MessageAddedEvent,
+)
+from strands.interventions import Deny, InterventionHandler, Proceed
 from strands.models import Model
 from strands.session import FileSessionManager, S3SessionManager, SnapshotSessionManager
 from strands.storage import InMemoryStorage, LocalFileStorage, S3Storage
@@ -38,12 +58,68 @@ from strands.vended_plugins.skills import AgentSkills, Skill
 from strands_harness import define_harness_agent_config, harness_agent_kwargs_from_config
 from strands_harness.defaults import DEFAULT_MODEL
 
+try:
+    from strands.middleware import ExecuteToolStage
+    from strands.types.events import ToolResultEvent
+except ImportError:  # SDK 1.61 and older
+    ExecuteToolStage = None
+try:
+    from strands.tools.structured_output._structured_output_tool import StructuredOutputTool
+except ImportError:
+    try:  # SDK 1.69 and older
+        from strands.tools.structured_output.structured_output_tool import StructuredOutputTool
+    except ImportError:
+        StructuredOutputTool = None
+
+
+class TurnCancelled(PermissionError):
+    """Answers a question that the user did not answer."""
+
+    def __init__(self):
+        super().__init__("The turn was cancelled.")
+
+
 channel = os.fdopen(3, "w", buffering=1)
 commands = os.fdopen(4, encoding="utf-8")
 pending_permissions = {}
 pending_tools = {}
+# Whether the chat is open, once the host has told. Until then nobody can answer.
+interactive = None
+cancelled = threading.Event()
+DROPPED_CALL = "The last run stopped before a tool call that asked for approval had ended. That call may have run."
+DROPPED_CALL_OF_CLOSED_CHAT = (
+    "The last run stopped while a tool call waited for approval. That call did not finish. "
+    "Other calls of that turn may have run."
+)
+STOPPED_TURN = "The turn stopped here, because the model provider did not accept the credentials."
+NO_RESULT = "No result. The run stopped before this call ended. It may have run."
+# For each agent, the results of its last tool calls. The SDK adds them to the history only when all of the calls ended.
+last_tool_results = weakref.WeakKeyDictionary()
+APPROVED_CALL = "_strands_cli_approved_call"
+# The agents of the chat itself. Their last hook asks for permission, after the hooks of their plugins.
+main_agents = weakref.WeakSet()
+# For each agent, the last decision about each tool call id: whether it may run, the call, and whether an intervention asked.
+judged_calls = weakref.WeakKeyDictionary()
+# For each MCP client whose server did not start, what to tell the user.
+missing_servers = weakref.WeakKeyDictionary()
+# How long after its start limit a server can take to list its tools or to close.
+MCP_GRACE_SECONDS = 5
 COMPACT_PRESERVE_RECENT_MESSAGES = 2
+SESSION_FOLDER_FILE = "cli-folder.json"
 MAX_SAFE_INTEGER = 9_007_199_254_740_991
+# Their repr shows the whole value.
+PLAIN_TYPES = (
+    bytes,
+    datetime.date,
+    datetime.datetime,
+    datetime.time,
+    datetime.timedelta,
+    Decimal,
+    type(Path()),
+    PurePosixPath,
+    PureWindowsPath,
+    UUID,
+)
 
 
 def encode(value):
@@ -58,8 +134,35 @@ def decode(value):
     return value
 
 
+def describe(value):
+    try:
+        return str(value) if isinstance(value, PurePath) else repr(value)
+    except Exception:
+        return f"<{type(value).__name__}>"
+
+
+def readable(value, parents=()):
+    """The value with a description for each part that JSON has no form for."""
+    if value is None or isinstance(value, (str, int, bytes)) or (isinstance(value, float) and math.isfinite(value)):
+        return value
+    if not isinstance(value, (dict, list, tuple)):
+        return describe(value)
+    if any(parent is value for parent in parents):
+        return "..."
+    parents = (*parents, value)
+    if isinstance(value, dict):
+        # A key that only reads like a text key must not hide that one.
+        names = sorted(value, key=lambda key: isinstance(key, str))
+        return {key if isinstance(key, str) else describe(key): readable(value[key], parents) for key in names}
+    return [readable(item, parents) for item in value]
+
+
 def send(message):
-    channel.write(json.dumps(message, default=encode) + "\n")
+    try:
+        text = json.dumps(message, default=encode, allow_nan=False)
+    except (TypeError, ValueError):
+        text = json.dumps(readable(message), default=encode)
+    channel.write(text + "\n")
 
 
 def emit(event):
@@ -136,18 +239,14 @@ def context_model_usage(usage):
     return numeric if any(numeric.values()) else None
 
 
-async def authorize_tool(event):
+async def authorization_request(event):
     tool_use = event.tool_use
-    if tool_use["name"] == "strands_config":
-        return
-    request = {
-        "type": "authorize",
-        "name": tool_use["name"],
-        "input": tool_use.get("input", {}),
-        "pathInWorkspace": False,
-    }
-    path = tool_use.get("input", {}).get("path")
-    if isinstance(path, str):
+    tool_input = tool_use.get("input", {})
+    if not isinstance(tool_input, dict):
+        tool_input = {"input": tool_input}
+    request = {"type": "authorize", "name": tool_use["name"], "input": tool_input, "pathInWorkspace": False}
+    path = tool_input.get("path")
+    if isinstance(path, (str, PurePath)):
         try:
             resolved = Path(path).resolve()
             request["pathInWorkspace"] = resolved.is_relative_to(Path.cwd().resolve())
@@ -158,21 +257,351 @@ async def authorize_tool(event):
                 request["before"] = ""
         except Exception:
             pass
-    approved = await permission(request)
-    if not approved:
-        event.cancel_tool = "DENIED: Tool call denied by the user"
+    return request
+
+
+async def authorize_tool(event):
+    # An intervention that refused the call decided it.
+    if event.cancel_tool:
+        record(event, False)
+    elif (reason := await judge(event)) is not None:
+        event.cancel_tool = f"DENIED: {reason}"
+
+
+async def judge(event):
+    """Returns why the call may not run, or None."""
+    asked = getattr(event, APPROVED_CALL, None) is not None
+    reason = await refusal(authorized(event))
+    record(event, reason is None, asked)
+    return reason
+
+
+async def refusal(decision):
+    try:
+        return None if await decision else "Tool call denied by the user"
+    except PermissionError as error:
+        return str(error)
+
+
+def record(event, allowed, asked=False):
+    """Remembers the decision for the check right before the tool runs."""
+    calls = judged_calls.get(event.agent)
+    if calls is None:
+        # Outside the chat, only an approval or a refusal says more than that the call may run.
+        if ExecuteToolStage is None or not (interactive or asked or not allowed):
+            return
+        calls = judged_calls[event.agent] = {}
+        # Added at the first call, so that it is inside the middleware of the agent's plugins.
+        event.agent.add_middleware(ExecuteToolStage, run_judged_call)
+    calls[event.tool_use["toolUseId"]] = allowed, final_calls(event), asked
+
+
+async def run_judged_call(context, run):
+    """Hooks and middleware can still change a call after the last gate, so it is compared right before it runs."""
+    tool_use = context.tool_use
+    reason = await refusal(may_run(context))
+    if reason is None:
+        async for event in run(context):
+            yield event
+        return
+    content = [{"text": f"DENIED: {reason}"}]
+    yield ToolResultEvent({"toolUseId": tool_use["toolUseId"], "status": "error", "content": content})
+
+
+async def may_run(context):
+    event = BeforeToolCallEvent(
+        agent=context.agent,
+        selected_tool=context.tool,
+        tool_use=context.tool_use,
+        invocation_state=context.invocation_state,
+    )
+    allowed, calls, asked = judged_calls[context.agent].get(context.tool_use["toolUseId"], (False, (), False))
+    if tool_call_key(event) in calls:
+        return allowed
+    if asked:
+        approve(event, "another call")
+    allowed = await authorized(event)
+    if context.cancel_signal.is_set():
+        raise TurnCancelled
+    return allowed
+
+
+async def authorized(event):
+    """Asks for the chat's permission, unless the user approved this same call for an intervention."""
+    # The agents inside the SDK only give structured output, which does nothing outside the agent. Its exact class
+    # counts, because any other tool can call itself the same.
+    if type(event.selected_tool) is StructuredOutputTool:
+        return True
+    call = tool_call_key(event)
+    approved = getattr(event, APPROVED_CALL, None)
+    if approved is None:
+        if not interactive:
+            return True
+        allowed = await permission(await authorization_request(event))
+    elif approved != call:
+        allowed = await confirm_tool(event, "The call changed after you approved it.")
+    else:
+        # A saved deny rule still refuses it.
+        allowed = not interactive or await permission({**await authorization_request(event), "approved": True})
+    if not allowed or tool_call_key(event) != call:
+        return False
+    approve(event, call)
+    return True
+
+
+def approve(event, call):
+    # Hook events refuse new attributes, but the approval has to end with the event.
+    object.__setattr__(event, APPROVED_CALL, call)
+
+
+def comparable(value, opaque, parents=()):
+    """A form of the value that is the same only for the same value. `opaque` stands in for a value of another kind."""
+    kind = type(value)
+    if value is None or kind in (str, int, float, bool):
+        return value
+    if kind in PLAIN_TYPES:
+        return [kind.__name__, repr(value)]
+    if kind not in (dict, list, tuple, set, frozenset):
+        return [kind.__name__, opaque(value)]
+    for depth, parent in enumerate(parents):
+        if parent is value:
+            return ["parent", depth]
+    parents = (*parents, value)
+    items = value.items() if kind is dict else value
+    parts = [comparable(item, opaque, parents) for item in items]
+    return [kind.__name__, parts if kind in (list, tuple) else sorted(parts, key=json.dumps)]
+
+
+def tool_call_key(event, opaque=id):
+    tool_input = event.tool_use.get("input")
+    if isinstance(tool_input, dict):
+        # The SDK takes its own flag out of the input before the tool runs.
+        tool_input = {key: value for key, value in tool_input.items() if key != "_background_execution"}
+    call = json.dumps(comparable({**event.tool_use, "input": tool_input}, opaque))
+    return id(event.selected_tool), hashlib.sha256(call.encode()).hexdigest()
+
+
+def final_calls(event):
+    """The call as the tool will get it. The SDK looks the tool up again if a hook gave the call another name."""
+    # An object that cannot be compared can change unseen, so a call with one never counts as the same.
+    selected, call = tool_call_key(event, lambda _: str(uuid4()))
+    return (selected, call), (id(event.agent.tool_registry.registry.get(event.tool_use["name"])), call)
+
+
+def intervention_reason(prompt, tool_use):
+    """The SDK's human-in-the-loop prompt repeats the tool and its input around the reason."""
+    try:
+        start, end = f'Approve "{tool_use["name"]}"', f"?\n  Input: {json.dumps(tool_use['input'])}"
+    except (TypeError, ValueError):
+        return prompt
+    if not prompt.startswith(start) or not prompt.endswith(end):
+        return prompt
+    return prompt[len(start):-len(end)].removeprefix(" \u2014 ") or "The interventions setting asks about this call."
+
+
+async def confirm_tool(event, reason):
+    if interactive:
+        return await permission({**await authorization_request(event), "reason": reason})
+    call = event.tool_use
+    return await ask_client(str(uuid4()), call["name"], call["input"], toolUseId=call["toolUseId"], reason=reason)
+
+
+async def ask_client(request_id, tool_name, tool_input, **details):
+    """Asks through the events of the turn, which the client answers without the chat's permission rules."""
+    request = {
+        "id": request_id,
+        "toolName": tool_name,
+        "input": tool_input,
+        **details,
+        "options": [
+            {"id": "allow", "label": "Allow", "kind": "allow_once"},
+            {"id": "deny", "label": "Deny", "kind": "reject_once"},
+        ],
+    }
+    return await permission({"id": request_id, "type": "event", "event": {"type": "permission", "request": request}})
+
+
+async def decide_tool(handler, event, **kwargs):
+    action = await decision_of(handler, event, **kwargs)
+    if getattr(action, "type", None) == "deny":
+        # No later intervention sees the call.
+        record(event, False)
+    return action
+
+
+async def decision_of(handler, event, **kwargs):
+    """Asks the user where the intervention would pause the agent."""
+    action = handler.before_tool_call(event, **kwargs)
+    if inspect.isawaitable(action):
+        action = await action
+    if interactive is None or getattr(action, "type", None) != "confirm" or action.response is not None:
+        return action
+    try:
+        call = tool_call_key(event)
+        if not await confirm_tool(event, intervention_reason(action.prompt, event.tool_use)):
+            return Deny(reason="Tool call denied by the user")
+        if action.evaluate is not None and not action.evaluate(True):
+            return Deny(reason=f"The approval check of {handler.name} does not accept a plain yes.")
+        approve(event, call)
+        return Proceed()
+    except TurnCancelled as error:
+        return Deny(reason=str(error))
+    except Exception as error:
+        # The handler's own on_error could let the call run without an answer.
+        return Deny(reason=f"The approval failed: {error}")
+
+
+def asking(handler):
+    """Stands in for an intervention, because the methods of a frozen handler cannot be replaced."""
+
+    def overrides(method):
+        return getattr(type(handler), method, None) is not getattr(InterventionHandler, method)
+
+    if getattr(handler, "asks_here", False) or not overrides("before_tool_call"):
+        return handler
+    methods = {
+        method: lambda self, event, method=method, **kwargs: getattr(handler, method)(event, **kwargs)
+        for method in ("before_invocation", "after_tool_call", "before_model_call", "after_model_call")
+        if overrides(method)
+    }
+    methods["before_tool_call"] = lambda self, event, **kwargs: decide_tool(handler, event, **kwargs)
+    attributes = {"name": handler.name, "on_error": handler.on_error, "asks_here": True}
+    return type("AskingHandler", (InterventionHandler,), attributes | methods)()
+
+
+class ToolPermissions(InterventionHandler):
+    """Holds subagents to the chat's permissions. Runs after their interventions, so it judges the call that runs."""
+
+    name = "strands-cli:permissions"
+    on_error = "deny"
+
+    async def before_tool_call(self, event, **kwargs):
+        if interactive is None or event.agent in main_agents:
+            return Proceed()
+        reason = await judge(event)
+        return Proceed() if reason is None else Deny(reason=reason)
+
+
+def ask_in_every_agent():
+    """Makes every agent ask the user: for its interventions, and for the chat's permissions."""
+    build = Agent.__init__
+
+    @functools.wraps(build)
+    def build_asking(self, *args, interventions=None, **kwargs):
+        others = [asking(handler) for handler in interventions or [] if not isinstance(handler, ToolPermissions)]
+        build(self, *args, interventions=[*others, ToolPermissions()], **kwargs)
+
+    Agent.__init__ = build_asking
+
+
+class RenewedCredentials(Credentials):
+    """Loads the AWS credentials again after a failure. Clients keep one object for as long as they live."""
+
+    failures = 0
+
+    def __init__(self, loaded, load):
+        self._loaded = loaded
+        self._load = load
+        self._failures = self.failures
+        self.method = loaded.method
+
+    def get_frozen_credentials(self):
+        if self._failures != RenewedCredentials.failures:
+            loaded = self._load()
+            if loaded is None:
+                raise NoCredentialsError
+            self._loaded, self._failures = loaded, RenewedCredentials.failures
+        return self._loaded.get_frozen_credentials()
+
+    access_key = property(lambda self: self.get_frozen_credentials().access_key)
+    secret_key = property(lambda self: self.get_frozen_credentials().secret_key)
+    token = property(lambda self: self.get_frozen_credentials().token)
+    account_id = property(lambda self: self.get_frozen_credentials().account_id)
+
+
+def renew_aws_credentials():
+    """botocore reads the AWS files once per session, and waits up to ten minutes after a renewal that failed."""
+    get_credentials = Session.get_credentials
+
+    def renewed(self):
+        def load():
+            session = Session()
+            for name, value in self.instance_variables().items():
+                session.set_config_variable(name, value)
+            # A profile that assumes a role asks for it in this region if it names none.
+            session._last_client_region_used = getattr(self, "_last_client_region_used", None)
+            return get_credentials(session)
+
+        if self._credentials is None and (loaded := get_credentials(self)):
+            self._credentials = RenewedCredentials(loaded, load)
+        return self._credentials
+
+    Session.get_credentials = renewed
+
+
+def limit_mcp_start():
+    """The SDK waits without end for a server that never answers, also after its start limit."""
+    build, load_tools = MCPClient.__init__, MCPClient.load_tools
+    parameters = inspect.signature(build)
+    limits = weakref.WeakKeyDictionary()
+    silent = weakref.WeakSet()
+
+    @functools.wraps(build)
+    def build_limited(self, *args, **kwargs):
+        build(self, *args, **kwargs)
+        arguments = parameters.bind(self, *args, **kwargs)
+        arguments.apply_defaults()
+        limits[self] = arguments.arguments["startup_timeout"]
+
+    @functools.wraps(load_tools)
+    async def load_limited(self, **kwargs):
+        if self in silent:
+            return []
+        limit = limits[self]
+        send({"type": "starting", "seconds": limit})
+        loaded = concurrent.futures.Future()
+        context = contextvars.copy_context()
+
+        def load():
+            try:
+                loaded.set_result(context.run(asyncio.run, load_tools(self, **kwargs)))
+            except BaseException as error:
+                loaded.set_exception(error)
+
+        threading.Thread(target=load, daemon=True).start()
+        server = f'The MCP server "{self.client_name}"' if self.client_name else "An MCP server"
+        try:
+            tools = loaded.result(limit + MCP_GRACE_SECONDS)
+        except concurrent.futures.TimeoutError:
+            failure = f"{server} did not start within {limit:g} seconds"
+            if not self.continue_on_error:
+                raise RuntimeError(f"{failure}.") from None
+            silent.add(self)
+            tools = []
+        else:
+            failure = f"{server} could not be reached" if self.connection_failed else None
+        if failure:
+            missing_servers[self] = f"{failure}. The agent runs without its tools."
+        return tools
+
+    MCPClient.__init__ = build_limited
+    MCPClient.load_tools = load_limited
+
+
+async def call_host(name, tool_input):
+    request_id = str(uuid4())
+    future = asyncio.get_running_loop().create_future()
+    pending_tools[request_id] = future
+    try:
+        send({"type": "tool", "id": request_id, "name": name, "input": tool_input})
+        return await future
+    finally:
+        pending_tools.pop(request_id, None)
 
 
 def host_tool(spec):
     async def call(tool_use, **_):
-        request_id = str(uuid4())
-        future = asyncio.get_running_loop().create_future()
-        pending_tools[request_id] = future
-        try:
-            send({"type": "tool", "id": request_id, "name": spec["name"], "input": tool_use.get("input", {})})
-            ok, text = await future
-        finally:
-            pending_tools.pop(request_id, None)
+        ok, text = await call_host(spec["name"], tool_use.get("input", {}))
         return {"toolUseId": tool_use["toolUseId"], "status": "success" if ok else "error", "content": [{"text": text}]}
 
     return PythonAgentTool(
@@ -180,6 +609,10 @@ def host_tool(spec):
         {"name": spec["name"], "description": spec["description"], "inputSchema": {"json": spec["inputSchema"]}},
         call,
     )
+
+
+def skills_plugin(agent):
+    return next((plugin for plugin in agent._plugin_registry._plugins.values() if isinstance(plugin, AgentSkills)), None)
 
 
 def extension_skill(spec):
@@ -200,15 +633,93 @@ def replace_instructions(agent, instructions):
     agent.system_prompt = [*kept, {"text": instructions}]
 
 
+def settle(future, value):
+    def set_result():
+        if future.done():
+            return
+        if isinstance(value, Exception):
+            future.set_exception(value)
+        else:
+            future.set_result(value)
+
+    # A subagent can wait in the event loop of another thread, which may have ended.
+    with contextlib.suppress(RuntimeError):
+        future.get_loop().call_soon_threadsafe(set_result)
+
+
+def stop_asking():
+    cancelled.set()
+    for future in list(pending_permissions.values()):
+        settle(future, TurnCancelled())
+
+
+def read_commands(loop, queue):
+    """Settles approvals outside the event loop, which a tool can block while it waits for another agent."""
+    with contextlib.suppress(RuntimeError):
+        try:
+            for line in commands:
+                command = json.loads(line, object_hook=decode)
+                if command["type"] in ("cancel", "close"):
+                    stop_asking()
+                if command["type"] != "permission":
+                    loop.call_soon_threadsafe(queue.put_nowait, command)
+                elif future := pending_permissions.get(command["requestId"]):
+                    error = command.get("error")
+                    settle(future, PermissionError(error) if error else command["approved"])
+        finally:
+            stop_asking()
+            loop.call_soon_threadsafe(queue.put_nowait, None)
+
+
 async def permission(request):
     request_id = request.get("id", str(uuid4()))
     future = asyncio.get_running_loop().create_future()
     pending_permissions[request_id] = future
     try:
+        if cancelled.is_set():
+            raise TurnCancelled
         send({**request, "id": request_id})
         return await future
     finally:
         pending_permissions.pop(request_id, None)
+        # An agent that ends takes its open question with it.
+        if future.cancelled() or not future.done():
+            with contextlib.suppress(OSError, ValueError):
+                send({"type": "withdraw", "id": request_id})
+
+
+def keep_tool_results(event):
+    last_tool_results[event.agent] = event.message["content"]
+
+
+async def close_dropped_turn(agent, text):
+    """Adds the results of a dropped turn to the history, so that the model knows what ran."""
+    last = agent.messages[-1] if agent.messages else {"role": "assistant", "content": []}
+    ids = [block["toolUse"]["toolUseId"] for block in last["content"] if "toolUse" in block]
+    messages = []
+    if ids:
+        known = {block["toolResult"]["toolUseId"]: block["toolResult"] for block in last_tool_results[agent]}
+        missing = {"status": "error", "content": [{"text": NO_RESULT}]}
+        content = [{"toolResult": known.get(id) or {"toolUseId": id, **missing}} for id in ids]
+        messages.append({"role": "user", "content": content})
+    if ids or last["role"] == "user":
+        messages.append({"role": "assistant", "content": [{"text": text}]})
+    for message in messages:
+        agent.messages.append(message)
+        # A session that is saved message by message takes them from this event.
+        await agent.hooks.invoke_callbacks_async(MessageAddedEvent(agent=agent, message=message))
+
+
+async def drop_pending_interrupt(agent):
+    """Drops a question that a closed or older chat left open. Returns what to tell the user, if there was one."""
+    text = DROPPED_CALL if agent in last_tool_results else DROPPED_CALL_OF_CLOSED_CHAT
+    last_tool_results.setdefault(agent, [])
+    idle = Agent(model=agent.model, callback_handler=None).take_snapshot(include=["interrupt_state"])
+    if agent.take_snapshot(include=["interrupt_state"]).data == idle.data:
+        return None
+    agent.load_snapshot(idle)
+    await close_dropped_turn(agent, text)
+    return text
 
 
 def merge_assigned_option(authored, converted, paths, path):
@@ -310,8 +821,32 @@ def display_messages(agent):
                     }
                 )
         if blocks:
-            messages.append({"role": message["role"], "content": blocks})
+            usage = message.get("metadata", {}).get("usage")
+            metadata = {"metadata": {"usage": usage}} if usage else {}
+            messages.append({"role": message["role"], "content": blocks, **metadata})
     return messages
+
+
+def without_media(content, found):
+    """The content with a note such as [image] in place of each block that holds the bytes of media; found gets them."""
+    blocks = []
+    for block in content:
+        kind = next((kind for kind in ("image", "document", "video", "audio") if kind in block), None)
+        if kind and "bytes" in block[kind].get("source", {}):
+            source = dict(block[kind]["source"])
+            data = source.pop("bytes")
+            # The same bytes can have another name or format. JSON of the rest only, because the bytes can be megabytes.
+            rest = json.dumps({**block, kind: {**block[kind], "source": source}}, default=encode)
+            digest = hashlib.sha256(rest.encode())
+            digest.update(data)
+            media_id = digest.hexdigest()
+            found[media_id] = block
+            block = {"text": f"[{kind}]", "mediaId": media_id}
+        elif "toolResult" in block:
+            result = block["toolResult"]
+            block = {"toolResult": {**result, "content": without_media(result.get("content", []), found)}}
+        blocks.append(block)
+    return blocks
 
 
 def local_storage_paths(storage):
@@ -406,6 +941,44 @@ def agent_private_paths(agent):
     return list(dict.fromkeys(paths))
 
 
+def folder_from(directory):
+    try:
+        return os.path.relpath(Path.cwd(), Path(directory).resolve())
+    except ValueError:  # Another drive on Windows
+        return str(Path.cwd())
+
+
+def record_session_folder(event):
+    """What `recordSessionFolder` in `session/sessions.ts` does for a TypeScript agent."""
+    manager = event.agent._session_manager
+    if not isinstance(manager, SnapshotSessionManager):
+        return
+    for directory in local_storage_paths(getattr(manager, "_storage", None)) or []:
+        path = Path(directory) / manager.session_id / SESSION_FOLDER_FILE
+        # Without the record, every folder can continue the session.
+        with contextlib.suppress(OSError):
+            path.unlink(missing_ok=True)
+            path.write_text(json.dumps({"folder": folder_from(directory)}) + "\n", encoding="utf-8")
+
+
+def recorded_folder(session):
+    with contextlib.suppress(OSError, ValueError, LookupError, TypeError):
+        return json.loads((session / SESSION_FOLDER_FILE).read_bytes())["folder"]
+    return None
+
+
+def last_used_session(directory):
+    snapshots = directory.glob("*/scopes/agent/*/snapshots/snapshot_latest.json")
+    for path in sorted(snapshots, key=lambda path: path.stat().st_mtime, reverse=True):
+        session = directory / path.relative_to(directory).parts[0]
+        if recorded_folder(session) not in (None, folder_from(directory)):
+            continue
+        with contextlib.suppress(OSError, ValueError, LookupError, TypeError):
+            if json.loads(path.read_bytes())["data"]["messages"]:
+                return session.name
+    return None
+
+
 class Runtime:
     def __init__(self, module, command):
         self.module = module
@@ -478,17 +1051,25 @@ class Runtime:
                 **({"dir": str(Path(command["sessionDir"]).parent)} if "sessionDir" in command else {}),
             }
             self.explicit_option_keys.add("session")
+        # A reload and a fork name the session they need.
+        starting = restoration is None and "sessionId" not in command
+        if flags.get("continueSession") and starting and (session is True or isinstance(session, dict)):
+            last = last_used_session(Path(self.session_configuration["sessionDir"]) / "session")
+            if last:
+                self.options["session"] = {**session_options, "id": last}
+                self.explicit_option_keys.add("session")
         self.agent: Agent
         self.initial_agent = module.agent
         self.factory = getattr(module, "create_agent", None)
-        self.interactive = command.get("interactive", False)
+        self.credential_failure = command["credentialFailure"]
         self.mcp_servers = command.get("mcpServers", {})
         self.skill_paths = command.get("skillPaths", []) if self.options.get("skills", authored.get("skills", True)) else []
         self.extension = command.get("extension") or {}
-        self.cancel_signal = threading.Event()
+        self.appearance_schema = command.get("appearanceSchema") or {"type": "object"}
         self.reload_requested = False
         self.context_estimates = None
         self.context_usage = None
+        self.sent_media = set()
 
     async def build(self, options, snapshot=None, *, resume=False):
         previous = getattr(self, "agent", self.initial_agent)
@@ -530,10 +1111,14 @@ class Runtime:
             await self.cleanup(previous)
 
     async def augment(self, agent):
-        if self.interactive:
-            agent.hooks.add_callback(BeforeToolCallEvent, authorize_tool, order=HookOrder.INTERVENTION_INPUT)
-            if not any(spec["name"] == "strands_config" for spec in agent.tool_registry.get_all_tool_specs()):
-                agent.tool_registry.process_tools([self.configuration_tool()])
+        main_agents.add(agent)
+        agent.hooks.add_callback(AfterToolsEvent, keep_tool_results)
+        agent.hooks.add_callback(AfterInvocationEvent, record_session_folder)
+        agent.hooks.add_callback(BeforeToolCallEvent, authorize_tool, order=HookOrder.INTERVENTION_INPUT)
+        if interactive and not any(
+            spec["name"] == "strands_config" for spec in agent.tool_registry.get_all_tool_specs()
+        ):
+            agent.tool_registry.process_tools([self.configuration_tool()])
         if self.mcp_servers:
             existing = {getattr(provider, "client_name", None) for provider in agent.tool_registry._tool_providers}
             servers = {name: value for name, value in self.mcp_servers.items() if name not in existing}
@@ -546,10 +1131,7 @@ class Runtime:
                     )
                 )
         if self.skill_paths:
-            skills = next(
-                (plugin for plugin in agent._plugin_registry._plugins.values() if isinstance(plugin, AgentSkills)),
-                None,
-            )
+            skills = skills_plugin(agent)
             if skills:
                 authored_skills = {skill.name: skill for skill in skills.get_available_skills(agent)}
                 skills.set_available_skills([*authored_skills.values(), *self.skill_paths])
@@ -570,10 +1152,7 @@ class Runtime:
             agent.tool_registry.process_tools(tools)
         added = [skill for spec in self.extension.get("skills", []) if (skill := extension_skill(spec))]
         if added:
-            skills = next(
-                (plugin for plugin in agent._plugin_registry._plugins.values() if isinstance(plugin, AgentSkills)),
-                None,
-            )
+            skills = skills_plugin(agent)
             if skills:
                 names = {skill.name for skill in added}
                 current = [skill for skill in skills.get_available_skills(agent) if skill.name not in names]
@@ -638,14 +1217,33 @@ class Runtime:
     def configuration_tool(self):
         runtime = self
 
-        @tool(name="strands_config")
-        def strands_config(action: Literal["inspect", "apply"], revision: int | None = None) -> str:
-            """Inspect this source-backed agent or apply source edits by reloading it after the current turn.
+        @tool(name="strands_config", context=True)
+        async def strands_config(
+            action: Literal["inspect", "apply", "appearance"],
+            tool_context: ToolContext,
+            revision: int | None = None,
+            appearance: dict | None = None,
+        ) -> str:
+            """Inspect this source-backed agent, apply source edits by reloading it after the current turn, or change how
+            this chat looks: theme, transcript spacing, animations, reasoning, and tool output. An appearance change takes
+            effect and is saved at once, without apply; make one only when the user asks. Text size is set in the terminal.
+            You cannot change permissions, workspace trust, telemetry, credentials, discovery, updates, or agent messaging.
+            The user controls those through /settings, /setup, and /permissions.
 
             Args:
-                action: Inspect the active source or apply edits made to it.
+                action: Inspect the active source, apply edits made to it, or read or change the appearance.
                 revision: The revision returned by inspect; required when applying.
+                appearance: The appearance settings to change.
             """
+            if action == "appearance":
+                if tool_context.agent is not runtime.agent:
+                    raise ValueError("Only the main conversation agent can change the appearance.")
+                ok, text = await call_host("strands_config", appearance)
+                if not ok:
+                    raise ValueError(text)
+                return text
+            if appearance:
+                raise ValueError('Nothing was changed: send appearance in its own call, with action "appearance".')
             if action == "inspect":
                 return json.dumps(
                     {
@@ -665,6 +1263,8 @@ class Runtime:
                 "Source reload requested. Reload pending until this turn finishes; the conversation will be preserved."
             )
 
+        # The settings the panel has, so the two cannot differ.
+        strands_config.tool_spec["inputSchema"]["json"]["properties"]["appearance"] = self.appearance_schema
         return strands_config
 
     async def cleanup(self, agent):
@@ -679,11 +1279,9 @@ class Runtime:
         if isinstance(manager, SnapshotSessionManager):
             await manager.save_snapshot(agent, is_latest=True)
 
-    def skills(self):
-        return next(
-            (plugin for plugin in self.agent._plugin_registry._plugins.values() if isinstance(plugin, AgentSkills)),
-            None,
-        )
+    def context_window(self):
+        tokens = self.agent.model.context_window_limit
+        return tokens if tokens and tokens > 0 else None
 
     def state(self):
         model = self.options.get("model")
@@ -701,13 +1299,26 @@ class Runtime:
         session_paths = local_storage_paths(storage)
         session_directory = session_paths[0] if session_paths else None
         managed_session = session_directory is not None
-        skills = self.skills()
+        skills = skills_plugin(self.agent)
         active = skills.get_activated_skills(self.agent) if skills else []
+        # The chat keeps a copy, so that it can reload the agent after this process has stopped.
+        # It gets media only once, because reading it again after each turn would freeze the chat.
+        conversation = None
+        media = {}
+        with contextlib.suppress(TypeError, ValueError):
+            conversation = self.conversation(media)
+        new_media = {
+            key: json.dumps(block, default=encode) for key, block in media.items() if key not in self.sent_media
+        }
+        self.sent_media = set(media)
         return {
             "name": self.agent.name or "Agent",
+            **({"conversation": conversation} if conversation else {}),
+            "media": {key: new_media.get(key) for key in media},
             "reconstructable": callable(self.factory),
             "description": self.agent.description or "",
             "model": model,
+            **({"contextWindowInfo": {"tokens": window}} if (window := self.context_window()) else {}),
             **({"modelSpecifier": model_specifier} if isinstance(model_specifier, str) else {}),
             "thinking": thinking,
             **(
@@ -741,6 +1352,7 @@ class Runtime:
             "messages": display_messages(self.agent),
             "privatePaths": agent_private_paths(self.agent),
             "turnedOffState": self.turned_off_state,
+            "missingServers": list(missing_servers.values()),
             "tools": [
                 {"name": spec["name"], "description": spec.get("description", "")}
                 for spec in self.agent.tool_registry.get_all_tool_specs()
@@ -757,6 +1369,22 @@ class Runtime:
             if skills
             else [],
         }
+
+    def conversation(self, media=None):
+        snapshot = self.agent.take_snapshot(include=["messages", "state", "conversation_manager_state"])
+        if media is not None:
+            for message in snapshot.data["messages"]:
+                message["content"] = without_media(message["content"], media)
+        return json.dumps(
+            {
+                "scope": snapshot.scope,
+                "schemaVersion": snapshot.schema_version,
+                "createdAt": snapshot.created_at,
+                "data": snapshot.data,
+                "appData": {},
+            },
+            default=encode,
+        )
 
     def result(self, result, *, reload=False):
         send({"type": "result", "result": result, "state": self.state(), "reload": reload})
@@ -793,26 +1421,89 @@ class Runtime:
         )
         context = {
             "currentTokens": self.reported_context_tokens,
-            "contextWindow": self.agent.model.context_window_limit,
+            "contextWindow": self.context_window(),
         }
         return {key: value for key, value in context.items() if value is not None}
 
+    async def answer_quick_question(self, prompt, stop, on_text):
+        """Answers from a copy of the conversation, also during a turn."""
+        agent = self.agent
+        if getattr(agent.model, "stateful", False):
+            raise RuntimeError(
+                "This model keeps the conversation at its provider, so it cannot answer a question beside it."
+            )
+        messages = list(agent.messages)
+        opened = messages.pop()["content"] if messages and messages[-1]["role"] == "user" else []
+        messages.append({"role": "user", "content": [*opened, {"text": prompt}]})
+        # A model that calls a tool all the same is asked again without them.
+        for tool_specs in (agent.tool_registry.get_all_tool_specs(), []):
+            text, stop_reason = "", None
+            async for event in stream_messages(
+                agent.model,
+                agent.system_prompt,
+                messages,
+                tool_specs,
+                system_prompt_content=agent.system_prompt_content,
+                cancel_signal=stop,
+            ):
+                if isinstance(event.get("data"), str):
+                    text += event["data"]
+                    on_text(text)
+                if "stop" in event:
+                    stop_reason = event["stop"][0]
+            if stop_reason != "tool_use":
+                break
+        if not text.strip():
+            raise RuntimeError("The model gave no answer. Ask again with /qq.")
+        return text
+
+    async def quick_question(self, command, stop):
+        reply = {"type": "quickAnswer", "id": command["id"]}
+        try:
+            text = await self.answer_quick_question(
+                command["prompt"], stop, lambda text: send({**reply, "text": text})
+            )
+            send({**reply, "text": text, "done": True})
+        except Exception as error:
+            if not stop.is_set():
+                RenewedCredentials.failures += 1
+            send({**reply, "error": str(error)})
+
+    async def close_cancelled(self, answer):
+        """The SDK drops an answer that is cut off, so the part that the user has read goes in as its last message."""
+        messages = self.agent.messages
+        if messages[-1]["role"] == "user":
+            text = f"{answer.rstrip()}\n\n[Cancelled by user]" if answer.strip() else "Cancelled by user"
+            messages.append({"role": "assistant", "content": [{"text": text}]})
+            await self.save()
+
     async def turn(self, prompt):
-        self.cancel_signal.clear()
+        cancelled.clear()
         self.reload_requested = False
         self.context_estimates = None
         self.context_usage = None
+        try:
+            if dropped := await drop_pending_interrupt(self.agent):
+                emit({"type": "notice", "text": dropped})
+        except Exception as error:
+            send({"type": "error", "message": f"This session still waits for an approval from an earlier run: {error}"})
+            return
         snapshot = self.agent.take_snapshot(preset="session")
+        history = list(self.agent.messages)
+        answer = ""
         usage_before = dict(self.agent.event_loop_metrics.accumulated_usage)
         emitted_tool_results = set()
         try:
             while True:
                 result = None
-                async for event in self.agent.stream_async(prompt, cancel_signal=self.cancel_signal):
+                async for event in self.agent.stream_async(prompt, cancel_signal=cancelled):
                     if isinstance(event.get("data"), str):
+                        answer += event["data"]
                         emit({"type": "textDelta", "text": event["data"]})
                     if event.get("reasoningText"):
                         emit({"type": "reasoningDelta", "text": event["reasoningText"]})
+                    if "message" in event:
+                        answer = ""
                     tool_results = [event["tool_result"]] if event.get("tool_result") else []
                     for block in event.get("message", {}).get("content", []):
                         if "toolUse" in block:
@@ -846,7 +1537,7 @@ class Runtime:
                     context = {
                         "currentTokens": result.context_size,
                         "projectedTokens": result.projected_context_size,
-                        "contextWindow": self.agent.model.context_window_limit,
+                        "contextWindow": self.context_window(),
                     }
                     invocations = getattr(result.metrics, "agent_invocations", [])
                     cycles = getattr(invocations[-1], "cycles", []) if invocations else []
@@ -872,35 +1563,32 @@ class Runtime:
                                 },
                             },
                         },
-                        reload=self.reload_requested and not self.cancel_signal.is_set(),
+                        reload=self.reload_requested and not cancelled.is_set(),
                     )
                     return
                 prompt = []
                 for interrupt in result.interrupts:
-                    future = asyncio.get_running_loop().create_future()
-                    pending_permissions[interrupt.id] = future
-                    try:
-                        emit(
-                            {
-                                "type": "permission",
-                                "request": {
-                                    "id": interrupt.id,
-                                    "toolName": interrupt.name,
-                                    "input": interrupt.reason,
-                                    "options": [
-                                        {"id": "allow", "label": "Allow", "kind": "allow_once"},
-                                        {"id": "deny", "label": "Deny", "kind": "reject_once"},
-                                    ],
-                                },
-                            }
-                        )
-                        approved = await future
-                        prompt.append({"interruptResponse": {"interruptId": interrupt.id, "response": approved}})
-                    finally:
-                        pending_permissions.pop(interrupt.id, None)
-        except asyncio.CancelledError:
-            self.result({"stopReason": "cancelled"})
+                    approved = await ask_client(interrupt.id, interrupt.name, interrupt.reason)
+                    prompt.append({"interruptResponse": {"interruptId": interrupt.id, "response": approved}})
+        except (asyncio.CancelledError, TurnCancelled):
+            known = {id(message) for message in history}
+            taken = any(id(message) not in known for message in self.agent.messages)
+            if taken:
+                # A second cancel must not take the place of the result.
+                with contextlib.suppress(asyncio.CancelledError):
+                    await self.close_cancelled(answer)
+            self.result({"stopReason": "cancelled", "inputDropped": not taken})
         except Exception as error:
+            RenewedCredentials.failures += 1
+            known = {id(message) for message in history}
+            finished = any(
+                message["role"] == "assistant" and id(message) not in known for message in self.agent.messages
+            )
+            if finished and re.search(self.credential_failure, str(error), re.IGNORECASE):
+                await close_dropped_turn(self.agent, STOPPED_TURN)
+                await self.save()
+                send({"type": "error", "message": str(error), "state": self.state()})
+                return
             try:
                 self.agent.load_snapshot(snapshot)
                 await self.save()
@@ -910,6 +1598,8 @@ class Runtime:
             send({"type": "error", "message": str(error)})
         finally:
             self.reload_requested = False
+            # Background agents go on after a cancel, and can ask again.
+            cancelled.clear()
 
     async def command(self, command):
         kind = command["type"]
@@ -932,22 +1622,7 @@ class Runtime:
                 manager = getattr(self.agent, "memory_manager", None)
                 if manager:
                     await manager.flush()
-                snapshot = self.agent.take_snapshot(include=["messages", "state", "conversation_manager_state"])
-                self.result(
-                    {
-                        "stopReason": "snapshot",
-                        "finalText": json.dumps(
-                            {
-                                "scope": snapshot.scope,
-                                "schemaVersion": snapshot.schema_version,
-                                "createdAt": snapshot.created_at,
-                                "data": snapshot.data,
-                                "appData": {},
-                            },
-                            default=encode,
-                        ),
-                    }
-                )
+                self.result({"stopReason": "snapshot", "finalText": self.conversation()})
         elif kind == "reload-failed":
             self.agent.messages.append(
                 {
@@ -1006,7 +1681,7 @@ class Runtime:
             else:
                 self.result({"stopReason": "compacted", "context": context})
         elif kind == "skill":
-            skills = self.skills()
+            skills = skills_plugin(self.agent)
             if not skills:
                 raise ValueError("This agent has no skills")
             content = await skills.skills(
@@ -1119,6 +1794,20 @@ def installed_project_module(entrypoint, root):
     return None
 
 
+def rebuild_with_window(create, authored_window, created_window):
+    """A `create_agent` that repeats the window that the source set on the model after `create_harness()` returned."""
+
+    def create_agent(**overrides):
+        agent = create(**overrides)
+        window = agent.model.context_window_limit
+        # Another model can have a smaller window.
+        limit = authored_window if window == created_window else min(authored_window, window or authored_window)
+        agent.model.update_config(context_window_limit=limit)
+        return agent
+
+    return create_agent
+
+
 def load_project(entrypoint, root, dev_root=None):
     sys.meta_path.insert(0, ProjectImports(root))
     sys.path[:0] = [str(root), str(entrypoint.parent)]
@@ -1139,7 +1828,8 @@ def load_project(entrypoint, root, dev_root=None):
             options, turned_off = isolate_dev_options(options, dev_root)
         agent = original_create_harness(*args, **options)
         if captured is not None:
-            captured.append((agent, args, options, turned_off))
+            create = functools.partial(original_create_harness, *args, **options)
+            captured.append((agent, create, options, turned_off, agent.model, agent.model.context_window_limit))
         return agent
 
     strands_harness.create_harness = capture_create_harness
@@ -1158,67 +1848,87 @@ def load_project(entrypoint, root, dev_root=None):
     agent = getattr(module, "agent", None)
     if not isinstance(agent, Agent):
         raise TypeError('Export a Strands Agent as "agent".')
-    construction = next(
-        ((args, options, turned_off) for candidate, args, options, turned_off in captured if candidate is agent), None
-    )
+    construction = next((fields for candidate, *fields in captured if candidate is agent), None)
     captured = None
-    if construction is not None:
-        module._strands_options = construction[1]
-        module._strands_turned_off_state = construction[2]
+    if construction is None:
+        return module
+    create, module._strands_options, module._strands_turned_off_state, created_model, created_window = construction
     if not callable(getattr(module, "create_agent", None)) and direct_harness_assignment(
         entrypoint, aliases=dev_root is not None
     ):
-        if construction is not None:
-            args, options, _ = construction
-
-            def create_agent(**overrides):
-                return original_create_harness(*args, **{**options, **overrides})
-
-            module.create_agent = create_agent
+        window = agent.model.context_window_limit
+        # The window of a model that the source put in its place belongs to that model.
+        limited = agent.model is created_model and window != created_window
+        module.create_agent = rebuild_with_window(create, window, created_window) if limited else create
     return module
 
 
 async def main():
     dev_root = Path(sys.argv[3]).resolve() if len(sys.argv) > 3 else None
+    ask_in_every_agent()
+    renew_aws_credentials()
+    limit_mcp_start()
     module = load_project(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), dev_root)
     command = json.loads(await asyncio.to_thread(commands.readline))
+    global interactive
+    interactive = command.get("interactive", False)
     runtime = Runtime(module, command)
     await runtime.build(runtime.options, resume=command.get("resume", False))
     send({"type": "ready", "state": runtime.state()})
+    # Ctrl+C reaches the whole process group. The host answers it with a cancel.
+    signal.signal(signal.SIGINT, lambda *_: None)
+    queue = asyncio.Queue()
+    threading.Thread(target=read_commands, args=(asyncio.get_running_loop(), queue), daemon=True).start()
     running = None
+    # The questions beside the turn: their tasks, and what stops each one.
+    questions = {}
     try:
-        while line := await asyncio.to_thread(commands.readline):
-            command = json.loads(line, object_hook=decode)
+        while command := await queue.get():
             kind = command["type"]
-            if kind == "permission":
-                future = pending_permissions.get(command["requestId"])
-                if future and not future.done():
-                    future.set_result(command["approved"])
-            elif kind == "toolResult":
+            if kind == "toolResult":
                 future = pending_tools.get(command["id"])
                 if future and not future.done():
                     future.set_result((command["ok"], command["text"]))
+            elif kind == "quickQuestion":
+                stop = threading.Event()
+                task = asyncio.create_task(runtime.quick_question(command, stop))
+                questions[command["id"]] = (task, stop)
+                task.add_done_callback(lambda _, id=command["id"]: questions.pop(id))
+            elif kind == "cancelQuickQuestion":
+                if command["id"] in questions:
+                    questions[command["id"]][1].set()
             elif kind in ("cancel", "close"):
-                runtime.cancel_signal.set()
-                if running:
-                    running.cancel()
+                # Again, because a turn that started in the meantime has cleared the signal.
+                stop_asking()
                 if kind == "close":
                     break
+                if running and not running.done():
+                    running.cancel()
+                else:
+                    cancelled.clear()
             elif running and not running.done():
                 send({"type": "error", "message": "The Python agent is busy"})
             elif kind == "prompt":
                 running = asyncio.create_task(runtime.turn(command["prompt"]))
+                # A task that is cancelled before it starts never answers, so let it reach the code that does.
+                await asyncio.sleep(0)
             else:
                 try:
                     await runtime.command(command)
                 except Exception as error:
+                    RenewedCredentials.failures += 1
                     send({"type": "error", "message": str(error)})
-            del command, line
+            del command
     finally:
         if running and not running.done():
             running.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await running
+        for task, stop in list(questions.values()):
+            stop.set()
+            task.cancel()
+        # A question that is still open in another thread would keep this process alive.
+        stop_asking()
         await runtime.cleanup(runtime.agent)
 
 

@@ -1,5 +1,5 @@
 import { createElement } from 'react'
-import { measureElement, type DOMElement } from 'ink'
+import { measureElement, type DOMElement } from '#ink'
 import stringWidth from 'string-width'
 import { describe, expect, it } from 'vitest'
 import { render, captureFrame, ttyInput, ttyOutput } from '../fixtures/terminal.js'
@@ -12,7 +12,7 @@ describe('error panel layout', () => {
     { width: 80, separateRows: false },
     { width: 120, separateRows: true },
   ])('bounds and scrolls multiline Unicode errors at $width columns', async ({ width, separateRows }) => {
-    const start = 'Voice sidecar exited with status 1.'
+    const start = 'Voice stopped unexpectedly.'
     const end = 'ImportError: incompatible runtime.'
     const details = `\n${'\n'.repeat(120)}${Array.from(
       { length: 16 },
@@ -64,7 +64,7 @@ describe('error panel layout', () => {
       expect(first).toContain(start)
       expect(first).not.toContain(end)
       expect(first).toContain('界👩‍💻e\u0301')
-      expect(first).toContain('↑↓ / PgUp / PgDn scroll')
+      expect(first).toContain('↑↓ scroll · PgUp/PgDn page · Esc close')
 
       instance.rerender(view(Number.MAX_SAFE_INTEGER))
       await instance.waitUntilRenderFlush()

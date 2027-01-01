@@ -1,6 +1,5 @@
 import type { ChatEvent, ChatRunResult } from '../../agent/types.js'
-
-const SEGMENTER = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+import { graphemes } from '../../terminal/text.js'
 
 export interface StreamPresentationOptions {
   frameIntervalMs?: number
@@ -26,12 +25,17 @@ interface TextQueueItem {
   offset: number
 }
 
-type QueueItem = TextQueueItem | { kind: 'event'; event: Exclude<ChatEvent, TextEvent> }
+type QueueItem =
+  TextQueueItem | { kind: 'event'; event: Exclude<ChatEvent, TextEvent> } | { kind: 'step'; run: () => void }
+
+/** Runs a step after what the stream has already received is shown. Returns false if the stream is over. */
+export type RunInOrder = (step: () => void) => boolean
 
 export async function* presentChatStream(
   source: AsyncGenerator<ChatEvent, ChatRunResult, undefined>,
   requested: StreamPresentationOptions = {},
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onStart?: (runInOrder: RunInOrder) => void
 ): AsyncGenerator<ChatEvent, ChatRunResult, undefined> {
   const options = {
     ...DEFAULT_STREAM_PRESENTATION,
@@ -44,6 +48,7 @@ export async function* presentChatStream(
   const waiters = new Set<() => void>()
   let bufferedText = 0
   let sourceDone = false
+  let over = false
   let sourceResult: ChatRunResult | undefined
   let sourceError: unknown
 
@@ -58,6 +63,13 @@ export async function* presentChatStream(
       waiters.add(resolve)
     })
   }
+
+  onStart?.((run) => {
+    if (over) return false
+    queue.push({ kind: 'step', run })
+    notify()
+    return true
+  })
 
   const pump = (async (): Promise<void> => {
     try {
@@ -75,7 +87,7 @@ export async function* presentChatStream(
         const event = next.value
         if (event.type === 'reasoningDelta' || event.type === 'textDelta') {
           const previous = queue.at(-1)
-          const content = [...SEGMENTER.segment(event.text)].map((segment) => segment.segment)
+          const content = graphemes(event.text)
           bufferedText += content.length
           if (content.length > 0 && previous?.kind === 'text' && previous.type === event.type) {
             for (const grapheme of content) {
@@ -103,10 +115,17 @@ export async function* presentChatStream(
       await waitForChange()
     }
     if (queue.length === 0) {
+      over = true
       break
     }
 
     const item = queue[0]!
+    if (item.kind === 'step') {
+      queue.shift()
+      notify()
+      item.run()
+      continue
+    }
     if (item.kind === 'event') {
       queue.shift()
       notify()

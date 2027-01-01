@@ -1,0 +1,612 @@
+--- a/build/colorize.js
++++ b/build/colorize.js
+@@ -1,4 +1,5 @@
+ import chalk, { foregroundColorNames, } from 'chalk';
++import hexToAnsi256 from './ansi256.js';
+ const rgbRegex = /^rgb\(\s*(?<red>\d+)\s*,\s*(?<green>\d+)\s*,\s*(?<blue>\d+)\s*\)$/;
+ const ansiRegex = /^ansi256\(\s?(?<value>\d+)\s?\)$/;
+ const isNamedColor = (color) => foregroundColorNames.includes(color);
+@@ -14,6 +15,9 @@
+         const methodName = `bg${color[0].toUpperCase() + color.slice(1)}`;
+         return chalk[methodName](text);
+     }
++    if (chalk.level === 2 && /^#[\da-f]{6}$/i.test(color)) {
++        color = `ansi256(${hexToAnsi256(color)})`;
++    }
+     if (color.startsWith('#')) {
+         return type === 'foreground'
+             ? chalk.hex(color)(text)
+--- a/build/measure-text.js
++++ b/build/measure-text.js
+@@ -1,6 +1,4 @@
+ import widestLine from 'widest-line';
+-import QuickLRU from 'quick-lru';
+-const cache = new QuickLRU({ maxSize: 4096 });
+ const measureText = (text) => {
+     if (text.length === 0) {
+         return {
+@@ -8,15 +6,9 @@
+             height: 0,
+         };
+     }
+-    const cachedDimensions = cache.get(text);
+-    if (cachedDimensions) {
+-        return cachedDimensions;
+-    }
+     const width = widestLine(text);
+     const height = text.split('\n').length;
+-    const dimensions = { width, height };
+-    cache.set(text, dimensions);
+-    return dimensions;
++    return { width, height };
+ };
+ export default measureText;
+ //# sourceMappingURL=measure-text.js.map
+\ No newline at end of file
+--- a/build/wrap-text.js
++++ b/build/wrap-text.js
+@@ -1,8 +1,12 @@
+ import wrapAnsi from 'wrap-ansi';
+ import cliTruncate from 'cli-truncate';
+ import { styledCharsFromTokens, styledCharsToString, tokenize, } from '@alcalzone/ansi-tokenize';
+-import QuickLRU from 'quick-lru';
+-export const wrapTextCache = new QuickLRU({ maxSize: 4096 });
++const STYLE = '(?:\u001B\\[[\\d;:]*m|\u001B\\]8;[^\u0007\u001B]*(?:\u0007|\u001B\\\\))';
++const ROW_START = new RegExp(`\n(?:${STYLE}| )+`, 'g');
++const SPACES = new RegExp(`(${STYLE})| `, 'g');
++const EMPTY_ROW = new RegExp(`\n(${STYLE}*)(?=\n|$)`, 'g');
++// `rows` is one wrapped line. A space that does not fit any more is the line break itself, so it starts no row and takes none of its own.
++const dropBreakSpaces = (rows) => rows.replace(ROW_START, start => start.replace(SPACES, '$1')).replace(EMPTY_ROW, '$1');
+ const wrapText = (text, maxWidth, wrapType) => {
+     // `wrapAnsi` only breaks a row once something is on it, so wrapping into zero columns puts every character on its own row and the layout height grows to the character count. Text with no room keeps its natural width instead, like any other content that does not fit. Truncation is left alone: it cuts to nothing at zero columns.
+     if (maxWidth <= 0 && (wrapType === 'wrap' || wrapType === 'hard')) {
+@@ -12,20 +16,12 @@
+     if (maxWidth > 0 && maxWidth < 1) {
+         maxWidth = 1;
+     }
+-    // `text` goes last because it's the only part of the key that can contain
+-    // arbitrary characters. With it first, ('ab', 12, 'wrap') and
+-    // ('ab1', 2, 'wrap') both produce the key `ab12wrap` and share a result.
+-    const cacheKey = `${maxWidth}\u{0}${String(wrapType)}\u{0}${text}`;
+-    const cachedText = wrapTextCache.get(cacheKey);
+-    if (cachedText !== undefined) {
+-        return cachedText;
+-    }
+     let wrappedText = text;
+     if (wrapType === 'wrap') {
+-        wrappedText = wrapAnsi(text, maxWidth, {
+-            trim: false,
+-            hard: true,
+-        });
++        wrappedText = text
++            .split('\n')
++            .map(line => dropBreakSpaces(wrapAnsi(line, maxWidth, { trim: false, hard: true })))
++            .join('\n');
+     }
+     else if (wrapType === 'hard') {
+         wrappedText = wrapAnsi(text, maxWidth, {
+@@ -60,7 +56,6 @@
+             .map(line => cliTruncate(line, maxWidth, { position }))
+             .join('\n');
+     }
+-    wrapTextCache.set(cacheKey, wrappedText);
+     return wrappedText;
+ };
+ export default wrapText;
+--- a/build/components/App.js
++++ b/build/components/App.js
+@@ -203,7 +203,8 @@
+                 // A complete CSI or SS3 sequence that maps to no key Ink can represent is not printable text. Terminal replies (focus in/out, cursor position, mouse, device attributes) and keys without a `Key` field would otherwise reach `useInput` with the ESC stripped, as if typed.
+                 if (isCompleteControlSequence(event)) {
+                     const key = parseKeypress(event);
+-                    if (!key.isKittyProtocol && key.name === '') {
++                    // Strands consumes complete SGR mouse reports through its terminal input hook.
++                    if (!key.isKittyProtocol && key.name === '' && !/^\u{1B}\[<\d+;\d+;\d+[Mm]$/u.test(event)) {
+                         return;
+                     }
+                 }
+--- a/build/output.js
++++ b/build/output.js
+@@ -1,5 +1,7 @@
+ import stringWidth from 'string-width';
+-import { styledCharsFromTokens, styledCharsToString, tokenize, } from '@alcalzone/ansi-tokenize';
++import { cellsToString, endFrame, getCells, getRows, getWidestRow } from './row-cache.js';
++// Cells are replaced, never changed, so every blank one can be the same.
++const emptyCell = Object.freeze({ type: 'char', value: ' ', fullWidth: false, styles: [] });
+ // Replaces a partially visible wide character with a space that keeps its styles.
+ const blankCell = (cell) => ({
+     ...cell,
+@@ -27,43 +29,8 @@
+         y2: intersectBound(outer.y2, inner.y2, Math.min),
+     };
+ };
+-class OutputCaches {
+-    widths = new Map();
+-    blockWidths = new Map();
+-    styledChars = new Map();
+-    getStyledChars(line) {
+-        let cached = this.styledChars.get(line);
+-        if (cached === undefined) {
+-            // Standalone invisible Unicode characters must not occupy terminal cells.
+-            cached = styledCharsFromTokens(tokenize(line)).filter(character => !/^\p{Default_Ignorable_Code_Point}+$/u.test(character.value));
+-            this.styledChars.set(line, cached);
+-        }
+-        return cached;
+-    }
+-    getStringWidth(text) {
+-        let cached = this.widths.get(text);
+-        if (cached === undefined) {
+-            cached = stringWidth(text);
+-            this.widths.set(text, cached);
+-        }
+-        return cached;
+-    }
+-    getWidestLine(text) {
+-        let cached = this.blockWidths.get(text);
+-        if (cached === undefined) {
+-            let lineWidth = 0;
+-            for (const line of text.split('\n')) {
+-                lineWidth = Math.max(lineWidth, this.getStringWidth(line));
+-            }
+-            cached = lineWidth;
+-            this.blockWidths.set(text, cached);
+-        }
+-        return cached;
+-    }
+-}
+ export default class Output {
+     operations = [];
+-    caches = new OutputCaches();
+     width;
+     height;
+     constructor(options) {
+@@ -74,17 +41,18 @@
+     applyWriteOperation(output, operation, clip) {
+         const { text, transformers } = operation;
+         let { x, y } = operation;
+-        // Preserve styles across explicit newlines before clipping individual rows.
+-        const characterLines = [[]];
+-        for (const character of this.caches.getStyledChars(text)) {
+-            if (character.value === '\n') {
+-                characterLines.push([]);
+-            }
+-            else {
+-                characterLines.at(-1).push(character);
+-            }
++        let lineCount = 1;
++        for (let index = text.indexOf('\n'); index !== -1; index = text.indexOf('\n', index + 1)) {
++            lineCount++;
++        }
++        if (y + lineCount <= 0 || y >= output.length ||
++            (clip && (isClipEmpty(clip) ||
++                (typeof clip.y1 === 'number' && typeof clip.y2 === 'number' &&
++                    (y + lineCount <= clip.y1 || y >= clip.y2))))) {
++            return;
+         }
+-        let lines = characterLines.map(line => styledCharsToString(line));
++        // Rows keep the styles that were open at their start, so they can be clipped one by one.
++        let lines = getRows(text);
+         if (clip) {
+             // Two nested clips can intersect to nothing. Nothing is visible, so bail out before slicing.
+             if (isClipEmpty(clip)) {
+@@ -95,7 +63,7 @@
+             // If text is positioned outside of clipping area altogether,
+             // skip to the next operation to avoid unnecessary calculations
+             if (shouldClipHorizontally) {
+-                const width = this.caches.getWidestLine(text);
++                const width = getWidestRow(text);
+                 if (x + width < clip.x1 || x > clip.x2) {
+                     return;
+                 }
+@@ -105,11 +73,17 @@
+                 if (y + height < clip.y1 || y > clip.y2) {
+                     return;
+                 }
++                const from = y < clip.y1 ? clip.y1 - y : 0;
++                const to = y + height > clip.y2 ? clip.y2 - y : height;
++                lines = lines.slice(from, to);
++                if (y < clip.y1) {
++                    y = clip.y1;
++                }
+             }
+             if (shouldClipHorizontally) {
+                 lines = lines.map(line => {
+                     const from = x < clip.x1 ? clip.x1 - x : 0;
+-                    const width = this.caches.getStringWidth(line);
++                    const width = stringWidth(line);
+                     const to = x + width > clip.x2 ? clip.x2 - x : width;
+                     return this.sliceLineToColumns(line, from, to);
+                 });
+@@ -117,15 +91,6 @@
+                     x = clip.x1;
+                 }
+             }
+-            if (shouldClipVertically) {
+-                const from = y < clip.y1 ? clip.y1 - y : 0;
+-                const height = lines.length;
+-                const to = y + height > clip.y2 ? clip.y2 - y : height;
+-                lines = lines.slice(from, to);
+-                if (y < clip.y1) {
+-                    y = clip.y1;
+-                }
+-            }
+         }
+         for (let [index, line] of lines.entries()) {
+             const currentLine = output[y + index];
+@@ -136,7 +101,7 @@
+             for (const transformer of transformers) {
+                 line = transformer(line, index + y - operation.y);
+             }
+-            const characters = this.caches.getStyledChars(line);
++            const characters = getCells(line);
+             // Nothing to write (e.g. line was clipped away).
+             if (characters.length === 0) {
+                 continue;
+@@ -150,13 +115,13 @@
+             // Preserve the styles of cells outside the overlapping write.
+             if (currentLine[offsetX]?.value === '' &&
+                 offsetX > 0 &&
+-                this.caches.getStringWidth(currentLine[offsetX - 1]?.value ?? '') > 1) {
++                stringWidth(currentLine[offsetX - 1]?.value ?? '') > 1) {
+                 currentLine[offsetX - 1] = blankCell(currentLine[offsetX - 1]);
+             }
+             for (const character of characters) {
+                 currentLine[offsetX] = character;
+                 // Determine printed width using string-width to align with measurement
+-                const characterWidth = Math.max(1, this.caches.getStringWidth(character.value));
++                const characterWidth = character.width;
+                 // For multi-column characters, clear following cells to avoid stray spaces/artifacts
+                 if (characterWidth > 1) {
+                     for (let offset = 1; offset < characterWidth; offset++) {
+@@ -207,8 +172,8 @@
+         }
+         const result = [];
+         let column = 0;
+-        for (const character of this.caches.getStyledChars(line)) {
+-            const width = this.caches.getStringWidth(character.value);
++        for (const character of getCells(line)) {
++            const width = character.columns;
+             const start = column;
+             column += width;
+             if (column <= from) {
+@@ -225,22 +190,13 @@
+                 result.push(character);
+             }
+         }
+-        return styledCharsToString(result);
++        return cellsToString(result);
+     }
+     get() {
+         // Initialize output array with a specific set of rows, so that margin/padding at the bottom is preserved
+         const output = [];
+         for (let y = 0; y < this.height; y++) {
+-            const row = [];
+-            for (let x = 0; x < this.width; x++) {
+-                row.push({
+-                    type: 'char',
+-                    value: ' ',
+-                    fullWidth: false,
+-                    styles: [],
+-                });
+-            }
+-            output.push(row);
++            output.push(new Array(this.width).fill(emptyCell));
+         }
+         const clips = [];
+         for (const operation of this.operations) {
+@@ -259,9 +215,10 @@
+             .map(line => {
+             // See https://github.com/vadimdemedes/ink/pull/564#issuecomment-1637022742
+             const lineWithoutEmptyItems = line.filter(item => item !== undefined);
+-            return styledCharsToString(lineWithoutEmptyItems).trimEnd();
++            return cellsToString(lineWithoutEmptyItems).trimEnd();
+         })
+             .join('\n');
++        endFrame();
+         return {
+             output: generatedOutput,
+             height: output.length,
+--- a/build/ink.js
++++ b/build/ink.js
+@@ -1,6 +1,6 @@
+ import process from 'node:process';
+ import React from 'react';
+-import { throttle } from 'es-toolkit/compat';
++import throttle from 'es-toolkit/compat/throttle';
+ import ansiEscapes from 'ansi-escapes';
+ import isInCi from 'is-in-ci';
+ import autoBind from 'auto-bind';
+@@ -132,23 +132,29 @@
+     Whether this instance is using concurrent rendering mode.
+     */
+     isConcurrent;
+-    resized = () => {
++    isResizing = false;
++    // The size subscribers of React run after this listener. Their new size is committed before a frame is drawn for it.
++    resized = () => queueMicrotask(() => {
+         const { columns: currentWidth, rows: currentHeight } = getWindowSize(this.options.stdout);
+         // We clear the screen when decreasing terminal width to prevent duplicate overlapping re-renders. Decreasing the height with a cursor shown also drops the frame rows below the cursor, so erase what is left and render the frame again.
+-        if (currentWidth < this.lastTerminalWidth ||
+-            (currentHeight < this.lastTerminalHeight &&
+-                this.log.getCursorPosition() !== undefined)) {
++        if (this.lastOutputHeight < this.lastTerminalHeight &&
++            (currentWidth < this.lastTerminalWidth ||
++                (currentHeight < this.lastTerminalHeight && this.log.getCursorPosition() !== undefined))) {
+             this.log.clear();
+             this.lastOutput = '';
+             this.lastOutputToRender = '';
+             this.lastOutputHeight = 0;
+         }
++        // A layout effect can still correct what the first of these commits shows.
++        this.isResizing = true;
++        reconciler.flushSyncWork();
++        this.isResizing = false;
+         this.calculateLayout();
+         dom.emitLayoutListeners(this.rootNode);
+         this.onRender();
+         this.lastTerminalWidth = currentWidth;
+         this.lastTerminalHeight = currentHeight;
+-    };
++    });
+     resolveExitPromise = () => { };
+     rejectExitPromise = () => { };
+     unsubscribeExit = () => { };
+@@ -209,7 +215,7 @@
+     };
+     onRender = () => {
+         this.hasPendingThrottledRender = false;
+-        if (this.isUnmounted) {
++        if (this.isUnmounted || (this.isResizing && !this.isUnmounting)) {
+             return;
+         }
+         // While suspended, the terminal belongs to a child process. Discard queued
+@@ -463,7 +469,10 @@
+         const isFullscreen = isStdoutTty && outputHeight >= viewportRows;
+         const outputToRender = isFullscreen ? output : output + '\n';
+         const previousViewportRows = this.lastTerminalHeight;
+-        const shouldClearTerminal = shouldClearTerminalForFrame({
++        const { columns } = this.options.stdout;
++        const repaintRows = isStdoutTty && this.lastOutputHeight >= previousViewportRows && outputHeight === viewportRows &&
++            (viewportRows !== previousViewportRows || columns !== this.lastTerminalWidth);
++        const shouldClearTerminal = repaintRows || shouldClearTerminalForFrame({
+             isStdoutTty,
+             viewportRows,
+             previousViewportRows,
+@@ -472,6 +481,7 @@
+             isUnmounting: this.isUnmounting,
+         });
+         this.lastTerminalHeight = viewportRows;
++        this.lastTerminalWidth = columns;
+         if (!shouldClearTerminal &&
+             !hasStaticOutput &&
+             outputToRender === this.lastOutputToRender &&
+@@ -486,7 +496,12 @@
+                 this.options.stdout.write(bsu);
+             }
+             // On the primary screen, erase only the previous frame. Everything above it, whether <Static> output, console writes or the shell's own history, is left where the terminal put it, so nothing needs to be replayed there. Replaying `fullStaticOutput` used to restore what `clearTerminal` wiped; with scrollback preserved it only stamps another copy of every <Static> line into history on each full clear. New <Static> output from this frame is still written once, ahead of the frame.
+-            if (this.alternateScreen) {
++            if (repaintRows) {
++                // Reflow invalidates relative cursor moves. Replace each row without first blanking the viewport.
++                const rows = output.split('\n').map((line, row) => ansiEscapes.cursorTo(0, row) + ansiEscapes.eraseEndLine + line);
++                this.options.stdout.write(rows.join(''));
++            }
++            else if (this.alternateScreen) {
+                 // The alternate screen has no scrollback, so whatever the full clear erases or an overflowing frame pushed off the top is gone for good. Replay the accumulated static output, which already includes this frame's new items, ahead of the frame.
+                 this.options.stdout.write(homeAndEraseDown + this.fullStaticOutput + outputToRender);
+             }
+--- a/build/line-update.js
++++ b/build/line-update.js
+@@ -47,6 +47,10 @@
+         textLength = textLimit;
+         column = textLimit;
+     }
++    else if (!printableAscii.test(nextText.slice(0, textLimit))) {
++        // Terminals disagree on Unicode cell widths, so an absolute column past this prefix is unreliable.
++        return full;
++    }
+     else {
+         const previousSegments = segmenter.segment(previousText)[Symbol.iterator]();
+         for (const { segment, index } of segmenter.segment(nextText)) {
+--- a/build/parse-keypress.js
++++ b/build/parse-keypress.js
+@@ -122,7 +122,9 @@
+     ].includes(code);
+ };
+ // Kitty keyboard protocol: CSI codepoint [: shifted-key [: base-layout-key]] ; modifiers [: eventType] [; text-as-codepoints] u
+-const kittyKeyRe = /^\x1b\[(\d+)(?::\d*(?::\d+)?)?(?:;(\d*)(?::(\d+))?(?:;([\d:]+))?)?u$/;
++const kittyKeyRe = /^\x1b\[(\d+)(?::(\d*)(?::(\d+))?)?(?:;(\d*)(?::(\d+))?(?:;([\d:]+))?)?u$/;
++// The xterm "modify other keys" form: CSI 27 ; modifiers ; codepoint ~. Some terminals send it with no protocol enabled.
++const modifyOtherKeysRe = /^\x1b\[27;(\d+);(\d+)~$/;
+ // Kitty-enhanced special keys: CSI number [; modifiers [: eventType]] {letter|~}
+ // These legacy CSI sequences use Kitty modifiers even without the :eventType field.
+ // Examples: \x1b[1;1:1A (up arrow press), \x1b[3;1:3~ (delete release)
+@@ -274,8 +276,11 @@
+         numLock: !!(modifiers & kittyModifiers.numLock),
+     };
+ }
++// A letter of a non-Latin script stands for its position on a PC-101 keyboard, where the shortcut is. Punctuation does not, because on a Latin layout it would run the shortcut of another letter: Ctrl+, on French Dvorak is on C. The apostrophe on W is the Hebrew layout.
++const usesKeyPosition = (codepoint, baseLayoutKey) => /^(?!\p{Script=Latin})[\p{L}\p{M}]$/u.test(safeFromCodePoint(codepoint)) ||
++    (codepoint === 39 && baseLayoutKey === 119);
+ const parseKittyKeypress = (s) => {
+-    const match = kittyKeyRe.exec(s);
++    const match = kittyKeyRe.exec(s.replace(modifyOtherKeysRe, '\x1b[$2;$1u'));
+     if (!match)
+         return null;
+     let codepoint = parseInt(match[1], 10);
+@@ -283,9 +288,15 @@
+     if (codepoint === 57414) {
+         codepoint = 13;
+     }
+-    const modifiers = match[2] ? Math.max(0, parseInt(match[2], 10) - 1) : 0;
+-    const eventType = match[3] ? parseInt(match[3], 10) : 1;
+-    const textField = match[4];
++    const modifiers = match[4] ? Math.max(0, parseInt(match[4], 10) - 1) : 0;
++    const eventType = match[5] ? parseInt(match[5], 10) : 1;
++    const textField = match[6];
++    const isCtrl = !!(modifiers & kittyModifiers.ctrl);
++    const shiftedKey = match[2] ? parseInt(match[2], 10) : 0;
++    const baseLayoutKey = match[3] ? parseInt(match[3], 10) : 0;
++    if (isCtrl && baseLayoutKey && usesKeyPosition(codepoint, baseLayoutKey)) {
++        codepoint = baseLayoutKey;
++    }
+     // Bail on invalid primary codepoint
+     if (!isValidCodepoint(codepoint)) {
+         return null;
+@@ -328,7 +339,8 @@
+     // provided by the protocol, so keys like space and return produce their
+     // expected text input (' ' and '\r' respectively).
+     if (isPrintable && !text) {
+-        text = safeFromCodePoint(codepoint);
++        // xterm reports Ctrl+Shift+J as 'J', the kitty protocol as 'j'.
++        text = isCtrl ? safeFromCodePoint(codepoint).toLowerCase() : safeFromCodePoint(shiftedKey || codepoint);
+     }
+     return {
+         name,
+--- a/build/dom.js
++++ b/build/dom.js
+@@ -1,7 +1,5 @@
+ import Yoga from 'yoga-layout';
+-import measureText from './measure-text.js';
+-import wrapText from './wrap-text.js';
+-import squashTextNodes from './squash-text-nodes.js';
++import { forgetText, nodeText, wrappedNodeText } from './node-text.js';
+ export const createNode = (nodeName) => {
+     const node = {
+         nodeName,
+@@ -126,16 +124,14 @@
+     return node;
+ };
+ const measureTextNode = function (node, width, widthMode) {
+-    const text = node.nodeName === '#text' ? node.nodeValue : squashTextNodes(node);
+-    const dimensions = measureText(text);
++    const dimensions = nodeText(node).size;
+     // An unconstrained Yoga measurement requests the natural size, not wrapping or truncation at its NaN width.
+     // Text fits into container, no need to wrap
+     if (widthMode === Yoga.MEASURE_MODE_UNDEFINED || dimensions.width <= width) {
+         return dimensions;
+     }
+     const textWrap = node.style?.textWrap ?? 'wrap';
+-    const wrappedText = wrapText(text, width, textWrap);
+-    const wrappedDimensions = measureText(wrappedText);
++    const wrappedDimensions = wrappedNodeText(node, width, textWrap).size;
+     // Reserve the truncation width so rendering does not truncate again at a narrower width when a wide character leaves an unused column.
+     return textWrap.startsWith('truncate')
+         ? { width, height: wrappedDimensions.height }
+@@ -145,6 +141,7 @@
+     ? (node.yogaNode ?? findClosestYogaNode(node.parentNode))
+     : undefined;
+ const markNodeAsDirty = (node) => {
++    forgetText(node);
+     // Mark closest Yoga node as dirty to measure text dimensions again
+     const yogaNode = findClosestYogaNode(node);
+     yogaNode?.markDirty();
+--- a/build/reconciler.js
++++ b/build/reconciler.js
+@@ -83,6 +83,8 @@
+         current = current.parentNode;
+     }
+ };
++// Whether a <Static> was ever created. The CLI has none, and the search for it visits every node.
++let hasStaticNode = false;
+ const findStaticNode = (node) => {
+     if (node.internal_static) {
+         return node;
+@@ -138,7 +140,7 @@
+     clearContainer: () => false,
+     resetAfterCommit(rootNode) {
+         // Save the <Static> reference from the committed tree so rendering can access it directly. createInstance also runs for abandoned transitions and must not replace the committed reference.
+-        const staticNode = findStaticNode(rootNode);
++        const staticNode = hasStaticNode ? findStaticNode(rootNode) : undefined;
+         rootNode.staticNode = staticNode;
+         if (staticNode !== rootNode.previousStaticNode) {
+             rootNode.isStaticDirty = true;
+@@ -201,6 +203,7 @@
+             }
+             if (key === 'internal_static') {
+                 node.internal_static = true;
++                hasStaticNode = true;
+                 continue;
+             }
+             setAttribute(node, key, value);
+@@ -284,6 +287,7 @@
+                 }
+                 if (key === 'internal_static') {
+                     node.internal_static = true;
++                    hasStaticNode = true;
+                     continue;
+                 }
+                 setAttribute(node, key, value);
+--- a/build/render-node-to-output.js
++++ b/build/render-node-to-output.js
+@@ -1,9 +1,8 @@
+-import widestLine from 'widest-line';
+ import indentString from 'indent-string';
+ import Yoga from 'yoga-layout';
+-import wrapText from './wrap-text.js';
+ import getMaxWidth from './get-max-width.js';
+ import squashTextNodes from './squash-text-nodes.js';
++import { wrappedNodeText } from './node-text.js';
+ import renderBorder from './render-border.js';
+ import renderBackground from './render-background.js';
+ // If parent container is `<Box>`, text nodes will be treated as separate nodes in
+@@ -69,7 +68,7 @@
+ };
+ // After nodes are laid out, render each to output object, which later gets rendered to terminal
+ const renderNodeToOutput = (node, output, options) => {
+-    const { offsetX = 0, offsetY = 0, transformers = [], skipStaticElements, } = options;
++    const { offsetX = 0, offsetY = 0, transformers = [], skipStaticElements, top = -Infinity, bottom = Infinity, } = options;
+     if (skipStaticElements && node.internal_static) {
+         return;
+     }
+@@ -80,26 +79,26 @@
+     // Left and top positions in Yoga are relative to their parent node
+     const x = offsetX + yogaNode.getComputedLeft();
+     const y = offsetY + yogaNode.getComputedTop();
++    // Outside the box that clips it.
++    if (y >= bottom || y + yogaNode.getComputedHeight() <= top) {
++        return;
++    }
+     // Transformers are functions that transform final text output of each component
+     // See Output class for logic that applies transformers
+     const newTransformers = typeof node.internal_transform === 'function'
+         ? [node.internal_transform, ...transformers]
+         : transformers;
+     if (node.nodeName === 'ink-text') {
+-        let text = squashTextNodes(node);
++        let { text } = wrappedNodeText(node, getMaxWidth(yogaNode), node.style.textWrap ?? 'wrap');
+         if (text.length > 0) {
+-            const currentWidth = widestLine(text);
+-            const maxWidth = getMaxWidth(yogaNode);
+-            if (currentWidth > maxWidth) {
+-                const textWrap = node.style.textWrap ?? 'wrap';
+-                text = wrapText(text, maxWidth, textWrap);
+-            }
+             text = applyPaddingToText(node, text);
+             output.write(x, y, text, { transformers: newTransformers });
+         }
+         return;
+     }
+     let isClipped = false;
++    let clipTop = top;
++    let clipBottom = bottom;
+     if (node.nodeName === 'ink-box') {
+         renderBackground(x, y, node, output);
+         renderBorder(x, y, node, output);
+@@ -123,6 +122,8 @@
+                     yogaNode.getComputedBorder(Yoga.EDGE_BOTTOM)
+                 : undefined;
+             output.clip({ x1, x2, y1, y2 });
++            clipTop = Math.max(top, y1 ?? top);
++            clipBottom = Math.min(bottom, y2 ?? bottom);
+             isClipped = true;
+         }
+     }
+@@ -135,6 +136,8 @@
+             offsetY: y - normalizeContentOffset(node.style.contentOffsetY),
+             transformers: newTransformers,
+             skipStaticElements,
++            top: clipTop,
++            bottom: clipBottom,
+         });
+     }
+     if (isClipped) {

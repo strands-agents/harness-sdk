@@ -1,9 +1,11 @@
-import { basename } from 'node:path'
+import { basename, resolve } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 
 import { ConversationVoice } from './voice.js'
 import { makePanel } from './panel-state.js'
 import {
   ChatController,
+  EXIT_WORDS,
   type ChatControllerApi,
   type ChatNotice,
   type ChatErrorOptions,
@@ -14,15 +16,15 @@ import {
   type ChatSettings,
   type ChatVoiceStore,
 } from './controller.js'
-import type { DevPanelOpening } from './types.js'
-import type { ChatConversations, ChatInput, ChatTurn } from '../../agent/types.js'
-import { parseCommandInvocation, unquote, type CommandAssistance } from './commands.js'
+import type { DevPanelOpening, QueuedMessage } from './types.js'
+import type { ChatConversations, ChatInput, ChatInputWithAttachments, ChatTurn } from '../../agent/types.js'
+import { parseCommandInvocation, unquote, type CommandAssistance, type CommandToken } from './commands.js'
 import { isUnresolvedBackgroundTask, conversationStatus, conversationTitle, readConversationValue } from './state.js'
 import { errorMessage, sanitizeTerminalText } from '../../terminal/text.js'
 import type { AgentMessaging } from '../../agent/messaging.js'
 import type { ImportedAgentProject } from '../../project/import.js'
 import { watchConfigFile } from '../../config/watch.js'
-import { isAgentSourceFile, watchAgentProject } from '../../project/watch.js'
+import { watchAgentProject, type LoadedSources, type ProjectWatch } from '../../project/watch.js'
 import { sessionWorkspaceLabel, type SessionTarget } from '../../session/sessions.js'
 import type { VoiceInput } from '../../agent/voice.js'
 
@@ -49,17 +51,24 @@ export interface ConversationManagerOptions {
   voice?: VoiceInput
   project?: ImportedAgentProject
   projectPrivatePaths?: readonly string[] | null
-  reloadProject?(conversationId: string): void
-  /** A dev chat's reload, which also names the files that changed. */
-  reloadProjectFiles?(conversationId: string, paths: readonly string[]): void
-  /** `path` names the reload; `alsoWatch` files only re-run `changed`. */
+  /** A watch that started before the agent loaded. Reloads then wait for the first `allowReload`. */
+  projectWatch?: ProjectWatch
+  reloadProject?(conversationId: string, changedPaths: readonly string[]): void
+  /** `alsoWatch` is asked again after each change, since a change to `path` can name other files. */
   configWatch?: {
     path: string
-    alsoWatch?: readonly string[]
+    alsoWatch?(): readonly string[]
     changed(): Promise<boolean>
     /** The saved settings after a change, pushed into every open conversation without a reload. */
     settings?(): ChatSettings
   }
+}
+
+const managerCommandToken = (input: string): string | undefined => {
+  const invocation = parseCommandInvocation(input)
+  return invocation?.prefix === '/' && MANAGER_COMMANDS.has(invocation.name.toLowerCase())
+    ? invocation.token
+    : undefined
 }
 
 export class ConversationManager implements ChatControllerApi {
@@ -73,9 +82,9 @@ export class ConversationManager implements ChatControllerApi {
   private readonly _stopAgentMessaging: (() => void) | undefined
   private readonly _voice: ConversationVoice
   private readonly _reloadProject: ConversationManagerOptions['reloadProject']
-  private readonly _reloadProjectFiles: ConversationManagerOptions['reloadProjectFiles']
   private readonly _stopProjectWatch: (() => void) | undefined
-  private readonly _stopConfigWatch: (() => void) | undefined
+  private _stopConfigWatch: (() => void) | undefined
+  private _watchedConfig: readonly string[] = []
   private _activeId: string
   private _panel: ChatPanel | undefined
   private _taskOwnerId: string | undefined
@@ -84,7 +93,12 @@ export class ConversationManager implements ChatControllerApi {
   private _nextPanel = 1
   private _opening: 'fork' | 'resume' | undefined
   private _projectReloadPending = false
-  private readonly _changedPaths = new Set<string>()
+  /** The changed files as they are named to the user, with their full paths. */
+  private readonly _changedPaths = new Map<string, string>()
+  private readonly _projectRoot: string
+  private _projectWatch: ProjectWatch | undefined
+  private _reloadHeld: boolean
+  private _loadedSources: LoadedSources | undefined
   private _sourceWatching = false
   private _closed = false
   private _disposed = false
@@ -108,16 +122,20 @@ export class ConversationManager implements ChatControllerApi {
     this._disposeShared = options.dispose
     this._agentMessaging = options.agentMessaging
     this._reloadProject = options.reloadProject
-    this._reloadProjectFiles = options.reloadProjectFiles
     this._voice = new ConversationVoice(options.voice, () => this._active, {
-      panel: (rows): void => {
-        this._panel = rows ? this._makePanel({ kind: 'voice', title: 'Voice', rows }) : undefined
-        if (!rows) {
+      panel: (panel): void => {
+        this._panel = panel && this._makePanel(panel)
+        if (!panel) {
           while (this._active.controller.dismissPanel()) {
             if (this._active.controller.getSnapshot().panel?.kind === 'error') break
           }
         }
         this._emit()
+      },
+      openKind: (): string | undefined => {
+        const kind = this._snapshot.panel?.kind
+        // A permission prompt covers the open panel without closing it.
+        return kind === 'permission' ? this._panel?.kind : kind
       },
       error: (title, label, message): void => this._openError(title, label, message),
     })
@@ -130,40 +148,30 @@ export class ConversationManager implements ChatControllerApi {
     }
     this._snapshot = this._buildSnapshot()
     const project = options.project
-    const reloads = Boolean(options.reloadProject ?? options.reloadProjectFiles)
-    this._sourceWatching = Boolean(project && reloads && options.projectPrivatePaths !== null)
-    this._stopProjectWatch =
-      project && reloads && options.projectPrivatePaths !== null
-        ? watchAgentProject(
-            project,
-            (paths = []) => {
-              if (this._reloadProjectFiles) {
-                this.clearReloadStatus()
-                for (const path of paths) this._changedPaths.add(path)
-              }
-              for (const { controller } of this._conversations.values()) {
-                controller.refreshConfiguration()
-              }
-              this._projectReloadPending = true
-              this._reloadProjectIfReady()
-            },
-            (error) => {
-              this._sourceWatching = false
-              this.clearReloadStatus()
-              this._openError('live reload unavailable', project.root, errorMessage(error))
-            },
-            options.projectPrivatePaths,
-            ...(this._reloadProjectFiles ? [isAgentSourceFile] : [])
-          )
-        : undefined
-    const configWatch = options.configWatch
-    const stopWatches = configWatch
-      ? [configWatch.path, ...(configWatch.alsoWatch ?? [])].map((path) =>
-          watchConfigFile(path, () => void this._configChanged(configWatch))
+    this._projectRoot = project?.root ?? ''
+    this._reloadHeld = options.projectWatch !== undefined
+    const privatePaths = options.projectPrivatePaths
+    const watches = project && options.reloadProject && privatePaths !== null
+    this._sourceWatching = Boolean(watches)
+    this._stopProjectWatch = watches
+      ? watchAgentProject(
+          project,
+          (paths) => this._projectChanged(paths),
+          (error) => {
+            this._sourceWatching = false
+            this.clearReloadStatus()
+            this._openError('live reload unavailable', project.root, errorMessage(error))
+          },
+          privatePaths,
+          options.projectWatch,
+          // A change made while the agent works is most likely its own.
+          () => !this._reloadHeld && !this._working && !this._active.controller.getSnapshot().runtime.devWorkspace
         )
       : undefined
-    this._stopConfigWatch = stopWatches ? (): void => stopWatches.forEach((stop) => stop()) : undefined
-    if (project && reloads && options.projectPrivatePaths === null) {
+    if (watches) this._projectWatch = options.projectWatch
+    else options.projectWatch?.stop()
+    if (options.configWatch) this._watchConfig(options.configWatch)
+    if (project && options.reloadProject && privatePaths === null) {
       this._openError(
         'live reload unavailable',
         project.root,
@@ -201,12 +209,7 @@ export class ConversationManager implements ChatControllerApi {
   }
 
   async captureConversations(): Promise<ChatConversations> {
-    if (
-      this._opening ||
-      [...this._conversations.values()].some(
-        ({ controller }) => controller.busy || controller.getSnapshot().tasks.some(isUnresolvedBackgroundTask)
-      )
-    ) {
+    if (this._working) {
       throw new Error('Finish or cancel running work in all conversations before applying setup changes.')
     }
     const entries: ChatConversations['entries'][number][] = []
@@ -217,12 +220,44 @@ export class ConversationManager implements ChatControllerApi {
     return { activeId: entries.some(({ id }) => id === this._activeId) ? this._activeId : entries[0]!.id, entries }
   }
 
-  pauseVoiceInput(): () => void {
-    return this._voice.pauseInput()
+  pauseVoiceInput(setupChanged?: boolean): () => void {
+    return this._voice.pauseInput(setupChanged)
+  }
+
+  adopt(previous: ChatControllerApi): void {
+    if (!(previous instanceof ConversationManager)) return
+    this._voice.adopt(previous._voice)
+    for (const { id, controller } of previous._conversations.values())
+      this._conversations.get(id)?.controller.adoptNotices(controller)
   }
 
   clearReloadStatus(): void {
     for (const { controller } of this._conversations.values()) controller.clearReloadStatus()
+  }
+
+  holdReload(): void {
+    this._reloadHeld = true
+  }
+
+  allowReload(loaded: LoadedSources): void {
+    this._loadedSources = loaded
+    const changed = this._projectWatch?.take() ?? []
+    if (changed.length > 0) this._projectChanged(changed)
+    this._reloadHeld = false
+    const needed = loaded.check(this._changedPaths.values())
+    if (needed === 'outdated') {
+      this._reloadProjectIfReady()
+      return
+    }
+    const names = [...this._changedPaths.keys()].map((path) => basename(path)).join(', ')
+    this._projectReloadPending = false
+    this._changedPaths.clear()
+    if (needed === 'limit') {
+      this.notify(
+        'error',
+        `The agent stopped reloading, because these files change each time it loads: ${names}. If you edited one, save it again.`
+      )
+    }
   }
 
   markReloaded(paths: readonly string[]): void {
@@ -250,6 +285,10 @@ export class ConversationManager implements ChatControllerApi {
     return undefined
   }
 
+  attachCommandRunner(run: (command: readonly string[]) => Promise<void>): () => void {
+    return this._voice.attachCommandRunner(run)
+  }
+
   toggleVoiceMute(): boolean {
     return this._voice.toggleMuted()
   }
@@ -258,16 +297,12 @@ export class ConversationManager implements ChatControllerApi {
     return this._active.controller.backend
   }
 
-  actionableCommandToken(input: string): string | undefined {
-    const invocation = parseCommandInvocation(input)
-    if (invocation?.prefix === '/' && MANAGER_COMMANDS.has(invocation.name.toLowerCase())) {
-      return invocation.token
-    }
-    return this._active.controller.actionableCommandToken(input)
+  commandTokens(input: string): readonly CommandToken[] {
+    return this._active.controller.commandTokens(input)
   }
 
-  commandAssistance(input: string): CommandAssistance | undefined {
-    return this._active.controller.commandAssistance(input)
+  commandAssistance(input: string, cursor?: number): CommandAssistance | undefined {
+    return this._active.controller.commandAssistance(input, cursor)
   }
 
   start(firstRequest?: string): Promise<void> {
@@ -280,7 +315,7 @@ export class ConversationManager implements ChatControllerApi {
     if ((!prompt && !hasAttachments) || this._closed) {
       return undefined
     }
-    if (!hasAttachments && ['exit', 'quit', '/exit'].includes(prompt.toLowerCase())) {
+    if (!hasAttachments && EXIT_WORDS.has(prompt.toLowerCase())) {
       this.close()
       return undefined
     }
@@ -315,13 +350,8 @@ export class ConversationManager implements ChatControllerApi {
   }
 
   steer(input: string): Promise<ChatTurn | undefined> {
-    if (['exit', 'quit', '/exit'].includes(input.trim().toLowerCase())) {
-      return this.submit(input)
-    }
-    const invocation = parseCommandInvocation(input.trim())
-    if (invocation?.prefix === '/' && MANAGER_COMMANDS.has(invocation.name.toLowerCase())) {
-      return this.submit(input)
-    }
+    const text = input.trim()
+    if (EXIT_WORDS.has(text.toLowerCase()) || managerCommandToken(text)) return this.submit(input)
     return this._active.controller.steer(input)
   }
 
@@ -329,12 +359,45 @@ export class ConversationManager implements ChatControllerApi {
     return this._active.controller.setSettings(settings)
   }
 
-  updateQueuedPrompt(id: string, prompt: string): boolean {
-    return this._active.controller.updateQueuedPrompt(id, prompt)
+  editQueuedPrompt(id: string | undefined): void {
+    const { controller } = this._active
+    // The queue cannot run a command of its own, so one runs here as soon as its edit is over.
+    for (const { id: waiting, prompt, source } of controller.getSnapshot().queuedPrompts) {
+      if (waiting === id || source === 'peer' || !managerCommandToken(prompt)) continue
+      void this.submit(prompt)
+      controller.removeQueuedPrompt(waiting)
+    }
+    controller.editQueuedPrompt(id)
+  }
+
+  updateQueuedPrompt(id: string, input: ChatInput): boolean {
+    return this._active.controller.updateQueuedPrompt(id, input)
   }
 
   steerQueued(id?: string): boolean {
     return this._active.controller.steerQueued(id)
+  }
+
+  sendHeld(): void {
+    this._active.controller.sendHeld()
+  }
+
+  queueMessages(messages: readonly QueuedMessage[], editedId?: string): void {
+    for (const message of messages) {
+      const { text, attachments } = message.input
+      const runsNow = attachments.length === 0 && message.id !== editedId && managerCommandToken(text)
+      if (runsNow) void this.submit(text)
+      else this._active.controller.queueMessages([message], editedId)
+    }
+  }
+
+  takeUnsent(): readonly QueuedMessage[] {
+    return this._active.controller.takeUnsent()
+  }
+
+  takeHiddenUnsent(): readonly QueuedMessage[] {
+    const hidden = [...this._conversations.values()].filter((conversation) => conversation !== this._active)
+    return hidden.flatMap(({ controller }) => controller.takeUnsent())
   }
 
   removeQueuedPrompt(id: string): boolean {
@@ -347,6 +410,10 @@ export class ConversationManager implements ChatControllerApi {
 
   cancel(): boolean {
     return this._active.controller.cancel()
+  }
+
+  cancelAndRecall(): ChatInputWithAttachments | undefined {
+    return this._active.controller.cancelAndRecall()
   }
 
   close(exitCode = 0): void {
@@ -413,7 +480,7 @@ export class ConversationManager implements ChatControllerApi {
     if (this._taskOwnerId) {
       return this._conversations.get(this._taskOwnerId)?.controller.activatePanelRow(row) ?? false
     }
-    if (this._panel?.kind === 'voice') {
+    if (this._panel?.kind === 'voice' || this._panel?.kind === 'voice-setup') {
       return row.value ? this._voice.handlePanelAction(row.value) : false
     }
     if (this._panel?.kind === 'agents') {
@@ -442,10 +509,10 @@ export class ConversationManager implements ChatControllerApi {
     return this._active.controller.activatePanelRow(row)
   }
 
-  openModelPanel(): Promise<void> {
+  openModelPanel(focusModels?: string): Promise<void> {
     if (this._taskOwnerId && !this.dismissPanel()) return Promise.resolve()
     this._panel = undefined
-    return this._active.controller.openModelPanel()
+    return this._active.controller.openModelPanel(focusModels)
   }
 
   openContextPanel(): void {
@@ -555,9 +622,7 @@ export class ConversationManager implements ChatControllerApi {
       }
       const id = controller.peerEndpointId ?? `agent-${this._nextConversation++}`
       this._addConversation(id, target.agentName ?? `${controller.name} · ${workspace}`, controller, 'Saved session')
-      this._activeId = id
-      this._panel = undefined
-      this._emit()
+      this._switchConversation(id)
       return true
     } catch (error) {
       this._openError('session resume failed', target.sessionId, errorMessage(error))
@@ -609,9 +674,7 @@ export class ConversationManager implements ChatControllerApi {
       const id = controller.peerEndpointId ?? `agent-${this._nextConversation++}`
       const title = prompt ? conversationTitle(prompt) : `Fork ${id.slice('agent-'.length)}`
       this._addConversation(id, title, controller, `Fork of ${source.controller.name}`)
-      this._activeId = id
-      this._panel = undefined
-      this._emit()
+      this._switchConversation(id)
       return prompt ? controller.submit(prompt) : undefined
     } catch (error) {
       this._openError('fork failed', source.controller.name, errorMessage(error))
@@ -634,7 +697,11 @@ export class ConversationManager implements ChatControllerApi {
       controller,
       unsubscribe: controller.subscribe(() => {
         streamSpokenReply()
-        const panel = controller.getSnapshot().panel
+        const { panel, settings } = controller.getSnapshot()
+        // One look for all conversations. Each of these calls comes back here, and then finds nothing to change.
+        for (const { controller: other } of this._conversations.values()) {
+          if (other.getSnapshot().settings !== settings) other.applyExternalSettings(settings)
+        }
         if (this._taskOwnerId === endpointId && panel?.kind !== 'detail' && panel?.kind !== 'permission') {
           this._taskOwnerId = undefined
         }
@@ -703,59 +770,80 @@ export class ConversationManager implements ChatControllerApi {
     }
   }
 
-  private async _configChanged({
-    path,
-    changed,
-    settings,
-  }: {
+  private _projectChanged(paths: readonly string[]): void {
+    this.clearReloadStatus()
+    for (const path of paths) this._changedPaths.set(path, resolve(this._projectRoot, path))
+    for (const { controller } of this._conversations.values()) controller.refreshConfiguration()
+    this._projectReloadPending = true
+    this._reloadProjectIfReady()
+  }
+
+  private _watchConfig(watch: NonNullable<ConversationManagerOptions['configWatch']>): void {
+    const paths = [watch.path, ...(watch.alsoWatch?.() ?? [])]
+    if (isDeepStrictEqual(paths, this._watchedConfig)) return
+    this._stopConfigWatch?.()
+    const stops = paths.map((path) => watchConfigFile(path, () => void this._configChanged(watch, path)))
+    this._watchedConfig = paths
+    this._stopConfigWatch = (): void => stops.forEach((stop) => stop())
+  }
+
+  private async _configChanged(
+    watch: NonNullable<ConversationManagerOptions['configWatch']>,
     path: string
-    changed(): Promise<boolean>
-    settings?(): ChatSettings
-  }): Promise<void> {
+  ): Promise<void> {
     let reload: boolean
     try {
-      reload = await changed()
+      reload = await watch.changed().finally(() => {
+        if (!this._disposed) this._watchConfig(watch)
+      })
     } catch (error) {
       this._openError('live reload failed', path, errorMessage(error))
       return
     }
     // UI settings such as the theme need no agent reload, so they apply even when nothing else changed.
-    const saved = settings?.()
-    if (saved) for (const { controller } of this._conversations.values()) controller.applyExternalSettings?.(saved)
+    const saved = watch.settings?.()
+    if (saved) this._active.controller.applyExternalSettings(saved)
     if (!reload) return
-    this._changedPaths.add(basename(path))
+    this._changedPaths.set(basename(path), path)
     this._projectReloadPending = true
     this._reloadProjectIfReady()
+  }
+
+  private get _working(): boolean {
+    return (
+      this._opening !== undefined ||
+      [...this._conversations.values()].some(
+        ({ controller }) => controller.busy || controller.getSnapshot().tasks.some(isUnresolvedBackgroundTask)
+      )
+    )
   }
 
   private _reloadProjectIfReady(): void {
     if (
       !this._projectReloadPending ||
-      !(this._reloadProject ?? this._reloadProjectFiles) ||
+      this._reloadHeld ||
+      !this._reloadProject ||
       this._closed ||
       this._disposed ||
-      this._opening ||
-      [...this._conversations.values()].some(
-        ({ controller }) => controller.busy || controller.getSnapshot().tasks.some(isUnresolvedBackgroundTask)
-      )
+      this._working
     ) {
       return
     }
     this._projectReloadPending = false
-    if (!this._reloadProjectFiles) {
-      this._reloadProject?.(this._activeId)
-      return
-    }
-    const paths = [...this._changedPaths]
+    const paths = [...this._changedPaths.keys()]
+    this._loadedSources?.remember(this._changedPaths.values())
     this._changedPaths.clear()
-    this._reloadProjectFiles(this._activeId, paths)
+    this._reloadProject(this._activeId, paths)
   }
 
   private _switchConversation(id: string): boolean {
     if (!this._conversations.has(id)) {
       return false
     }
+    const { settings } = this._active.controller.getSnapshot()
     this._activeId = id
+    // Its last snapshot can be older than a change of the permission mode in another conversation.
+    this._active.controller.applyExternalSettings(settings)
     this._taskOwnerId = undefined
     this._panel = undefined
     this._emit()

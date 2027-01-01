@@ -24,7 +24,6 @@ if (process.argv[2] === '--editor') {
   process.exit(0)
 }
 
-await import('../../dist/src/terminal/ink.js')
 const sourceRoot = process.env.STRANDS_CLI_TEST_DIST === 'true' ? '../../dist/src' : '../../src'
 const [{ WorkspaceSandbox }, { ChatController }, { runInkChat }, { ConversationManager }] = await Promise.all([
   import(`${sourceRoot}/agent/sandbox.js`),
@@ -249,6 +248,7 @@ const backend = {
 
 const controller = new ChatController(backend, {
   settings: { animations: false },
+  nextWorkingWord: () => 'Working',
   ...(editorProject
     ? {
         configurationSource: () => ({
@@ -336,7 +336,6 @@ let voiceSnapshot = {
   status: 'off',
   muted: false,
   inputLevel: 0,
-  inputLevelDb: -60,
   endpointingSensitivity: 'LOW',
   provider: 'bedrock',
   voice: 'tiffany',
@@ -350,6 +349,7 @@ const voice = {
   },
   onSupervisorRequest: () => () => {},
   getSnapshot: () => voiceSnapshot,
+  checkReadiness: async () => ({}),
   start: async () => {
     voiceSnapshot = { ...voiceSnapshot, status: 'muted', muted: true }
     for (const listener of voiceListeners) listener()

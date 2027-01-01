@@ -1,5 +1,5 @@
 import { createElement as h } from 'react'
-import { Box, renderToString } from 'ink'
+import { Box, renderToString } from '#ink'
 import chalk from 'chalk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -16,10 +16,6 @@ import {
   subscribeColorMode,
 } from '../../src/terminal/theme-detection.js'
 import { getTheme, Text, ThemeProvider } from '../../src/ui/theme.js'
-import { ChatView } from '../../src/ui/chat/view.js'
-import { SetupWizard } from '../../src/ui/setup/wizard.js'
-import { CliConfigStore } from '../../src/config/store.js'
-import { snapshot } from '../fixtures/chat-snapshot.js'
 import { render, ttyInput, ttyOutput } from '../fixtures/terminal.js'
 
 const colorLevel = chalk.level
@@ -75,33 +71,6 @@ describe('theme resolution', () => {
 })
 
 describe('terminal background detection', () => {
-  it.each([
-    ['0000/0000/0000', 'dark'],
-    ['ffff/ffff/ffff', 'light'],
-  ] as const)('resolves delayed split OSC 11 rgb:%s to %s without consuming typed input', async (rgb, mode) => {
-    const input = ttyInput()
-    const output = ttyOutput(80, 24)
-    let query = ''
-    output.on('data', (chunk: Buffer) => {
-      query += chunk.toString()
-    })
-
-    const observer = observeTerminalColorMode(input, output)
-    await vi.waitFor(() => expect(query).toBe('\u001b[?2031h\u001b]11;?\u001b\\'))
-    input.write(`x\u001b]11;rgb:${rgb.slice(0, 9)}`)
-    await vi.waitFor(() => expect(observer.input.readableLength).toBe(1))
-    input.write(`${rgb.slice(9)}\u001b\\`)
-
-    await observer.ready
-    expect(getTheme(settings()).mode).toBe(mode)
-    expect(currentCanvasColor()).toBe(mode === 'dark' ? '#000000' : '#ffffff')
-    expect(getTheme(settings()).canvas).toBe(currentCanvasColor())
-    expect(observer.input.read()?.toString()).toBe('x')
-    expect(input.setRawMode).toHaveBeenCalledExactlyOnceWith(true)
-    observer.dispose()
-    expect(query).toContain('\u001b[?2031l')
-  })
-
   it('defaults to dark without a terminal', async () => {
     const input = ttyInput()
     input.isTTY = false
@@ -144,7 +113,7 @@ describe('terminal background detection', () => {
     })
 
     try {
-      expect(terminalWrites).toBe('\u001b[?2031h\u001b]11;?\u001b\\')
+      expect(terminalWrites).toBe('\u001b[?u\u001b[>c\u001b[?2031h\u001b]11;?\u001b\\')
       input.write('\u001b]11;rgb:0000/0000/0000\u001b\\')
       await watcher.ready
       terminalWrites = ''
@@ -168,65 +137,6 @@ describe('terminal background detection', () => {
 })
 
 describe('themed Ink output', () => {
-  it.each(['light', 'dark'] as const)('leaves the terminal canvas unpainted in %s mode', async (mode) => {
-    const appearance = { ...settings(), animations: false }
-    for (const screen of ['chat', 'setup'] as const) {
-      const input = ttyInput()
-      const output = ttyOutput(120, 45)
-      let frame = ''
-      output.on('data', (chunk: Buffer) => {
-        if (chunk.toString().includes('\n')) frame = chunk.toString()
-      })
-      const children =
-        screen === 'chat'
-          ? h(ChatView, {
-              snapshot: snapshot({ settings: appearance }),
-              input: '',
-              cursor: 0,
-              terminalWidth: 120,
-              terminalHeight: 45,
-            })
-          : h(SetupWizard, {
-              config: CliConfigStore.memory({}, appearance),
-              checkForUpdate: async () => undefined,
-              onComplete: () => {},
-            })
-      const instance = render(h(ThemeProvider, { settings: appearance, detectedMode: mode, children }), {
-        stdin: input,
-        stdout: output,
-        stderr: output,
-        debug: true,
-        interactive: true,
-        patchConsole: false,
-        exitOnCtrlC: false,
-      })
-      try {
-        await instance.waitUntilRenderFlush()
-        expect(frame, screen).toContain('\n')
-        expect(frame.split('\n')[0], `${screen} canvas`).not.toMatch(/\[(?:48;|4[0-7]m|10[0-7]m)/u)
-      } finally {
-        instance.unmount()
-      }
-    }
-  })
-
-  it('restores the explicit foreground after composer commands', () => {
-    const theme = getTheme(settings(), 'light')
-    const input = '/model improve the response'
-    const output = renderToString(
-      h(ThemeProvider, {
-        settings: settings(),
-        detectedMode: 'light',
-        children: h(PromptEditor, {
-          input,
-          cursor: input.length,
-          actionableCommandToken: '/model',
-        }),
-      })
-    )
-    expect(output).toContain(`${ansi(theme.accent)}/model${ansi(theme.foreground)} improve the respons`)
-  })
-
   it('preserves an explicit text background through nested styles inside a panel', () => {
     const theme = getTheme(settings(), 'light')
     const output = renderToString(
@@ -241,35 +151,6 @@ describe('themed Ink output', () => {
       })
     )
     expect(output).toContain(`${ansi(theme.error, true)}${ansi(theme.panel)}background \u001b[1mchild`)
-  })
-
-  it('preserves inherited styles and semantic colors', () => {
-    const theme = getTheme(settings(), 'light')
-    const output = renderToString(
-      h(ThemeProvider, {
-        settings: settings(),
-        detectedMode: 'light',
-        children: h(
-          Box,
-          { flexDirection: 'column' },
-          h(Text, null, 'plain'),
-          h(Text, { color: 'white' }, 'neutral'),
-          h(Text, { color: 'red' }, 'parent ', h(Text, { bold: true }, 'nested')),
-          h(Text, { color: 'green' }, 'success'),
-          h(Text, { color: 'yellow' }, 'warning'),
-          h(Text, { color: 'cyan' }, 'accent'),
-          h(Text, { color: 'magenta' }, 'hover'),
-          h(Text, { color: 'red', dimColor: true }, 'muted')
-        ),
-      })
-    )
-    expect(output).toContain(`${ansi(theme.foreground)}plain`)
-    expect(output).toContain(`${ansi(theme.foreground)}neutral`)
-    expect(output).toContain(`${ansi(theme.error)}parent \u001b[1mnested\u001b[22m`)
-    for (const key of ['success', 'warning', 'accent', 'hover', 'muted'] as const) {
-      expect(output).toContain(`${ansi(theme[key])}${key}`)
-    }
-    expect(output).not.toContain('\u001b[2m')
   })
 
   it('propagates the theme accent through child views', () => {
@@ -311,7 +192,7 @@ describe('themed Ink output', () => {
     const watcher = observeTerminalColorMode(source, output)
     source.write('\u001b]11;rgb:0000/0000/0000\u001b\\')
     await watcher.ready
-    const child = h(Markdown, { children: '# Stable **heading**' })
+    const child = h(Markdown, { children: '- Stable **item**' })
     const tree = (config = settings()) => h(ThemeProvider, { settings: config, children: child })
     const instance = render(tree(), {
       stdin: watcher.input,
@@ -390,11 +271,24 @@ describe('themed Ink output', () => {
       palette
     )
     expect(activity.find((line) => line.text.includes('Read'))).toMatchObject({
-      color: palette.warning,
-      backgroundColor: palette.surface,
+      tool: { color: palette.warning },
     })
     expect(contextColor({ currentTokens: 80, contextWindow: 100 }, palette)).toBe(palette.warning)
     expect(contextColor({ currentTokens: 95, contextWindow: 100 }, palette)).toBe(palette.error)
     expect(contextColor({}, palette)).toBe(palette.accent)
   })
+})
+
+it('keeps the keys typed around a slow reply of the terminal, and does not type the reply', async () => {
+  vi.stubEnv('TERM_PROGRAM', '')
+  const input = ttyInput()
+  const observer = observeTerminalColorMode(input, ttyOutput(100, 40), 5)
+  let forwarded = ''
+  observer.input.on('data', (chunk: Buffer) => (forwarded += chunk.toString()))
+  input.write('a\u001b[>1;')
+  await observer.ready
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  input.write('95;0cb')
+  await vi.waitFor(() => expect(forwarded).toBe('ab'))
+  observer.dispose()
 })

@@ -1,12 +1,15 @@
-import { type ChatEntry, type ChatTurn } from '../../agent/types.js'
+import { type ChatEntry, type ChatToolResultContent, type ChatTurn } from '../../agent/types.js'
+import { toolOutcome, type ToolOutcome } from '../../agent/tool-outcome.js'
 import { type ChatSnapshot } from './controller.js'
-import { memo, type ReactElement } from 'react'
-import { Box, type DOMElement } from 'ink'
+import { memo, type ReactElement, type ReactNode } from 'react'
+import { Box, type DOMElement } from '#ink'
 import { Markdown } from '../markdown.js'
 import { MediaView, ToolResultContentView, AttachmentPreview } from '../media.js'
 import {
   backgroundTaskDispatch,
   formatValue,
+  formatDuration,
+  formatTokensUsed,
   formatTurnMetrics,
   isBackgroundAgent,
   sentPeerMessage,
@@ -14,44 +17,30 @@ import {
   summarizeToolResult,
   toolAction,
 } from '../presentation.js'
-import { expandTabs } from '../../terminal/text.js'
+import { expandTabs, trimBlankLines, trimProse } from '../../terminal/text.js'
+import { skillTokens } from './commands.js'
 import { isOnScreenQuestionTool } from './state.js'
-import { useSpinner } from '../animation.js'
+import { askingOnScreen, isPendingQuestion, isSilentOpening } from './turn-status.js'
+import { usePulse } from '../animation.js'
+import { mixHexColors } from '../../terminal/colors.js'
 import { Text, useTheme } from '../theme.js'
 
 const SAFETY_STOP_REASONS: ReadonlySet<string> = new Set(['contentFiltered', 'content_filtered', 'refusal'])
 
 type ToolStatus = Extract<ChatEntry, { type: 'tool' }>['status']
 
-/** The still marker that replaces the spinner while activity waits on the user. */
-export const PAUSED_MARKER = '◆'
-
-/** What the active turn is doing, shown on the line under its transcript. */
-export type TurnActivity =
-  'working' | 'awaitingApproval' | 'awaitingAnswer' | 'waitingForResponse' | 'reviewingBackground' | 'respondingToPeer'
-
-export const TURN_ACTIVITY: Record<TurnActivity, { label: string; animated: boolean; interruptible: boolean }> = {
-  working: { label: 'Working', animated: true, interruptible: true },
-  // The approval prompt owns Esc, so the turn line does not advertise interrupting.
-  awaitingApproval: { label: 'Waiting for approval', animated: false, interruptible: false },
-  // The question on screen owns Esc too, and nothing runs until it is answered.
-  awaitingAnswer: { label: 'Waiting for your answer', animated: false, interruptible: false },
-  waitingForResponse: { label: 'Waiting for model response', animated: true, interruptible: true },
-  reviewingBackground: { label: 'Reviewing background result', animated: true, interruptible: true },
-  respondingToPeer: { label: 'Responding to', animated: true, interruptible: true },
-}
-
 /** A tool row's displayed state; `paused` is a running call held on an approval prompt. */
-export type ToolActivity = 'running' | 'paused' | 'succeeded' | 'failed' | 'cancelled'
+export type ToolActivity = 'running' | 'paused' | 'succeeded' | 'failed' | 'denied' | 'cancelled'
 
-export const TOOL_ACTIVITY: Record<
+const TOOL_ACTIVITY: Record<
   ToolActivity,
-  { label?: string; marker?: string; color: 'yellow' | 'green' | 'red' }
+  { label?: string; marker: string; color: 'yellow' | 'green' | 'red' | 'gray' }
 > = {
-  running: { label: 'running', color: 'yellow' },
-  paused: { label: 'paused', marker: PAUSED_MARKER, color: 'yellow' },
+  running: { label: 'running', marker: '●', color: 'gray' },
+  paused: { label: 'paused', marker: '●', color: 'gray' },
   succeeded: { marker: '✓', color: 'green' },
   failed: { label: 'failed', marker: '×', color: 'red' },
+  denied: { label: 'denied', marker: '○', color: 'yellow' },
   cancelled: { label: 'cancelled', marker: '○', color: 'yellow' },
 }
 
@@ -62,29 +51,8 @@ const TOOL_ACTIVITY_BY_STATUS: Record<ToolStatus, ToolActivity> = {
   cancelled: 'cancelled',
 }
 
-const isPendingQuestion = (entry: ChatEntry): boolean =>
-  entry.type === 'tool' && entry.status === 'running' && isOnScreenQuestionTool(entry.name)
-
-const askingOnScreen = ({ entries }: ChatTurn): boolean => entries.some(isPendingQuestion)
-
-export function turnActivity(turn: ChatTurn, awaitingApproval: boolean): TurnActivity {
-  if (awaitingApproval) return 'awaitingApproval'
-  if (askingOnScreen(turn)) return 'awaitingAnswer'
-  if (turn.responseDelayed) return 'waitingForResponse'
-  if (turn.source === 'background') return 'reviewingBackground'
-  return turn.source === 'peer' ? 'respondingToPeer' : 'working'
-}
-
-export function turnActivityText(
-  activity: TurnActivity,
-  turn: ChatTurn,
-  spinner: string,
-  interruptKey = 'esc'
-): string {
-  const { label, animated, interruptible } = TURN_ACTIVITY[activity]
-  const subject = activity === 'respondingToPeer' ? `${label} ${turn.peer?.name ?? 'agent'}` : label
-  return `${animated ? spinner : PAUSED_MARKER} ${subject}${interruptible ? ` (${interruptKey} to interrupt)` : ''}`
-}
+/** Where the name of a tool starts, below which its output stands. */
+const TOOL_NAME_COLUMN = 5
 
 export function toolActivity(status: ToolStatus, paused: boolean): ToolActivity {
   return status === 'running' && paused ? 'paused' : TOOL_ACTIVITY_BY_STATUS[status]
@@ -97,15 +65,246 @@ export function toolGroupActivity(statuses: readonly ToolStatus[], paused: boole
   return statuses.includes('cancelled') ? 'cancelled' : 'succeeded'
 }
 
-export function toolActivityMarker(activity: ToolActivity, spinner: string): string {
-  return TOOL_ACTIVITY[activity].marker ?? spinner
+type BlockKind = 'message' | 'reasoning' | 'answer' | 'tool' | 'status'
+
+interface TurnBlock {
+  kind: BlockKind
+  key: string
+  content: ReactElement
+}
+
+/** Compact spacing lets an answer touch the message above it. */
+const COMPACT_TOUCHING: ReadonlySet<string> = new Set(['message-answer', 'answer-answer'])
+
+/** The one place that decides the blank rows between two blocks of a turn. A block has no margins of its own. */
+function blankRows(
+  above: BlockKind | undefined,
+  below: BlockKind,
+  { transcriptSpacing }: ChatSnapshot['settings']
+): number {
+  if (!above) return 0
+  // Tool calls are the rows of one list.
+  if (above === 'tool' && below === 'tool') return 0
+  return transcriptSpacing === 'compact' && COMPACT_TOUCHING.has(`${above}-${below}`) ? 0 : 1
+}
+
+const ENTRY_KIND: Record<TranscriptEntry['type'], BlockKind> = {
+  user: 'message',
+  reasoning: 'reasoning',
+  assistant: 'answer',
+  media: 'answer',
+  tool: 'tool',
+  toolGroup: 'tool',
+}
+
+/** Models send line breaks alone between their thinking and their tool calls, which draw nothing. */
+const isBlankText = (entry: ChatEntry): boolean => 'text' in entry && !/\S/u.test(entry.text)
+
+/** How a turn ended, below its entries. */
+function endingBlocks(turn: ChatTurn, showMetrics: boolean): TurnBlock[] {
+  if (turn.status === 'running') return []
+  const blocks: TurnBlock[] = []
+  const add = (key: string, content: ReactElement): void => void blocks.push({ kind: 'status', key, content })
+  if (turn.status === 'cancelled') {
+    add('cancelled', <CancelledLine {...(showMetrics ? { durationMs: turn.durationMs, usage: turn.usage } : {})} />)
+  }
+  if (turn.status === 'error') {
+    add(
+      'error',
+      <>
+        <Text color="red">Error: {trimBlankLines(turn.error ?? '')}</Text>
+        {turn.recoveryHint ? <Text dimColor>{turn.recoveryHint}</Text> : null}
+      </>
+    )
+  }
+  const stopped = stopReasonNotice(turn.stopReason)
+  if (stopped) add('stopped', stopped)
+  if (showMetrics && turn.status !== 'cancelled' && (turn.durationMs !== undefined || turn.usage)) {
+    add('metrics', <Text dimColor>{formatTurnMetrics(turn.durationMs, turn.usage?.totalTokens)}</Text>)
+  }
+  return blocks
+}
+
+function CancelledLine({
+  durationMs,
+  usage,
+}: {
+  [Key in 'durationMs' | 'usage']?: ChatTurn[Key] | undefined
+}): ReactElement {
+  const tokens = formatTokensUsed(usage?.totalTokens)
+  return (
+    <Text>
+      <Text color="yellow">Cancelled{durationMs === undefined ? '' : ` after ${formatDuration(durationMs)}`}</Text>
+      {tokens ? <Text dimColor> · {tokens}</Text> : null}
+    </Text>
+  )
+}
+
+function stopReasonNotice(stopReason: string | undefined): ReactElement | undefined {
+  if (!stopReason || ['endTurn', 'end_turn', 'cancelled'].includes(stopReason)) return undefined
+  if (stopReason === 'maxTokens') return <Text color="yellow">Response reached its output limit.</Text>
+  if (stopReason === 'interrupt') {
+    return (
+      <Text color="yellow">
+        Stopped: a tool waits for an answer that the chat cannot give. Your next message goes on without it.
+      </Text>
+    )
+  }
+  if (!SAFETY_STOP_REASONS.has(stopReason)) return <Text dimColor>Stopped: {stopReason}</Text>
+  return (
+    <>
+      <Text color="yellow">Stopped by the model&apos;s safety filter ({stopReason}).</Text>
+      <Text dimColor>Rephrase the request or switch models.</Text>
+    </>
+  )
+}
+
+/** Text of the user, with the names of the skills it runs in color. */
+export function SkillText({
+  text,
+  skills = [],
+  dimColor = false,
+}: {
+  text: string
+  skills?: readonly string[] | undefined
+  dimColor?: boolean
+}): ReactElement {
+  const { accent } = useTheme()
+  const names = new Set(skills.map((name) => name.toLowerCase()))
+  const tokens = names.size > 0 ? skillTokens(text, (token) => names.has(token.slice(1).toLowerCase())) : []
+  const cuts = [0, ...tokens.flatMap(({ start, end }) => [start, end]), text.length]
+  return (
+    <>
+      {cuts.slice(1).map((end, index) => (
+        <Text key={index} {...(index % 2 === 1 ? { color: accent } : { dimColor })}>
+          {text.slice(cuts[index], end)}
+        </Text>
+      ))}
+    </>
+  )
+}
+
+/**
+ * A message to the agent. What the user wrote gets a lighter band with a row of its color above and below the text, so
+ * that it stands out from everything else in the conversation.
+ */
+function IncomingMessage({
+  from,
+  settings,
+  children,
+}: {
+  /** The agent that sent it; without one, the user did. */
+  from?: string
+  settings: ChatSnapshot['settings']
+  children: ReactNode
+}): ReactElement {
+  const { accent, band } = useTheme()
+  if (from !== undefined) {
+    return (
+      <AgentMessage title={`Message from ${from}`} color={accent}>
+        {children}
+      </AgentMessage>
+    )
+  }
+  return (
+    <Box
+      width="100%"
+      flexDirection="column"
+      paddingX={1}
+      paddingY={settings.transcriptSpacing === 'comfortable' ? 1 : 0}
+      backgroundColor={band}
+    >
+      {children}
+    </Box>
+  )
+}
+
+function AgentMessage({ title, color, children }: { title: string; color: string; children: ReactNode }): ReactElement {
+  return (
+    <Box flexDirection="column">
+      <RowTitle mark="◆" color={color} name={title} />
+      <Box paddingLeft={3} paddingRight={1} flexDirection="column">
+        {children}
+      </Box>
+    </Box>
+  )
+}
+
+/** Only the mark has a color. Text that wraps stays to the right of it. */
+function RowTitle({
+  mark,
+  color,
+  pulse = false,
+  name,
+  disclosure,
+  onElement,
+  children,
+}: {
+  mark: string
+  color: string
+  /** Whether the mark gets brighter and darker, for what runs. */
+  pulse?: boolean
+  name: string
+  /** The arrow of a row that a click opens or closes, or its empty place in the row of another tool. */
+  disclosure?: '▾' | '▸' | ' '
+  onElement?: (element: DOMElement | null) => void
+  children?: ReactNode
+}): ReactElement {
+  return (
+    <Box {...(onElement ? { ref: onElement } : {})} width="100%" paddingLeft={1}>
+      <Box flexShrink={0}>
+        <Text bold>
+          {disclosure ? `${disclosure} ` : ''}
+          {pulse ? <PulsingMark>{mark}</PulsingMark> : <Text color={color}>{mark}</Text>}{' '}
+        </Text>
+      </Box>
+      <Text wrap="wrap">
+        <Text bold>{name}</Text>
+        {children}
+      </Text>
+    </Box>
+  )
+}
+
+/** Draws itself, so that a tick leaves the conversation alone. */
+function PulsingMark({ children }: { children: string }): ReactElement {
+  const { border, foreground } = useTheme()
+  return <Text color={mixHexColors(border, foreground, usePulse())}>{children}</Text>
+}
+
+/** What belongs to the tool above it, beside a line that ends at the last item. */
+function Rail({ items }: { items: readonly ReactElement[] }): ReactElement | null {
+  const { border } = useTheme()
+  if (items.length === 0) return null
+  return (
+    <Box paddingLeft={TOOL_NAME_COLUMN} flexDirection="column">
+      {items.length > 1 ? (
+        <Box
+          flexDirection="column"
+          paddingLeft={1}
+          borderStyle="single"
+          borderColor={border}
+          borderTop={false}
+          borderRight={false}
+          borderBottom={false}
+        >
+          {items.slice(0, -1)}
+        </Box>
+      ) : null}
+      <Box>
+        <Box flexShrink={0}>
+          <Text color={border}>└ </Text>
+        </Box>
+        {items.at(-1)}
+      </Box>
+    </Box>
+  )
 }
 
 export function TurnView({
   turn,
   settings,
   active = false,
-  interruptKey,
   approvalToolName,
   expandedToolGroups,
   onToolGroupElement,
@@ -113,111 +312,75 @@ export function TurnView({
   turn: ChatTurn
   settings: ChatSnapshot['settings']
   active?: boolean
-  interruptKey?: string
-  /** The tool whose call is paused on an open approval prompt; stills the spinners. */
+  /** The tool whose call is paused on an open approval prompt, during which nothing pulses. */
   approvalToolName?: string
   expandedToolGroups: ReadonlySet<string>
   onToolGroupElement?: (id: string, element: DOMElement | null) => void
 }): ReactElement {
-  const theme = useTheme()
-  const silentOpening = turn.prompt === '' && turn.source === undefined && !turn.attachments?.length
+  const silentOpening = isSilentOpening(turn)
   const awaitingApproval = active && approvalToolName !== undefined
-  const activity = turnActivity(turn, awaitingApproval)
-  // The question on screen says everything; a status line and a tool row next to it are noise.
+  // The question on screen says everything; a tool row next to it is noise.
   const asking = active && askingOnScreen(turn)
-  const spinner = useSpinner(
-    active && turn.status === 'running' && !silentOpening && !awaitingApproval,
-    settings.animations
-  )
   const directShell = turn.prompt.trimStart().startsWith('!')
-  const visibleEntries = silentOpening
-    ? turn.entries.filter((entry) => entry.type === 'assistant' || entry.type === 'media')
-    : turn.entries
-  // Filtered before grouping: a group object would hide the pending question from an array check.
-  const shownEntries = asking ? visibleEntries.filter((entry) => !isPendingQuestion(entry)) : visibleEntries
-  const groupedEntries = settings.toolOutput === 'hidden' ? shownEntries : groupToolEntries(shownEntries)
-  const entries = settings.showReasoning ? groupedEntries : groupedEntries.filter((entry) => entry.type !== 'reasoning')
-  const firstEntry = entries[0]
-  const startsWithTool = firstEntry?.type === 'tool' || firstEntry?.type === 'toolGroup'
-  return (
-    <Box flexDirection="column" marginBottom={1}>
-      {(turn.prompt || turn.attachments?.length) && turn.source !== 'background' ? (
-        <Box
-          width="100%"
-          flexDirection="column"
-          paddingX={1}
-          marginBottom={startsWithTool && settings.transcriptSpacing === 'compact' ? 1 : 0}
-          backgroundColor={theme.surface}
-        >
-          {turn.source === 'peer' ? (
-            <Text bold>
-              <Text color={theme.accent}>◆</Text> Message from {turn.peer?.name ?? 'agent'}
+  // All of this comes before grouping, so that what is not shown neither splits a group nor hides in one.
+  const visibleEntries = turn.entries.filter(
+    (entry) =>
+      !isBlankText(entry) &&
+      (settings.showReasoning || entry.type !== 'reasoning') &&
+      (!silentOpening || entry.type === 'assistant' || entry.type === 'media') &&
+      !(asking && isPendingQuestion(entry))
+  )
+  const entries = settings.toolOutput === 'hidden' ? visibleEntries : groupToolEntries(visibleEntries, active)
+  const blocks: TurnBlock[] = []
+  if ((turn.prompt || turn.attachments?.length) && turn.source !== 'background') {
+    blocks.push({
+      kind: 'message',
+      key: 'prompt',
+      content: (
+        <IncomingMessage settings={settings} {...(turn.source === 'peer' ? { from: turn.peer?.name ?? 'agent' } : {})}>
+          {turn.attachments?.length ? <AttachmentPreview attachments={turn.attachments} /> : null}
+          {turn.prompt ? (
+            <Text>
+              <SkillText text={trimBlankLines(expandTabs(turn.prompt))} skills={turn.skills} />
             </Text>
           ) : null}
-          {turn.attachments?.length ? <AttachmentPreview attachments={turn.attachments} maxRows={3} /> : null}
-          {turn.prompt ? <Text>{expandTabs(turn.prompt)}</Text> : null}
-        </Box>
-      ) : null}
-      {entries.map((entry, index) => {
-        const followsReasoning = entries[index - 1]?.type === 'reasoning'
-        return entry.type === 'toolGroup' ? (
-          <ToolActivityGroup
-            key={entry.id}
-            entries={entry.entries}
-            spinner={spinner}
-            {...(awaitingApproval ? { approvalToolName } : {})}
-            settings={settings}
-            agentName={turn.agentName}
-            forceFullResult={directShell}
-            expanded={expandedToolGroups.has(entry.id)}
-            followsReasoning={followsReasoning}
-            {...(onToolGroupElement ? { onElement: onToolGroupElement } : {})}
-          />
+        </IncomingMessage>
+      ),
+    })
+  }
+  for (const entry of entries) {
+    const shared = {
+      ...(awaitingApproval ? { approvalToolName } : {}),
+      pulse: active && !awaitingApproval && settings.animations,
+      settings,
+      agentName: turn.agentName,
+      forceFullResult: directShell,
+      ...(onToolGroupElement ? { onElement: onToolGroupElement } : {}),
+    }
+    blocks.push({
+      kind: entry.type === 'tool' && sentPeerMessage(entry) ? 'message' : ENTRY_KIND[entry.type],
+      key: entry.id,
+      content:
+        entry.type === 'toolGroup' ? (
+          <ToolActivityGroup entries={entry.entries} expanded={expandedToolGroups.has(entry.id)} {...shared} />
         ) : (
           <EntryView
-            key={entry.id}
             entry={entry}
-            spinner={spinner}
-            {...(awaitingApproval ? { approvalToolName } : {})}
-            settings={settings}
-            agentName={turn.agentName}
-            forceFullResult={directShell}
             expanded={expandedToolGroups.has(`${entry.id}:output`)}
-            followsReasoning={followsReasoning}
-            {...(onToolGroupElement ? { onElement: onToolGroupElement } : {})}
+            streaming={active && turn.status === 'running' && entry === turn.entries.at(-1)}
+            {...shared}
           />
-        )
-      })}
-      {active && turn.status === 'running' && !silentOpening && !asking ? (
-        <Box flexDirection="column" marginTop={1}>
-          <Text color={theme.warning}>{turnActivityText(activity, turn, spinner, interruptKey)}</Text>
-          {activity === 'waitingForResponse' ? (
-            <Text dimColor>No response for 30s. /exit to close, then resume.</Text>
-          ) : null}
+        ),
+    })
+  }
+  blocks.push(...endingBlocks(turn, !silentOpening))
+  return (
+    <Box flexDirection="column" marginBottom={blocks.length > 0 ? 1 : 0}>
+      {blocks.map(({ kind, key, content }, index) => (
+        <Box key={key} flexDirection="column" marginTop={blankRows(blocks[index - 1]?.kind, kind, settings)}>
+          {content}
         </Box>
-      ) : null}
-      {turn.status === 'cancelled' ? <Text color="yellow">Cancelled</Text> : null}
-      {turn.status === 'error' ? (
-        <Box flexDirection="column">
-          <Text color="red">Error: {turn.error}</Text>
-          {turn.recoveryHint ? <Text dimColor>{turn.recoveryHint}</Text> : null}
-        </Box>
-      ) : null}
-      {turn.stopReason === 'maxTokens' ? (
-        <Text color="yellow">Response reached its output limit.</Text>
-      ) : turn.stopReason && SAFETY_STOP_REASONS.has(turn.stopReason) ? (
-        <Box flexDirection="column">
-          <Text color="yellow">Stopped by the model&apos;s safety filter ({turn.stopReason}).</Text>
-          <Text dimColor>Rephrase the request or switch models.</Text>
-        </Box>
-      ) : turn.stopReason && !['endTurn', 'end_turn', 'cancelled'].includes(turn.stopReason) ? (
-        <Text dimColor>Stopped: {turn.stopReason}</Text>
-      ) : null}
-      {!silentOpening && (turn.durationMs !== undefined || turn.usage) ? (
-        <Box marginTop={1}>
-          <Text dimColor>{formatTurnMetrics(turn.durationMs, turn.usage?.totalTokens)}</Text>
-        </Box>
-      ) : null}
+      ))}
     </Box>
   )
 }
@@ -242,7 +405,8 @@ type TranscriptEntry =
       entries: readonly ToolEntry[]
     }
 
-function groupToolEntries(entries: readonly ChatEntry[]): TranscriptEntry[] {
+/** Several tool calls in a row close into one line, in an active turn only once something follows them. */
+function groupToolEntries(entries: readonly ChatEntry[], active: boolean): TranscriptEntry[] {
   const grouped: TranscriptEntry[] = []
   let tools: ToolEntry[] = []
   const flushTools = (): void => {
@@ -261,190 +425,188 @@ function groupToolEntries(entries: readonly ChatEntry[]): TranscriptEntry[] {
     flushTools()
     grouped.push(entry)
   }
+  if (active) return [...grouped, ...tools]
   flushTools()
   return grouped
 }
 
-function ToolActivityGroup({
+type ToolGroupProps = Omit<EntryProps, 'entry'> & {
+  entries: readonly ToolEntry[]
+  expanded: boolean
+}
+
+const ToolActivityGroup = memo(function ToolActivityGroup({
   entries,
-  spinner,
+  pulse,
   settings,
   agentName,
   forceFullResult,
   approvalToolName,
   expanded,
-  followsReasoning,
   onElement,
-}: Omit<Parameters<typeof EntryView>[0], 'entry'> & {
-  entries: readonly ToolEntry[]
-  expanded: boolean
-}): ReactElement {
-  const theme = useTheme()
+}: ToolGroupProps): ReactElement {
   const id = entries[0]!.id
+  const outcomes = entries.map(toolOutcome)
   const running = entries.filter((entry) => entry.status === 'running')
   const previewed = running.filter((entry) => !isOnScreenQuestionTool(entry.name))
   const paused = approvalToolName !== undefined && running.some((entry) => entry.name === approvalToolName)
-  const failed = entries.filter((entry) => entry.status === 'error').length
+  const denied = outcomes.filter((outcome) => outcome.denied !== undefined).length
+  const failed = entries.filter((entry) => entry.status === 'error').length - denied
   const cancelled = entries.filter((entry) => entry.status === 'cancelled').length
   const activity = toolGroupActivity(
-    entries.map((entry) => entry.status),
+    // A call that was not allowed to run did not fail.
+    entries.map((entry, index) => (outcomes[index]!.denied === undefined ? entry.status : 'cancelled')),
     paused
   )
-  const marker = toolActivityMarker(activity, spinner)
-  const { color } = TOOL_ACTIVITY[activity]
+  const { marker, color } = TOOL_ACTIVITY[activity]
   const counts = new Map<string, number>()
   for (const entry of entries) {
     const action = toolAction(entry.name, entry.input)
     counts.set(action, (counts.get(action) ?? 0) + 1)
   }
   const details = [
-    `${entries.length} tool calls`,
+    `${entries.length} calls`,
     ...Array.from(counts, ([action, count]) => `${action} ×${count}`),
     ...(failed > 0 ? [`${failed} failed`] : []),
+    ...(denied > 0 ? [`${denied} denied`] : []),
     ...(cancelled > 0 ? [`${cancelled} cancelled`] : []),
   ]
+  const exitCodes = outcomes.flatMap(({ exitCode }) => (exitCode === undefined ? [] : [exitCode]))
   return (
-    <Box flexDirection="column" marginTop={!followsReasoning && settings.transcriptSpacing === 'comfortable' ? 1 : 0}>
-      <Box ref={(element) => onElement?.(id, element)} width="100%" paddingX={1} backgroundColor={theme.surface}>
-        <Text wrap="wrap">
-          <Text dimColor>{expanded ? '▾' : '▸'} </Text>
-          <Text color={color} bold>
-            {marker} Tool activity
-          </Text>
-          <Text dimColor> · {details.join(' · ')}</Text>
-        </Text>
-      </Box>
+    <Box flexDirection="column">
+      <RowTitle
+        mark={marker}
+        color={color}
+        pulse={pulse && activity === 'running'}
+        name="Tools"
+        disclosure={expanded ? '▾' : '▸'}
+        onElement={(element) => onElement?.(id, element)}
+      >
+        <Text dimColor> · {details.join(' · ')}</Text>
+        {exitCodes.length > 0 ? (
+          <Text> · {exitCodes.length === 1 ? `exit ${exitCodes[0]}` : `${exitCodes.length} non-zero exits`}</Text>
+        ) : null}
+      </RowTitle>
       {(expanded ? entries : previewed.slice(-1)).map((entry) => (
-        <Box key={entry.id} paddingLeft={2} flexDirection="column">
-          <EntryView
-            entry={entry}
-            spinner={spinner}
-            {...(approvalToolName !== undefined ? { approvalToolName } : {})}
-            settings={{ ...settings, transcriptSpacing: 'compact' }}
-            agentName={agentName}
-            forceFullResult={forceFullResult}
-          />
-        </Box>
+        <EntryView
+          key={entry.id}
+          entry={entry}
+          pulse={pulse}
+          {...(approvalToolName !== undefined ? { approvalToolName } : {})}
+          settings={settings}
+          agentName={agentName}
+          forceFullResult={forceFullResult}
+        />
       ))}
     </Box>
   )
+}, sameToolGroup)
+
+/** Every render groups the entries of the turn into new arrays, so the group compares what is in them. */
+function sameToolGroup(previous: ToolGroupProps, next: ToolGroupProps): boolean {
+  const { entries: previousEntries, ...previousProps } = previous
+  const { entries: nextEntries, ...nextProps } = next
+  const names = Object.keys({ ...previousProps, ...nextProps }) as (keyof typeof nextProps)[]
+  return (
+    previousEntries.length === nextEntries.length &&
+    previousEntries.every((entry, index) => entry === nextEntries[index]) &&
+    names.every((name) => previousProps[name] === nextProps[name])
+  )
 }
 
-function EntryView({
-  entry,
-  spinner,
-  settings,
-  agentName,
-  forceFullResult,
-  approvalToolName,
-  expanded = false,
-  followsReasoning = false,
-  onElement,
-}: {
+interface EntryProps {
   entry: ChatEntry
-  spinner: string
+  /** Whether the marks of running calls pulse. */
+  pulse: boolean
   settings: ChatSnapshot['settings']
   agentName: string
   forceFullResult: boolean
   approvalToolName?: string
   expanded?: boolean
-  followsReasoning?: boolean
+  streaming?: boolean
   onElement?: (id: string, element: DOMElement | null) => void
-}): ReactElement {
-  const theme = useTheme()
-  const marginTop = !followsReasoning && settings.transcriptSpacing === 'comfortable' ? 1 : 0
+}
+
+const EntryView = memo(function EntryView(props: EntryProps): ReactElement {
+  const { entry, settings, agentName, streaming = false } = props
+  const { accent } = useTheme()
   if (entry.type === 'user') {
     return (
-      <Box
-        width="100%"
-        flexDirection="column"
-        paddingX={1}
-        marginTop={1}
-        marginBottom={settings.transcriptSpacing === 'compact' ? 1 : 0}
-        backgroundColor={theme.surface}
-      >
-        <Text>{expandTabs(entry.text)}</Text>
-      </Box>
+      <IncomingMessage settings={settings} {...(entry.peer ? { from: entry.peer.name } : {})}>
+        <Text>{trimBlankLines(expandTabs(entry.text))}</Text>
+      </IncomingMessage>
     )
   }
   if (entry.type === 'reasoning') {
     return (
-      <Box flexDirection="column" marginTop={1} marginBottom={1}>
+      <Box flexDirection="column">
         <Text dimColor bold>
           Reasoning
         </Text>
         <Text dimColor italic>
-          {expandTabs(entry.text)}
+          {trimProse(expandTabs(entry.text))}
         </Text>
       </Box>
     )
   }
   if (entry.type === 'assistant') {
     return (
-      <Box flexDirection="column" marginTop={marginTop}>
-        <Text color={theme.accent} bold>
+      <Box flexDirection="column">
+        <Text color={accent} bold>
           {agentName}
         </Text>
-        <Markdown>{entry.text}</Markdown>
+        <Markdown streaming={streaming}>{entry.text}</Markdown>
       </Box>
     )
   }
   if (entry.type === 'media') {
-    return (
-      <Box marginTop={marginTop}>
-        <MediaView content={entry.content} />
-      </Box>
-    )
+    return <MediaView content={entry.content} />
   }
+  return <ToolView {...props} entry={entry} />
+})
 
+function ToolView({
+  entry,
+  pulse,
+  settings,
+  forceFullResult,
+  approvalToolName,
+  expanded = false,
+  onElement,
+}: EntryProps & { entry: ToolEntry }): ReactElement {
+  const { accent } = useTheme()
+  // What a command of the user printed is shown as it is.
+  const outcome: ToolOutcome = forceFullResult
+    ? { content: entry.result ?? [], ...(entry.error ? { error: entry.error } : {}) }
+    : toolOutcome(entry)
   const peerMessage = sentPeerMessage(entry)
   if (peerMessage) {
-    const color =
-      entry.status === 'running'
-        ? theme.warning
-        : entry.status === 'success'
-          ? theme.accent
-          : entry.status === 'error'
-            ? 'red'
-            : 'yellow'
+    const { error, denied } = outcome
+    const color = entry.status === 'success' ? accent : TOOL_ACTIVITY[toolActivity(entry.status, false)].color
     return (
-      <Box flexDirection="column" marginTop={marginTop} paddingX={1} backgroundColor={theme.surface}>
-        <Text color={color} bold>
-          ◆ Message to {peerMessage.recipient}
-        </Text>
-        <Text>{expandTabs(peerMessage.body)}</Text>
-        {entry.error ? <Text color="red">Failed: {entry.error}</Text> : null}
-      </Box>
+      <AgentMessage title={`Message to ${peerMessage.recipient}`} color={color}>
+        <Text>{trimBlankLines(expandTabs(peerMessage.body))}</Text>
+        {error ? <Text color="red">Failed: {trimBlankLines(error)}</Text> : null}
+        {denied ? <Text dimColor>Denied: {trimBlankLines(denied)}</Text> : null}
+      </AgentMessage>
     )
   }
 
   const backgroundAgent = isBackgroundAgent(entry)
-  const activity = toolActivity(entry.status, entry.name === approvalToolName)
+  const activity = outcome.denied === undefined ? toolActivity(entry.status, entry.name === approvalToolName) : 'denied'
   const dispatched = backgroundAgent && activity === 'succeeded'
-  const marker = dispatched ? '↗' : toolActivityMarker(activity, spinner)
-  const color = dispatched ? theme.accent : TOOL_ACTIVITY[activity].color
+  const { marker, color } = dispatched ? { marker: '↗', color: accent } : TOOL_ACTIVITY[activity]
+  const mark = { mark: marker, color, pulse: pulse && activity === 'running' }
   if (backgroundAgent) {
     const dispatch = backgroundTaskDispatch(entry)
-    const state =
-      entry.status === 'error'
-        ? `Background task failed (${entry.name})`
-        : entry.status === 'cancelled'
-          ? `Background task cancelled (${entry.name})`
-          : dispatch
-            ? `Background task started (${dispatch.toolName}) - ${dispatch.taskId}`
-            : `Background task starting (${entry.name})`
+    const ended = activity === 'failed' || activity === 'denied' || activity === 'cancelled'
+    const state = ended ? activity : dispatch ? 'started' : 'starting'
     return (
-      <Box flexDirection="column" marginTop={marginTop}>
-        <Box width="100%" paddingX={1} backgroundColor={theme.surface}>
-          <Text color={color} bold>
-            {marker} {state}
-          </Text>
-        </Box>
-        {entry.error ? (
-          <Box paddingLeft={3}>
-            <Text color="red">└ {entry.error}</Text>
-          </Box>
-        ) : null}
+      <Box flexDirection="column">
+        <RowTitle {...mark} disclosure=" " name={`Background task ${state}`}>
+          <Text> {dispatch ? `(${dispatch.toolName}) - ${dispatch.taskId}` : `(${entry.name})`}</Text>
+        </RowTitle>
+        <Rail items={reasonRows(outcome)} />
       </Box>
     )
   }
@@ -454,65 +616,82 @@ function EntryView({
   // Direct shell output starts open even when tool output is hidden; clicking its row still collapses it.
   const open = forceFullResult ? !expanded : expanded
   const showDetails = !hiddenOutput || open
-  const showResult = showDetails ? entry.result : undefined
+  const hasResult = outcome.content.some((item) => item.type !== 'text' || /\S/u.test(item.text))
+  const showResult = showDetails && hasResult ? outcome.content : undefined
   const fullResult = forceFullResult || settings.toolOutput === 'full'
-  const resultPreview = showResult
-    ? summarizeToolResult(showResult.filter((item) => item.type === 'text' || item.type === 'json'))
-    : undefined
-  const mediaResults = showResult?.filter((item) => item.type !== 'text' && item.type !== 'json') ?? []
+  const endRows = [
+    ...(outcome.exitCode === undefined ? [] : [<Text key="exit">exit {outcome.exitCode}</Text>]),
+    ...reasonRows(outcome),
+  ]
+  const mediaResults = fullResult ? [] : (showResult ?? []).filter((item) => !isTextResult(item))
   return (
-    <Box flexDirection="column" marginTop={marginTop}>
-      <Box
-        ref={hiddenOutput ? (element): void => onElement?.(`${entry.id}:output`, element) : undefined}
-        width="100%"
-        paddingX={1}
-        backgroundColor={theme.surface}
+    <Box flexDirection="column">
+      <RowTitle
+        {...mark}
+        name={toolAction(entry.name, entry.input)}
+        {...(hiddenOutput
+          ? {
+              disclosure: open ? '▾' : '▸',
+              onElement: (element: DOMElement | null): void => onElement?.(`${entry.id}:output`, element),
+            }
+          : { disclosure: ' ' })}
       >
-        <Text wrap="wrap">
-          {hiddenOutput ? <Text dimColor>{open ? '▾' : '▸'} </Text> : null}
-          <Text color={color} bold>
-            {marker} {toolAction(entry.name, entry.input)}
-          </Text>
-          <Text dimColor> {summarizeToolInput(entry.name, entry.input)}</Text>
-          {statusLabel ? <Text color={color}> · {statusLabel}</Text> : null}
-        </Text>
-      </Box>
+        <Text> {summarizeToolInput(entry.name, entry.input)}</Text>
+        {statusLabel ? <Text dimColor> · {statusLabel}</Text> : null}
+        {!showDetails && outcome.exitCode !== undefined ? <Text> · exit {outcome.exitCode}</Text> : null}
+      </RowTitle>
       {settings.toolOutput === 'full' ? (
-        <Box paddingLeft={3} flexDirection="column">
+        <Box paddingLeft={TOOL_NAME_COLUMN} flexDirection="column">
           <Text dimColor>input</Text>
           <Text dimColor>{formatValue(entry.input)}</Text>
         </Box>
       ) : null}
-      {showResult ? (
-        <Box paddingLeft={3} flexDirection="column">
-          <Text dimColor>result</Text>
-          {fullResult ? (
-            <ToolResultContentView content={showResult} />
-          ) : (
-            <>
-              {resultPreview?.lines.map((line, index) => (
-                <Text key={`${entry.id}-result-${index}`} dimColor>
-                  <Text color={color}>
-                    {index === resultPreview.lines.length - 1 && resultPreview.hiddenLines === 0 ? '└' : '│'}
-                  </Text>{' '}
-                  {line || ' '}
-                </Text>
-              ))}
-              {resultPreview && resultPreview.hiddenLines > 0 ? (
-                <Text dimColor>
-                  <Text color={color}>└</Text> … {resultPreview.hiddenLines} more lines
-                </Text>
-              ) : null}
-              {mediaResults.length > 0 ? <ToolResultContentView content={mediaResults} /> : null}
-            </>
-          )}
+      {showDetails && fullResult ? (
+        <Box paddingLeft={TOOL_NAME_COLUMN} flexDirection="column">
+          {showResult && settings.toolOutput === 'full' ? <Text dimColor>result</Text> : null}
+          {showResult ? <ToolResultContentView content={showResult} /> : null}
+          {endRows}
         </Box>
       ) : null}
-      {showDetails && entry.error ? (
-        <Box paddingLeft={3}>
-          <Text color="red">└ {entry.error}</Text>
+      {showDetails && !fullResult ? (
+        <Rail items={[...(showResult ? previewRows(showResult, endRows.length > 0) : []), ...endRows]} />
+      ) : null}
+      {mediaResults.length > 0 ? (
+        <Box paddingLeft={TOOL_NAME_COLUMN}>
+          <ToolResultContentView content={mediaResults} />
         </Box>
       ) : null}
     </Box>
   )
+}
+
+const isTextResult = ({ type }: ChatToolResultContent): boolean => type === 'text' || type === 'json'
+
+function previewRows(result: readonly ChatToolResultContent[], fromEnd: boolean): ReactElement[] {
+  const { lines, hiddenLines } = summarizeToolResult(result.filter(isTextResult), fromEnd)
+  const hidden = hiddenLines > 0 ? [`… ${hiddenLines} ${fromEnd ? 'earlier' : 'more'} lines`] : []
+  const rows = fromEnd ? [...hidden, ...lines] : [...lines, ...hidden]
+  return rows.map((row, index) => (
+    <Text key={index} dimColor>
+      {row || ' '}
+    </Text>
+  ))
+}
+
+/** Why a call has no result. */
+function reasonRows({ error, denied }: ToolOutcome): ReactElement[] {
+  if (denied) {
+    return [
+      <Text key="denied" dimColor>
+        {trimBlankLines(denied)}
+      </Text>,
+    ]
+  }
+  return error
+    ? [
+        <Text key="error" color="red">
+          {trimBlankLines(error)}
+        </Text>,
+      ]
+    : []
 }

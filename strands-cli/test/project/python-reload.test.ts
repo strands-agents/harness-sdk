@@ -56,10 +56,33 @@ agent = create_harness(
     await rm(root, { recursive: true, force: true })
   })
 
-  async function open(interactive = false): Promise<PythonBackend> {
+  const configure = (backend: PythonBackend, input: object): Promise<string> =>
+    toolResults(backend, { tool: 'strands_config', input })
+
+  /** Answers the questions of the chat in turn, and returns the actions that they show. */
+  function answer(backend: PythonBackend, ...answers: string[]): (string | undefined)[] {
+    const asked: (string | undefined)[] = []
+    backend.watchPermissions((request) => {
+      if (!request) return
+      asked.push(request.action)
+      backend.respondPermission(request.id, answers.shift()!)
+    })
+    return asked
+  }
+
+  /** Has the agent make a tool call, and returns its results. */
+  async function toolResults(backend: PythonBackend, call: { tool: string; input: object }): Promise<string> {
+    const events: unknown[] = []
+    for await (const event of backend.stream(JSON.stringify(call))) {
+      if (event.type === 'toolResult') events.push(event)
+    }
+    return JSON.stringify(events)
+  }
+
+  async function open(interactive = false, config = CliConfigStore.memory()): Promise<PythonBackend> {
     const backend = await PythonBackend.open(
       { root, entrypoint, language: 'python' },
-      CliConfigStore.memory(),
+      config,
       { cwd: root, interactive },
       AbortSignal.timeout(15_000)
     )
@@ -91,16 +114,52 @@ agent = create_harness(
     expect(second.info().description).toBe('v2')
   }, 30_000)
 
-  it('surfaces a source reload request after strands_config apply', async () => {
+  it('asks before strands_config apply, and surfaces the source reload request', async () => {
     const backend = await open(true)
+    const asked = answer(backend, 'deny', 'allow-once')
 
-    for await (const _event of backend.stream(
-      JSON.stringify({ tool: 'strands_config', input: { action: 'apply', revision: 0 } })
-    )) {
-      // Drain the deterministic tool turn.
-    }
-
+    expect(await configure(backend, { action: 'inspect' })).toContain('success')
+    expect(asked).toEqual([])
+    expect(await configure(backend, { action: 'apply', revision: 0 })).toContain('error')
+    expect(backend.takeReloadRequest()).toBeUndefined()
+    expect(await configure(backend, { action: 'apply', revision: 0 })).toContain('success')
+    expect(asked).toEqual(['apply', 'apply'])
     expect(backend.takeReloadRequest()).toMatchObject({ agentProject: entrypoint })
     expect(backend.takeReloadRequest()).toBeUndefined()
+  }, 15_000)
+
+  it.skipIf(process.platform === 'win32')(
+    'answers a cancel that arrives together with its prompt',
+    async () => {
+      const backend = await open()
+      const pid = (backend as unknown as { _child: { pid: number } })._child.pid
+      const turn = async (cancel: boolean): Promise<string> => {
+        const stream = backend.stream(JSON.stringify({ tool: 'source_version', input: {} }))
+        let next = stream.next()
+        if (cancel) backend.cancel()
+        while (!(await next).done) next = stream.next()
+        return ((await next).value as { stopReason: string }).stopReason
+      }
+
+      process.kill(pid, 'SIGSTOP')
+      const cancelled = turn(true)
+      process.kill(pid, 'SIGCONT')
+
+      expect(await cancelled).toBe('cancelled')
+      expect(await turn(false)).toBe('end_turn')
+    },
+    15_000
+  )
+
+  it('gives appearance changes to the chat, and a rejection back to the agent', async () => {
+    const backend = await open(true)
+    const onAppearance = vi.fn(async () => 'Applied and saved.')
+    backend.onAppearance = onAppearance
+    const change = { action: 'appearance', appearance: { frogTheme: 'oak' }, revision: null }
+    expect(await configure(backend, change)).toContain('Applied and saved.')
+    expect(onAppearance).toHaveBeenCalledExactlyOnceWith({ frogTheme: 'oak' })
+
+    onAppearance.mockRejectedValue(new Error('The agent cannot change telemetry'))
+    expect(await configure(backend, change)).toContain('The agent cannot change telemetry')
   }, 15_000)
 })

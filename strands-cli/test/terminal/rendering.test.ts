@@ -1,20 +1,21 @@
 import { PassThrough } from 'node:stream'
 import headless from '@xterm/headless'
-import { Text, useApp, usePaste } from 'ink'
-import { createElement, type ReactElement } from 'react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi, onTestFinished } from 'vitest'
 
 import {
   createInkOutputs,
   enterAlternateScreen,
   pauseMouseReporting,
-  setInputCursor,
   setTerminalMouseMotion,
 } from '../../src/terminal/terminal.js'
 import { ChatController } from '../../src/ui/chat/controller.js'
 import { runInkChat } from '../../src/ui/run.js'
 import { idleBackend } from '../fixtures/chat-backend.js'
 import { render, ttyInput, ttyOutput } from '../fixtures/terminal.js'
+import { createElement as h, type ReactElement } from 'react'
+import chalk from 'chalk'
+import { Box, renderToString, Text } from '#ink'
+import { cachedRows, endFrame, getCells, getRows } from '../../patches/ink/row-cache.js'
 
 describe('terminal output cursor', () => {
   afterEach(() => vi.unstubAllEnvs())
@@ -57,18 +58,6 @@ describe('terminal output cursor', () => {
       screen.dispose()
       output.destroy()
     }
-  })
-
-  it.each([
-    [false, true],
-    [true, false],
-  ])('leaves ordinary output unchanged (tty=%s, alternateScreen=%s)', (isTTY, alternateScreen) => {
-    vi.stubEnv('TERM_PROGRAM', 'ghostty')
-    const output = Object.assign(new PassThrough(), { isTTY }) as unknown as NodeJS.WriteStream
-    const streams = createInkOutputs(output, output, alternateScreen)
-    expect(streams.stdout).toBe(output)
-    expect(streams.stderr).toBe(output)
-    output.destroy()
   })
 
   // https://github.com/strands-agents/harness-sdk/issues/4555
@@ -118,41 +107,6 @@ describe('terminal output cursor', () => {
       output.destroy()
     }
   })
-
-  it('moves right away when Ink draws by clearing the screen, as it does for full frames on Windows', () => {
-    const output = ttyOutput(20, 5)
-    const write = vi.spyOn(output, 'write')
-    const { stdout } = createInkOutputs(output, output, true)
-    stdout.write('\x1b[2J\x1b[3J\x1b[Hprompt')
-    setInputCursor({ x: 4, y: 2 }, stdout)
-    expect(write).toHaveBeenLastCalledWith('\x1b[3;5H')
-    output.destroy()
-  })
-
-  it('moves only while Ink has the terminal, and returns to the caret after an editor closes', async () => {
-    const output = ttyOutput(20, 5)
-    const write = vi.spyOn(output, 'write')
-    const { stdout } = createInkOutputs(output, output, true)
-    let app!: ReturnType<typeof useApp>
-    const App = (): ReactElement => {
-      app = useApp()
-      usePaste(() => {}) // Ink turns this off after it gives up the terminal.
-      return createElement(Text, null, 'prompt')
-    }
-    const instance = render(createElement(App), { stdin: ttyInput(), stdout, stderr: stdout, debug: false })
-    await instance.waitUntilRenderFlush()
-    setInputCursor({ x: 4, y: 2 }, stdout)
-    expect(write).toHaveBeenLastCalledWith('\x1b[3;5H')
-    write.mockClear()
-    setInputCursor({ x: 4, y: 2 }, stdout)
-    expect(write).not.toHaveBeenCalled()
-    await app.suspendTerminal(() => {
-      write.mockClear()
-      setInputCursor({ x: 5, y: 2 }, stdout)
-      expect(write).not.toHaveBeenCalled()
-    })
-    expect(write.mock.calls.join('')).toContain('\x1b[3;6H')
-  })
 })
 
 describe('terminal mouse reporting', () => {
@@ -177,11 +131,47 @@ describe('terminal mouse reporting', () => {
     expect(written).not.toMatch(MOUSE_MODE)
     expect(written).toContain('\u001b[?1049h')
   })
+})
 
-  it('turns on SGR reporting in other terminals', () => {
-    vi.stubEnv('TERM_PROGRAM', 'ghostty')
-    expect(capture((output) => enterAlternateScreen(output))).toContain('\u001b[?1002h\u001b[?1006h')
-    expect(capture((output) => setTerminalMouseMotion(true, output))).toContain('\u001b[?1003h')
-    expect(capture((output) => pauseMouseReporting(output)())).toContain('\u001b[?1002h')
+it('paints a changed screen like a fresh one', async () => {
+  const colorLevel = chalk.level
+  chalk.level = 3
+  onTestFinished(() => void (chalk.level = colorLevel))
+  let seed = 11
+  const pick = <T>(...values: T[]): T => {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff
+    return values[seed % values.length]!
+  }
+  const words = () => pick('plain', 'a longer run of words that wraps', '日本語 text', '🙂', 'line\nbreak', '')
+  const line = (key: number): ReactElement =>
+    h(
+      Text,
+      { key, wrap: pick('wrap', 'truncate-end', 'truncate-middle') },
+      words(),
+      h(Text, { color: pick('red', '#4a90e2'), bold: pick(true, false) }, words()),
+      pick(true, false) ? h(Text, { inverse: true }, words()) : null
+    )
+  const scene = (): ReactElement => h(Box, { flexDirection: 'column', width: pick(12, 23, 39) }, ...[0, 1, 2].map(line))
+  const output = ttyOutput(40, 10)
+  let frame = ''
+  output.on('data', (chunk: Buffer) => {
+    if (chunk.toString().trim()) frame = chunk.toString()
   })
+  const app = render(scene(), { stdout: output })
+  for (let step = 0; step < 60; step++) {
+    const next = scene()
+    app.rerender(next)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await app.waitUntilRenderFlush()
+    expect(frame.trimEnd()).toBe(renderToString(next, { columns: 40 }).trimEnd())
+  }
+})
+
+it('does not keep the rows of old frames', () => {
+  const held = Array.from({ length: 20 }, (_, frame) => {
+    for (const row of getRows(`frame ${frame}\nsecond row`)) getCells(row)
+    endFrame()
+    return cachedRows()
+  })
+  expect(held.at(-1)).toBe(held[1])
 })

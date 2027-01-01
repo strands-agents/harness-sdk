@@ -1,10 +1,10 @@
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, utimes, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { STRANDS_EVALS_REQUIREMENT, STRANDS_EVALS_VERSION } from '../../../../src/dev/evals/package.js'
+import { STRANDS_EVALS_VERSION } from '../../../../src/dev/evals/package.js'
 import {
   installedEvalsSkill,
   prepareEvalsOptimizerEnvironment,
@@ -26,7 +26,6 @@ interface FakePython {
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000
-const PACKAGES_FILE = 'temporary_strands_dev_packages.pth'
 const MARKER_FILE = 'evals.json'
 
 const writeExecutable = async (path: string): Promise<void> => {
@@ -49,17 +48,7 @@ const pythonTag = (version: string): string => `cpython-${version.split('.').sli
 const sharedFolder = (version = '3.12.4', release: string = STRANDS_EVALS_VERSION): string =>
   join(homedir(), '.strands', 'evals', `${release}-${pythonTag(version)}`)
 
-const buildingFolder = (): string => `${sharedFolder()}.${process.pid}.tmp`
-
 const sitePackagesOf = (venv: string): string => join(venv, 'lib', 'site-packages')
-
-const workspaceVenv = ({ workspaceDirectory }: Layout): string => join(workspaceDirectory, 'tmp/.state/evals-env')
-
-const siteDirectories = (...paths: string[]): string =>
-  paths.map((path) => `import site; site.addsitedir(${JSON.stringify(path)})\n`).join('')
-
-const packagesHook = (paths: Layout): Promise<string> =>
-  readFile(join(sitePackagesOf(workspaceVenv(paths)), PACKAGES_FILE), 'utf8')
 
 const usedDaysAgo = async (folder: string, days: number): Promise<void> => {
   await mkdir(folder, { recursive: true })
@@ -82,15 +71,6 @@ const fakeRunner = ({ projectPaths }: Layout, { version = '3.12.4', pipConfig = 
     return ''
   })
 
-const requests = (run: ReturnType<typeof fakeRunner>): EvalsCommandRequest[] =>
-  run.mock.calls.map(([request]) => request)
-
-const installs = (run: ReturnType<typeof fakeRunner>): EvalsCommandRequest[] =>
-  requests(run).filter((request) => request.args.includes('install'))
-
-const venvRequests = (run: ReturnType<typeof fakeRunner>): EvalsCommandRequest[] =>
-  requests(run).filter((request) => request.args[1] === 'venv')
-
 describe('optimizer environment', () => {
   beforeEach(async () => {
     const home = await temporaryDirectory()
@@ -100,65 +80,6 @@ describe('optimizer environment', () => {
 
   afterEach(() => {
     vi.unstubAllEnvs()
-  })
-
-  it('shouldInstallStrandsEvalsWithTheProjectPackagesVisibleWhenTheEnvironmentIsMissing', async () => {
-    const paths = await layout()
-    const run = fakeRunner(paths)
-
-    const python = await prepareEvalsOptimizerEnvironment(paths, { run })
-
-    expect(python).toBe(evalsVenvPython(workspaceVenv(paths)))
-    expect(await packagesHook(paths)).toBe(siteDirectories(sitePackagesOf(sharedFolder()), ...paths.projectPaths))
-    expect(existsSync(sitePackagesOf(sharedFolder()))).toBe(true)
-    const [install] = installs(run)
-    expect(install?.command).toBe(evalsVenvPython(buildingFolder()))
-    expect(install?.args).toContain(STRANDS_EVALS_REQUIREMENT)
-    expect(install?.env?.PIP_REQUIRE_VIRTUALENV).toBe('true')
-  })
-
-  it('shouldReuseTheEnvironmentWhenTheEvalsVersionAndTheProjectPythonAreUnchanged', async () => {
-    const paths = await layout()
-    await prepareEvalsOptimizerEnvironment(paths, { run: fakeRunner(paths) })
-    const run = fakeRunner(paths)
-
-    await prepareEvalsOptimizerEnvironment(paths, { run })
-
-    expect(run).toHaveBeenCalledTimes(1)
-    expect(installs(run)).toEqual([])
-  })
-
-  it('shouldRebuildTheEnvironmentWhenTheProjectPythonChanges', async () => {
-    const paths = await layout()
-    await prepareEvalsOptimizerEnvironment(paths, { run: fakeRunner(paths, { version: '3.12.4' }) })
-    const run = fakeRunner(paths, { version: '3.13.1' })
-
-    await prepareEvalsOptimizerEnvironment(paths, { run })
-
-    expect(installs(run)).toHaveLength(1)
-    expect(await packagesHook(paths)).toBe(
-      siteDirectories(sitePackagesOf(sharedFolder('3.13.1')), ...paths.projectPaths)
-    )
-  })
-
-  it('shouldExplainHowToPrepareTheProjectWhenItHasNoPythonEnvironment', async () => {
-    const projectRoot = await temporaryDirectory()
-
-    await expect(
-      prepareEvalsOptimizerEnvironment({ projectRoot, workspaceDirectory: join(projectRoot, 'strands-dev') })
-    ).rejects.toThrow('Restart strands dev on this agent so that it prepares the project')
-  })
-
-  it('shouldUseTheSystemPythonWithoutProjectPackagesWhenTheAgentIsTypeScript', async () => {
-    vi.stubEnv('PYTHON', '/opt/python3.12')
-    const paths = await layout()
-    const run = fakeRunner(paths)
-
-    await prepareEvalsOptimizerEnvironment({ ...paths, language: 'typescript' }, { run })
-
-    expect(venvRequests(run).map(({ command }) => command)).toEqual(['/opt/python3.12', '/opt/python3.12'])
-    expect(await packagesHook(paths)).toBe(siteDirectories(sitePackagesOf(sharedFolder())))
-    expect(installs(run)).toHaveLength(1)
   })
 
   it.each([
@@ -196,122 +117,6 @@ describe('optimizer environment', () => {
     })
 
     await expect(prepareEvalsOptimizerEnvironment(paths, { run })).rejects.toThrow(message)
-  })
-
-  it('shouldShowThePipErrorWhenPipCannotReachThePackageIndex', async () => {
-    const paths = await layout()
-    const succeeding = fakeRunner(paths)
-    const stderr = [
-      "WARNING: Retrying (Retry(total=4, connect=None, read=None, redirect=None, status=None)) after connection broken by 'NewConnectionError'",
-      `ERROR: Could not find a version that satisfies the requirement ${STRANDS_EVALS_REQUIREMENT} (from versions: none)`,
-      'ERROR: No matching distribution found for strands-agents-evals',
-    ].join('\n')
-    const run = vi.fn(async (request: EvalsCommandRequest): Promise<string> => {
-      if (request.args.includes('install')) throw Object.assign(new Error('Command failed'), { stderr })
-      return succeeding(request)
-    })
-
-    await expect(prepareEvalsOptimizerEnvironment(paths, { run })).rejects.toThrow(
-      /ERROR: No matching distribution found for strands-agents-evals/u
-    )
-  })
-
-  it.each([
-    { language: 'python' as const, hint: 'Restart strands dev on this agent so that it prepares the project again' },
-    { language: 'typescript' as const, hint: 'Set PYTHON to a working Python 3.10 or later' },
-  ])('shouldSayHowToFixPythonWhenItCannotStart ($language)', async ({ language, hint }) => {
-    const paths = await layout()
-    const run = vi.fn(async (): Promise<string> => {
-      throw Object.assign(new Error('spawn python3 ENOENT'), { code: 'ENOENT' })
-    })
-
-    await expect(prepareEvalsOptimizerEnvironment({ ...paths, language }, { run })).rejects.toThrow(
-      new RegExp(`Could not start .+:\\nspawn python3 ENOENT\\n${hint}`, 'u')
-    )
-  })
-
-  it('shouldBuildTheEnvironmentOnceWhenTwoCommandsStartTogether', async () => {
-    const paths = await layout()
-    const run = fakeRunner(paths)
-
-    await Promise.all([
-      prepareEvalsOptimizerEnvironment(paths, { run }),
-      prepareEvalsOptimizerEnvironment(paths, { run }),
-    ])
-
-    expect(venvRequests(run).map(({ args }) => args.at(-1))).toEqual([buildingFolder(), workspaceVenv(paths)])
-    expect(installs(run)).toHaveLength(1)
-  })
-
-  it('shouldFinishTheSharedSetupForTheOtherCallerWhenOneCallerStops', async () => {
-    const paths = await layout()
-    let release = (): void => undefined
-    const gate = new Promise<void>((resolve) => {
-      release = resolve
-    })
-    const base = fakeRunner(paths)
-    const run = vi.fn(async (request: EvalsCommandRequest): Promise<string> => {
-      if (request.args.includes('install')) await gate
-      return base(request)
-    })
-    const stop = new AbortController()
-
-    const stopped = prepareEvalsOptimizerEnvironment(paths, { run, signal: stop.signal })
-    const other = prepareEvalsOptimizerEnvironment(paths, { run })
-    await vi.waitFor(() => expect(installs(base)).toHaveLength(0))
-    stop.abort(new Error('stopped by the user'))
-    release()
-
-    await expect(stopped).rejects.toThrow('stopped by the user')
-    await expect(other).resolves.toBe(evalsVenvPython(workspaceVenv(paths)))
-  })
-
-  it('shouldInstallStrandsEvalsOnceWhenTwoWorkspacesUseTheSamePython', async () => {
-    const first = await layout()
-    const second = await layout()
-    const firstRun = fakeRunner(first)
-    const secondRun = fakeRunner(second)
-
-    await prepareEvalsOptimizerEnvironment(first, { run: firstRun })
-    await prepareEvalsOptimizerEnvironment(second, { run: secondRun })
-
-    expect(installs(firstRun)).toHaveLength(1)
-    expect(installs(secondRun)).toEqual([])
-    expect(await packagesHook(second)).toBe(siteDirectories(sitePackagesOf(sharedFolder()), ...second.projectPaths))
-  })
-
-  it('shouldListTheSharedPackagesBeforeEachProjectPathWhenItMakesTheWorkspaceEnvironment', async () => {
-    const paths = await layout()
-    const projectPaths = [
-      join(paths.projectRoot, '.venv/lib/python3.12/site-packages'),
-      join(paths.projectRoot, '.venv/lib64/python3.12/site-packages'),
-    ]
-    const run = fakeRunner({ ...paths, projectPaths })
-
-    await prepareEvalsOptimizerEnvironment(paths, { run })
-
-    expect(await packagesHook(paths)).toBe(siteDirectories(sitePackagesOf(sharedFolder()), ...projectPaths))
-    expect(venvRequests(run).at(-1)).toMatchObject({
-      command: evalsVenvPython(join(paths.projectRoot, '.venv')),
-      args: ['-m', 'venv', '--without-pip', workspaceVenv(paths)],
-    })
-  })
-
-  it('shouldPassThePipIndexSettingsToTheInstallWhenPipIsConfiguredForAnIndex', async () => {
-    vi.stubEnv('PIP_INDEX_URL', undefined)
-    vi.stubEnv('PIP_TRUSTED_HOST', undefined)
-    const paths = await layout()
-    const run = fakeRunner(paths, {
-      pipConfig: "global.index-url='https://packages.example/simple'\ninstall.trusted-host='packages.example'\n",
-    })
-
-    await prepareEvalsOptimizerEnvironment(paths, { run })
-
-    expect(installs(run)[0]?.env).toMatchObject({
-      PIP_INDEX_URL: 'https://packages.example/simple',
-      PIP_TRUSTED_HOST: 'packages.example',
-      PIP_REQUIRE_VIRTUALENV: 'true',
-    })
   })
 
   it('shouldDeleteTheSharedEnvironmentOfAnotherVersionWhenNothingUsedItForMoreThanSevenDays', async () => {

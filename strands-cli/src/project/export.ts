@@ -12,7 +12,7 @@ import { FileMemoryStore } from '@strands-agents/sdk/vended-memory-stores/file-m
 import { unzipSync } from 'fflate'
 import { ZipFile } from 'yazl'
 
-import { resolveSkillPaths } from '../agent/skills.js'
+import { contextArchive } from '../agent/context.js'
 import { webFetchModelId } from '../agent/tools.js'
 import { PROVIDER_PACKAGES } from '../model/packages.js'
 import { containsPath, expandHome } from '../paths.js'
@@ -94,33 +94,6 @@ export function exportFileName(name: string, language: AgentProjectLanguage): st
 
 export function exportDirectoryName(name: string): string {
   return slug(name)
-}
-
-/**
- * Exports the saved setup profile to `destination`, resolved against `cwd`. Agents authored in code keep
- * their session and memory paths in source, so they export from chat, where those paths are loaded.
- */
-export async function exportSavedAgent(
-  saved: { profile: HarnessAgentConfig; profileBaseDir?: string | null; agentProject?: string },
-  language: AgentProjectLanguage,
-  destination: string,
-  cwd = process.cwd()
-): Promise<string> {
-  if (saved.agentProject) {
-    throw new Error('This agent is authored in code. Export it from chat with /export.')
-  }
-  const baseDir = saved.profileBaseDir ?? cwd
-  const skills = saved.profile.skills
-  const path = resolve(cwd, expandHome(destination))
-  const zipPath = path.toLowerCase().endsWith('.zip') ? path : `${path}.zip`
-  return writeAgentProject(
-    saved.profile,
-    language,
-    resolveSkillPaths(typeof skills === 'object' ? [...skills] : skills, baseDir, false),
-    zipPath,
-    baseDir,
-    false
-  )
 }
 
 interface ProjectTarget {
@@ -325,7 +298,7 @@ export function agentPrivatePaths(agent: Agent): string[] | null {
       return null
     }
   }
-  const stash = agent.contextManager?.stash
+  const stash = contextArchive(agent)
   const stashStorage: unknown = stash && Reflect.get(stash, '_baseStorage')
   if (stash && !('_storage' in stash)) return null
   if (stash && stashStorage instanceof LocalFileStorage) {
@@ -543,7 +516,7 @@ function typescriptProviderDependencies(config: HarnessAgentConfig): Record<stri
   return dependencies
 }
 
-function pythonProviderExtras(config: HarnessAgentConfig): string {
+export function pythonProviderExtras(config: HarnessAgentConfig): string {
   const extras = modelProviders(config).flatMap((provider) => {
     if (provider === 'bedrock') {
       return []

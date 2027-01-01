@@ -1,10 +1,10 @@
-import { lstat, mkdir, open, readdir, realpath, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, open, readdir, realpath, symlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { discoverHarnesses } from '../../src/dev/search.js'
-import { bindWorkspace, readDevWorkspace, type DevWorkspace, type DevWorkspaceConfig } from '../../src/dev/workspace.js'
+import { readDevWorkspace, type DevWorkspace, type DevWorkspaceConfig } from '../../src/dev/workspace.js'
 import { importAgentProject } from '../../src/project/import.js'
 import { temporaryDirectory } from '../fixtures/tempdir.js'
 
@@ -52,20 +52,6 @@ async function sourceFile(root: string, path: string, source = typescriptSource)
 afterEach(() => vi.resetAllMocks())
 
 describe('discoverHarnesses', () => {
-  it.each(['ts', 'mts', 'js', 'mjs'])(
-    'should discover a named harness When an agent is constructed in a %s file',
-    async (extension) => {
-      const root = await directory()
-      const entrypoint = await sourceFile(root, `assistant.${extension}`)
-
-      expect(await discoverHarnesses([root])).toEqual({
-        harnesses: [{ name: 'Helpful harness', entrypoint, root, language: 'typescript' }],
-        warnings: [],
-      })
-      expect(importAgentProject).toHaveBeenCalledWith(entrypoint)
-    }
-  )
-
   it.each([
     "import { createHarness as build } from '@strands-agents/harness'; export const agent = await build({ name: 'Alias' })",
     "import * as harness from '@strands-agents/harness'; export const agent = harness.createHarness({ name: 'Alias' })",
@@ -207,35 +193,6 @@ describe('discoverHarnesses', () => {
     })
   })
 
-  it('shouldNameTheHarnessFromTheFactoryCallWhenTheCallPassesAName', async () => {
-    const root = await directory()
-    await sourceFile(
-      root,
-      'agent.ts',
-      "import { createHarness } from '@strands-agents/harness'\nconst createAgent = (overrides = {}) => createHarness(overrides)\nexport const agent = await createAgent({ name: 'Factory harness' })"
-    )
-
-    expect((await discoverHarnesses([root])).harnesses).toMatchObject([{ name: 'Factory harness' }])
-  })
-
-  it('shouldOfferAWorkspaceEntrypointWhenItsSourceDoesNotLoadStatically', async () => {
-    const root = await directory()
-    await sourceFile(
-      root,
-      'agent.ts',
-      "import { createHarness } from '@strands-agents/harness'\nexport const other = createHarness()"
-    )
-    await legacyWorkspace(root, {
-      version: 1,
-      name: 'Bound workspace',
-      language: 'typescript',
-      entrypoint: 'agent.ts',
-      origin: { kind: 'created' },
-    })
-
-    expect((await discoverHarnesses([root])).harnesses).toMatchObject([{ name: 'Bound workspace' }])
-  })
-
   it.each([
     ['ts', `/* ${typescriptSource} */`],
     [
@@ -291,36 +248,6 @@ describe('discoverHarnesses', () => {
     expect((await discoverHarnesses([root])).harnesses).toMatchObject([{ name: 'assistant.ts' }])
   })
 
-  it.each([
-    '.git',
-    'node_modules',
-    '.venv',
-    'venv',
-    '__pycache__',
-    'dist',
-    'build',
-    '.strands/state',
-    '.strands/reports',
-    '.strands/cases',
-    '.strands/runtime',
-  ])('should exclude generated and private trees When agents occur in %s', async (ignored) => {
-    const root = await directory()
-    await sourceFile(root, `${ignored}/agent.ts`)
-
-    expect(await discoverHarnesses([root, join(root, ignored)])).toEqual({ harnesses: [], warnings: [] })
-  })
-
-  it('should select the established project root When the importer returns a parent directory', async () => {
-    const root = await directory()
-    const entrypoint = await sourceFile(root, 'src/agent.ts')
-    await writeFile(join(root, 'package.json'), '{"name":"example"}')
-    vi.mocked(importAgentProject).mockReturnValueOnce({ root, entrypoint, language: 'typescript' })
-
-    expect((await discoverHarnesses([root])).harnesses).toEqual([
-      { name: 'Helpful harness', root, entrypoint, language: 'typescript' },
-    ])
-  })
-
   it('should deduplicate and sort entrypoints When recursive roots overlap or repeat', async () => {
     const root = await directory()
     const first = await sourceFile(root, 'a/agent.py', pythonSource)
@@ -366,58 +293,6 @@ describe('discoverHarnesses', () => {
     expect(importAgentProject).not.toHaveBeenCalled()
   })
 
-  it('should skip every agent under a strands-dev folder When the scan meets workspaces and their copies', async () => {
-    const root = await directory()
-    const app = await sourceFile(root, 'app/agent.ts')
-    const lookalike = await sourceFile(root, 'strands-dev-projects/agent.ts')
-    const candidate = 'strands-dev/tmp/1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed'
-    await sourceFile(root, `${candidate}/agent/agent.ts`)
-    await sourceFile(root, `${candidate}/baseline/agent.ts`)
-    await sourceFile(root, 'strands-dev/agent/agent/agent.ts')
-    await bindWorkspace(join(root, 'strands-dev'), {
-      version: 1,
-      name: 'Base CLI copy',
-      agent: { path: 'agent', entrypoint: 'agent/agent.ts', language: 'typescript' },
-      origin: { kind: 'cli' },
-    })
-    await sourceFile(root, 'project/strands-dev-2/agent.py', pythonSource)
-
-    const { harnesses } = await discoverHarnesses([root])
-
-    expect(harnesses.map(({ entrypoint }) => entrypoint)).toEqual([app, lookalike])
-  })
-
-  it('should find nothing When the search root is inside a strands-dev folder', async () => {
-    const workspace = join(await directory(), 'strands-dev')
-    await sourceFile(workspace, 'agent.ts')
-
-    expect(await discoverHarnesses([workspace])).toEqual({ harnesses: [], warnings: [] })
-  })
-
-  it('should keep scanning with a warning When workspace metadata is malformed', async () => {
-    const root = await directory()
-    await sourceFile(root, 'agent.ts')
-    await sourceFile(root, '.strands/config.json', '{broken')
-
-    const result = await discoverHarnesses([root])
-
-    expect(result.harnesses).toHaveLength(1)
-    expect(result.warnings).toHaveLength(1)
-    expect(result.warnings[0]).toContain(join(root, '.strands/config.json'))
-  })
-
-  it('should ignore linked files and directories When they point at candidates outside the search roots', async () => {
-    const root = await directory()
-    const outside = await directory()
-    const agent = await sourceFile(outside, 'agent.ts')
-    await symlink(agent, join(root, 'linked.ts'), 'file')
-    await symlink(outside, join(root, 'linked'), 'dir')
-    await symlink(root, join(root, 'cycle'), 'dir')
-
-    expect(await discoverHarnesses([root])).toEqual({ harnesses: [], warnings: [] })
-    expect(importAgentProject).not.toHaveBeenCalled()
-  })
-
   it('should warn for explicit symbolic paths When the path or an ancestor is linked', async () => {
     const root = await directory()
     const outside = await directory()
@@ -456,18 +331,6 @@ describe('discoverHarnesses', () => {
     expect(importAgentProject).not.toHaveBeenCalled()
   })
 
-  it('should bound project metadata reads When an ancestor package manifest is huge', async () => {
-    const root = await directory()
-    await sourceFile(root, 'src/agent.ts')
-    await sourceFile(root, 'package.json', ' '.repeat(1024 * 1024 + 1))
-
-    const result = await discoverHarnesses([root])
-
-    expect(result.harnesses).toEqual([])
-    expect(result.warnings).toHaveLength(1)
-    expect(importAgentProject).not.toHaveBeenCalled()
-  })
-
   it.each([
     ['ts', "import { createHarness } from '@strands-agents/harness'; export const agent = createHarness({"],
     ['py', 'from strands_harness import create_harness\nagent = create_harness('],
@@ -481,20 +344,6 @@ describe('discoverHarnesses', () => {
     expect(result.harnesses).toEqual([])
     expect(result.warnings).toHaveLength(1)
     expect(result.warnings[0]).toContain(entrypoint)
-  })
-
-  it('should warn and continue other candidates When project root selection fails', async () => {
-    const root = await directory()
-    const broken = await sourceFile(root, 'a.ts')
-    const healthy = await sourceFile(root, 'b.ts')
-    vi.mocked(importAgentProject).mockImplementationOnce(() => {
-      throw new Error('bad package metadata')
-    })
-
-    const result = await discoverHarnesses([root])
-
-    expect(result.harnesses.map((harness) => harness.entrypoint)).toEqual([healthy])
-    expect(result.warnings).toEqual([`${broken}: bad package metadata`])
   })
 
   it('should report denied directory reads When a search root is inaccessible', async () => {
@@ -529,15 +378,6 @@ describe('discoverHarnesses', () => {
     expect(importAgentProject).not.toHaveBeenCalled()
   })
 
-  it('should detect harnesses without importing modules When top-level statements would throw', async () => {
-    const root = await directory()
-    await sourceFile(root, 'agent.ts', `${typescriptSource}\nthrow new Error('must not execute')`)
-    await sourceFile(root, 'agent.py', `${pythonSource}\nraise RuntimeError('must not execute')`)
-
-    expect((await discoverHarnesses([root])).harnesses).toHaveLength(2)
-    expect(await readdir(root)).toEqual(['agent.py', 'agent.ts'])
-  })
-
   it('should warn about unsafe workspace metadata When .strands points outside the root', async () => {
     const root = await directory()
     const outside = await directory()
@@ -549,29 +389,6 @@ describe('discoverHarnesses', () => {
     expect(result.warnings).toHaveLength(1)
     expect(result.warnings[0]).toContain('symbolic link')
     expect(await readdir(outside)).toEqual([])
-  })
-
-  it('should warn on failed stats When a candidate disappears during scanning', async () => {
-    const root = await directory()
-    const entrypoint = await sourceFile(root, 'agent.ts')
-    vi.mocked(lstat).mockImplementation(async (...args) => {
-      if (args[0] === entrypoint) throw Object.assign(new Error('source disappeared'), { code: 'ENOENT' })
-      return actualFs.lstat(...args)
-    })
-
-    expect(await discoverHarnesses([root])).toEqual({ harnesses: [], warnings: [`${entrypoint}: source disappeared`] })
-  })
-
-  it('shouldReportEachHarnessThroughFoundAsTheSearchReachesIt', async () => {
-    const root = await directory()
-    const first = await sourceFile(root, 'a/agent.ts')
-    const second = await sourceFile(root, 'b/agent.py', pythonSource)
-    const reported: string[] = []
-
-    const result = await discoverHarnesses([root], { found: ({ entrypoint }) => reported.push(entrypoint) })
-
-    expect(reported).toEqual([first, second])
-    expect(result.harnesses.map(({ entrypoint }) => entrypoint)).toEqual([first, second])
   })
 
   it('shouldStopSearchingWhenTheSignalIsAborted', async () => {

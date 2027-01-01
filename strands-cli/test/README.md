@@ -15,8 +15,10 @@ Run commands from `strands-cli/`:
 | `npm run test:tui-integration`      | `terminal.integration.test.ts`: real Ink in PTY/ConPTY with a deterministic backend               | Python 3; ConPTY on Windows                                                  |
 | `npm run test:platform-integration` | `platform.integration.test.ts`: compiled CLI and exported TypeScript/Python agents                | Prior build; Python for Python exports                                       |
 | `npm run test:integ`                | `*.live.test.ts`: real provider, voice delegation, and self-building workflows                    | Prior build and provider credentials                                         |
-| `npm run test:voice`                | `voice.test.py`: offline Python voice adapters                                                    | `uv`, Python 3.13, and PortAudio                                             |
+| `npm run test:voice`                | `voice.test.py`: offline Python voice adapters                                                    | `uv` and Python 3.13                                                         |
 | `npm run test:package-install`      | Installed CLI in print and terminal modes: real file, shell, and web-fetch tools; bundled sidecar | npm, Python 3; ConPTY on Windows                                             |
+
+`npm test` and `npm run test:tui-integration` import the patched Ink in `dist/ink`, so run `npm run build` first.
 
 `npm run check` runs lint, formatting, source/test types, and default test coverage. It does not run the five
 dedicated commands below `npm test` in the table.
@@ -88,7 +90,7 @@ npm run test:voice
 npm run test:integ -- test/cli.live.test.ts -t 'delegates a spoken Bedrock request'
 ```
 
-Voice requires `uv`, Python 3.13, and PortAudio. On Ubuntu, install `portaudio19-dev`.
+Voice requires `uv` and Python 3.13.
 `test:voice` prepares the sidecar's pinned Python dependencies and runs its offline tests.
 AWS credentials must allow `polly:SynthesizeSpeech`, `bedrock:InvokeModel` for Nova 2.5 Sonic,
 and `bedrock:InvokeModelWithResponseStream` for the harness model. Set `AWS_REGION` to a region supporting both

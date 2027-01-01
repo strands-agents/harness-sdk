@@ -11,7 +11,8 @@ const packageRoot = fileURLToPath(new URL('..', import.meta.url))
 const entrypoint = fileURLToPath(new URL('../dist/src/main.js', import.meta.url))
 
 const forwardedArgs = process.argv.slice(2)
-const sessionArgs = forwardedArgs.includes('--session-id') ? [] : ['--session-id', `fresh-${Date.now().toString(36)}`]
+const picksSession = ['--session-id', '--continue', '-c'].some((flag) => forwardedArgs.includes(flag))
+const sessionArgs = picksSession ? [] : ['--session-id', `fresh-${Date.now().toString(36)}`]
 
 let child
 let restarting = false
@@ -49,20 +50,18 @@ function onCompilerLine(line) {
   }
   if (!built) {
     built = true
-    copyPythonRuntime()
+    runBuildStep('scripts/patch-ink.mjs')
+    runBuildStep('scripts/copy-python-runtime.js')
     start()
     return
   }
   void restart()
 }
 
-function copyPythonRuntime() {
-  const copy = spawnSync(process.execPath, ['scripts/copy-python-runtime.js'], {
-    cwd: packageRoot,
-    stdio: 'inherit',
-  })
-  if (copy.error || copy.status !== 0) {
-    process.stderr.write('fresh: copying the Python runtime failed.\n')
+function runBuildStep(script) {
+  const step = spawnSync(process.execPath, [script], { cwd: packageRoot, stdio: 'inherit' })
+  if (step.error || step.status !== 0) {
+    process.stderr.write(`fresh: ${script} failed.\n`)
     shutdown(1)
   }
 }

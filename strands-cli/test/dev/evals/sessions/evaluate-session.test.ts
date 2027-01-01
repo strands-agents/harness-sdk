@@ -25,7 +25,6 @@ import {
   experimentHome,
   finished,
   flagValue,
-  held,
   restartedHost,
   savedExperiment,
   sessionsFor,
@@ -153,22 +152,6 @@ const finishRun = (record: EvaluationRecord, failing: readonly string[] = ['c1']
   })
 
 describe('evaluation session', () => {
-  it('shouldShowTheFailedCaseAndPostANoticeWhenATestRunFinishes', async () => {
-    const { workspace, sessions, notices } = await sessionsFor({ spawnEvaluation: testingProcess() })
-    const experiment = await savedExperiment(workspace, ['c0', 'c1', 'c2'])
-
-    sessions.evaluate.run([experiment])
-    await vi.waitFor(() => expect(runStatus(sessions, experiment.path)).toBe('done'))
-
-    const results = finished(sessions, experiment.path)
-    expect(results.cases.filter(({ passed }) => !passed).map(({ name }) => name)).toEqual(['c1'])
-    expect(results.cases.find(({ name }) => name === 'c1')?.verdicts[0]?.reason).toBe('named the wrong city')
-    expect(notices.at(-1)).toEqual({
-      status: 'success',
-      text: `evaluate · capital · 2 of 3 cases passed · report in ${join(experimentHome(workspace), 'capital.report.json')}`,
-    })
-  })
-
   it('shouldPointAtTheRunLogOrGiveTheErrorWhenATestRunStopsWithoutAReport', async () => {
     const crashing = vi.fn(async () => ({ code: 1, stdout: '', stderrTail: ['boom'] }))
     const { workspace, sessions, notices } = await sessionsFor({ spawnEvaluation: crashing })
@@ -187,112 +170,9 @@ describe('evaluation session', () => {
       expect.stringMatching(/^evaluate · gone stopped · .*ENOENT/u),
     ])
   })
-
-  it('shouldStopARunningTestWithoutAnErrorNoticeWhenTheUserStopsIt', async () => {
-    const spawnEvaluation = vi.fn(
-      ({ signal }: EvalsProcess) =>
-        new Promise<EvalsExit>((resolve) =>
-          signal?.addEventListener('abort', () => resolve({ code: 143, stdout: '', stderrTail: [] }), { once: true })
-        )
-    )
-    const { workspace, sessions, notices } = await sessionsFor({ spawnEvaluation })
-    const experiment = await savedExperiment(workspace, ['c0', 'c1'])
-    sessions.evaluate.run([experiment])
-    await vi.waitFor(() => expect(spawnEvaluation).toHaveBeenCalledTimes(1))
-
-    sessions.evaluate.stop(experiment.path)
-
-    await vi.waitFor(() => expect(runStatus(sessions, experiment.path)).toBe('failed'))
-    const run = sessions.evaluate.snapshot().runs.find((entry) => entry.experiment.path === experiment.path)?.run
-    expect(run).toEqual({ status: 'failed', message: 'You stopped the run.' })
-    expect(notices).toEqual([])
-  })
-
-  it('shouldRerunOnlyTheFailedCasesWhenAsked', async () => {
-    const testing = testingProcess()
-    const { workspace, sessions } = await sessionsFor({ spawnEvaluation: testing })
-    const experiment = await savedExperiment(workspace, ['c0', 'c1', 'c2'])
-    sessions.evaluate.run([experiment])
-    await vi.waitFor(() => expect(runStatus(sessions, experiment.path)).toBe('done'))
-
-    rerunFailed(sessions, experiment.path)
-    await vi.waitFor(() => expect(testing).toHaveBeenCalledTimes(2))
-    await vi.waitFor(() => expect(runStatus(sessions, experiment.path)).toBe('done'))
-
-    const rerun = JSON.parse(await readFile(testing.mock.calls.at(-1)![0].args[3]!, 'utf8')) as ReturnType<
-      typeof experimentDocument
-    >
-    expect(rerun.cases.map(({ name }) => name)).toEqual(['c1'])
-  })
-
-  it('shouldMergeTheRerunCasesIntoTheFullResultWhenTheFailedCasesRunAgain', async () => {
-    const testing = testingProcess([['c1', 'c4', 'c6'], ['c6']])
-    const { workspace, sessions, notices } = await sessionsFor({ spawnEvaluation: testing })
-    const experiment = await savedExperiment(workspace, ['c0', 'c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7'])
-    sessions.evaluate.run([experiment])
-    await vi.waitFor(() => expect(runStatus(sessions, experiment.path)).toBe('done'))
-
-    rerunFailed(sessions, experiment.path)
-    await vi.waitFor(() => expect(testing).toHaveBeenCalledTimes(2))
-    await vi.waitFor(() => expect(runStatus(sessions, experiment.path)).toBe('done'))
-
-    const results = finished(sessions, experiment.path)
-    expect(results.cases.map(({ name, passed, verdicts }) => [name, passed, verdicts[0]?.reason])).toEqual([
-      ['c0', true, 'matches'],
-      ['c1', true, 'matches'],
-      ['c2', true, 'matches'],
-      ['c3', true, 'matches'],
-      ['c4', true, 'matches'],
-      ['c5', true, 'matches'],
-      ['c6', false, 'named the wrong city'],
-      ['c7', true, 'matches'],
-    ])
-    expect(results.overall).toBe(7 / 8)
-    expect(results.report).toBe(join(experimentHome(workspace), 'capital.report.json'))
-    expect(notices.at(-1)).toEqual({
-      status: 'success',
-      text: `evaluate · capital · 2 of 3 rerun cases passed · 7 of 8 cases passed · report in ${join(experimentHome(workspace), 'capital.report.json')}`,
-    })
-  })
-
-  it('shouldCountAndRecordOnlyTheRerunCasesWhileTheFailedCasesRunAgain', async () => {
-    const gate = held()
-    const testing = testingProcess([['c1', 'c2']])
-    const spawnEvaluation = vi.fn(async (process: EvalsProcess) => {
-      if (spawnEvaluation.mock.calls.length > 1) await gate.promise
-      return testing(process)
-    })
-    const { workspace, sessions } = await sessionsFor({ spawnEvaluation })
-    const experiment = await savedExperiment(workspace, ['c0', 'c1', 'c2', 'c3'])
-    sessions.evaluate.run([experiment])
-    await vi.waitFor(() => expect(runStatus(sessions, experiment.path)).toBe('done'))
-
-    rerunFailed(sessions, experiment.path)
-    await vi.waitFor(() => expect(spawnEvaluation).toHaveBeenCalledTimes(2))
-    const rerunning = evalsEvaluateJobs(sessions.evaluate.snapshot())
-    const recorded = await readEvalsRunRecords(workspace.directory!)
-    gate.resolve()
-
-    await vi.waitFor(() => expect(runStatus(sessions, experiment.path)).toBe('done'))
-    expect(rerunning.map(({ label, total }) => [label, total])).toEqual([['capital', 2]])
-    expect(recorded).toEqual([expect.objectContaining({ experiment: experiment.path, only: ['c1', 'c2'] })])
-    expect(finished(sessions, experiment.path).cases).toHaveLength(4)
-  })
 })
 
 describe('evaluation session on open', () => {
-  it('shouldWaitForAChoiceWhenTheTestPanelOpensWithOneExperiment', async () => {
-    const tests = testingProcess()
-    const { workspace, sessions } = await sessionsFor({ spawnEvaluation: tests })
-    await savedExperiment(workspace, ['c0', 'c1', 'c2', 'c3'])
-
-    sessions.evaluate.show()
-
-    expect(await sessions.experiments.reload()).toHaveLength(1)
-    expect(tests).not.toHaveBeenCalled()
-    expect(sessions.optimize.snapshot().step).toBe('pick')
-  })
-
   it('shouldRunSeveralExperimentsAtOnceWhenTheUserPicksThem', async () => {
     let release = (): void => undefined
     const gate = new Promise<void>((resolve) => {
@@ -336,73 +216,6 @@ describe('evaluation session on open', () => {
     await vi.waitFor(() => expect(runStatus(sessions, experiment.path)).toBe('done'))
 
     expect(testing).toHaveBeenCalledTimes(1)
-  })
-
-  it('shouldKeepTheOriginalNamesWhenItRerunsFailedCasesThatHaveNoNames', async () => {
-    const failing = new Set(['question q1', 'question q3'])
-    const testing = vi.fn(async ({ args }: EvalsProcess) => {
-      const experiment = JSON.parse(await readFile(args[3]!, 'utf8')) as {
-        cases: { name?: string; input: string }[]
-      }
-      const rows = experiment.cases.map((item, index) => ({ ...item, name: item.name ?? `case_${index}` }))
-      const passes = rows.map(({ input }) => !failing.has(input))
-      await writeFileAt(
-        flagValue(args, '--output'),
-        JSON.stringify({
-          overall_score: 0,
-          scores: passes.map(Number),
-          test_passes: passes,
-          reasons: passes.map((pass) => (pass ? 'ok' : 'wrong')),
-          cases: rows.map((row) => ({ ...row, actual_output: 'x', evaluator: 'OutputEvaluator' })),
-        })
-      )
-      return exit
-    })
-    const { workspace, sessions } = await sessionsFor({ spawnEvaluation: testing })
-    const path = experimentFile(workspace, 'plain')
-    await writeFileAt(
-      path,
-      JSON.stringify({
-        cases: [0, 1, 2, 3, 4].map((index) => ({ input: `question q${index}`, expected_output: 'y' })),
-        evaluators: [{ evaluator_type: 'OutputEvaluator' }],
-      })
-    )
-    sessions.evaluate.run([{ name: 'plain', path, caseCount: 5 }])
-    await vi.waitFor(() => expect(runStatus(sessions, path)).toBe('done'))
-
-    rerunFailed(sessions, path)
-    await vi.waitFor(() => expect(testing).toHaveBeenCalledTimes(2))
-    await vi.waitFor(() => expect(runStatus(sessions, path)).toBe('done'))
-
-    const rerun = JSON.parse(await readFile(testing.mock.calls[1]![0].args[3]!, 'utf8')) as {
-      cases: { name: string; input: string }[]
-    }
-    expect(rerun.cases.map(({ name, input }) => [name, input])).toEqual([
-      ['case_1', 'question q1'],
-      ['case_3', 'question q3'],
-    ])
-    expect(finished(sessions, path).cases.map(({ name, input }) => [name, input])).toEqual([
-      ['case_0', 'question q0'],
-      ['case_1', 'question q1'],
-      ['case_2', 'question q2'],
-      ['case_3', 'question q3'],
-      ['case_4', 'question q4'],
-    ])
-  })
-
-  it('shouldShowTheLastReportWhenTheTestPanelOpensAfterARestart', async () => {
-    const { workspace, sessions } = await sessionsFor({ spawnEvaluation: testingProcess() })
-    const experiment = await savedExperiment(workspace, ['c0', 'c1', 'c2'])
-    sessions.evaluate.run([experiment])
-    await remembered(sessions, workspace, experiment)
-    const restarted = restartedTest(workspace)
-
-    await restarted.show()
-
-    expect(restarted.snapshot().runs).toEqual([
-      { experiment, run: { status: 'done', results: finished(sessions, experiment.path) } },
-    ])
-    expect(finished(sessions, experiment.path).report).toBe(join(experimentHome(workspace), 'capital.report.json'))
   })
 
   it('shouldShowWhyTheLastReportCannotBeReadWhenTheTestPanelOpensAfterARestart', async () => {

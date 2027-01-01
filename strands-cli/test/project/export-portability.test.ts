@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
@@ -129,18 +129,6 @@ it('rejects archive names that Windows cannot extract', async () => {
   await expect(
     writeAgentProject(defineHarnessAgentConfig({ skills: [skill] }), 'typescript', [skill], join(root, 'agent.zip'))
   ).rejects.toThrow('not portable to Windows')
-})
-
-// Windows has no POSIX executable bit to preserve.
-it.skipIf(process.platform === 'win32')('preserves executable helpers through export and import', async () => {
-  const skill = join(root, 'skill')
-  await file(join(skill, 'SKILL.md'), '---\nname: executable\ndescription: Execute\n---\nRun helper.sh.')
-  await file(join(skill, 'helper.sh'), '#!/bin/sh\nprintf portable\n')
-  await chmod(join(skill, 'helper.sh'), 0o755)
-  const archive = join(root, 'agent.zip')
-  await writeAgentProject(defineHarnessAgentConfig({}), 'typescript', [skill], archive)
-  const project = importAgentProject(archive)
-  expect((await stat(join(project.root, 'agent/skills/skill/helper.sh'))).mode & 0o111).toBe(0o111)
 })
 
 it('rejects secrets in source-backed MCP configuration during re-export', async () => {

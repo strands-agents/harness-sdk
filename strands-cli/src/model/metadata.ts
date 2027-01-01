@@ -1,5 +1,27 @@
 import { type Model } from '@strands-agents/sdk'
 
+import type { ChatContextWindow } from '../agent/types.js'
+
+export function effectiveContextWindow(modelLimit?: number, cap?: number): ChatContextWindow | undefined {
+  if (cap === undefined || cap === modelLimit) {
+    return modelLimit === undefined ? undefined : { tokens: modelLimit, source: 'modelDefault' }
+  }
+  if (modelLimit !== undefined && modelLimit < cap) return { tokens: modelLimit, source: 'modelLimit' }
+  return { tokens: cap, source: 'harnessCap' }
+}
+
+export function formatContextWindow({ tokens, source }: ChatContextWindow): string {
+  const count = formatTokenCount(tokens)
+  if (!source) return `${count} context`
+  const label = { modelDefault: 'model default', harnessCap: 'harness cap', modelLimit: 'model limit' }[source]
+  return `${count} context (${label})`
+}
+
+export function formatTokenCount(tokens: number): string {
+  if (tokens >= 1_000_000) return `${Number((tokens / 1_000_000).toFixed(2))}m`
+  return tokens % 1000 === 0 ? `${tokens / 1000}k` : tokens.toLocaleString('en-US')
+}
+
 export function contextWindowLimit(model: Model): number | undefined {
   const limit = model.modelInfo.limits?.contextWindow
   return limit !== undefined && Number.isFinite(limit) && limit > 0 ? limit : undefined

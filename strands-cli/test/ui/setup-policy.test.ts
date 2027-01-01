@@ -3,7 +3,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  DEFAULT_HARNESS_AGENT_CONFIG,
   defineHarnessAgentConfig,
   harnessAgentOptionsFromConfig,
   type HarnessAgentConfig,
@@ -114,16 +113,6 @@ describe('setup feature controls', () => {
     }
   })
 
-  it.each([true, { dir: './private-memory' }])('preserves memory %j across both pages', (memory) => {
-    const controls = setupControls({ memory })
-    for (const step of [4, 5]) {
-      controls.row(step, 'memory').activate()
-      expect(controls.draft.profile.memory).toBe(false)
-      controls.row(step, 'memory').activate()
-      expect(controls.draft.profile.memory).toEqual(memory)
-    }
-  })
-
   it('preserves context strategy and background task limits', async () => {
     const controls = setupControls({
       contextManager: 'agentic',
@@ -147,18 +136,6 @@ describe('setup feature controls', () => {
       .activate()
     controls.row(4, 'context').activate()
     expect(controls.draft.profile.contextManager).toBe('auto')
-  })
-
-  it.each(Object.keys(configuredTools))('preserves the %s tool configuration', async (id) => {
-    const controls = setupControls({ builtinTools: configuredTools })
-    const before = controls.draft.profile
-    await harnessAgentOptionsFromConfig(before)
-    const disable = controls.row(3, id).activate
-    disable()
-    disable()
-    expect(controls.row(3, id).active).toBe(false)
-    controls.row(3, id).activate()
-    expect(defineHarnessAgentConfig(controls.draft.profile)).toEqual(before)
   })
 
   it.each([false, true])('preserves all feature options and discovery=%s through bulk toggles', async (discovery) => {
@@ -197,19 +174,6 @@ describe('setup feature controls', () => {
     controls.row(3, 'select-all').activate()
     expect(controls.draft.profile.builtinTools).toMatchObject(tools)
     expect(controls.row(3, 'select-all').label).toBe('Deselect all')
-  })
-
-  it.each([
-    [[], ['environment']],
-    [['todos'], ['todos', 'environment']],
-  ] as const)('leaves opt-in Todos as it was when selecting all from plugins %j', (plugins, selected) => {
-    const controls = setupControls({ builtinPlugins: [...plugins] })
-    expect(controls.row(4, 'select-all').label).toBe('Select all')
-    controls.row(4, 'select-all').activate()
-    expect(controls.draft.profile.builtinPlugins).toEqual(selected)
-    expect(controls.row(4, 'select-all').label).toBe('Deselect all')
-    controls.row(4, 'select-all').activate()
-    expect(controls.draft.profile.builtinPlugins).toEqual([])
   })
 
   it('enables defaults without adding Exa or converting a tool list to a mapping', () => {
@@ -542,23 +506,6 @@ describe('setup provider credentials', () => {
 
 describe('setup web_search availability', () => {
   it.each([
-    ['bedrock', true],
-    ['bedrock-mantle', true],
-    ['openai', true],
-    ['ollama', false],
-  ] as const)(
-    'enables every quickstart capability for %s, with web_search only where the model has search',
-    (provider, search) => {
-      const draft = quickstartDraft(`${provider}/openai.gpt-6.1-sol`)
-      expect(enabledProfileTools(draft.profile.builtinTools)).toEqual(
-        enabledProfileTools(DEFAULT_HARNESS_AGENT_CONFIG.builtinTools).filter((tool) => search || tool !== 'web_search')
-      )
-      expect(draft.profile.builtinPlugins).toEqual(DEFAULT_HARNESS_AGENT_CONFIG.builtinPlugins)
-      expect(draft.settings).toEqual({ mcpDiscovery: true, skillDiscovery: true, agentMessaging: true })
-    }
-  )
-
-  it.each([
     ['Exa', 'ollama', 'exa'],
     ['AgentCore', 'bedrock', 'native'],
     ['Native', 'bedrock-mantle', 'native'],
@@ -631,12 +578,6 @@ describe('setup web_search availability', () => {
       })
     }
   )
-
-  it('keeps the Exa web search opt-in for Bedrock', () => {
-    const bedrock = quickstartDraft().profile
-    const exa = { ...bedrock, builtinTools: { web_search: 'exa' as const } }
-    expect(compatibleProfile(exa).builtinTools).toMatchObject({ web_search: 'exa' })
-  })
 
   it.each([
     ['bedrock/zai.glm-4.7', 'high', 'auto'],

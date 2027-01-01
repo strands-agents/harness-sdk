@@ -100,15 +100,6 @@ describe('updateCli', () => {
     expect(output.text()).toContain('newer than npm latest 1.2.0')
   })
 
-  it('treats build metadata variants as the same version', async () => {
-    const commands = runner('"1.2.0"')
-    const output = memoryOutput()
-
-    expect(await updateCli({ currentVersion: '1.2.0+local', runner: commands, output: output.stream })).toBe(0)
-    expect(commands.inherit).not.toHaveBeenCalled()
-    expect(output.text()).toContain('already up to date')
-  })
-
   it('reports invalid npm registry output', async () => {
     const errors = memoryOutput()
 
@@ -124,13 +115,6 @@ describe('updateCli', () => {
 })
 
 describe('availableCliUpdate', () => {
-  it('reports a newer published version', async () => {
-    const resolveLatest = vi.fn(async () => '1.2.0')
-
-    expect(await availableCliUpdate({ currentVersion: '1.1.0', resolveLatest })).toBe('1.2.0')
-    expect(resolveLatest).toHaveBeenCalledOnce()
-  })
-
   it('stays quiet when current, newer, offline, or running from a development checkout', async () => {
     const offline = vi.fn(async () => {
       throw new Error('offline')

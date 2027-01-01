@@ -12,7 +12,7 @@ import type {
 
 import type { BackgroundAgentActivity } from './background.js'
 
-import type { PeerMessage } from './messaging.js'
+import type { PeerMessage, SteeringInput } from './messaging.js'
 
 export interface TokenUsage {
   inputTokens?: number
@@ -28,6 +28,12 @@ export interface ChatContextUsage extends Partial<TokenUsage> {
   contextWindow?: number
   /** Estimated composition of the latest root model request and its response. */
   breakdown?: ChatContextBreakdown
+}
+
+export interface ChatContextWindow {
+  tokens: number
+  /** Absent for Python agents, whose SDK does not expose the model's own limit beside a configured one. */
+  source?: 'modelDefault' | 'harnessCap' | 'modelLimit'
 }
 
 export interface ChatContextBreakdown {
@@ -105,6 +111,7 @@ export interface ChatPermissionScope {
 
 export interface ChatPermissionRequest {
   id: string
+  toolUseId?: string
   toolName: string
   input: JSONValue
   options: readonly ChatPermissionOption[]
@@ -112,6 +119,8 @@ export interface ChatPermissionRequest {
   action?: string
   /** Most specific first; the last covers the whole tool. */
   scopes?: readonly ChatPermissionScope[]
+  /** Why the call needs approval, when the agent's interventions ask for it. */
+  reason?: string
   diff?: ChatDiffPreview
 }
 
@@ -219,9 +228,15 @@ export type ChatEvent =
       type: 'permission'
       request: ChatPermissionRequest
     }
+  | {
+      type: 'notice'
+      text: string
+    }
 
 export interface ChatRunResult {
   stopReason: string
+  /** The turn was cancelled before the agent took its input. */
+  inputDropped?: true
   usage?: TokenUsage
   /** Final spend for this run when its background work outlives the stream; fires once. */
   watchUsage?: (listener: (usage: TokenUsage | undefined) => void) => () => void
@@ -236,9 +251,15 @@ export interface ChatAttachmentSummary {
   kind: 'image' | 'document'
 }
 
-export interface ChatAttachment extends ChatAttachmentSummary {
+/** A file read for a message. Text files are sent as text, which every provider takes. */
+export interface LoadedFile extends ChatAttachmentSummary {
   path: string
-  content: { image: ImageBlockData } | { document: DocumentBlockData }
+  content: { image: ImageBlockData } | { document: DocumentBlockData } | { text: string }
+}
+
+export interface ChatAttachment extends LoadedFile {
+  /** Stands for the file in the text of its message; see `fileMarker`. */
+  marker: string
 }
 
 export interface ChatInputWithAttachments {
@@ -263,10 +284,12 @@ export interface ChatEffortOption {
 export interface ChatConversation {
   snapshot: Snapshot
   completedTurns: readonly ChatTurn[]
+  /** Messages from other agents that no turn has delivered. */
+  peerMessages?: readonly PeerMessage[]
   agentName?: string
   configurationBaseline?: ChatConfigurationBaseline
   model: string
-  selection?: Pick<ChatForkState, 'model' | 'thinking'>
+  selection?: Pick<ChatForkState, 'model' | 'thinking' | 'ultrafast'>
   workspace: string
   session?: {
     sessionId: string
@@ -294,8 +317,10 @@ export interface ChatConversations {
 export interface ChatForkState {
   messages: readonly Message[]
   stash?: Record<string, JSONValue>
-  model: string
+  /** Left out while the agent runs on the user's own model object. */
+  model?: string
   thinking: string | boolean | null
+  ultrafast?: boolean
 }
 
 export interface ChatModelOption {
@@ -312,9 +337,14 @@ export interface ChatBackend {
   readonly name: string
   readonly protocol: 'strands' | 'acp'
   readonly sessionIdentity?: ChatConversation['session']
+  /** Set once the agent's process has ended or no longer answers. */
+  readonly stopped?: boolean
+  /** Hears once why the process has ended by itself. The chat that shows this backend sets it. */
+  onStop?: ((error: Error) => void) | undefined
   reconstructable?(): boolean
   stream(prompt: string | ContentBlockData[]): AsyncGenerator<ChatEvent, ChatRunResult, undefined>
-  streamPeer?(message: PeerMessage): AsyncGenerator<ChatEvent, ChatRunResult, undefined>
+  /** Delivers every message, oldest first, in one turn. */
+  streamPeer?(...messages: readonly PeerMessage[]): AsyncGenerator<ChatEvent, ChatRunResult, undefined>
   cancel(): void
   info?(): {
     description?: string
@@ -325,16 +355,22 @@ export interface ChatBackend {
   }
   contextUsage?(): ChatContextUsage | undefined
   listModels?(): Promise<readonly ChatModelOption[]> | readonly ChatModelOption[]
+  contextWindowInfo?(): Promise<ChatContextWindow | undefined> | ChatContextWindow | undefined
   modelChangeMode?(modelId: string): 'live' | 'restart'
   switchModel?(modelId: string): Promise<string | void>
   restartModel?(modelId: string): Promise<string | void>
   listEfforts?(): readonly ChatEffortOption[]
   setEffort?(effort: string): Promise<string | void>
+  /** Whether the Ultrafast service tier is on, or `undefined` when the model does not have it. */
+  ultrafast?(): boolean | undefined
+  setUltrafast?(enabled: boolean): Promise<void>
   streamShell?(command: string): AsyncGenerator<ChatEvent, ChatRunResult, undefined>
-  queueSteering?(prompt: string, onConsumed: () => void): boolean
-  /** Completes after consumed callbacks; removes and returns all unconsumed prompts. */
-  drainSteering?(): string[] | Promise<string[]>
+  queueSteering?(input: SteeringInput, onConsumed: () => void): boolean
+  /** Completes after consumed callbacks; removes and returns all unconsumed input. */
+  drainSteering?(): SteeringInput[] | Promise<SteeringInput[]>
   generateSessionName?(cancelSignal: AbortSignal): Promise<string>
+  /** Answers beside the conversation, also during a turn. `onText` gets the whole answer so far. */
+  answerQuickQuestion?(prompt: string, cancelSignal: AbortSignal, onText: (text: string) => void): Promise<string>
   forkState?(): ChatForkState
   forkStash?(): Promise<Record<string, JSONValue> | undefined>
   captureConversation?(): Promise<Snapshot>
@@ -363,6 +399,8 @@ export type ChatEntry =
       id: string
       type: 'user'
       text: string
+      /** The agent that sent it, for a message from another agent. */
+      peer?: PeerMessage['from']
     }
   | {
       id: string
@@ -394,6 +432,8 @@ export type ChatEntry =
 export interface ChatTurn {
   id: string
   prompt: string
+  /** The names of the skills that the prompt ran. */
+  skills?: readonly string[]
   attachments?: readonly ChatAttachmentSummary[]
   agentName: string
   source?: 'background' | 'peer'

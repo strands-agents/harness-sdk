@@ -1,5 +1,5 @@
 import { createElement, useRef, useState, type ReactElement } from 'react'
-import { Box, type Key } from 'ink'
+import { Box, type Key } from '#ink'
 import { useInput } from '../ui/input.js'
 import { Text, useTheme } from '../ui/theme.js'
 import type { StartupScreen } from '../ui/run.js'
@@ -471,7 +471,7 @@ export const HarnessPicker = ({
   const notice = warning ? sanitizeTerminalText(warning) : undefined
   const selected = rows[selection]!
   const globalNotice = 'Changes here also change plain strands.'
-  const localNotice = 'They save into ~/.strands/cli.toml, or into the agent file that it uses.'
+  const localNotice = 'They save into ~/.strands, or into the agent file that it uses.'
   const projectNotice = 'Local project only. Your CLI default stays unchanged.'
   const detailNoteRows = cli ? lineCount(globalNotice) + lineCount(localNotice) : lineCount(projectNotice)
   const step = placing ? 'folder' : creating ? 'name' : 'list'

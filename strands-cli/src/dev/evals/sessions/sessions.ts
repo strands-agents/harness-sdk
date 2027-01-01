@@ -40,7 +40,7 @@ export const evalsDevSessions = (host: EvalsSessionHost): EvalsDevSessions => {
   let latest = host
   const current = (): EvalsSessionHost => latest
   const experiments = new EvalsExperiments(current)
-  const optimize = new EvalsOptimize(current, experiments)
+  const optimize = new EvalsOptimize(current)
   const optimizing = (): boolean => evalsOptimizeJobs(optimize.snapshot()).length > 0
   const sessions = {
     experiments,

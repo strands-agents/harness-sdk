@@ -7,7 +7,7 @@ import type { ImportedAgentProject } from '../project/import.js'
 import { PythonBackend, type PythonOptions } from '../project/python.js'
 import { sessionAgentDefinitionFromMeta } from '../session/agent-definition.js'
 import { finishAcpPrompt, projectPrompt, replaySessionHistory, sendChatEvent } from './acp-events.js'
-import { createAcpApp, validateSessionId } from './acp.js'
+import { createAcpApp, requestApproval, validateSessionId } from './acp.js'
 
 export async function runPythonAcpServer(
   project: ImportedAgentProject,
@@ -17,6 +17,8 @@ export async function runPythonAcpServer(
   const sessions = new Map<string, PythonBackend>()
   const opening = new Set<string>()
   const shutdown = new AbortController()
+  /** Ends the wait for the client's answer to an approval of the running prompt. */
+  const cancels = new Map<string, AbortController>()
   const open = async (
     sessionId: string,
     servers: acp.McpServer[],
@@ -86,24 +88,27 @@ export async function runPythonAcpServer(
       if (!backend) throw acp.RequestError.resourceNotFound(params.sessionId)
       const stream = backend.stream(projectPrompt(params.prompt))
       let next = await stream.next()
+      const cancel = new AbortController()
+      cancels.set(params.sessionId, cancel)
       try {
         while (!next.done) {
           if (next.value.type === 'permission') {
             const request = next.value.request
-            const permission: acp.RequestPermissionRequest = {
-              sessionId: params.sessionId,
-              toolCall: { toolCallId: request.id, title: request.toolName, status: 'pending', rawInput: request.input },
-              options: request.options.map((option) => ({
-                optionId: option.id,
-                name: option.label,
-                kind: option.kind,
-              })),
-            }
-            const result = await client.request(acp.methods.client.session.requestPermission, permission)
-            backend.respondPermission(
-              request.id,
-              result.outcome.outcome === 'selected' ? result.outcome.optionId : 'deny'
+            const optionId = await requestApproval(
+              client,
+              {
+                sessionId: params.sessionId,
+                toolCall: {
+                  toolCallId: request.toolUseId ?? request.id,
+                  title: request.toolName,
+                  rawInput: request.input,
+                },
+                options: request.options.map(({ id, label, kind }) => ({ optionId: id, name: label, kind })),
+              },
+              request.reason,
+              cancel.signal
             )
+            backend.respondPermission(request.id, optionId ?? 'deny')
           } else {
             await sendChatEvent(client, params.sessionId, next.value)
           }
@@ -116,6 +121,7 @@ export async function runPythonAcpServer(
     },
     cancel: (sessionId) => {
       sessions.get(sessionId)?.cancel()
+      cancels.get(sessionId)?.abort()
     },
   })
   const connection = app.connect(acp.ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin)))

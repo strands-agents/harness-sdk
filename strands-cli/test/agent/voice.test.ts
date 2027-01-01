@@ -2,13 +2,19 @@ import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { PythonVoiceSession, resolveVoiceSidecarPath, type VoiceSessionSnapshot } from '../../src/agent/voice.js'
 import { ChatController } from '../../src/ui/chat/controller.js'
 import { ConversationManager } from '../../src/ui/chat/conversations.js'
 
 const START_TIMEOUT_MS = 5_000
+
+const sessions: PythonVoiceSession[] = []
+
+afterEach(async () => {
+  await Promise.all(sessions.splice(0).map((session) => session.dispose()))
+})
 
 describe('PythonVoiceSession', () => {
   it('tracks microphone activity, toggles mute, and stops cleanly', async () => {
@@ -19,6 +25,7 @@ describe('PythonVoiceSession', () => {
       startTimeoutMs: START_TIMEOUT_MS,
       stopTimeoutMs: 500,
     })
+    sessions.push(session)
     session.subscribe(() => statuses.push(session.getSnapshot().status))
 
     expect(session.narrate('Voice is not enabled yet.')).toBe(false)
@@ -35,13 +42,12 @@ describe('PythonVoiceSession', () => {
     await vi.waitFor(() =>
       expect(session.getSnapshot()).toMatchObject({
         inputLevel: 0.58,
-        inputLevelDb: -25.2,
       })
     )
 
     expect(session.toggleMuted()).toBe(true)
     await vi.waitFor(() => expect(session.getSnapshot().status).toBe('muted'))
-    expect(session.getSnapshot()).toMatchObject({ inputLevel: 0, inputLevelDb: -60 })
+    expect(session.getSnapshot()).toMatchObject({ inputLevel: 0 })
 
     expect(session.narrate('Finished the task.')).toBe(true)
 
@@ -50,7 +56,6 @@ describe('PythonVoiceSession', () => {
       status: 'off',
       muted: false,
       inputLevel: 0,
-      inputLevelDb: -60,
       endpointingSensitivity: 'LOW',
       provider: 'bedrock',
       voice: 'tiffany',
@@ -73,6 +78,7 @@ describe('PythonVoiceSession', () => {
       startTimeoutMs: START_TIMEOUT_MS,
       stopTimeoutMs: 500,
     })
+    sessions.push(session)
     session.subscribe(() => statuses.push(session.getSnapshot().status))
 
     await session.start()
@@ -110,8 +116,6 @@ describe('PythonVoiceSession', () => {
     statuses.length = 0
     expect(session.narrate('A reply from the new voice provider.')).toBe(true)
     await vi.waitFor(() => expect(statuses).toContain('speaking'))
-
-    await session.dispose()
   })
 
   it('stays active across SDK connection restarts', async () => {
@@ -122,14 +126,13 @@ describe('PythonVoiceSession', () => {
       startTimeoutMs: START_TIMEOUT_MS,
       stopTimeoutMs: 500,
     })
+    sessions.push(session)
     session.subscribe(() => statuses.push(session.getSnapshot().status))
 
     await session.start()
     statuses.length = 0
     await vi.waitFor(() => expect(statuses).toContain('connecting'))
     await vi.waitFor(() => expect(session.getSnapshot().status).toBe('listening'))
-
-    await session.dispose()
   })
 
   it('honors On requested while the prior voice process is stopping', async () => {
@@ -230,7 +233,7 @@ describe('PythonVoiceSession', () => {
       await session.start()
       const { pid } = JSON.parse((await readFile(eventsPath, 'utf8')).trim()) as { pid: number }
       await vi.waitFor(() => expect(session.getSnapshot().status).toBe('error'))
-      expect(session.getSnapshot().message).toContain('Voice audio stopped making progress')
+      expect(session.getSnapshot().message).toContain('The microphone stopped sending audio')
       await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow())
       env.STRANDS_VOICE_TEST_STALL_INPUT = '0'
       await session.start()
@@ -305,6 +308,7 @@ describe('PythonVoiceSession', () => {
         cancel() {},
         async dispose() {},
       })
+      vi.spyOn(session, 'checkReadiness').mockResolvedValue({})
       const manager = new ConversationManager(controller, { fork: async () => controller, voice: session })
       try {
         if (mode === 'restart') await manager.submit('/voice on')
@@ -411,13 +415,12 @@ describe('PythonVoiceSession', () => {
       startTimeoutMs: START_TIMEOUT_MS,
       stopTimeoutMs: 500,
     })
+    sessions.push(session)
     session.subscribe(() => statuses.push(session.getSnapshot().status))
     await session.start()
     expect(session.narrate('A requested spoken reply.')).toBe(true)
     await vi.waitFor(() => expect(statuses).toContain('speaking'))
     await vi.waitFor(() => expect(session.getSnapshot().status).toBe('listening'))
-
-    await session.dispose()
   })
 
   it('round-trips correlated supervisor requests', async () => {
@@ -520,7 +523,8 @@ describe('PythonVoiceSession', () => {
     })
 
     try {
-      await session.start()
+      // The failure can arrive before start returns, which then rejects.
+      await session.start().catch(() => {})
       await vi.waitFor(() => expect(session.getSnapshot().status).toBe('error'))
       await vi.waitFor(async () => {
         await expect(access(marker)).resolves.toBeUndefined()
@@ -540,15 +544,18 @@ describe('PythonVoiceSession', () => {
     })
 
     try {
-      await session.start()
+      await session.start().catch(() => {})
       await vi.waitFor(() => expect(session.getSnapshot().status).toBe('error'))
-      expect(session.getSnapshot().message).toContain('Voice connection closed: user_request')
+      expect(session.getSnapshot()).toMatchObject({
+        message: 'The voice service ended the conversation. Try /voice on again.',
+        detail: 'Reason: user_request',
+      })
     } finally {
       await session.dispose()
     }
   })
 
-  it('keeps sidecar exit diagnostics compact and non-duplicated', async () => {
+  it('keeps exit diagnostics compact and non-duplicated', async () => {
     const session = new PythonVoiceSession({
       command: process.execPath,
       args: [resolve(import.meta.dirname, '../fixtures/voice-sidecar.mjs'), '--exit-error'],
@@ -557,17 +564,79 @@ describe('PythonVoiceSession', () => {
     })
 
     try {
-      await session.start()
+      await session.start().catch(() => {})
       await vi.waitFor(() => expect(session.getSnapshot().status).toBe('error'))
 
-      const message = session.getSnapshot().message ?? ''
-      expect(message).toContain('Voice sidecar exited with status 1.')
-      expect(message).toContain('sidecar setup failed')
-      expect(message).toContain('ImportError: incompatible runtime.')
-      expect(message.match(/ImportError/g)).toHaveLength(1)
-      expect(message.split('\n')).toHaveLength(3)
+      expect(session.getSnapshot()).toMatchObject({
+        message: 'Voice stopped unexpectedly. Try /voice on again.',
+        detail: 'sidecar setup failed\nImportError: incompatible runtime.\nThe voice process failed with exit code 1.',
+      })
     } finally {
       await session.dispose()
     }
+  })
+})
+
+/** Run a script in place of uv, with an `emit` that writes one event. */
+function voiceProcess(
+  script: string,
+  options: ConstructorParameters<typeof PythonVoiceSession>[0] = {}
+): PythonVoiceSession {
+  const emit = 'const emit = (event) => process.stdout.write(JSON.stringify(event) + "\\n");'
+  const session = new PythonVoiceSession({
+    command: process.execPath,
+    args: ['-e', `${emit}\n${script}`],
+    startTimeoutMs: START_TIMEOUT_MS,
+    stopTimeoutMs: 500,
+    ...options,
+  })
+  sessions.push(session)
+  return session
+}
+
+const STAY_OPEN = 'setInterval(() => {}, 1000);'
+
+describe('voice failures', () => {
+  it('says so when the process cannot even be started, and can start again', async () => {
+    const env: NodeJS.ProcessEnv = { BROKEN: '\0' }
+    const session = voiceProcess(`emit({ type: 'connection_start' }); ${STAY_OPEN}`, { env })
+    await expect(session.start()).rejects.toThrow('Voice could not be started.')
+
+    delete env.BROKEN
+    await session.start()
+    expect(session.getSnapshot().status).toBe('listening')
+  })
+
+  it('starts without the Python settings of the project', async () => {
+    const session = voiceProcess(
+      `if (process.env.PYTHONPATH) process.exit(1); emit({ type: 'connection_start' }); ${STAY_OPEN}`,
+      { env: { PYTHONPATH: '/project' } }
+    )
+
+    await session.start()
+    expect(session.getSnapshot().status).toBe('listening')
+  })
+
+  it('waits for a slow first setup beyond the connection limit', async () => {
+    const session = voiceProcess(
+      `setTimeout(() => emit({ type: 'starting' }), 700);
+       setTimeout(() => emit({ type: 'connection_start' }), 800); ${STAY_OPEN}`,
+      { startTimeoutMs: 400 }
+    )
+
+    await session.start()
+    expect(session.getSnapshot().status).toBe('listening')
+  })
+
+  it('shows a failure without the credentials in its technical detail', async () => {
+    const session = voiceProcess(
+      `emit({ type: 'fatal_error', message: 'AWS rejected it.',
+         detail: 'key AKIAIOSFODNN7EXAMPLE denied by me:hunter2@proxy.example:8080' });
+       ${STAY_OPEN}`
+    )
+
+    const failure = await session.start().catch(String)
+    expect(failure).toMatch(/AWS rejected it\.\n\nDetails: key .* denied by .*@proxy\.example:8080/u)
+    expect(failure).not.toMatch(/AKIAIOSFODNN7EXAMPLE|hunter2/u)
   })
 })

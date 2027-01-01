@@ -1,43 +1,62 @@
 import type { ReactElement } from 'react'
-import type { DOMElement } from 'ink'
+import type { DOMElement } from '#ink'
 import stringWidth from 'string-width'
 
 import type { ChatSessionsPanel } from '../chat/controller.js'
 import { sectionedPanelSidebarWidth, type ModelPanelFocus } from '../interaction.js'
 import { PanelItemHeader, PanelSearchHeader, type PanelRowsProps, PanelSection, PanelSectionList } from './shared.js'
 import { Box, Text, useTheme } from '../theme.js'
-import { useSpinner } from '../animation.js'
 
-interface SessionColumnWidths {
+interface SessionWidths {
+  sidebar: number
   label: number
+  /** The width of a column, or 0 when there is no room for it. */
   directory: number
   messages: number
   time: number
 }
 
-const SESSION_COLUMN_GAP = 2
-const SESSION_LABEL_MIN_WIDTH = 16
-const SESSION_LABEL_MAX_WIDTH = 40
-const SESSION_DIRECTORY_MAX_WIDTH = 20
-const SESSION_COLUMN_GAPS = SESSION_COLUMN_GAP * 3
+const COLUMN_GAP = 2
+/** The marker of the highlighted row. */
+const MARKER_WIDTH = 2
+const ID_WIDTH = 25 + MARKER_WIDTH
+const LABEL_MAX_WIDTH = 40
+const DIRECTORY_MIN_WIDTH = 4
+const DIRECTORY_MAX_WIDTH = 20
+const MESSAGES_WIDTH = 4
+const MESSAGES_HEADER = '# messages'
+const SIDEBAR_MIN_WIDTH = 18
+/** The borders and the padding of the table. */
+const TABLE_CHROME = 4
 
-function sessionColumnWidths(width: number, rows: PanelRowsProps['rows']): SessionColumnWidths {
-  const contentWidth = Math.max(4, width - SESSION_COLUMN_GAPS)
-  const messages = contentWidth >= 50 ? 10 : Math.max(1, Math.min(4, Math.floor(contentWidth / 4)))
-  const timestampWidth = Math.max(4, ...rows.map((row) => stringWidth(row.columns?.[2] ?? '')))
-  const time =
-    contentWidth >= 30
-      ? Math.min(timestampWidth, contentWidth - messages - 2)
-      : Math.max(1, Math.min(4, contentWidth - messages - 2))
-  const remaining = Math.max(2, contentWidth - messages - time)
-  const directory = Math.max(
-    1,
-    Math.min(SESSION_DIRECTORY_MAX_WIDTH, Math.floor(remaining * 0.4), Math.max(3, remaining - SESSION_LABEL_MIN_WIDTH))
-  )
+/**
+ * An id is never cut, because its end tells the sessions of a minute apart. The sidebar gets narrower for it, and then
+ * columns are left out, the directory first: the sidebar lists the directories too.
+ */
+function sessionWidths(width: number, rows: PanelRowsProps['rows']): SessionWidths {
+  const widest = (texts: readonly string[]): number => Math.max(4, ...texts.map((text) => stringWidth(text)))
+  const column = (index: number): number => widest(rows.map((row) => row.columns?.[index] ?? ''))
+  const wanted = Math.min(LABEL_MAX_WIDTH, widest(rows.map((row) => row.label)) + MARKER_WIDTH)
+  const label = Math.min(wanted, ID_WIDTH)
+  const needed = label + column(2) + MESSAGES_WIDTH + 2 * COLUMN_GAP + TABLE_CHROME
+  const sidebar = Math.min(sectionedPanelSidebarWidth(width), Math.max(SIDEBAR_MIN_WIDTH, width - needed))
+
+  let room = Math.max(0, width - sidebar - TABLE_CHROME - label)
+  const take = (size: number): number => {
+    if (room < COLUMN_GAP + size) return 0
+    room -= COLUMN_GAP + size
+    return size
+  }
+  const time = take(column(2))
+  const messages = take(MESSAGES_WIDTH)
+  const directory = take(Math.max(DIRECTORY_MIN_WIDTH, Math.min(DIRECTORY_MAX_WIDTH, column(0), room - COLUMN_GAP)))
+  const longLabel = Math.min(wanted, label + room)
+  const fullHeader = messages > 0 && room - (longLabel - label) >= MESSAGES_HEADER.length - messages
   return {
-    label: Math.max(1, Math.min(SESSION_LABEL_MAX_WIDTH, remaining - directory)),
+    sidebar,
+    label: longLabel,
     directory,
-    messages,
+    messages: fullHeader ? MESSAGES_HEADER.length : messages,
     time,
   }
 }
@@ -53,7 +72,6 @@ export function SessionsPanel({
   query,
   filter,
   focus,
-  animate,
   pressedFilter,
   hoveredFilter,
   pressedRow,
@@ -68,25 +86,13 @@ export function SessionsPanel({
   query: string
   filter: string
   focus: ModelPanelFocus
-  animate: boolean
   pressedFilter?: string
   hoveredFilter?: string
   onFilterElement?: (id: string, element: DOMElement | null) => void
   onSearchElement?: (element: DOMElement | null) => void
 }): ReactElement {
-  const { accent, selection } = useTheme()
-  const spinner = useSpinner(panel.loading === true, animate)
-  if (panel.loading) {
-    return (
-      <Box flexGrow={1} height={height} alignItems="center" justifyContent="center">
-        <Text color={accent}>{spinner} </Text>
-        <Text dimColor>Loading sessions</Text>
-      </Box>
-    )
-  }
-  const sidebarWidth = sectionedPanelSidebarWidth(width)
-  const tableWidth = Math.max(1, width - sidebarWidth - 4)
-  const columnWidths = sessionColumnWidths(tableWidth, panel.rows)
+  const { selection } = useTheme()
+  const widths = sessionWidths(width, panel.rows)
   const total = `${panel.rows.length}`
   const meta = query || filter !== 'all' ? `${allRows.length} / ${total}` : total
   return (
@@ -96,7 +102,7 @@ export function SessionsPanel({
         items={panel.filters ?? []}
         selected={filter}
         focused={focus === 'providers'}
-        width={sidebarWidth}
+        width={widths.sidebar}
         height={height}
         {...(pressedFilter ? { pressed: pressedFilter } : {})}
         {...(hoveredFilter ? { hovered: hoveredFilter } : {})}
@@ -111,10 +117,10 @@ export function SessionsPanel({
           {...(onSearchElement ? { onElement: onSearchElement } : {})}
         />
         <Box paddingX={1}>
-          <Box width={columnWidths.label} flexShrink={0} />
+          <Box width={widths.label} flexShrink={0} />
           <SessionColumns
-            widths={columnWidths}
-            values={['dir', columnWidths.messages >= 10 ? '# messages' : 'msgs', 'time']}
+            widths={widths}
+            values={['dir', widths.messages >= MESSAGES_HEADER.length ? MESSAGES_HEADER : 'msgs', 'time']}
           />
         </Box>
         {rows.length === 0 ? (
@@ -134,7 +140,7 @@ export function SessionsPanel({
                 height={1}
                 backgroundColor={index === hoveredRow || rowPressed ? selection : undefined}
               >
-                <Box width={columnWidths.label} flexShrink={0}>
+                <Box width={widths.label} flexShrink={0}>
                   <PanelItemHeader
                     label={row.label}
                     active={focus === 'models' && selectedRow}
@@ -143,7 +149,7 @@ export function SessionsPanel({
                     bold={row.current === true}
                   />
                 </Box>
-                <SessionColumns widths={columnWidths} values={row.columns ?? ['', '', '']} />
+                <SessionColumns widths={widths} values={row.columns ?? ['', '', '']} />
               </Box>
             )
           })
@@ -153,17 +159,18 @@ export function SessionsPanel({
   )
 }
 
-function SessionColumns({ widths, values }: { widths: SessionColumnWidths; values: readonly string[] }): ReactElement {
+function SessionColumns({ widths, values }: { widths: SessionWidths; values: readonly string[] }): ReactElement {
   const columns = [
     [widths.directory, values[0] ?? ''],
     [widths.messages, values[1] ?? ''],
     [widths.time, values[2] ?? ''],
   ] as const
+  const shown = columns.filter(([width]) => width > 0)
   return (
     <>
-      {columns.map(([width, value], index) => (
+      {shown.map(([width, value], index) => (
         <Box key={index} flexShrink={0}>
-          <Box width={SESSION_COLUMN_GAP} flexShrink={0} />
+          <Box width={COLUMN_GAP} flexShrink={0} />
           <Box width={width} flexShrink={0}>
             <Text dimColor wrap="truncate-end">
               {value}

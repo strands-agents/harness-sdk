@@ -11,6 +11,7 @@ import {
   readAgentOptions,
   saveAgentOptions,
 } from '../../src/dev/agent-options.js'
+import { effectiveOptions } from '../fixtures/effective-options.js'
 import { pythonExecutable } from '../fixtures/python-runtime.js'
 import { temporaryDirectory } from '../fixtures/tempdir.js'
 
@@ -137,6 +138,121 @@ export const agent = await createHarness({
   })
 })
 
+describe('a harness call that does not build the agent', () => {
+  afterEach(() => vi.unstubAllEnvs())
+
+  const UNCONNECTED = [
+    [
+      'typescript',
+      `import { agent } from './actual.js'\nconst unused = () => createHarness({ model: 'bedrock/old', effort: 'low', builtinTools: ['shell', 'read'] })\nexport { agent }\n`,
+    ],
+    [
+      'typescript',
+      `import { build } from './actual.js'\nconst unused = () => createHarness({ model: 'bedrock/old', effort: 'low', builtinTools: ['shell', 'read'] })\nexport const agent = await build()\n`,
+    ],
+    [
+      'python',
+      `from actual import build\ndef unused():\n    return create_harness(model="bedrock/old", effort="low", builtin_tools=["shell", "read"])\nagent = build()\n`,
+    ],
+  ] as const
+
+  const WRITES: readonly [string, (workspace: Awaited<ReturnType<typeof agent>>) => Promise<boolean>][] = [
+    ['the model is saved', (workspace) => saveAgentOptions(workspace, { model: 'bedrock/new' })],
+    ['the effort is saved', (workspace) => saveAgentOptions(workspace, { effort: 'high' })],
+    ['the model is edited', (workspace) => editAgentOptions(workspace, [{ option: 'model', value: 'bedrock/new' }])],
+    ['the effort is edited', (workspace) => editAgentOptions(workspace, [{ option: 'effort', value: 'high' }])],
+    [
+      'a tool is removed',
+      (workspace) =>
+        editAgentOptions(workspace, [
+          {
+            option: workspace.config.language === 'python' ? 'builtin_tools' : 'builtinTools',
+            removeItems: [0],
+            expectedItems: workspace.config.language === 'python' ? ['"shell"', '"read"'] : [`'shell'`, `'read'`],
+          },
+        ]),
+    ],
+  ]
+
+  const readable = UNCONNECTED.filter(([language]) => language !== 'python' || existsSync(pythonExecutable))
+
+  it.each(WRITES.flatMap(([name, write]) => readable.map(([language, source]) => ({ name, write, language, source }))))(
+    'shouldKeepThe $language source when $name',
+    async ({ write, language, source }) => {
+      vi.stubEnv('PYTHON', pythonExecutable)
+      const workspace = await agent(language, source)
+
+      await expect(write(workspace)).rejects.toThrow('builds the agent')
+
+      expect(await readFile(workspace.entrypoint, 'utf8')).toBe(source)
+    }
+  )
+})
+
+describe('options that a spread or a computed key may set', () => {
+  const SHARED = `const shared = { model: 'bedrock/shared', effort: 'low', caching: false }\nconst key = 'model'\n`
+
+  it.each([
+    ['a spread', `export const agent = await createHarness({ model: 'bedrock/old', ...shared })\n`, 'bedrock/shared'],
+    [
+      'a computed key',
+      `export const agent = await createHarness({ model: 'bedrock/old', [key]: 'bedrock/computed' })\n`,
+      'bedrock/computed',
+    ],
+  ])('shouldRefuseToEditAnOptionWhen %s comes after it', async (_case, call, model) => {
+    const source = SHARED + call
+    const workspace = await agent('typescript', source)
+
+    expect(await readAgentModel(workspace)).toBeUndefined()
+    await expect(saveAgentOptions(workspace, { model: 'bedrock/new' })).rejects.toThrow(
+      new AgentOptionsNotEditable('agent.ts sets model in code. Set it to "bedrock/new" there yourself.')
+    )
+    await expect(editAgentOptions(workspace, [{ option: 'model', value: 'bedrock/new' }])).rejects.toBeInstanceOf(
+      AgentOptionsNotEditable
+    )
+
+    expect(await readFile(workspace.entrypoint, 'utf8')).toBe(source)
+    expect(await effectiveOptions(workspace.entrypoint)).toMatchObject({ model })
+  })
+
+  it('shouldEditAnOptionWhenTheSpreadComesBeforeIt', async () => {
+    const workspace = await agent(
+      'typescript',
+      `${SHARED}export const agent = await createHarness({ ...shared, model: 'bedrock/old' })\n`
+    )
+
+    expect(await readAgentModel(workspace)).toBe('bedrock/old')
+    await saveAgentOptions(workspace, { model: 'bedrock/new' }, { model: 'bedrock/old' })
+
+    expect(await effectiveOptions(workspace.entrypoint)).toMatchObject({ model: 'bedrock/new', effort: 'low' })
+  })
+
+  it.each([
+    ['ASpread', `export const agent = await createHarness({ ...shared })\n`],
+    ['AComputedKey', `export const agent = await createHarness({ ['effort']: 'low', ['caching']: false })\n`],
+  ])('shouldWriteTheDefaultWhen%sMaySetAnotherValue', async (_case, call) => {
+    const workspace = await agent('typescript', SHARED + call)
+
+    expect(await saveAgentOptions(workspace, { effort: 'auto' }, { effort: 'low' })).toBe(true)
+    expect(await editAgentOptions(workspace, [{ option: 'caching', value: 'auto', expected: false }])).toBe(true)
+
+    expect(await effectiveOptions(workspace.entrypoint)).toMatchObject({ effort: 'auto', caching: 'auto' })
+  })
+
+  it('shouldReadTheOptionsThatTheCallDoesNotNameAsSetInCodeWhenItSpreadsOthers', async () => {
+    const workspace = await agent(
+      'typescript',
+      `${SHARED}export const agent = await createHarness({ ...shared, effort: 'high' })\n`
+    )
+
+    const options = await readAgentOptions(workspace)
+
+    expect(await readAgentModel(workspace)).toBeUndefined()
+    expect(options!.get('caching')).toEqual({ kind: 'code' })
+    expect(options!.get('effort')).toEqual({ kind: 'string', value: 'high' })
+  })
+})
+
 const GENERATED_PYTHON = `from strands_harness import create_harness
 
 agent = create_harness(
@@ -233,6 +349,54 @@ describe.skipIf(!existsSync(pythonExecutable))('saving agent options into Python
     expect(await readFile(workspace.entrypoint, 'utf8')).toBe(source)
   })
 })
+
+describe.skipIf(!existsSync(pythonExecutable))(
+  'options that Python keyword arguments from a dictionary may set',
+  () => {
+    beforeEach(() => {
+      vi.stubEnv('PYTHON', pythonExecutable)
+    })
+
+    afterEach(() => {
+      vi.unstubAllEnvs()
+    })
+
+    it('shouldNotTakeThemForTheDefaultsWhenTheCallDoesNotNameThem', async () => {
+      const source = `shared = {"effort": "low", "builtin_tools": ["shell"]}\nagent = create_harness(**shared)\n`
+      const workspace = await agent('python', source)
+
+      expect(await readAgentModel(workspace)).toBeUndefined()
+      expect((await readAgentOptions(workspace))!.get('builtin_tools')).toEqual({ kind: 'code' })
+      await expect(saveAgentOptions(workspace, { effort: 'auto' })).rejects.toThrow(AgentOptionsNotEditable)
+      await expect(editAgentOptions(workspace, [{ option: 'effort', value: 'auto' }])).rejects.toThrow(
+        AgentOptionsNotEditable
+      )
+
+      expect(await readFile(workspace.entrypoint, 'utf8')).toBe(source)
+    })
+
+    it('shouldStillEditAKeywordThatTheCallNames', async () => {
+      const workspace = await agent(
+        'python',
+        `shared = {"effort": "low"}\nagent = create_harness(model="bedrock/old", **shared)\n`
+      )
+
+      expect(await readAgentModel(workspace)).toBe('bedrock/old')
+      await saveAgentOptions(workspace, { model: 'bedrock/new' })
+
+      expect(await effectiveOptions(workspace.entrypoint)).toEqual({ model: 'bedrock/new', effort: 'low' })
+    })
+
+    it('shouldEditTheValueInPlaceWhenTheFileHasWindowsLineEndings', async () => {
+      const source = GENERATED_PYTHON.replaceAll('\n', '\r\n')
+      const workspace = await agent('python', source)
+
+      await saveAgentOptions(workspace, { model: 'bedrock/global.anthropic.claude-haiku-5' })
+
+      expect(await readFile(workspace.entrypoint, 'utf8')).toBe(source.replace('claude-sonnet-5', 'claude-haiku-5'))
+    })
+  }
+)
 
 describe('reading the agent model from TypeScript source', () => {
   it.each([

@@ -15,7 +15,6 @@ import type {
   EvalsBrowserPlace,
   KnobKey,
   OptimizeObjective,
-  OptimizePlan,
   OptimizeReview,
   OptimizeRun,
   OptimizeState,
@@ -27,7 +26,6 @@ import { uiTools } from './ui-tools.js'
 import { evalsWorkflowSkills } from './workflow-skills.js'
 import { readEvalsExperimentFile } from '../runs/experiment.js'
 import { plural } from '../host.js'
-import type { EvalsStore } from '../jobs.js'
 import {
   BACKGROUND_COMMANDS,
   generateFlagSettings,
@@ -51,7 +49,12 @@ import {
   type AppliedOptimizeEdits,
 } from '../sessions/review-run.js'
 import type { EvalsSessionHistory } from '../sessions/session-converter.js'
-import { EVALS_RUN_PHASES, evalsEditsAwaitingAnswer, type EvalsAppliedChange } from '../sessions/optimize-session.js'
+import {
+  configuredEvalsPlan,
+  EVALS_RUN_PHASES,
+  evalsEditsAwaitingAnswer,
+  type EvalsAppliedChange,
+} from '../sessions/optimize-session.js'
 import { type EvalsDevSessions } from '../sessions/sessions.js'
 
 type Input = Readonly<Record<string, JSONValue>>
@@ -87,21 +90,6 @@ const clip = (text: string | undefined, limit = TEXT_LIMIT): string | undefined 
   text === undefined || text.length <= limit
     ? text
     : `${text.slice(0, limit)}… [${text.length - limit} more characters]`
-
-const until = <State, Result>(store: EvalsStore<State>, pick: (state: State) => Result | undefined): Promise<Result> =>
-  new Promise((resolve) => {
-    const found = pick(store.snapshot())
-    if (found !== undefined) {
-      resolve(found)
-      return
-    }
-    const stop = store.subscribe(() => {
-      const next = pick(store.snapshot())
-      if (next === undefined) return
-      stop()
-      resolve(next)
-    })
-  })
 
 const text = (input: Input, key: string): string | undefined => {
   const value = input[key]
@@ -493,17 +481,6 @@ const tunedKnobs = (knobs: readonly Knob[], tune: readonly KnobKey[]): void => {
   throw new Error(`This agent cannot tune ${unknown.join(', ')}. It can tune ${available.join(', ')}.`)
 }
 
-const plannedSetup = async (sessions: Sessions, experiment: ExperimentSummary): Promise<OptimizePlan> => {
-  const { optimize } = sessions()
-  optimize.reset()
-  optimize.plan(experiment)
-  const planned = await until(optimize, (state) =>
-    state.step === 'setup' || state.step === 'failed' ? state : undefined
-  )
-  if (planned.step === 'failed') throw new Error(planned.message)
-  return planned.plan
-}
-
 const planTool = (sessions: Sessions): DevChatTool => ({
   name: 'strands_dev_optimization_plan',
   description:
@@ -519,7 +496,8 @@ const planTool = (sessions: Sessions): DevChatTool => ({
   },
   run: async (input): Promise<string> => {
     const { optimize } = sessions()
-    const plan = await plannedSetup(sessions, await findExperiment(sessions, requiredText(input, 'experiment')))
+    const plan = await optimize.plan(await findExperiment(sessions, requiredText(input, 'experiment')))
+    optimize.showPlan(plan)
     return reply(
       defined({
         experiment: { name: plan.experiment.name, cases: plan.experiment.caseCount },
@@ -604,7 +582,7 @@ const objectiveFor = async (
   return picked
 }
 
-// Plans a fresh run, applies the flags of the skill, and starts it without waiting.
+// Plans a fresh run with the flags of the skill, and starts it without waiting.
 const startOptimization = async (
   sessions: Sessions,
   experiment: ExperimentSummary,
@@ -612,43 +590,34 @@ const startOptimization = async (
   fromAutoOptimize = false
 ): Promise<string> => {
   const { optimize } = sessions()
-  const iterations = budgetValue('--max-iterations', 'iterations', settings.iterations)
-  const width = budgetValue('--proposals-per-iteration', 'width', settings.width)
-  const repetitions = budgetValue('--runs-per-candidate', 'repetitions', settings.repetitions)
-  const workers = budgetValue('--max-workers', 'workers', settings.workers)
-  const finalists = budgetValue('--n-finalists', 'finalists', settings.finalists)
-  const feasibility = chosen('--feasibility-threshold', settings.feasibility, EVALS_DECISION_CHOICES.feasibility)
-  const crashScore = chosen(
-    '--agent-failure-score',
-    settings.crashScore as CrashScore | undefined,
-    EVALS_DECISION_CHOICES.crashScore
-  )
-  const maxRollouts = budgetValue('--max-rollouts', 'maxRollouts', settings.maxRollouts)
-  const rerunPasses = budgetValue('--rerun-passes', 'rerunPasses', settings.rerunPasses)
-  const objective = await objectiveFor(experiment, settings)
-  const plan = await plannedSetup(sessions, experiment)
-  tunedKnobs(plan.knobs, settings.tune)
-  if (settings.tune.includes('model')) for (const model of settings.models) optimize.pickModel(model, true)
-  for (const knob of plan.knobs)
-    if (!knob.unavailable && knob.kind !== 'models' && knob.enabled !== settings.tune.includes(knob.key))
-      optimize.toggleKnob(knob.key)
-  if (iterations !== undefined) optimize.setIterations(iterations)
-  if (width !== undefined) optimize.setWidth(width)
-  if (repetitions !== undefined) optimize.setRepetitions(repetitions)
-  if (workers !== undefined) optimize.setWorkers(workers)
-  if (objective) optimize.setObjective(objective)
-  if (feasibility !== undefined) optimize.setDecision('feasibility', feasibility)
-  if (crashScore !== undefined) optimize.setDecision('crashScore', crashScore)
-  if (finalists !== undefined) optimize.setDecision('finalists', finalists)
-  if (maxRollouts !== undefined) optimize.setMaxRollouts(maxRollouts)
-  if (settings.seed !== undefined) optimize.setSeed(settings.seed)
-  if (rerunPasses !== undefined) optimize.setRerunPasses(rerunPasses)
-  if (settings.split !== undefined) optimize.setSplit(settings.split)
-  optimize.setPassed(settings.passed)
-  const ready = optimize.snapshot()
-  const problem = ready.step === 'setup' ? (ready.plan.splitProblem ?? ready.plan.budgetProblem) : undefined
+  const decision = defined({
+    finalists: budgetValue('--n-finalists', 'finalists', settings.finalists),
+    feasibility: chosen('--feasibility-threshold', settings.feasibility, EVALS_DECISION_CHOICES.feasibility),
+    crashScore: chosen(
+      '--agent-failure-score',
+      settings.crashScore as CrashScore | undefined,
+      EVALS_DECISION_CHOICES.crashScore
+    ),
+  })
+  const chosenSettings = defined({
+    iterations: budgetValue('--max-iterations', 'iterations', settings.iterations),
+    width: budgetValue('--proposals-per-iteration', 'width', settings.width),
+    repetitions: budgetValue('--runs-per-candidate', 'repetitions', settings.repetitions),
+    workers: budgetValue('--max-workers', 'workers', settings.workers),
+    maxRollouts: budgetValue('--max-rollouts', 'maxRollouts', settings.maxRollouts),
+    rerunPasses: budgetValue('--rerun-passes', 'rerunPasses', settings.rerunPasses),
+    seed: settings.seed,
+    shares: settings.split,
+    passed: settings.passed.length > 0 ? settings.passed : undefined,
+    objective: await objectiveFor(experiment, settings),
+  })
+  const defaults = await optimize.plan(experiment)
+  tunedKnobs(defaults.knobs, settings.tune)
+  const { tune, models } = settings
+  const plan = configuredEvalsPlan(defaults, { ...chosenSettings, decision, tune, models })
+  const problem = plan.splitProblem ?? plan.budgetProblem
   if (problem) throw new Error(problem)
-  const started = optimize.start({ fromAutoOptimize })
+  const started = optimize.start(plan, { fromAutoOptimize })
   if (started === undefined) throw new Error('The optimization did not start.')
   return started
 }
@@ -850,7 +819,6 @@ const openEvalsUiTool = (sessions: Sessions): DevChatTool => ({
 
 const openFileTool = (sessions: Sessions): DevChatTool => ({
   name: 'strands_dev_open_file',
-  readOnly: true,
   description:
     'Open a file in the editor of the developer, the way /config opens the agent: $STRANDS_EDITOR, $VISUAL, or ' +
     '$EDITOR, else the app of the system for the file. A terminal editor takes the screen and gives it back when ' +

@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactElement, useSyncExternalStore } from 'react'
-import { Box } from 'ink'
+import { Box } from '#ink'
 import { type FrogTheme } from './chat/types.js'
 import { renderFrogAnimationRuns, type FrogAnimationVariant, renderVoiceFrogRuns } from './frog-renderer.js'
 import { Text, useTheme } from './theme.js'
@@ -46,7 +46,7 @@ export function FrogEasterEgg({
   animate: boolean
   theme: FrogTheme
   onComplete(id: number): void
-}): ReactElement {
+}): ReactElement | null {
   const colors = useTheme()
   const [elapsedMs, setElapsedMs] = useState(0)
   const durationMs = animate ? ANIMATIONS[variant].durationMs : 1_200
@@ -67,6 +67,10 @@ export function FrogEasterEgg({
     return (): void => clearInterval(timer)
   }, [animate, animationId, durationMs, onComplete])
 
+  // Without room above the prompt the animation would draw over it.
+  if (top < 0) {
+    return null
+  }
   const progress = animate ? elapsedMs / durationMs : ANIMATIONS[variant].staticProgress
   const runs = renderFrogAnimationRuns(width, FROG_ANIMATION_HEIGHT, variant, progress, elapsedMs, true, theme, {
     colorMode: colors.mode,

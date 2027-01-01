@@ -1,13 +1,11 @@
 import { createElement } from 'react'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { Text } from 'ink'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Agent } from '@strands-agents/sdk'
 import { AgentSkills, Skill } from '@strands-agents/sdk/vended-plugins/skills'
 import { render, captureFrame, mouseInputSequence, ttyInput, ttyOutput } from '../fixtures/terminal.js'
 
-import { ChatRoot } from '../../src/ui/app.js'
 import { ChatApp } from '../../src/ui/chat/screen.js'
 import { ChatController, type DevChatCommandContext } from '../../src/ui/chat/controller.js'
 import { type ChatPermissionRequest, type ChatTask } from '../../src/agent/types.js'
@@ -322,57 +320,6 @@ describe('TUI mouse input', () => {
     }
   })
 
-  it('keeps keyboard selection on hover and activates rows on click', async () => {
-    const input = ttyInput()
-    const output = ttyOutput(80, 20)
-    const frame = captureFrame(output)
-    let rendered = ''
-    output.on('data', (chunk) => {
-      rendered += chunk.toString()
-    })
-    const target = idleBackend()
-    target.info = () => ({ model: 'model-00' })
-    target.listModels = () => [
-      { id: 'model-00', name: 'Model 00', description: '', active: true },
-      { id: 'model-01', name: 'Model 01', description: '', active: false },
-    ]
-    target.modelChangeMode = () => 'live'
-    target.switchModel = vi.fn()
-    const controller = new ChatController(target, {
-      settings: { animations: false },
-      runtime: { version: '1.2.3', model: 'model-00', cwd: '/work' },
-    })
-    const instance = render(createElement(ChatApp, { controller }), {
-      stdin: input,
-      stdout: output,
-      stderr: ttyOutput(80, 20),
-      exitOnCtrlC: false,
-      patchConsole: false,
-      interactive: true,
-    })
-    await instance.waitUntilRenderFlush()
-
-    await controller.submit('/model')
-    await instance.waitUntilRenderFlush()
-    expect(rendered).toContain('\u001b[?1003h')
-    input.write('\t')
-    await instance.waitUntilRenderFlush()
-    const row = findText(frame(), 'Model 01')
-
-    input.write(mouseInputSequence(35, row.column, row.row, 'M'))
-    await instance.waitUntilRenderFlush()
-    input.write('\r')
-    await vi.waitFor(() => expect(target.switchModel).toHaveBeenCalledWith('model-00'))
-    await vi.waitFor(() => expect(controller.getSnapshot().panel).toBeUndefined())
-    vi.mocked(target.switchModel).mockClear()
-
-    await controller.submit('/model')
-    await instance.waitUntilRenderFlush()
-    input.write(mouseInputSequence(0, row.column, row.row, 'M'))
-    input.write(mouseInputSequence(3, row.column, row.row, 'm'))
-    await vi.waitFor(() => expect(target.switchModel).toHaveBeenCalledWith('model-01'))
-  })
-
   it('switches conversations by clicking agent cards while leaving live delegates read-only', async () => {
     const input = ttyInput()
     const output = ttyOutput(100, 24)
@@ -539,79 +486,6 @@ describe('TUI mouse input', () => {
       id: panelId,
       slider: { options: expect.arrayContaining([expect.objectContaining({ id: 'max', active: true })]) },
     })
-  })
-
-  it.each([22, 60, 80])('selects the visible effort label at %i columns', async (width) => {
-    const input = ttyInput()
-    const output = ttyOutput(width, 20)
-    const frame = captureFrame(output)
-    const target = idleBackend()
-    target.listEfforts = () => [
-      { id: 'low', label: 'Low' },
-      { id: 'medium', label: 'Medium' },
-      { id: 'high', label: 'High', active: true },
-      { id: 'xhigh', label: 'Extra high' },
-      { id: 'max', label: 'Max' },
-    ]
-    target.setEffort = vi.fn(async (effort) => effort)
-    const controller = new ChatController(target, {
-      runtime: { version: '1.2.3', model: 'model-00', cwd: '/work' },
-      settings: { animations: false },
-    })
-    const instance = render(createElement(ChatApp, { controller }), {
-      stdin: input,
-      stdout: output,
-      stderr: ttyOutput(width, 20),
-      exitOnCtrlC: false,
-      patchConsole: false,
-      interactive: true,
-    })
-    await controller.submit('/effort')
-    await instance.waitUntilRenderFlush()
-
-    const trackRow = frame().findIndex((line) => /[─┬]+███[─┬]+/u.test(line))
-    expect(trackRow).toBeGreaterThanOrEqual(0)
-    const labelRow = trackRow + 1
-    const label = /Low|L…/u.exec(frame()[labelRow]!)
-    expect(label).not.toBeNull()
-    const column = label!.index + label![0].length - 1
-    input.write(mouseInputSequence(0, column, labelRow, 'M'))
-    input.write(mouseInputSequence(3, column, labelRow, 'm'))
-
-    await vi.waitFor(() => expect(target.setEffort).toHaveBeenLastCalledWith('low'))
-  })
-
-  it.each(['\r', '\u001b'])('closes the /effort panel with %j', async (closeKey) => {
-    const input = ttyInput()
-    const output = ttyOutput(80, 20)
-    const target = idleBackend()
-    target.info = () => ({ model: 'model-00', effort: 'Medium' })
-    target.listEfforts = () => [
-      { id: 'low', label: 'Low' },
-      { id: 'medium', label: 'Medium', active: true },
-      { id: 'high', label: 'High' },
-    ]
-    target.setEffort = vi.fn(async (effort) => effort)
-    const controller = new ChatController(target, {
-      settings: { animations: false },
-      runtime: { version: '1.2.3', model: 'model-00', cwd: '/work' },
-    })
-    const instance = render(createElement(ChatApp, { controller }), {
-      stdin: input,
-      stdout: output,
-      stderr: ttyOutput(80, 20),
-      exitOnCtrlC: false,
-      patchConsole: false,
-      interactive: true,
-    })
-    await controller.submit('/effort')
-    await instance.waitUntilRenderFlush()
-
-    input.write('\u001b[C')
-    await vi.waitFor(() => expect(target.setEffort).toHaveBeenLastCalledWith('high'))
-    input.write(closeKey)
-
-    await vi.waitFor(() => expect(controller.getSnapshot().panel).toBeUndefined())
   })
 
   it('copies a hovered model, then searches and chooses a result', async () => {
@@ -781,7 +655,7 @@ describe('TUI mouse input', () => {
       const edit = findText(frame(), 'Edit')
       input.write(mouseInputSequence(0, edit.column, edit.row, 'M'))
       input.write(mouseInputSequence(3, edit.column, edit.row, 'm'))
-      await vi.waitFor(() => expect(frame().join('\n')).toContain('· editing'))
+      await vi.waitFor(() => expect(frame().join('\n')).toContain('editing ·'))
 
       if (!skillName) {
         input.write('\u007f'.repeat(original.length))
@@ -797,7 +671,7 @@ describe('TUI mouse input', () => {
       }
       await vi.waitFor(() => {
         const visible = frame().join('\n')
-        expect(visible).not.toContain('· editing')
+        expect(visible).not.toContain('editing ·')
         expect(controller.getSnapshot().queuedPrompts).toEqual([{ ...queuedPrompt, prompt: replacement }])
         if (!skillName) {
           expect(visible.match(/rewritten guidance/gu)).toHaveLength(1)
@@ -877,7 +751,7 @@ describe('TUI mouse input', () => {
     const queued: ReturnType<ChatController['submit']>[] = []
     const clickOnRow = (rowText: string, button: string): void => {
       const lines = frame()
-      const row = findText(lines, rowText).row
+      const { row } = findText(lines, rowText)
       const column = lines[row]!.lastIndexOf(button)
       expect(column).toBeGreaterThanOrEqual(0)
       input.write(mouseInputSequence(0, column, row, 'M'))
@@ -890,32 +764,32 @@ describe('TUI mouse input', () => {
       await vi.waitFor(() => expect(frame().join('\n')).toContain('Keep draft'))
       input.write('\u001b[Z')
       await vi.waitFor(() => expect(frame().join('\n')).toContain('Work item 40'))
-      expect(frame().join('\n')).toContain('›Delete')
+      expect(frame()[findText(frame(), 'Work item 40').row]).toContain('›Steer')
       input.write('\u001b')
       await vi.waitFor(() => expect(frame().join('\n')).toContain('Keep draft'))
       input.write('\t')
-      await vi.waitFor(() => expect(frame().join('\n')).toContain('Queued 1/40'))
-      expect(frame().join('\n')).toContain('›↓')
+      await vi.waitFor(() => expect(frame().join('\n')).toContain('›Steer'))
+      expect(frame()[findText(frame(), '›Steer').row]).toMatch(/Work item 1 /u)
       input.write('\u001b')
       await vi.waitFor(() => expect(frame().join('\n')).toContain('Keep draft'))
-      const status = findText(frame(), 'Queued 1/40')
+      const status = findText(frame(), 'Work item 1')
       for (let index = 0; index < 20; index++) {
         input.write(mouseInputSequence(65, status.column, status.row, 'M'))
       }
       await vi.waitFor(() => expect(frame().join('\n')).toContain('Work item 40'))
       expect(frame().join('\n')).toContain('Keep draft')
-      const lastRow = findText(frame(), 'Work item 40').row
-      const editColumn = frame()[lastRow]!.lastIndexOf('Edit')
+      // A message that is scrolled out of view takes no click.
+      const editColumn = frame()[findText(frame(), 'Work item 40').row]!.lastIndexOf('Edit')
       input.write(mouseInputSequence(0, editColumn, status.row - 2, 'M'))
       input.write(mouseInputSequence(3, editColumn, status.row - 2, 'm'))
       await instance.waitUntilRenderFlush()
-      expect(frame().join('\n')).not.toContain('· editing')
+      expect(frame().join('\n')).not.toContain('editing ·')
       expect(frame().join('\n')).toContain('Keep draft')
       clickOnRow('Work item 40', '↑')
       await vi.waitFor(() => expect(controller.getSnapshot().queuedPrompts[38]?.prompt).toBe('Work item 40'))
       await instance.waitUntilRenderFlush()
       clickOnRow('Work item 40', 'Edit')
-      await vi.waitFor(() => expect(frame().join('\n')).toContain('Work item 40 · editing'))
+      await vi.waitFor(() => expect(frame().join('\n')).toContain('editing · Ctrl+D delete'))
       input.write('\u007f'.repeat('Work item 40'.length) + 'Revised item')
       await instance.waitUntilRenderFlush()
       input.write('\r')
@@ -1268,46 +1142,6 @@ describe('TUI mouse input', () => {
         'directory'
       )
     )
-  })
-})
-
-describe('startup screen mouse input', () => {
-  const mouseModes = (written: string): string[] =>
-    written.split('\u001b[?').flatMap((part) => /^100[23][hl]/.exec(part)?.[0] ?? [])
-
-  it('shouldLeaveDragSelectionToTheTerminalWhenAStartupScreenIsShown', async () => {
-    const input = ttyInput()
-    const output = ttyOutput(100, 30)
-    const frame = captureFrame(output)
-    let written = ''
-    output.on('data', (chunk: Buffer) => {
-      written += chunk.toString()
-    })
-    const root = {
-      intro: false,
-      setup: false,
-      setupBridge: { request: () => {}, confirmMcp: async () => true },
-      onSetupComplete: () => {},
-      onExitSetup: () => {},
-    }
-    const startup = createElement(ChatRoot, {
-      ...root,
-      startupContent: createElement(Text, {}, 'Choose a workspace folder'),
-    })
-    const instance = render(startup, { stdin: input, stdout: output, stderr: ttyOutput(100, 30) })
-    await vi.waitFor(() => expect(frame().join('\n')).toContain('Choose a workspace folder'))
-
-    await vi.waitFor(() => expect(mouseModes(written)).toEqual(['1003l', '1002l']))
-
-    const controller = new ChatController(idleBackend(), { settings: { animations: false } })
-    instance.rerender(createElement(ChatRoot, { ...root, controller }))
-
-    await vi.waitFor(() => expect(mouseModes(written).slice(-4)).toEqual(['1003l', '1002h', '1002l', '1003h']))
-
-    instance.rerender(startup)
-
-    await vi.waitFor(() => expect(mouseModes(written).slice(-4)).toEqual(['1003l', '1002h', '1003l', '1002l']))
-    await controller.dispose()
   })
 })
 

@@ -1,11 +1,17 @@
-import { type ReactElement } from 'react'
-import { type DOMElement } from 'ink'
-import { type ChatModelPanel, type ChatPanelRow, type ChatPanelSlider } from '../chat/controller.js'
+import { type ReactElement, type ReactNode } from 'react'
+import { type DOMElement } from '#ink'
+import {
+  type ChatEffortPanel,
+  type ChatModelPanel,
+  type ChatPanelRow,
+  type ChatPanelSlider,
+} from '../chat/controller.js'
 import {
   awsProfileItems,
   sectionedPanelSidebarWidth,
   trailingWindowStart,
   type ModelPanelFocus,
+  sliderStops,
 } from '../interaction.js'
 import {
   PanelSearchHeader,
@@ -16,9 +22,11 @@ import {
   ProviderList,
 } from './shared.js'
 import { Box, Text, useTheme } from '../theme.js'
-import { useSpinner, mixHexColors } from '../animation.js'
+import { mixHexColors } from '../../terminal/colors.js'
 import stringWidth from 'string-width'
 import { PanelHelpFooter } from '../footer.js'
+import { EFFORT_VALUE, SPEED_VALUE, speedSlider } from '../chat/panel-state.js'
+import { SPEED_ROW } from './panel-keys.js'
 import { hash01 } from '../frog-drawing.js'
 
 export function ModelPicker({
@@ -33,7 +41,6 @@ export function ModelPicker({
   filter,
   focus,
   profileSelected = 0,
-  animate,
   pressedFilter,
   hoveredFilter,
   pressedRow,
@@ -49,22 +56,11 @@ export function ModelPicker({
   filter: string
   focus: ModelPanelFocus
   profileSelected?: number
-  animate: boolean
   pressedFilter?: string
   hoveredFilter?: string
   onFilterElement?: (id: string, element: DOMElement | null) => void
   onSearchElement?: (element: DOMElement | null) => void
 }): ReactElement {
-  const { accent } = useTheme()
-  const spinner = useSpinner(panel.loading === true, animate)
-  if (panel.loading) {
-    return (
-      <Box flexGrow={1} height={height} alignItems="center" justifyContent="center">
-        <Text color={accent}>{spinner} </Text>
-        <Text dimColor>Loading models</Text>
-      </Box>
-    )
-  }
   const filters = panel.filters ?? []
   const profiles = awsProfileItems(panel, filter)
   const sidebarWidth = profiles.length
@@ -79,8 +75,11 @@ export function ModelPicker({
     capacity,
     filters.length
   )
-  const profileCapacity = Math.max(1, capacity - 1)
-  const profileStart = trailingWindowStart(profileSelected, profileCapacity, profiles.length)
+  const [profileToggle, ...profileOptions] = profiles
+  // The heading and the closed box take a row each.
+  const profileCapacity = Math.max(1, capacity - 2)
+  const profileStart = trailingWindowStart(profileSelected, profileCapacity, profileOptions.length)
+  const profilesFocused = focus === 'profiles'
   const emptyMessage = query.trim()
     ? 'No matching models'
     : filter === 'all' || filter === 'current'
@@ -90,8 +89,8 @@ export function ModelPicker({
     <Box flexGrow={1} height={height} overflow="hidden">
       {profiles.length ? (
         <PanelSection
-          header={<Text dimColor>Providers</Text>}
-          focused={focus === 'providers' || focus === 'profiles'}
+          header={<AreaTitle focused={focus === 'providers'}>Providers</AreaTitle>}
+          focused={focus === 'providers' || profilesFocused}
           width={sidebarWidth}
           height={height}
         >
@@ -111,13 +110,17 @@ export function ModelPicker({
               />
             </Box>
             <Box width={profileWidth} flexShrink={0} flexDirection="column">
-              <Text dimColor wrap="truncate-end">
+              <AreaTitle focused={profilesFocused}>
                 AWS profile
-              </Text>
+                {profileOptions.length > profileCapacity ? ` ${profileSelected + 1}/${profileOptions.length}` : ''}
+              </AreaTitle>
               <ProviderList
-                items={profiles.slice(profileStart, profileStart + profileCapacity)}
-                selected={profiles[profileSelected]?.id ?? 'aws-profile:toggle'}
-                focused={focus === 'profiles'}
+                items={[
+                  ...(profileToggle && (capacity > 2 || !profileOptions.length) ? [profileToggle] : []),
+                  ...profileOptions.slice(profileStart, profileStart + profileCapacity),
+                ]}
+                selected={profilesFocused ? ((profileOptions[profileSelected] ?? profileToggle)?.id ?? '') : ''}
+                focused={profilesFocused}
                 width={profileWidth}
                 {...(pressedFilter ? { pressed: pressedFilter } : {})}
                 {...(hoveredFilter ? { hovered: hoveredFilter } : {})}
@@ -171,96 +174,68 @@ export function ModelPicker({
   )
 }
 
+function AreaTitle({ focused, children }: { focused: boolean; children: ReactNode }): ReactElement {
+  const { accent } = useTheme()
+  return (
+    <Text {...(focused ? { color: accent } : { dimColor: true })} bold={focused} wrap="truncate-end">
+      {children}
+    </Text>
+  )
+}
+
 export function EffortSlider({
   slider,
   width,
   compact,
   focused = false,
   onElement,
-  showStops = false,
-  paintBackground = true,
 }: {
   slider: ChatPanelSlider
   width: number
   compact: boolean
   focused?: boolean
   onElement?: (element: DOMElement | null) => void
-  showStops?: boolean
-  paintBackground?: boolean
 }): ReactElement {
-  const { accent, selection } = useTheme()
-  const highlightFocus = !paintBackground && focused && !slider.disabled
+  const { accent } = useTheme()
   const activeIndex = Math.max(
     0,
     slider.options.findIndex((option) => option.active)
   )
-  const activeOption = slider.options[activeIndex]
-  const positions = slider.options.map((_, index) =>
-    slider.options.length <= 1 ? 0 : Math.round((index / (slider.options.length - 1)) * (width - 1))
-  )
-  const thumbCenter = positions[activeIndex] ?? 0
-  const thumbStart = Math.max(0, Math.min(width - 3, thumbCenter - 1))
-  const track = Array.from({ length: width }, () => '─')
-  if (showStops) {
-    for (const position of positions) track[position] = '┬'
-  }
+  const stops = sliderStops(slider.options, width)
+  const thumbStart = Math.max(0, Math.min(width - 3, (stops[activeIndex]?.position ?? 0) - 1))
+  const [first, last] = [stops[0]?.position ?? 0, stops.at(-1)?.position ?? 0]
+  const track = Array.from({ length: width }, (_, column): string => (column >= first && column <= last ? '─' : ' '))
+  for (const { position } of stops) track[position] = '┬'
   track.fill('█', thumbStart, thumbStart + 3)
-  const ticks = Array.from({ length: width }, () => ' ')
-  for (const position of positions) {
-    ticks[position] = '│'
-  }
+  const labels = slider.options.flatMap((option, index) => {
+    const { start, width: columns } = stops[index]!
+    return columns > 0 ? [{ ...option, start, end: start + columns, active: index === activeIndex }] : []
+  })
   return (
     <Box marginTop={compact ? 0 : 1} flexDirection="column" alignItems="center">
-      {!showStops ? (
-        <Box>
-          <Text {...(highlightFocus ? { color: accent, bold: true } : { dimColor: true })}>{slider.label} </Text>
-          <Text {...(slider.disabled ? { dimColor: true } : { color: accent })} bold={slider.disabled !== true}>
-            {activeOption?.label ?? 'Unavailable'}
-          </Text>
-        </Box>
-      ) : null}
-      <Box
-        ref={onElement}
-        width={width}
-        backgroundColor={paintBackground && !showStops && focused ? selection : undefined}
-        flexDirection="column"
-      >
-        <Text {...(slider.disabled ? { dimColor: true } : { color: accent })} bold={highlightFocus}>
+      <Box ref={onElement} width={width} flexDirection="column">
+        <Text {...(slider.disabled ? { dimColor: true } : { color: accent })} bold={focused && !slider.disabled}>
           {track.join('')}
         </Text>
-        {showStops ? (
-          <Box width={width} height={1}>
-            {slider.options.map((option, index) => {
-              // Label cells follow sliderOptionAtMouse's rounding, including ties.
-              const intervals = Math.max(1, slider.options.length - 1)
-              const span = Math.max(1, width - 1)
-              const start = index === 0 ? 0 : Math.min(width, Math.ceil(((index - 0.5) * span) / intervals))
-              const end =
-                index === slider.options.length - 1
-                  ? width
-                  : Math.min(width, Math.ceil(((index + 0.5) * span) / intervals))
-              return (
-                <Box
-                  key={option.id}
-                  width={Math.max(0, end - start)}
-                  flexShrink={0}
-                  justifyContent={index === 0 ? 'flex-start' : index === positions.length - 1 ? 'flex-end' : 'center'}
-                  overflow="hidden"
-                >
-                  <Text
-                    {...(index === activeIndex ? { color: accent } : {})}
-                    dimColor={index !== activeIndex}
-                    wrap="truncate-end"
-                  >
-                    {option.label}
-                  </Text>
-                </Box>
-              )
-            })}
-          </Box>
-        ) : !compact ? (
-          <Text dimColor>{ticks.join('')}</Text>
-        ) : null}
+        <Box width={width} height={1}>
+          {labels.map(({ id, label, start, end, active }, index) => (
+            <Box
+              key={id}
+              marginLeft={start - (labels[index - 1]?.end ?? 0)}
+              width={end - start}
+              flexShrink={0}
+              overflow="hidden"
+            >
+              <Text
+                {...(active && !slider.disabled ? { color: accent } : {})}
+                dimColor={!active || slider.disabled === true}
+                wrap="truncate-end"
+              >
+                {label}
+              </Text>
+            </Box>
+          ))}
+        </Box>
       </Box>
     </Box>
   )
@@ -325,29 +300,33 @@ function ModelRows({
 }
 
 export function EffortPanel({
-  slider,
-  body,
+  panel,
+  row,
   width,
   height,
   energyFrame,
   onElement,
   onSliderElement,
 }: {
-  slider: ChatPanelSlider
-  body?: string
+  panel: ChatEffortPanel
+  row: number
   width: number
   height: number
   energyFrame: number
   onElement?: (element: DOMElement | null) => void
-  onSliderElement?: (element: DOMElement | null) => void
+  onSliderElement?: (key: string, element: DOMElement | null) => void
 }): ReactElement {
-  const theme = useTheme()
-  const [modelName = '', modelId = ''] = body?.split('\n') ?? []
+  const { slider, ultrafast } = panel
+  const [modelName = '', modelId = ''] = panel.body?.split('\n') ?? []
   const contentWidth = Math.max(1, width)
   const model = modelName || modelId
   const showModel = model && stringWidth(`Reasoning effort · ${model}`) <= contentWidth
-  const sliderWidth = Math.min(contentWidth, 60)
   const energized = isMaxEffort(slider)
+  const hasSpeed = ultrafast !== undefined
+  const onSpeed = hasSpeed && row === SPEED_ROW
+  const gap = hasSpeed && height < 9 ? 0 : 1
+  // Without room for both sliders, the one that the keys change is drawn.
+  const single = height < 7
   return (
     <Box
       ref={onElement}
@@ -360,25 +339,50 @@ export function EffortPanel({
       overflow="hidden"
     >
       {energized ? <EffortEnergyField width={contentWidth} height={height} frame={energyFrame} /> : null}
-      <Box width={contentWidth} justifyContent="center">
-        <Text wrap="truncate-end">
-          <Text bold color={theme.accent}>
+      {single && onSpeed ? null : (
+        <Box flexDirection="column" alignItems="center" flexShrink={0}>
+          <SliderTitle focused={!onSpeed} {...(showModel ? { note: model } : {})}>
             Reasoning effort
-          </Text>
-          {showModel ? <Text dimColor> · {model}</Text> : null}
-        </Text>
-      </Box>
-      <EffortSlider
-        slider={slider}
-        width={sliderWidth}
-        compact={false}
-        showStops
-        {...(onSliderElement ? { onElement: onSliderElement } : {})}
-      />
-      <Box marginTop={1} width={contentWidth}>
+          </SliderTitle>
+          <EffortSlider
+            slider={slider}
+            width={Math.min(contentWidth, 60)}
+            compact={hasSpeed}
+            focused={!onSpeed}
+            onElement={(element) => onSliderElement?.(EFFORT_VALUE, element)}
+          />
+        </Box>
+      )}
+      {!hasSpeed || (single && !onSpeed) ? null : (
+        <Box marginTop={single ? 0 : gap} flexDirection="column" alignItems="center" flexShrink={0}>
+          <SliderTitle focused={onSpeed} note="Ultrafast costs up to 6x">
+            Speed
+          </SliderTitle>
+          <EffortSlider
+            slider={speedSlider(ultrafast)}
+            width={Math.min(contentWidth, 26)}
+            compact
+            focused={onSpeed}
+            onElement={(element) => onSliderElement?.(SPEED_VALUE, element)}
+          />
+        </Box>
+      )}
+      <Box marginTop={gap} width={contentWidth} flexShrink={0}>
         <PanelHelpFooter width={contentWidth} centered />
       </Box>
     </Box>
+  )
+}
+
+function SliderTitle({ focused, note, children }: { focused: boolean; note?: string; children: string }): ReactElement {
+  const { accent } = useTheme()
+  return (
+    <Text wrap="truncate-end">
+      <Text bold={focused} {...(focused ? { color: accent } : {})}>
+        {children}
+      </Text>
+      {note ? <Text dimColor> · {note}</Text> : null}
+    </Text>
   )
 }
 

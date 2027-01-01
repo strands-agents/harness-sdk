@@ -1,4 +1,3 @@
-import { isAuthorized } from '@cedar-policy/cedar-wasm/nodejs'
 import type { HarnessAgentConfig } from '@strands-agents/harness'
 import { Message, type ContentBlockData, type JSONValue, type MessageData } from '@strands-agents/sdk'
 import { spawn, type ChildProcess } from 'node:child_process'
@@ -12,10 +11,13 @@ import { fileURLToPath, URL } from 'node:url'
 import type { SetupChange } from '../agent/configuration.js'
 import { extensionPolicies, type AgentExtension, type AgentExtensionHost } from '../agent/extension.js'
 import { createDiffPreview } from '../agent/file-changes.js'
+import { InputKeptError } from '../agent/messaging.js'
 import { canonicalPath, permissionRuleDecision } from '../agent/permission-rules.js'
 import {
   DEFAULT_CEDAR_POLICIES,
+  isConfigurationDraft,
   pathIsWithinWorkspace,
+  policiesAllow,
   requestToolPermission,
   savePermissionDecision,
   ToolPermissionBroker,
@@ -26,11 +28,14 @@ import type {
   ChatContextUsage,
   ChatConversation,
   ChatEvent,
+  ChatContextWindow,
   ChatPermissionMode,
   ChatRunResult,
 } from '../agent/types.js'
+import { APPEARANCE_SCHEMA, appearanceUnavailable, type AppearanceHandler } from '../config/settings.js'
 import { CliConfigStore } from '../config/store.js'
 import type { DevStateManager } from '../dev/runtime.js'
+import { MODEL_CREDENTIAL_FAILURE } from '../model/credential-failure.js'
 import { discoverProviderModels } from '../model/discovery.js'
 import {
   effortDisplayLabel,
@@ -42,8 +47,10 @@ import {
   type EffortInput,
 } from '../model/selection.js'
 import { terminateProcessTree } from '../terminal/process-tree.js'
-import { errorMessage, sanitizeTerminalText } from '../terminal/text.js'
+import { errorMessage, lastOutput, sanitizeTerminalText } from '../terminal/text.js'
+import { isRecord } from '../values.js'
 import { prepareArchiveDependencies } from './archive.js'
+import { withMedia } from './conversation-copy.js'
 import type { ImportedAgentProject } from './import.js'
 import { preparePythonRuntime } from './python-runtime.js'
 
@@ -59,6 +66,7 @@ interface PythonState {
   reconstructable: boolean
   description: string
   model: string
+  contextWindowInfo?: ChatContextWindow
   modelSpecifier?: string
   thinking: Exclude<EffortInput, undefined>
   sourceSelection?: ChatConversation['sourceSelection']
@@ -66,13 +74,21 @@ interface PythonState {
   sessionDirectory: string
   session?: ChatConversation['session']
   messages: MessageData[]
+  /** The snapshot of the conversation as JSON, unless the agent holds something that cannot be sent. */
+  conversation?: string
+  /** The media in it, as JSON where the chat did not have it yet. */
+  media: Record<string, string | null>
   tools: { name: string; description: string }[]
   skills: SkillInfo[]
   privatePaths: string[] | null
   turnedOffState?: DevStateManager[]
+  /** What to tell the user about each MCP server that did not start. */
+  missingServers: string[]
 }
 
 type WorkerMessage =
+  /** An MCP server starts, and can take this long. */
+  | { type: 'starting'; seconds: number }
   | { type: 'ready'; state: PythonState }
   | { type: 'event'; event: ChatEvent }
   | {
@@ -82,9 +98,19 @@ type WorkerMessage =
       input: Record<string, JSONValue>
       before?: string
       pathInWorkspace: boolean
+      /** Why an intervention asks. The user answers it in every mode. */
+      reason?: string
+      /** The user approved this same call for an intervention. */
+      approved?: boolean
     }
+  /** The agent that asked has ended. */
+  | { type: 'withdraw'; id: string }
   | { type: 'result'; result: ChatRunResult; state: PythonState; reload?: boolean }
-  | { type: 'error'; message: string }
+  /** With a `state` if the agent keeps the input and the finished work of the turn. */
+  | { type: 'error'; message: string; state?: PythonState }
+
+/** The whole answer so far, or how it ended. */
+type QuickAnswer = { type: 'quickAnswer'; id: string; text?: string; done?: true; error?: string }
 
 type ToolMessage = { type: 'tool'; id: string; name: string; input: JSONValue }
 
@@ -95,7 +121,12 @@ export interface PythonOptions {
   restoreSession?: { identity: NonNullable<ChatConversation['session']>; preserve: boolean }
   overrides?: Partial<HarnessAgentConfig>
   assignments?: readonly string[]
-  configFlags?: { session?: string | undefined; memory?: string | undefined; sessionId?: string | undefined }
+  configFlags?: {
+    session?: string | undefined
+    memory?: string | undefined
+    sessionId?: string | undefined
+    continueSession?: boolean
+  }
   interactive?: boolean
   sessionId?: string
   sessionDir?: string
@@ -110,8 +141,13 @@ export interface PythonOptions {
 export class PythonBackend implements ChatBackend {
   readonly id = 'python'
   readonly protocol = 'strands'
+  /** Changes the look of the chat for the agent; the chat that shows this backend sets it. */
+  onAppearance: AppearanceHandler = appearanceUnavailable
+  onStop: ChatBackend['onStop']
   private _state!: PythonState
   private readonly _messages: WorkerMessage[] = []
+  /** The media of the last conversation, as JSON. */
+  private _media: ReadonlyMap<string, string> = new Map()
   private readonly _permissions = new ToolPermissionBroker()
   private readonly _commands: Writable
   private _wake: (() => void) | undefined
@@ -119,8 +155,16 @@ export class PythonBackend implements ChatBackend {
   private _running = false
   private _reloadRequested = false
   private _disposed = false
+  /** What the agent printed since it last began or ended some work. Older output does not tell why it stopped. */
   private _diagnostics = ''
+  private _loadingTimeout: NodeJS.Timeout | undefined
   private _cancelTimeout: NodeJS.Timeout | undefined
+  private readonly _quickAnswers = new Map<
+    string,
+    { onText(text: string): void; resolve(text: string): void; reject(error: Error): void }
+  >()
+  /** The open questions of the worker, each of which stands for the agent that asks. */
+  private readonly _questions = new Map<string, object>()
 
   private constructor(
     private readonly _child: ChildProcess,
@@ -143,7 +187,9 @@ export class PythonBackend implements ChatBackend {
           !message ||
           typeof message !== 'object' ||
           !('type' in message) ||
-          !['ready', 'event', 'authorize', 'result', 'error', 'tool'].includes(String(message.type))
+          !['starting', 'ready', 'event', 'authorize', 'withdraw', 'result', 'error', 'tool', 'quickAnswer'].includes(
+            String(message.type)
+          )
         ) {
           throw new Error('Unexpected Python message')
         }
@@ -151,7 +197,27 @@ export class PythonBackend implements ChatBackend {
           void this._callTool(message as ToolMessage)
           return
         }
-        this._messages.push(message as WorkerMessage)
+        if (message.type === 'quickAnswer') {
+          this._takeQuickAnswer(message as QuickAnswer)
+          return
+        }
+        const received = message as WorkerMessage
+        if (received.type === 'authorize') {
+          void this._answer(received)
+          return
+        }
+        if (received.type === 'starting') {
+          if (this._loadingTimeout) this._limitLoading(received.seconds)
+          return
+        }
+        if (received.type === 'withdraw') {
+          const question = this._questions.get(received.id)
+          if (question) this._permissions.cancelAll(question)
+          return
+        }
+        if ('state' in received && received.state) this._keepMedia(received.state.media)
+        if (received.type !== 'event') this._diagnostics = ''
+        this._messages.push(received)
         this._wake?.()
       } catch {
         this._fail(new Error('The Python agent returned an invalid message.'))
@@ -159,12 +225,11 @@ export class PythonBackend implements ChatBackend {
     })
     _child.on('error', (error) => this._fail(error))
     _child.on('close', (code, signal) => {
-      this._fail(
-        new Error(`Python agent exited (${signal ?? code}). ${sanitizeTerminalText(this._diagnostics).trim()}`)
-      )
+      this._fail(new Error(`Python agent exited (${signal ?? code}). ${lastOutput(this._diagnostics)}`))
       input.close()
     })
-    this._commands.on('error', (error) => this._fail(error))
+    // An agent that exits breaks this pipe first. Its close event follows and tells why.
+    this._commands.on('error', (error) => setTimeout(() => this._fail(error), 1_000).unref())
   }
 
   static async open(
@@ -209,16 +274,28 @@ export class PythonBackend implements ChatBackend {
     )
     const cancel = (): void => backend._fail(new Error('Python agent loading cancelled.'))
     signal?.addEventListener('abort', cancel, { once: true })
-    const timeout = setTimeout(() => backend._fail(new Error('Python agent loading timed out.')), 60_000)
+    // The servers start one after another, each within its own limit.
+    let serverSeconds = 0
+    for (const server of Object.values(options.mcpServers ?? {})) {
+      if (isRecord(server)) serverSeconds += Number(server.startup_timeout ?? 0)
+    }
+    backend._limitLoading(serverSeconds)
     try {
       signal?.throwIfAborted()
-      await backend._request({ type: 'init', ...options, ...(extension ? { extension: extension.extension } : {}) })
+      await backend._request({
+        type: 'init',
+        ...options,
+        appearanceSchema: APPEARANCE_SCHEMA,
+        credentialFailure: MODEL_CREDENTIAL_FAILURE.source,
+        ...(extension ? { extension: extension.extension } : {}),
+      })
       return backend
     } catch (error) {
       await backend.dispose()
       throw error
     } finally {
-      clearTimeout(timeout)
+      clearTimeout(backend._loadingTimeout)
+      backend._loadingTimeout = undefined
       signal?.removeEventListener('abort', cancel)
     }
   }
@@ -247,6 +324,9 @@ export class PythonBackend implements ChatBackend {
   get privatePaths(): readonly string[] | null {
     return this._state.privatePaths
   }
+  get missingServers(): readonly string[] {
+    return this._state.missingServers
+  }
   get turnedOffState(): readonly DevStateManager[] {
     return this._state.turnedOffState ?? []
   }
@@ -264,6 +344,7 @@ export class PythonBackend implements ChatBackend {
   async *stream(prompt: string | ContentBlockData[]): AsyncGenerator<ChatEvent, ChatRunResult, undefined> {
     if (this._running) throw new Error('The Python agent is busy.')
     this._running = true
+    this._diagnostics = ''
     let completed = false
     try {
       this._send({ type: 'prompt', prompt })
@@ -272,7 +353,10 @@ export class PythonBackend implements ChatBackend {
         if (message.type === 'error') {
           completed = true
           this._reloadRequested = false
-          throw new Error(sanitizeTerminalText(message.message))
+          const text = sanitizeTerminalText(message.message)
+          if (!message.state) throw new Error(text)
+          this._state = message.state
+          throw new InputKeptError([], text)
         }
         if (message.type === 'result') {
           this._state = message.state
@@ -280,10 +364,7 @@ export class PythonBackend implements ChatBackend {
           completed = true
           return message.result
         }
-        if (message.type === 'authorize') {
-          const approved = await this._authorize(message)
-          this._send({ type: 'permission', requestId: message.id, approved })
-        } else if (message.type === 'event') {
+        if (message.type === 'event' && !(this._cancelTimeout && message.event.type === 'permission')) {
           yield message.event
         }
       }
@@ -333,6 +414,10 @@ export class PythonBackend implements ChatBackend {
         ]
   }
 
+  contextWindowInfo(): ChatContextWindow | undefined {
+    return this._state.contextWindowInfo
+  }
+
   modelChangeMode(): 'restart' {
     return 'restart'
   }
@@ -355,8 +440,26 @@ export class PythonBackend implements ChatBackend {
     return effortDisplayLabel(this._state.thinking)
   }
 
+  get stopped(): boolean {
+    return this._failure !== undefined
+  }
+
   async clear(): Promise<void> {
+    if (this._failure) return this._clearStopped(this._failure)
     await this._request({ type: 'reset', clear: true, sessionId: randomUUID() })
+  }
+
+  /** An agent that has stopped cannot start over, so this has it replaced by one that starts empty. */
+  private _clearStopped(failure: Error): void {
+    const { session } = this._state
+    const id = randomUUID()
+    this._state = {
+      ...this._state,
+      messages: [],
+      conversation: JSON.stringify({ ...this._savedConversation(failure), data: {} }),
+      ...(session ? { sessionId: id, session: { ...session, sessionId: id } } : {}),
+    }
+    this._reloadRequested = true
   }
 
   async compact(): Promise<ChatContextUsage | undefined> {
@@ -400,8 +503,23 @@ export class PythonBackend implements ChatBackend {
   }
 
   async captureConversation(): Promise<ChatConversation['snapshot']> {
+    if (this._failure) return this._savedConversation(this._failure)
     const result = await this._request({ type: 'conversation' })
     return JSON.parse(result.finalText!, decodeBytes) as ChatConversation['snapshot']
+  }
+
+  /** The conversation as it was when the agent last answered. */
+  private _savedConversation(failure: Error): ChatConversation['snapshot'] {
+    if (!this._state.conversation) throw failure
+    const copy = JSON.parse(this._state.conversation) as ChatConversation['snapshot']
+    return withMedia(copy, (id) => {
+      const block = this._media.get(id)
+      return block ? (JSON.parse(block, decodeBytes) as object) : undefined
+    })
+  }
+
+  private _keepMedia(media: PythonState['media']): void {
+    this._media = new Map(Object.entries(media).map(([id, block]) => [id, block ?? this._media.get(id) ?? '']))
   }
 
   sourceSelection(): ChatConversation['sourceSelection'] {
@@ -413,6 +531,8 @@ export class PythonBackend implements ChatBackend {
   }
 
   async restoreConversation(conversation: ChatConversation): Promise<void> {
+    // Empty after /clear. Loading it would also empty the session of an agent that has its own session manager.
+    if (Object.keys(conversation.snapshot.data).length === 0) return
     await this._request({
       type: 'conversation',
       snapshot: conversation.snapshot,
@@ -458,7 +578,7 @@ export class PythonBackend implements ChatBackend {
       this._send({ type: 'cancel' })
       if (this._running && !this._cancelTimeout) {
         this._cancelTimeout = setTimeout(() => {
-          this._fail(new Error('The Python agent did not stop after cancellation. Reload it to continue.'))
+          this._fail(new Error('The Python agent did not stop after cancellation.'))
           void this.dispose()
         }, 3_000)
       }
@@ -486,30 +606,28 @@ export class PythonBackend implements ChatBackend {
     this._fail(new Error('Python agent closed.'))
   }
 
+  /** Answers at once, because a background agent also asks while no turn reads the messages. */
+  private async _answer(message: Extract<WorkerMessage, { type: 'authorize' }>): Promise<void> {
+    this._questions.set(message.id, message)
+    const answer = await this._authorize(message).then(
+      (approved) => ({ approved }),
+      (error: unknown) => ({ approved: false, error: errorMessage(error) })
+    )
+    this._questions.delete(message.id)
+    if (!this._failure) this._send({ type: 'permission', requestId: message.id, ...answer })
+  }
+
   private async _authorize(message: Extract<WorkerMessage, { type: 'authorize' }>): Promise<boolean> {
+    if (this._cancelTimeout) return false
     const configured = this._config.snapshot().permissions
     const workspace = canonicalPath(this.cwd)
     const saved = permissionRuleDecision(message.name, message.input, configured, workspace)
     if (saved === 'deny') return false
-    if (configured.mode === 'bypassPermissions' || saved === 'allow') return true
-    const authorization = isAuthorized({
-      principal: { type: 'User', id: 'anonymous' },
-      action: { type: 'Action', id: message.name },
-      resource: { type: 'Resource', id: 'agent' },
-      entities: [],
-      context: {
-        input: message.input,
-        session: {
-          path_in_workspace:
-            message.pathInWorkspace && message.name === 'read' && pathIsWithinWorkspace(message.input.path, this.cwd),
-        },
-      },
-      policies: {
-        staticPolicies: DEFAULT_CEDAR_POLICIES + (this._extension ? extensionPolicies(this._extension.extension) : ''),
-      },
-    })
-    if (authorization.type === 'failure') throw new Error('Cedar permission evaluation failed.')
-    if (authorization.response.decision === 'allow') return true
+    if (message.reason === undefined) {
+      if (message.approved || configured.mode === 'bypassPermissions' || saved === 'allow') return true
+      if (isConfigurationDraft(message.name, message.input)) return true
+      if (this._policiesAllow(message)) return true
+    }
     const path = message.input.path
     const replacement = message.input.new_str
     const after =
@@ -522,21 +640,61 @@ export class PythonBackend implements ChatBackend {
       typeof path === 'string' && typeof after === 'string' && message.before !== undefined
         ? createDiffPreview(path, message.before, after)
         : undefined
-    const decision = await requestToolPermission(this._permissions, message.name, message.input, workspace, diff)
+    const decision = await requestToolPermission(this._permissions, message.name, message.input, workspace, {
+      agent: message,
+      ...(diff ? { diff } : {}),
+      ...(message.reason !== undefined ? { reason: message.reason } : {}),
+    })
     await savePermissionDecision(this._config, decision)
     return decision.type === 'allow-once' || decision.type === 'allow-always'
+  }
+
+  private _policiesAllow({ name, input, pathInWorkspace }: Extract<WorkerMessage, { type: 'authorize' }>): boolean {
+    const policies = DEFAULT_CEDAR_POLICIES + (this._extension ? extensionPolicies(this._extension.extension) : '')
+    const readsWorkspace = name === 'read' && pathInWorkspace && pathIsWithinWorkspace(input.path, this.cwd)
+    return policiesAllow(policies, name, input, readsWorkspace)
+  }
+
+  async answerQuickQuestion(prompt: string, signal: AbortSignal, onText: (text: string) => void): Promise<string> {
+    signal.throwIfAborted()
+    const id = randomUUID()
+    const cancel = (): void => {
+      if (!this._failure) this._send({ type: 'cancelQuickQuestion', id })
+    }
+    signal.addEventListener('abort', cancel, { once: true })
+    try {
+      return await new Promise<string>((resolve, reject) => {
+        this._quickAnswers.set(id, { onText, resolve, reject })
+        this._send({ type: 'quickQuestion', id, prompt })
+      })
+    } finally {
+      this._quickAnswers.delete(id)
+      signal.removeEventListener('abort', cancel)
+    }
+  }
+
+  private _takeQuickAnswer({ id, text = '', done, error }: QuickAnswer): void {
+    const waiting = this._quickAnswers.get(id)
+    if (error !== undefined) waiting?.reject(new Error(sanitizeTerminalText(error)))
+    else if (done) waiting?.resolve(sanitizeTerminalText(text))
+    else waiting?.onText(sanitizeTerminalText(text))
   }
 
   private async _callTool({ id, name, input }: ToolMessage): Promise<void> {
     let reply: { ok: boolean; text: string }
     try {
-      if (!this._extension) throw new Error(`This agent has no host tool named ${name}.`)
-      reply = { ok: true, text: await this._extension.call(name, input) }
+      reply = { ok: true, text: await this._hostTool(name, input) }
     } catch (error) {
       reply = { ok: false, text: errorMessage(error) }
     }
     if (this._failure) return
     this._send({ type: 'toolResult', id, ...reply })
+  }
+
+  private async _hostTool(name: string, input: JSONValue): Promise<string> {
+    if (name === 'strands_config') return this.onAppearance(input)
+    if (!this._extension) throw new Error(`This agent has no host tool named ${name}.`)
+    return this._extension.call(name, input)
   }
 
   private async _request(command: object): Promise<ChatRunResult> {
@@ -565,9 +723,21 @@ export class PythonBackend implements ChatBackend {
     )
   }
 
+  private _limitLoading(serverSeconds: number): void {
+    clearTimeout(this._loadingTimeout)
+    this._loadingTimeout = setTimeout(
+      () => this._fail(new Error('Python agent loading timed out.')),
+      60_000 + serverSeconds * 1000
+    )
+  }
+
   private _fail(error: Error): void {
-    this._failure ??= error
+    if (!this._failure) {
+      this._failure = error
+      if (!this._disposed) this.onStop?.(error)
+    }
     this._permissions.cancelAll()
+    for (const { reject } of this._quickAnswers.values()) reject(this._failure)
     this._wake?.()
   }
 

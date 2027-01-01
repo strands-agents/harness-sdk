@@ -67,14 +67,16 @@ describe('strands CLI e2e', () => {
         args: [
           resolve('scripts/test-voice.mjs'),
           resolve('test/fixtures/voice-sidecar-live.py'),
-          '--provider',
-          'bedrock',
+          ...['--provider', 'bedrock', '--model', 'amazon.nova-2-5-sonic', '--voice', 'tiffany'],
+          ...['--endpointing-sensitivity', 'LOW'],
         ],
         cwd,
         env: { STRANDS_TEST_VOICE_DIRECTORY: cwd },
         startTimeoutMs: 120_000,
         stopTimeoutMs: 10_000,
       })
+      // The sidecar plays generated audio, so this computer needs no microphone or speaker.
+      vi.spyOn(voice, 'checkReadiness').mockResolvedValue({})
       voice.onSupervisorRequest((request) => requests.push(request))
       voice.subscribe(() => {
         const { status } = voice.getSnapshot()

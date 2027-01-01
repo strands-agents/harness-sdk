@@ -4,10 +4,19 @@ export interface LocalCommandSpec {
   description: string
   details?: string
   replacement?: string
+  /** Where the cursor goes in the replacement; at its end by default. */
+  cursor?: number
 }
 
 export const LOCAL_COMMANDS: readonly LocalCommandSpec[] = [
   { name: 'help', usage: '/help', description: 'Browse controls, commands, and the current agent’s tools' },
+  { name: 'docs', usage: '/docs', description: 'Open the harness docs in your browser' },
+  {
+    name: 'qq',
+    usage: '/qq <question>',
+    description: 'Ask a quick question while the agent works',
+    replacement: '/qq ',
+  },
   { name: 'context', usage: '/context', description: 'Show context usage' },
   { name: 'compact', usage: '/compact', description: 'Summarize older conversation context' },
   { name: 'clear', usage: '/clear', description: 'Start a fresh conversation' },
@@ -28,7 +37,7 @@ export const LOCAL_COMMANDS: readonly LocalCommandSpec[] = [
   },
   { name: 'tools', usage: '/tools', description: 'Choose the built-in tools the agent has' },
   { name: 'skills', usage: '/skills', description: 'Browse and run available skills' },
-  { name: 'file', usage: '/file [clear|<path>...]', description: 'Attach files to your next message' },
+  { name: 'file', usage: '/file [<path>...]', description: 'Attach files to your next message' },
   { name: 'mcp', usage: '/mcp', description: 'Show configured MCP servers and connection state' },
   { name: 'permissions', usage: '/permissions [default|bypass]', description: 'Configure tool approvals' },
   { name: 'voice', usage: '/voice [on|off|status]', description: 'Open the bidirectional voice supervisor' },
@@ -61,7 +70,7 @@ export function commandAssistance(
   additionalCommands: readonly LocalCommandSpec[] = [],
   leadingCommands: readonly LocalCommandSpec[] = []
 ): CommandAssistance | undefined {
-  const match = input.match(/^\/([^\s]*)(?:\s([\s\S]*))?$/)
+  const match = input.match(/^\/([^\s/]*)(?:\s([\s\S]*))?$/)
   if (!match) {
     return undefined
   }
@@ -92,11 +101,57 @@ export function commandAssistance(
   }
 }
 
+/** A path such as `/etc/hosts` or an amount such as `$5` begins a message. It is not the name of a command or skill. */
+const PATH_OR_AMOUNT = /^(?:\/\S*\/|\$\d[\d.,]*[a-z]?(?![a-z\d]|-[a-z]))/i
+
+/** A name in a message that runs something, and its place in the text. */
+export interface CommandToken {
+  readonly token: string
+  readonly start: number
+  readonly end: number
+}
+
+/** A code block, also one that is still open, or code within a line. */
+const CODE = /^[ \t]*(```|~~~)[^`\n]*$[^]*?(?:^[ \t]*\1|(?![^]))|(?<!`)(`+)(?!`)[^\n]*?(?<!`)\2(?!`)/gm
+
+/** The text with its code blanked out, at the same length. */
+export function maskCode(text: string): string {
+  return text.replace(CODE, (code) => '`'.repeat(code.length))
+}
+
+/** Every `/name` and `$name` of a skill in the text. A path, code, or a slash inside a word names none. */
+export function skillTokens(text: string, isSkill: (token: string) => boolean): CommandToken[] {
+  return [...maskCode(text).matchAll(/(?<![^\s(])[/$]\S+/g)].flatMap(({ 0: word, index: start }) => {
+    const token = [word, word.replace(/[.,;:!?…'"’”)\]}]+$/u, '')].find(
+      (name) => !PATH_OR_AMOUNT.test(name) && isSkill(name)
+    )
+    return token ? [{ token, start, end: start + token.length }] : []
+  })
+}
+
+export function isCommand(input: string): boolean {
+  const text = input.trimStart()
+  return /^[!/$]/.test(text) && !PATH_OR_AMOUNT.test(text)
+}
+
+/** Whether attached files go with the text: they do with a message and a skill, not with another command. */
+export function takesFiles(input: string): boolean {
+  if (!isCommand(input)) return true
+  const name = parseCommandInvocation(input.trim())?.name.toLowerCase()
+  return name !== undefined && !LOCAL_COMMAND_NAMES.has(name)
+}
+
+/** A `/file` at the end of a message, with the text before it, which stays in the message box. */
+export function fileCommandAtEnd(input: string): { before: string; argument: string } | undefined {
+  const [, before, argument = ''] = /^([^]*\s)\/file(?:[ \t]+(\S.*)?)?$/iu.exec(input) ?? []
+  return before?.trim() && takesFiles(input) ? { before, argument } : undefined
+}
+
 export function parseCommandInvocation(
   input: string
 ): { prefix: '/' | '$'; name: string; token: string; argument: string } | undefined {
   const match = input.match(/^([/$])([^\s]+)(?:\s+([\s\S]*))?$/)
-  if (!match?.[1] || !match[2]) {
+  if (!match?.[1] || !match[2] || PATH_OR_AMOUNT.test(input)) {
     return undefined
   }
   const prefix = match[1] as '/' | '$'
@@ -128,8 +183,6 @@ function argumentCompletions(command: string, argument: string): readonly LocalC
         ['typescript', 'View the TypeScript createHarness source'],
         ['python', 'View the Python create_harness source'],
       ])
-    case 'file':
-      return valueCompletions(command, argument, [['clear', 'Remove all attached files']])
     default:
       return []
   }

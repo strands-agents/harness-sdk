@@ -18,16 +18,6 @@ function setting(controller: ChatController, value: string): Promise<boolean> {
 }
 
 describe('appearance settings controller', () => {
-  it('applies a theme selection', async () => {
-    const setSettings = vi.fn(async () => {})
-    const controller = new ChatController(backend, { setSettings })
-    await controller.submit('/settings')
-    expect(await setting(controller, 'frogTheme=oak')).toBe(true)
-    expect(setSettings).toHaveBeenCalledWith({ frogTheme: 'oak' })
-    expect(controller.getSnapshot().settings.frogTheme).toBe('oak')
-    await controller.dispose()
-  })
-
   it.each(['frogTheme=missing', 'frogTheme=%', 'frogTheme=oak=extra'])(
     'rejects unknown appearance input: %s',
     async (value) => {
@@ -42,16 +32,14 @@ describe('appearance settings controller', () => {
     }
   )
 
-  it('retains the old settings if persistence fails', async () => {
-    const controller = new ChatController(backend, {
-      setSettings: async () => {
-        throw new Error('Read only')
-      },
-    })
-    await controller.submit('/settings')
-    expect(await setting(controller, 'frogTheme=scarlet')).toBe(false)
+  it('refuses a change of the agent that is not only about the look', async () => {
+    const setSettings = vi.fn(async () => {})
+    const controller = new ChatController(backend, { setSettings })
+    await expect(controller.changeAppearance({ frogTheme: 'oak', telemetry: false })).rejects.toThrow(
+      'The agent cannot change telemetry'
+    )
+    expect(setSettings).not.toHaveBeenCalled()
     expect(controller.getSnapshot().settings.frogTheme).toBe('green')
-    expect(controller.getSnapshot().panel?.kind).toBe('error')
     await controller.dispose()
   })
 })

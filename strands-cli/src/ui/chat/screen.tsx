@@ -1,5 +1,4 @@
 import {
-  createElement,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -8,38 +7,43 @@ import {
   useSyncExternalStore,
   type ReactElement,
 } from 'react'
-import { renderToString, useApp, usePaste, useStdout, type DOMElement, type Key } from 'ink'
+import { useApp, usePaste, useStdout, type DOMElement, type Key } from '#ink'
+import elementText from '#ink/element-text'
 import { useTerminalInput } from '../input.js'
 
-import type {
-  ChatAttachment,
-  ChatConfigurationProject,
-  ChatConfigurationLanguage,
-  ChatConfigurationSource,
-  ChatDiffPreview,
-} from '../../agent/types.js'
+import type { ChatInput, ChatConfigurationProject, ChatConfigurationLanguage } from '../../agent/types.js'
 import type { ChatControllerApi, ChatSnapshot, DevJobTarget } from './controller.js'
-import { commandAssistance, parseCommandInvocation } from './commands.js'
-import { isConfigurationTool, listedBackgroundTasks } from './state.js'
-import { filePathsFromPaste, loadAttachments } from './attachments.js'
+import { commandAssistance, fileCommandAtEnd, isCommand, parseCommandInvocation, takesFiles } from './commands.js'
+import { listedBackgroundTasks } from './state.js'
+import { addedFiles, checkAttachmentLimits, filePathsFromPaste, loadAttachments } from './attachments.js'
 import { splitArguments } from '../../terminal/arguments.js'
 import {
+  AWS_PROFILE_TOGGLE,
+  AWS_PROFILE_VALUE,
+  SPEED_VALUE,
+  speedSlider,
   SETTINGS_UPDATE_ACTION,
-  permissionEscapeRow,
   settingsUpdateRow,
   type SettingsUpdateStatus,
+  VOICE_CHECK,
 } from './panel-state.js'
 import { readCliVersion } from '../../package-version.js'
-import { errorMessage, graphemes, sanitizeTerminalText } from '../../terminal/text.js'
+import { errorMessage, graphemes, normalizeLineBreaks, sanitizeTerminalText } from '../../terminal/text.js'
 import { useTerminalSize } from '../terminal-size.js'
 import {
   browsingHistory,
   completeSuggestion,
+  editorUnits,
   emptyEditor,
+  plainPaste,
   reduceInputSequence,
+  removeFileMarker,
+  restorePrompt,
   submitEditor,
+  withoutFileMarkers,
   type EditorState,
 } from '../../terminal/composer.js'
+import { isNewlineKey } from '../../terminal/keyboard.js'
 import {
   parseMouseInput,
   selectScreenText,
@@ -48,93 +52,113 @@ import {
   type MouseMoveState,
   type ScreenSelectionSegment,
 } from '../../terminal/mouse-input.js'
-import { setTerminalMouseMotion } from '../../terminal/terminal.js'
+import { setTerminalMouseMotion, runTerminalCommand } from '../../terminal/terminal.js'
 import { isCopyShortcut, useClipboard } from '../clipboard.js'
 import { openExternalUrl } from '../../terminal/open-url.js'
 import { openAgentProject } from '../../terminal/open-editor.js'
 import { canUseNativePicker, chooseFiles } from '../../terminal/directory-picker.js'
 import {
   ChatView,
-  QUEUED_PROMPT_ACTIONS,
+  queuedPromptActions,
   stackedDevJobs,
+  type HoveredParts,
+  type PressedParts,
   type QueuedPromptAction,
   type QueuedPromptTarget,
 } from './view.js'
-import {
-  agentGridLayout,
-  moveAgentGridSelection,
-  revealAgentGridSelection,
-  scrollAgentGridViewport,
-} from '../panels/agents.js'
+import { useTranscriptScroll } from './transcript-scroll.js'
+import { isTypedText, ComposerMemory } from './composer-memory.js'
+import { agentGridLayout, revealAgentGridSelection, scrollAgentGridViewport } from '../panels/agents.js'
 import { panelModelId, type FooterAction } from '../footer.js'
 import {
-  errorPanelLayout,
   errorPanelText,
   activateMetadataTarget,
-  adjacentSliderOption,
-  awsProfileItems,
   composerPanelContentHeight,
   composerPanelHeight,
   composerStatusLayout,
-  configurationDockCodeSize,
   configurationDockHeight,
   configurationDockWidth,
-  cycleModelPanelFocus,
-  cycleMultiColumnPanelSelection,
-  cyclePanelFilter,
-  detailPageSize,
   elementAtMouse,
   elementContainsMouse,
   filterPanelRows,
   initialPanelFilter,
+  initialPanelFocus,
   isComposerPanel,
+  typesMessage,
   mouseScrollDirection,
-  moveMultiColumnPanelSelection,
-  movePermissionSelection,
+  moveVoiceSelection,
   moveSelection,
   panelRowCapacity,
   parsePanelControlTarget,
-  permissionPanelLayout,
   registerElement,
   revealPanelSelection,
   scrollDetail,
   scrollPanelViewport,
-  scrollTranscript,
-  settingArrowValue,
   shouldToggleVoiceMute,
+  rowSlider,
   sliderOptionAtMouse,
   type MetadataTarget,
   type ModelPanelFocus,
-  type SettingsPanelFocus,
+  WHEEL_ROWS,
 } from '../interaction.js'
 import { parseFrogCommand, type FrogVariant } from '../frog.js'
-import { maxDetailScroll, maxPermissionScroll } from '../presentation.js'
-import {
-  CONFIGURATION_OPEN_CONTROL,
-  configurationDocument,
-  maxConfigurationScroll,
-  passiveConfigurationDockHeight,
-} from '../panels/configuration.js'
+import { CONFIGURATION_OPEN_CONTROL, passiveConfigurationDockHeight } from '../panels/configuration.js'
 import type { ChatPanel, ChatPanelRow, ChatPanelSlider } from './types.js'
 import { ThemeProvider } from '../theme.js'
 import { DevPanelClicks } from '../panels/dev.js'
+import { EFFORT_ROW, panelKeys, revealPanelRow, shownPanelSelection, SPEED_ROW } from '../panels/panel-keys.js'
+import { configurationScrollBounds, panelScroll, scrollByKey } from '../panels/panel-scroll.js'
+import { handlePanelKey, panelListFocus } from '../panel-navigation.js'
 import { UpdatePrompt } from '../update.js'
 
 type PendingInput = { kind: 'key'; text: string; key: Key } | { kind: 'paste'; text: string }
 
 interface InputQueue {
   events: PendingInput[]
-  controller: ChatControllerApi
   conversationId: string | undefined
   panelId: string | undefined
 }
 
+function refusedFiles(input: ChatInput): string | undefined {
+  if (typeof input === 'string') return undefined
+  if (!takesFiles(input.text)) return 'This command takes no attached files. Type the path of the file instead.'
+  try {
+    checkAttachmentLimits(input.attachments)
+    return undefined
+  } catch (cause) {
+    return errorMessage(cause)
+  }
+}
+
+/** Whether what the user types in the panel searches a list. */
+function searchesList(panel: ChatPanel | undefined): boolean {
+  return panel?.loading === true || (panel?.searchable === true && panel.rows.length > 0)
+}
+
+/** The messages of the user in the conversation. */
+function sentMessages({ completedTurns, activeTurn }: ChatSnapshot): string[] {
+  return [...completedTurns, ...(activeTurn ? [activeTurn] : [])].flatMap(({ prompt, entries }) => [
+    prompt,
+    ...entries.flatMap((entry) => (entry.type === 'user' ? [entry.text] : [])),
+  ])
+}
+
+/** Adds input that no longer reaches the chat to the text in the box. */
+function insertUnread(editor: EditorState, { text, ...event }: PendingInput): EditorState {
+  const key = event.kind === 'key' ? event.key : ({} as Key)
+  const result = reduceInputSequence(editor, text, key, 'idle')
+  if (result.action !== 'submit') return result.state
+  return reduceInputSequence(editor, normalizeLineBreaks(text || '\r'), {} as Key, 'idle').state
+}
+
 export function ChatApp({
   controller,
+  composer: outerComposer,
   introStartedAt,
-  entranceFade,
+  entranceFade = true,
   openUrl = openExternalUrl,
   openProject = openAgentProject,
+  runCommand = runTerminalCommand,
   availableUpdate,
   updateStatus,
   promptForUpdate = false,
@@ -143,10 +167,13 @@ export function ChatApp({
   onDismissUpdate = (): void => {},
 }: {
   controller: ChatControllerApi
+  /** Keeps what the user types when this screen closes. */
+  composer?: ComposerMemory
   introStartedAt?: number
   entranceFade?: boolean
   openUrl?: (url: string) => void
   openProject?: (project: ChatConfigurationProject) => Promise<void>
+  runCommand?: (command: readonly string[]) => Promise<void>
   availableUpdate?: string
   updateStatus?: SettingsUpdateStatus
   promptForUpdate?: boolean
@@ -157,15 +184,23 @@ export function ChatApp({
   const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot)
   const cliVersion = readCliVersion()
   const [footerElements, registerFooterElement] = useElementMap<FooterAction>()
-  const { exit, suspendTerminal } = useApp()
+  const { exit, suspendTerminal, waitUntilRenderFlush } = useApp()
   const { stdout } = useStdout()
   const { columns: width, rows: height } = useTerminalSize()
-  const [editor, setEditorState] = useState<EditorState>(emptyEditor)
+  const [composer] = useState(() => {
+    const memory = outerComposer ?? new ComposerMemory()
+    memory.chat ??= controller
+    memory.conversationId ??= snapshot.conversationId
+    return memory
+  })
+  const [fadesIn] = useState(entranceFade)
+  const [editor, setEditorState] = useState<EditorState>(composer.editor)
   const [inputRevision, setInputRevision] = useState(0)
-  const [attachments, setAttachmentState] = useState<readonly ChatAttachment[]>([])
-  const [suggestionSelection, setSuggestionSelection] = useState(0)
+  const [suggestionSelection, suggestionSelectionRef, setSuggestionSelection] = useLatestState(0)
+  /** The text right after a key changed it. Only then a skill inside it gets suggestions, so that they never take ↑ or ↓. */
+  const [typedInput, setTypedInput] = useState<string>()
   const [dismissedSuggestions, setDismissedSuggestions] = useState<string>()
-  const [panelSelection, setPanelSelection] = useState(0)
+  const [panelSelection, panelSelectionRef, setPanelSelection] = useLatestState(0)
   // A sticky panel stays open when the developer clicks away; the keyboard goes to the chat input instead.
   const [panelKeyboard, setPanelKeyboard] = useState(true)
   const panelId = snapshot.panel?.id
@@ -179,61 +214,44 @@ export function ChatApp({
   const [dockScroll, setDockScroll] = useState<number | undefined>(undefined)
   const [modelPanelFocus, setModelPanelFocus] = useState<ModelPanelFocus>('providers')
   const [modelProfileSelection, setModelProfileSelection] = useState(0)
-  const [settingsPanelFocus, setSettingsPanelFocus] = useState<SettingsPanelFocus>('categories')
   // The digits typed into a number setting and not saved yet, with the setting they belong to.
-  // The input handler reads the ref, because it outlives the render that set the state.
-  const [settingDraft, setSettingDraftState] = useState<{ key: string; text: string }>()
-  const settingDraftRef = useRef(settingDraft)
-  const setSettingDraft = useCallback((draft: { key: string; text: string } | undefined) => {
-    settingDraftRef.current = draft
-    setSettingDraftState(draft)
-  }, [])
-  const [panelViewportStart, setPanelViewportStart] = useState(0)
+  const [settingDraft, settingDraftRef, setSettingDraft] = useLatestState<{ key: string; text: string } | undefined>(
+    undefined
+  )
+  const [panelViewportStart, panelViewportStartRef, setPanelViewportStart] = useLatestState(0)
   const [detailScroll, setDetailScroll] = useState(0)
-  const [transcriptScroll, setTranscriptScroll] = useState(0)
   const [statusScroll, setStatusScroll] = useState(0)
-  // A ref, not state: the maximum changes on every streamed line and only clamps scroll input.
-  const maxTranscriptScrollRef = useRef(0)
-  const [pressedMetadata, setPressedMetadata] = useState<MetadataTarget>()
-  const [hoveredMetadata, setHoveredMetadata] = useState<MetadataTarget>()
-  const [pressedPanelFilter, setPressedPanelFilter] = useState<string>()
-  const [pressedPanelRow, setPressedPanelRow] = useState<number>()
-  const [pressedPanelControl, setPressedPanelControl] = useState<string>()
-  const [pressedSuggestion, setPressedSuggestion] = useState<number>()
-  const [hoveredPanelRow, setHoveredPanelRow] = useState<number>()
-  const [hoveredPanelControl, setHoveredPanelControl] = useState<string>()
-  const [hoveredPanelFilter, setHoveredPanelFilter] = useState<string>()
-  const [hoveredSuggestion, setHoveredSuggestion] = useState<number>()
-  const [hoveredAction, setHoveredAction] = useState<FooterAction>()
-  const [hoveredJumpToBottom, setHoveredJumpToBottom] = useState(false)
+  const [hovered, hoveredRef, setHovered, resetHover] = useMouseParts(NOTHING_HOVERED)
+  const [pressed, , setPressed, resetPressed] = useMouseParts(NOTHING_PRESSED)
   const [updatePromptVersion, setUpdatePromptVersion] = useState<string>()
-  const [pressedQueuedPrompt, setPressedQueuedPrompt] = useState<QueuedPromptTarget>()
-  const [focusedQueuedPrompt, setFocusedQueuedPrompt] = useState<QueuedPromptTarget>()
+  const [focusedQueuedPrompt, focusedQueuedPromptRef, setFocusedQueuedPrompt] = useLatestState<
+    QueuedPromptTarget | undefined
+  >(undefined)
   const [focusedStatus, setFocusedStatus] = useState<StatusFocus>()
-  const [hoveredBackgroundTask, setHoveredBackgroundTask] = useState(false)
-  const [hoveredDevJobs, setHoveredDevJobs] = useState(false)
   const focusedBackgroundTask = focusedStatus?.kind === 'background' ? focusedStatus.id : undefined
   const focusedDevJob = focusedStatus?.kind === 'dev' ? focusedStatus.job : undefined
-  const [editingQueuedPromptId, setEditingQueuedPromptId] = useState<string>()
+  const [focusedAttachment, setFocusedAttachment] = useState<string>()
+  const attachmentPressRef = useRef<string | undefined>(undefined)
+  // Every change of it changes the editor too, which draws it.
+  const editingQueuedPromptId = composer.editing?.id
   const [screenSelection, setScreenSelection] = useState<readonly ScreenSelectionSegment[]>([])
   const { copyText, clipboardNotice } = useClipboard()
+  const screenShown = [width, height, snapshot.conversationId, snapshot.panel?.id]
+  const contentShown = [snapshot.activeTurn, snapshot.completedTurns.length, snapshot.notices.length]
+  const [transcript, transcriptState] = useTranscriptScroll(copyText, screenShown, contentShown)
   const [frog, setFrog] = useState<{ id: number; variant: FrogVariant }>()
   const [frogBrandAnimationId, setFrogBrandAnimationId] = useState<number>()
   const [party, setParty] = useState(false)
   const [expandedToolGroups, setExpandedToolGroups] = useState<ReadonlySet<string>>(new Set())
-  const editorRef = useRef(editor)
-  const attachmentsRef = useRef(attachments)
-  const conversationDrafts = useRef(
-    new Map<string | undefined, { editor: EditorState; attachments: readonly ChatAttachment[] }>()
-  )
-  const editorConversation = useRef(snapshot.conversationId)
+  // For work that can end after a reload.
+  const controllerRef = useRef(controller)
+  controllerRef.current = controller
   const attachmentWorkRef = useRef({ pending: Promise.resolve() })
   const pendingInputRef = useRef<InputQueue | undefined>(undefined)
   const inputCommitRef = useRef<{ revision: number; resolve: (() => void) | undefined }>({
     revision: 0,
     resolve: undefined,
   })
-  const queuedPromptDraftRef = useRef<EditorState | undefined>(undefined)
   const nextFrogId = useRef(0)
   const nextFrogBrandAnimationId = useRef(0)
   const previousFrogVariant = useRef<FrogVariant | undefined>(undefined)
@@ -241,16 +259,22 @@ export function ChatApp({
   const selectionDragRef = useRef<{ anchor: Pick<MouseInput, 'column' | 'row'>; lines: readonly string[] } | undefined>(
     undefined
   )
-  const panelSliderDraggingRef = useRef(false)
+  // The highlight repeats the text that it was dragged over, which would hide what is there now.
+  useLayoutEffect(() => {
+    setScreenSelection((current) => (current.length > 0 ? [] : current))
+  }, [...screenShown, ...contentShown])
+  const screenRef = useRef<DOMElement>(null)
+  const overlayRef = useRef<DOMElement>(null)
+  const panelSliderDraggingRef = useRef<string | undefined>(undefined)
   const panelSliderValueRef = useRef<string | undefined>(undefined)
   const mouseMoveStateRef = useRef<MouseMoveState>({
     column: -1,
     row: -1,
     acceptedAt: Number.NEGATIVE_INFINITY,
   })
-  const suggestionSelectionRef = useRef(0)
-  const panelSelectionRef = useRef(0)
-  const panelViewportStartRef = useRef(0)
+  const shownPanelRef = useRef<ChatPanel | undefined>(undefined)
+  const permissionReturnRef = useRef<{ id: string; selection: number } | undefined>(undefined)
+  const [permissionNotice, setPermissionNotice] = useState<string>()
   const detailReturnRef = useRef<
     | {
         id: string
@@ -268,8 +292,9 @@ export function ChatApp({
   const [panelControlElements, registerPanelControlElement] = useElementMap<string>()
   const [panelFilterElements, registerPanelFilterElement] = useElementMap<string>()
   const panelSearchElement = useRef<DOMElement | undefined>(undefined)
-  const panelSliderElement = useRef<DOMElement | undefined>(undefined)
+  const [panelSliderElements, registerPanelSliderElement] = useElementMap<string>()
   const [suggestionElements, registerSuggestionElement] = useElementMap<number>()
+  const [attachmentElements, registerAttachmentElement] = useElementMap<string>()
   const [queuedPromptElements, registerQueuedPromptElement] = useElementMap<QueuedPromptTarget>()
   const statusElement = useRef<DOMElement | undefined>(undefined)
   const backgroundTaskElement = useRef<DOMElement | undefined>(undefined)
@@ -286,37 +311,25 @@ export function ChatApp({
   const installableUpdate = developmentCheckout ? undefined : availableUpdate
   const settingsUpdateStatus: SettingsUpdateStatus =
     updateStatus ?? (developmentCheckout ? 'development' : installableUpdate ? 'available' : 'checking')
-  const setEditor = useCallback((next: EditorState): void => {
-    editorRef.current = next
-    setEditorState(next)
-  }, [])
-  const setAttachments = useCallback((next: readonly ChatAttachment[]): void => {
-    attachmentsRef.current = next
-    setAttachmentState(next)
-  }, [])
-  useLayoutEffect(() => {
-    if (editorConversation.current === snapshot.conversationId) return
-    conversationDrafts.current.set(editorConversation.current, {
-      editor: editorRef.current,
-      attachments: attachmentsRef.current,
-    })
-    editorConversation.current = snapshot.conversationId
-    const draft = conversationDrafts.current.get(snapshot.conversationId)
-    setEditor(draft?.editor ?? emptyEditor())
-    setAttachments(draft?.attachments ?? [])
-    setTranscriptScroll(0)
-  }, [snapshot.conversationId, setEditor, setAttachments])
-  const clearAttachments = useCallback((): void => {
-    attachmentWorkRef.current = { pending: Promise.resolve() }
-    setAttachments([])
-  }, [setAttachments])
+  const setEditor = useCallback(
+    (next: EditorState): void => {
+      composer.editor = next
+      setEditorState(next)
+      // Echo input before the next throttled transcript frame.
+      void waitUntilRenderFlush()
+    },
+    [composer, waitUntilRenderFlush]
+  )
+  /** Stops the work on a paste. What was meant for the message goes to the box as text. */
   const cancelPendingInput = useCallback((): void => {
-    pendingInputRef.current?.events.splice(0)
+    const pending = pendingInputRef.current
     pendingInputRef.current = undefined
+    const unread = pending?.events.splice(0) ?? []
+    if (unread.length > 0 && !pending?.panelId) setEditor(unread.reduce(insertUnread, composer.editor))
     attachmentWorkRef.current = { pending: Promise.resolve() }
     inputCommitRef.current.resolve?.()
     inputCommitRef.current.resolve = undefined
-  }, [])
+  }, [setEditor])
   const handleExit = useCallback(
     (exitCode: 0 | 130): void => {
       cancelPendingInput()
@@ -331,8 +344,7 @@ export function ChatApp({
     const current = controller.getSnapshot()
     if (
       pending &&
-      (pending.controller !== controller ||
-        pending.conversationId !== current.conversationId ||
+      (pending.conversationId !== current.conversationId ||
         pending.panelId !== current.panel?.id ||
         current.panel?.kind === 'permission' ||
         updatePromptVersion !== undefined ||
@@ -354,8 +366,6 @@ export function ChatApp({
     }
   }, [])
   const resetPanelPosition = useCallback((): void => {
-    panelSelectionRef.current = 0
-    panelViewportStartRef.current = 0
     setPanelSelection(0)
     setPanelViewportStart(0)
   }, [])
@@ -377,7 +387,7 @@ export function ChatApp({
       }
       if (panelKind === 'skills' && row.value) {
         const input = `/${decodeURIComponent(row.value)}`
-        const current = editorRef.current
+        const current = composer.editor
         setEditor({
           ...current,
           input,
@@ -392,60 +402,68 @@ export function ChatApp({
         row = { ...row, value: `rename:save:${encodeURIComponent(agentNameEditor.input)}` }
       }
       return controller.activatePanelRow(row).then((activated) => {
-        if (
-          panelKind === 'models' &&
-          !row.value?.startsWith('aws-profile:') &&
-          activated &&
-          controller.getSnapshot().panel?.kind === 'models'
-        ) {
+        if (panelKind === 'models' && activated && controller.getSnapshot().panel?.kind === 'models') {
           controller.dismissPanel()
-        }
-        if (activated && row.value?.startsWith('aws-profile:')) {
-          setModelPanelFocus('profiles')
-          setModelProfileSelection(0)
         }
         return activated
       })
     },
     [agentNameEditor.input, controller, installableUpdate, rememberDetailParent, setEditor]
   )
+  /** Opens or closes the `/model` AWS profile list, or chooses from it and moves on to the models. */
+  const activateProfile = useCallback(
+    (value: string): void => {
+      const panel = controller.getSnapshot().panel
+      if (panel?.kind !== 'models' || !panel.awsProfile) return
+      const { options, value: current } = panel.awsProfile
+      setModelProfileSelection(
+        Math.max(
+          0,
+          options.findIndex((option) => option.value === current)
+        )
+      )
+      setModelPanelFocus(
+        value === AWS_PROFILE_TOGGLE ? 'profiles' : panelListFocus(viewPropsRef.current.panelRows ?? [])
+      )
+      void controller.activatePanelRow({ label: '', description: '', value, filter: panelFilter })
+    },
+    [controller, panelFilter]
+  )
   const finishQueuedPromptEdit = useCallback((): void => {
-    const draft = queuedPromptDraftRef.current
-    queuedPromptDraftRef.current = undefined
-    setEditingQueuedPromptId(undefined)
+    const draft = composer.editing?.draft
+    composer.editing = undefined
     if (draft) {
       setEditor(draft)
     }
-  }, [setEditor])
+  }, [composer, setEditor])
   const editQueuedPrompt = useCallback(
     (id: string): void => {
       const prompt = snapshot.queuedPrompts.find((candidate) => candidate.id === id && candidate.source !== 'peer')
       if (!prompt) return
       setFocusedQueuedPrompt(undefined)
-      const currentEditor = editorRef.current
-      queuedPromptDraftRef.current ??= currentEditor
-      setEditingQueuedPromptId(id)
+      const currentEditor = composer.editor
+      composer.editing = { id, draft: composer.editing?.draft ?? currentEditor }
       setEditor({
         ...currentEditor,
         input: prompt.prompt,
-        cursor: graphemes(prompt.prompt).length,
+        cursor: editorUnits(prompt.prompt).length,
         historyIndex: currentEditor.history.length,
         draft: prompt.prompt,
       })
     },
-    [setEditor, snapshot.queuedPrompts]
+    [composer, setEditor, snapshot.queuedPrompts]
   )
   const activateQueuedPrompt = useCallback(
     (value: QueuedPromptTarget): void => {
       const target = parseQueuedPromptTarget(value)
-      if (!target) return
       if (target.action === 'up' || target.action === 'down') {
         controller.moveQueuedPrompt(target.id, target.action === 'up' ? -1 : 1)
       } else if (target.action === 'delete') {
         controller.removeQueuedPrompt(target.id)
+        if (editingQueuedPromptId === target.id) finishQueuedPromptEdit()
       } else if (target.action === 'steer') {
         if (editingQueuedPromptId === target.id) {
-          controller.updateQueuedPrompt(target.id, editorRef.current.input)
+          controller.updateQueuedPrompt(target.id, composer.message(composer.editor.input))
           finishQueuedPromptEdit()
         }
         controller.steerQueued(target.id)
@@ -457,41 +475,27 @@ export function ChatApp({
     },
     [controller, editingQueuedPromptId, editQueuedPrompt, finishQueuedPromptEdit]
   )
-  const selectPanelRow = useCallback((selection: number, capacity: number, rowCount: number): void => {
-    panelSelectionRef.current = selection
-    setPanelSelection(selection)
-    const start = revealPanelSelection(selection, panelViewportStartRef.current, capacity, rowCount)
-    panelViewportStartRef.current = start
-    setPanelViewportStart(start)
+  const revealSelectedRow = useCallback((): void => {
+    setPanelViewportStart(
+      revealPanelRow(viewPropsRef.current, panelSelectionRef.current, panelViewportStartRef.current)
+    )
   }, [])
-  const resetHover = useCallback((): void => {
-    setHoveredPanelRow(undefined)
-    setHoveredPanelControl(undefined)
-    setHoveredPanelFilter(undefined)
-    setHoveredSuggestion(undefined)
-    setHoveredAction(undefined)
-    setHoveredJumpToBottom(false)
-    setHoveredMetadata(undefined)
-    setHoveredBackgroundTask(false)
-    setHoveredDevJobs(false)
-  }, [])
-  const resetPressed = useCallback((): void => {
-    setPressedMetadata(undefined)
-    setPressedPanelFilter(undefined)
-    setPressedPanelRow(undefined)
-    setPressedPanelControl(undefined)
-    setPressedSuggestion(undefined)
-    setPressedQueuedPrompt(undefined)
-  }, [])
-  const actionableCommandToken = controller.actionableCommandToken(editor.input)
+  const selectPanelRow = useCallback(
+    (selection: number): void => {
+      setPanelSelection(selection)
+      revealSelectedRow()
+    },
+    [revealSelectedRow]
+  )
+  const commandTokens = controller.commandTokens(editor.input)
   // An unedited recalled `/command` keeps the arrow keys on history instead of opening the palette.
   const recalledEntry = browsingHistory(editor) && editor.input === editor.history[editor.historyIndex]
   const rawAssistance =
     snapshot.panel || dismissedSuggestions === editor.input || recalledEntry
       ? undefined
       : controller.commandAssistance
-        ? controller.commandAssistance(editor.input)
-        : commandAssistance(editor.input, actionableCommandToken)
+        ? controller.commandAssistance(editor.input, typedInput === editor.input ? editor.cursor : undefined)
+        : commandAssistance(editor.input, commandTokens[0]?.token)
   const assistance =
     rawAssistance &&
     (rawAssistance.message !== undefined || rawAssistance.completions.length > 0 || /^\/[^\s]+\s$/.test(editor.input))
@@ -508,13 +512,13 @@ export function ChatApp({
         sourcePanelRows ?? [],
         panelQuery,
         snapshot.panel.kind === 'settings' && snapshot.panel.settingsCategory ? 'all' : panelFilter,
-        snapshot.panel.kind === 'models'
+        snapshot.panel.kind === 'models' && !snapshot.panel.loading
       )
     : undefined
   const composerHeight = isComposerPanel(snapshot.panel?.kind)
     ? composerPanelHeight(snapshot, height, party, width)
     : undefined
-  const statusLayout = composerStatusLayout(snapshot, height)
+  const statusLayout = composerStatusLayout(snapshot, height, width)
   useEffect(() => {
     setStatusScroll((value) => Math.min(value, statusLayout.maxScroll))
   }, [statusLayout.maxScroll])
@@ -530,8 +534,8 @@ export function ChatApp({
   }, [focusedStatus, snapshot.tasks, snapshot.devJobs])
   useEffect(() => {
     if (!focusedQueuedPrompt) return
-    const target = parseQueuedPromptTarget(focusedQueuedPrompt)
-    const index = snapshot.queuedPrompts.findIndex((prompt) => prompt.id === target?.id && prompt.source !== 'peer')
+    const { id } = parseQueuedPromptTarget(focusedQueuedPrompt)
+    const index = snapshot.queuedPrompts.findIndex((prompt) => prompt.id === id && prompt.source !== 'peer')
     if (index < 0) {
       setFocusedQueuedPrompt(undefined)
       return
@@ -555,7 +559,7 @@ export function ChatApp({
   const settingsCategory = snapshot.panel?.kind === 'settings' ? snapshot.panel.settingsCategory : undefined
   useEffect(() => {
     setSettingDraft(undefined)
-  }, [snapshot.panel?.id, settingsCategory, panelSelection, settingsPanelFocus, setSettingDraft])
+  }, [snapshot.panel?.id, settingsCategory, panelSelection, modelPanelFocus, setSettingDraft])
   const viewProps = {
     agentNameEditor,
     snapshot: shownPanel && shownPanel !== snapshot.panel ? { ...snapshot, panel: shownPanel } : snapshot,
@@ -569,84 +573,111 @@ export function ChatApp({
     panelFilter,
     modelPanelFocus,
     modelProfileSelection,
-    settingsPanelFocus,
     panelViewportStart,
     suggestionSelection,
-    panelSelection,
+    panelSelection: shownPanelSelection(snapshot.panel?.kind, panelSelection, panelRows ?? []),
     detailScroll,
+    ...(permissionNotice ? { permissionNotice } : {}),
     ...(dockLanguage ? { dockLanguage } : {}),
     ...(dockScroll !== undefined ? { dockScroll } : {}),
-    transcriptScroll,
+    ...(transcriptState.top !== undefined ? { transcriptTop: transcriptState.top } : {}),
+    transcriptHeld: transcriptState.held,
+    transcriptSelection: transcriptState.selection,
     statusScroll,
-    ...(actionableCommandToken ? { actionableCommandToken } : {}),
+    commandTokens,
     ...(assistance ? { commandAssistance: assistance } : {}),
     ...(composerHeight !== undefined ? { composerHeight } : {}),
     party,
     expandedToolGroups,
-    attachments,
+    attachments: composer.filesIn(editor.input),
+    attachmentRemoval: {
+      ...(focusedAttachment ? { focused: focusedAttachment } : {}),
+      ...(hovered.hoveredAttachment ? { hovered: hovered.hoveredAttachment } : {}),
+    },
     ...(focusedBackgroundTask ? { focusedBackgroundTask } : {}),
-    hoveredBackgroundTask,
     ...(focusedDevJob ? { focusedDevJob } : {}),
-    hoveredDevJobs,
   }
   const viewPropsRef = useRef(viewProps)
   viewPropsRef.current = viewProps
-  const registerPanelElement = useCallback((element: DOMElement | null): void => {
-    panelElement.current = element ?? undefined
-  }, [])
-  const registerDockElement = useCallback((element: DOMElement | null): void => {
-    dockElement.current = element ?? undefined
-  }, [])
-  const registerStatusElement = useCallback((element: DOMElement | null): void => {
-    statusElement.current = element ?? undefined
-  }, [])
-  const registerBackgroundTaskElement = useCallback((element: DOMElement | null): void => {
-    backgroundTaskElement.current = element ?? undefined
-  }, [])
-  const registerDevJobsElement = useCallback((element: DOMElement | null): void => {
-    devJobsElement.current = element ?? undefined
-  }, [])
-  const registerPanelSearchElement = useCallback((element: DOMElement | null): void => {
-    panelSearchElement.current = element ?? undefined
-  }, [])
-  const registerPanelSliderElement = useCallback((element: DOMElement | null): void => {
-    panelSliderElement.current = element ?? undefined
-  }, [])
-  const registerFrogElement = useCallback((element: DOMElement | null): void => {
-    frogElement.current = element ?? undefined
-  }, [])
-  const registerJumpToBottomElement = useCallback((element: DOMElement | null): void => {
-    jumpToBottomElement.current = element ?? undefined
-  }, [])
-  const updateMaxTranscriptScroll = useCallback((maximum: number): void => {
-    maxTranscriptScrollRef.current = maximum
-    setTranscriptScroll((value) => Math.min(value, maximum))
-  }, [])
+  const registerPanelElement = useElementSetter(panelElement)
+  const registerDockElement = useElementSetter(dockElement)
+  const registerStatusElement = useElementSetter(statusElement)
+  const registerBackgroundTaskElement = useElementSetter(backgroundTaskElement)
+  const registerDevJobsElement = useElementSetter(devJobsElement)
+  const registerPanelSearchElement = useElementSetter(panelSearchElement)
+  const registerFrogElement = useElementSetter(frogElement)
+  const registerJumpToBottomElement = useElementSetter(jumpToBottomElement)
+  const removeAttachment = useCallback(
+    (marker: string): void => {
+      setFocusedAttachment(undefined)
+      setHovered({ ...hoveredRef.current, hoveredAttachment: undefined })
+      setEditor(removeFileMarker(composer.editor, marker))
+    },
+    [composer, setEditor]
+  )
   const attachPaths = useCallback(
     (paths: readonly string[], work = attachmentWorkRef.current): Promise<void> => {
       if (work !== attachmentWorkRef.current) return Promise.resolve()
       work.pending = work.pending.then(async () => {
         if (work !== attachmentWorkRef.current) return
         try {
-          const loaded = await loadAttachments(
-            [...attachmentsRef.current.map((attachment) => attachment.path), ...paths],
-            controller.getSnapshot().runtime.cwd
-          )
-          if (work === attachmentWorkRef.current) setAttachments(loaded)
+          const loaded = await loadAttachments(paths, controllerRef.current.getSnapshot().runtime.cwd)
+          if (work !== attachmentWorkRef.current) return
+          composer.insertFiles(loaded, sentMessages(controllerRef.current.getSnapshot()))
+          setEditor(composer.editor)
         } catch (cause) {
-          if (work === attachmentWorkRef.current) controller.showError?.('attachment failed', errorMessage(cause))
+          if (work === attachmentWorkRef.current) {
+            controllerRef.current.showError?.('attachment failed', errorMessage(cause))
+          }
         }
       })
       return work.pending
     },
-    [controller, setAttachments]
+    [composer, setEditor]
+  )
+  const restoreMessage = useCallback(
+    (text: string): void => setEditor(restorePrompt(composer.editor, text)),
+    [composer, setEditor]
+  )
+  useLayoutEffect(() => {
+    const reloaded = composer.chat !== controller
+    composer.chat = controller
+    if (composer.conversationId === snapshot.conversationId) return
+    const draft = composer.drafts.get(snapshot.conversationId)
+    if (reloaded) {
+      // The reload closed the conversation that was on screen, so its draft moves to the one that is now.
+      if (draft) restoreMessage(draft.editor.input)
+      if (draft?.editing) restoreMessage(draft.editing.draft.input)
+    } else {
+      cancelPendingInput()
+      const { editor, editing } = composer
+      composer.drafts.set(composer.conversationId, { editor, editing })
+      composer.editing = draft?.editing
+      setEditor(draft?.editor ?? emptyEditor())
+    }
+    composer.conversationId = snapshot.conversationId
+    transcript.follow()
+  }, [cancelPendingInput, composer, controller, snapshot.conversationId, restoreMessage, setEditor, transcript])
+  useLayoutEffect(
+    () =>
+      composer.onReturn((messages) => {
+        const { editing, editor } = composer
+        if (messages.some(({ id }) => id === editing?.id)) finishQueuedPromptEdit()
+        for (const { id, input } of [...messages].reverse()) {
+          restoreMessage(id === editing?.id ? editor.input : input.text)
+        }
+      }),
+    [composer, finishQueuedPromptEdit, restoreMessage]
+  )
+  useLayoutEffect(() => {
+    if (snapshot.unsent) composer.giveBack(controller.takeUnsent?.() ?? [])
+  }, [composer, controller, snapshot.unsent])
+  useLayoutEffect(
+    () => controller.editQueuedPrompt?.(composer.editing?.id),
+    [composer, controller, editingQueuedPromptId, snapshot.conversationId]
   )
   const handleFileCommand = useCallback(
     async (argument: string): Promise<void> => {
-      if (argument.trim().toLowerCase() === 'clear') {
-        clearAttachments()
-        return
-      }
       if (argument.trim()) {
         try {
           await attachPaths(splitArguments(argument))
@@ -666,21 +697,42 @@ export function ChatApp({
           await attachPaths(paths, work)
         }
       } catch (cause) {
-        if (work === attachmentWorkRef.current) controller.showError?.('file picker failed', errorMessage(cause))
+        if (work === attachmentWorkRef.current) {
+          controllerRef.current.showError?.('file picker failed', errorMessage(cause))
+        }
       }
     },
-    [attachPaths, clearAttachments, controller]
+    [attachPaths, controller]
   )
   const dispatchPrompt = useCallback(
     (prompt: string): void => {
+      // The files are names in the text, so they have left the message box with it.
+      if (!editingQueuedPromptId && /^\/file\s+clear$/i.test(withoutFileMarkers(prompt).trim())) {
+        attachmentWorkRef.current = { pending: Promise.resolve() }
+        return
+      }
+      const added = addedFiles(prompt, controller.getSnapshot().runtime.cwd)
+      if (added) {
+        restoreMessage(added.before)
+        void handleFileCommand(added.argument)
+        return
+      }
+      const input = composer.message(prompt)
+      const refusal = refusedFiles(input)
+      if (refusal) {
+        restoreMessage(prompt)
+        controller.showError?.('message not sent', refusal)
+        return
+      }
       // A message drops the question that holds the turn open; a command leaves it waiting.
       const panel = controller.getSnapshot().panel
       // A question no turn waits on (a finished run's review) stays, and then there is no turn to steer into.
-      const message = prompt.trim() !== '' && !/^[!/$]/.test(prompt.trimStart())
+      const message = prompt.trim() !== '' && !isCommand(prompt)
       const droppedQuestion = message && panel?.kind === 'dev' && panel.dropPending?.() === true
-      if (editingQueuedPromptId && controller.updateQueuedPrompt(editingQueuedPromptId, prompt)) {
+      if (editingQueuedPromptId) {
+        const updated = controller.updateQueuedPrompt(editingQueuedPromptId, input)
         finishQueuedPromptEdit()
-        return
+        if (updated) return
       }
       const command = prompt.trim().toLowerCase()
       const invocation = parseCommandInvocation(prompt.trim())
@@ -703,22 +755,17 @@ export function ChatApp({
         setFrog({ id: nextFrogId.current, variant })
         return
       }
-      if (!/^[!/$]/.test(prompt.trimStart())) {
-        const pendingAttachments = attachmentsRef.current
-        clearAttachments()
-        if (pendingAttachments.length > 0) {
-          void controller.submit({ text: prompt, attachments: pendingAttachments })
-          return
-        }
+      if (!isCommand(prompt)) {
+        attachmentWorkRef.current = { pending: Promise.resolve() }
         // Steering joins the turn still draining the dropped question, so the message is not shown as Queued.
-        if (droppedQuestion) {
+        if (droppedQuestion && typeof input === 'string') {
           void controller.steer(prompt)
           return
         }
       }
-      void controller.submit(prompt)
+      void controller.submit(input)
     },
-    [clearAttachments, controller, editingQueuedPromptId, finishQueuedPromptEdit, handleFileCommand, openUrl]
+    [composer, controller, editingQueuedPromptId, finishQueuedPromptEdit, handleFileCommand, openUrl, restoreMessage]
   )
   const finishFrog = useCallback((id: number): void => {
     setFrog((current) => (current?.id === id ? undefined : current))
@@ -726,6 +773,10 @@ export function ChatApp({
   useEffect(
     () => controller.attachFileOpener?.((path) => suspendTerminal(() => openProject({ root: path, entrypoint: path }))),
     [controller, openProject, suspendTerminal]
+  )
+  useEffect(
+    () => controller.attachCommandRunner?.((command) => suspendTerminal(() => runCommand(command))),
+    [controller, runCommand, suspendTerminal]
   )
   const openConfigurationProject = useCallback((): void => {
     const project = controller.getSnapshot().configuration?.project
@@ -746,35 +797,8 @@ export function ChatApp({
   )
 
   useLayoutEffect(() => {
-    const { snapshot, terminalWidth, terminalHeight, panelRows, composerHeight } = viewPropsRef.current
-    if (snapshot.panel && panelRows) {
-      if (snapshot.panel.kind === 'agents') {
-        const { capacity, columns } = agentGridLayout(terminalWidth, terminalHeight)
-        const start = revealAgentGridSelection(
-          panelSelectionRef.current,
-          panelViewportStartRef.current,
-          capacity,
-          panelRows.length,
-          columns
-        )
-        panelViewportStartRef.current = start
-        setPanelViewportStart(start)
-        return
-      }
-      const capacity = panelRowCapacity(
-        snapshot.panel.kind,
-        composerHeight === undefined ? terminalHeight : composerPanelContentHeight(snapshot.panel, composerHeight)
-      )
-      const start = revealPanelSelection(
-        panelSelectionRef.current,
-        panelViewportStartRef.current,
-        capacity,
-        panelRows.length
-      )
-      panelViewportStartRef.current = start
-      setPanelViewportStart(start)
-    }
-  }, [width, height, composerHeight])
+    if (viewPropsRef.current.snapshot.panel) revealSelectedRow()
+  }, [width, height, composerHeight, revealSelectedRow])
 
   useEffect(() => {
     if (snapshot.status === 'closed') {
@@ -783,10 +807,7 @@ export function ChatApp({
     }
   }, [cancelPendingInput, exit, snapshot.status])
 
-  useLayoutEffect(
-    () => cancelPendingInput,
-    [cancelPendingInput, controller, snapshot.conversationId, updatePromptVersion]
-  )
+  useLayoutEffect(() => cancelPendingInput, [cancelPendingInput, updatePromptVersion])
 
   useLayoutEffect(() => {
     const commit = inputCommitRef.current
@@ -797,70 +818,68 @@ export function ChatApp({
   }, [inputRevision])
 
   useEffect(() => {
-    suggestionSelectionRef.current = 0
     setSuggestionSelection(0)
     setDismissedSuggestions(undefined)
   }, [editor.input])
 
   useLayoutEffect(() => {
+    const left = shownPanelRef.current
+    shownPanelRef.current = snapshot.panel
+    if (left?.kind === 'permission') {
+      permissionReturnRef.current = { id: left.id, selection: panelSelectionRef.current }
+    } else if (snapshot.panel?.kind === 'permission') {
+      composer.questionOpened()
+    } else if (snapshot.panel && !left) {
+      composer.guard.panelOpened()
+    }
+    setPermissionNotice(undefined)
+    const typedOverSetup = left?.kind === 'voice-setup' && panelSelectionRef.current > 0
     resetPanelPosition()
     if (snapshot.panel?.kind === 'agents' && snapshot.panel.renameInput) {
       const { id, defaultName } = snapshot.panel.renameInput
       setAgentNameEditor({ ...emptyEditor(), input: defaultName, cursor: graphemes(defaultName).length })
       const selected = snapshot.panel.rows.findIndex((row) => row.value === `conversation:${encodeURIComponent(id)}`)
-      panelSelectionRef.current = Math.max(0, selected)
-      setPanelSelection(panelSelectionRef.current)
+      setPanelSelection(Math.max(0, selected))
       const { capacity, columns } = agentGridLayout(width, height)
-      const start = revealAgentGridSelection(selected, 0, capacity, snapshot.panel.rows.length, columns)
-      panelViewportStartRef.current = start
-      setPanelViewportStart(start)
+      setPanelViewportStart(revealAgentGridSelection(selected, 0, capacity, snapshot.panel.rows.length, columns))
     }
-    if (snapshot.panel?.kind === 'permission' && snapshot.panel.selected !== undefined) {
-      panelSelectionRef.current = snapshot.panel.selected
-      setPanelSelection(snapshot.panel.selected)
+    if (snapshot.panel?.kind === 'permission') {
+      // A prompt that another panel covered keeps its highlight, so Enter never falls back to its first choice, Allow.
+      const kept = permissionReturnRef.current
+      setPanelSelection(kept?.id === snapshot.panel.id ? kept.selection : (snapshot.panel.selected ?? 0))
     }
-    setPanelQuery('')
+    if (snapshot.panel?.kind === 'voice-setup' && snapshot.panel.rows[0]?.value !== VOICE_CHECK) {
+      // It can open while the user types a message, whose Enter must not press its button.
+      setPanelSelection(editor.input || typedOverSetup ? 1 : 0)
+    }
+    // What the user typed while a list loaded searches it. Without a list it goes to the message box.
+    const loaded = left?.loading && snapshot.panel?.kind === left.kind && searchesList(snapshot.panel)
+    if (!loaded) setPanelQuery('')
+    if (left?.loading && !loaded && panelQuery) restoreMessage(panelQuery)
     setModelProfileSelection(0)
     setPanelFilter(initialPanelFilter(snapshot.panel))
-    setModelPanelFocus(
-      snapshot.panel?.kind === 'permissions'
-        ? 'providers'
-        : (snapshot.panel?.kind === 'models' ||
-              snapshot.panel?.kind === 'sessions' ||
-              snapshot.panel?.kind === 'help') &&
-            snapshot.panel.filters?.length
-          ? 'providers'
-          : 'models'
-    )
+    if (!loaded || modelPanelFocus !== 'search') setModelPanelFocus(initialPanelFocus(snapshot.panel))
     const detailReturn = detailReturnRef.current
     if (snapshot.panel && snapshot.panel.id === detailReturn?.id) {
       const rows = filterPanelRows(snapshot.panel.rows, detailReturn.query, detailReturn.filter)
       const selected = Math.max(0, Math.min(detailReturn.selection, rows.length - 1))
       const capacity = panelRowCapacity(snapshot.panel.kind, composerPanelHeight(snapshot, height, party, width))
-      const start = revealPanelSelection(selected, detailReturn.viewport, capacity, rows.length)
       setPanelQuery(detailReturn.query)
       setPanelFilter(detailReturn.filter)
       setModelPanelFocus('models')
-      panelSelectionRef.current = selected
       setPanelSelection(selected)
-      panelViewportStartRef.current = start
-      setPanelViewportStart(start)
+      setPanelViewportStart(revealPanelSelection(selected, detailReturn.viewport, capacity, rows.length))
     }
     if (snapshot.panel?.kind !== 'help-detail' && snapshot.panel?.kind !== 'detail') {
       detailReturnRef.current = undefined
     }
-    setSettingsPanelFocus('categories')
-    setPressedPanelFilter(undefined)
-    setPressedPanelRow(undefined)
-    setPressedPanelControl(undefined)
+    resetPressed()
     resetHover()
-    setPressedQueuedPrompt(undefined)
     setFocusedQueuedPrompt(undefined)
     setFocusedStatus(undefined)
     setDetailScroll(0)
-    panelSliderDraggingRef.current = false
-    panelSliderValueRef.current = activeSliderOption(snapshot.panel)
-  }, [snapshot.panel?.id, resetPanelPosition, resetHover])
+    panelSliderDraggingRef.current = undefined
+  }, [controller, snapshot.panel?.id, resetPanelPosition, resetHover, resetPressed])
 
   useEffect(() => {
     if (!snapshot.activeTurn && snapshot.completedTurns.length === 0) {
@@ -875,38 +894,37 @@ export function ChatApp({
     }
   }, [activeTurnId])
 
+  // A turn that the user starts comes into view. A queued message, a peer, or a background result does not move them.
+  const wasIdleRef = useRef(true)
   useEffect(() => {
-    if (
-      editingQueuedPromptId &&
-      !snapshot.queuedPrompts.some((prompt) => prompt.id === editingQueuedPromptId && prompt.source !== 'peer')
-    ) {
-      finishQueuedPromptEdit()
-    }
-  }, [editingQueuedPromptId, finishQueuedPromptEdit, snapshot.queuedPrompts])
+    if (snapshot.activeTurn && snapshot.activeTurn.source === undefined && wasIdleRef.current) transcript.follow()
+  }, [snapshot.activeTurn?.id, transcript])
+  useEffect(() => {
+    wasIdleRef.current = snapshot.activeTurn === undefined && snapshot.queuedPrompts.length === 0
+  }, [snapshot.activeTurn, snapshot.queuedPrompts.length])
 
-  const activeSliderValue = activeSliderOption(snapshot.panel)
+  const changing = snapshot.composerStatus !== undefined
   useEffect(() => {
-    panelSliderValueRef.current = activeSliderValue
-  }, [activeSliderValue])
-
-  useEffect(() => {
-    setTranscriptScroll(0)
-  }, [snapshot.activeTurn?.id])
-
-  useEffect(() => {
-    if (!installableUpdate || consideredStartupUpdate.current === installableUpdate) return
+    if (changing || !installableUpdate || consideredStartupUpdate.current === installableUpdate) return
     consideredStartupUpdate.current = installableUpdate
     if (
       promptForUpdate &&
       !controller.busy &&
       !snapshot.activeTurn &&
       snapshot.completedTurns.length === 0 &&
-      editorRef.current.input.length === 0
+      composer.editor.input.length === 0
     ) {
       startupUpdatePrompt.current = true
       setUpdatePromptVersion(installableUpdate)
     }
-  }, [controller.busy, installableUpdate, promptForUpdate, snapshot.activeTurn, snapshot.completedTurns.length])
+  }, [
+    changing,
+    controller.busy,
+    installableUpdate,
+    promptForUpdate,
+    snapshot.activeTurn,
+    snapshot.completedTurns.length,
+  ])
 
   const dismissUpdatePrompt = useCallback((): void => {
     setUpdatePromptVersion(undefined)
@@ -926,12 +944,17 @@ export function ChatApp({
 
   const handleMouse = useCallback(
     (mouse: MouseInput): void => {
+      if (transcript.handleMouse(mouse)) {
+        if (mouse.action !== 'press') resetPressed()
+        if (!transcript.dragging) leftMouseDownRef.current = false
+        return
+      }
       if (!shouldProcessMouseInput(mouse, mouseMoveStateRef.current)) {
         return
       }
       const { snapshot, terminalWidth, terminalHeight, suggestions, panelRows, composerHeight, party, dockLanguage } =
         viewPropsRef.current
-      const currentEditor = editorRef.current
+      const currentEditor = composer.editor
       const button = mouse.button & 3
       const scroll = mouseScrollDirection(mouse)
       if (scroll !== undefined) {
@@ -942,61 +965,27 @@ export function ChatApp({
         toolGroupPressRef.current = undefined
         selectionDragRef.current = undefined
         setScreenSelection([])
-        panelSliderDraggingRef.current = false
-        setPressedPanelRow(undefined)
-        setPressedPanelControl(undefined)
-        setPressedSuggestion(undefined)
-        if (statusElement.current && elementContainsMouse(statusElement.current, mouse)) {
-          const { maxScroll } = composerStatusLayout(snapshot, terminalHeight)
-          setStatusScroll((value) => scrollDetail(value, scroll, maxScroll, false, 3))
-        } else if (
-          snapshot.panel?.kind === 'detail' ||
-          snapshot.panel?.kind === 'help-detail' ||
-          snapshot.panel?.kind === 'error'
-        ) {
-          const maxScroll =
-            snapshot.panel.kind === 'detail' || snapshot.panel.kind === 'help-detail'
-              ? maxDetailScroll(snapshot.panel, terminalWidth, composerHeight)
-              : errorPanelLayout(snapshot.panel, Math.max(1, terminalWidth - 2), composerHeight).maxScroll
-          const followTail = 'followTail' in snapshot.panel && snapshot.panel.followTail === true
-          setDetailScroll((value) => scrollDetail(value, scroll, maxScroll, followTail, 3))
-        } else if (snapshot.panel?.kind === 'config') {
-          const { maxScroll } = configurationScrollBounds(
-            snapshot.panel.configuration,
-            viewPropsRef.current.panelFilter,
-            configurationDockWidth(terminalWidth, true),
-            configurationDockHeight(snapshot, terminalHeight, party),
-            (language) => activeConfigurationDiff(snapshot, language)
-          )
-          setDetailScroll((value) => scrollDetail(value, scroll, maxScroll, false, 3))
-        } else if (snapshot.panel?.kind === 'permission') {
-          const maxScroll = maxPermissionScroll(
-            snapshot.panel,
-            terminalHeight,
-            terminalWidth,
-            composerHeight,
-            panelSelectionRef.current
-          )
-          const previewHeight = permissionPanelLayout(
-            Math.max(1, terminalWidth - 2),
-            composerHeight ?? terminalHeight,
-            snapshot.panel.rows.length
-          ).previewHeight
-          setDetailScroll((value) =>
-            scrollDetail(value, scroll, maxScroll, false, Math.min(3, Math.max(1, previewHeight - 1)))
-          )
+        transcript.clearSelection()
+        panelSliderDraggingRef.current = undefined
+        resetPressed()
+        const statusRows = composerStatusLayout(snapshot, terminalHeight, width).maxScroll
+        const textScroll = panelScroll({ ...viewPropsRef.current, panelSelection: panelSelectionRef.current })
+        const overPanel = panelElement.current !== undefined && elementContainsMouse(panelElement.current, mouse)
+        if (statusRows > 0 && statusElement.current && elementContainsMouse(statusElement.current, mouse)) {
+          setStatusScroll((value) => scrollDetail(value, scroll, statusRows, false))
+        } else if (snapshot.panel?.kind === 'permission' && !overPanel && transcript.contains(mouse)) {
+          // An approval sits under the chat that explains it, and the agent waits on it.
+          transcript.scroll(scroll)
+        } else if (textScroll) {
+          const { maxScroll, followTail, page } = textScroll
+          setDetailScroll((value) => scrollDetail(value, scroll, maxScroll, followTail, Math.min(WHEEL_ROWS, page)))
         } else if (snapshot.panel?.kind === 'agents') {
           if (snapshot.panel.renameInput) return
           const { capacity, columns } = agentGridLayout(terminalWidth, terminalHeight)
-          const nextStart = scrollAgentGridViewport(
-            panelViewportStartRef.current,
-            scroll,
-            panelRows?.length ?? 0,
-            capacity,
-            columns
+          const total = panelRows?.length ?? 0
+          setPanelViewportStart(
+            scrollAgentGridViewport(panelViewportStartRef.current, scroll, total, capacity, columns)
           )
-          panelViewportStartRef.current = nextStart
-          setPanelViewportStart(nextStart)
         } else if (snapshot.panel?.kind === 'voice') {
           const rows = panelRows ?? []
           const hoveredIndex = elementAtMouse(panelRowElements, mouse)
@@ -1007,44 +996,39 @@ export function ChatApp({
             hoveredIndex !== undefined && speakerSection(hoveredIndex) !== speakerSection(current)
               ? hoveredIndex
               : current
-          const nextSelection = moveMultiColumnPanelSelection(
-            'voice',
+          const nextSelection = moveVoiceSelection(
             rows,
             selected,
             scroll < 0 ? { upArrow: true } : { downArrow: true },
             1
           )
           if (nextSelection !== undefined) {
-            panelSelectionRef.current = nextSelection
             setPanelSelection(nextSelection)
           }
         } else if (
           snapshot.panel?.kind === 'models' &&
           snapshot.panel.awsProfile?.open &&
-          elementAtMouse(panelFilterElements, mouse)?.startsWith('aws-profile:')
+          elementAtMouse(panelFilterElements, mouse)?.startsWith(AWS_PROFILE_VALUE)
         ) {
-          const total = awsProfileItems(snapshot.panel, viewPropsRef.current.panelFilter).length
+          const total = snapshot.panel.awsProfile.options.length
           setModelPanelFocus('profiles')
           setModelProfileSelection((selected) => Math.max(0, Math.min(total - 1, selected + scroll)))
         } else if (snapshot.panel?.kind === 'dev' && snapshot.panel.sticky) {
           // A question sits beside the chat: the wheel scrolls what is under it, the question's own text or the chat.
-          if (panelElement.current && elementContainsMouse(panelElement.current, mouse))
-            devPanelClicks.wheelAt(mouse)?.(scroll)
-          else setTranscriptScroll((value) => scrollTranscript(value, scroll, maxTranscriptScrollRef.current))
+          if (overPanel) devPanelClicks.wheelAt(mouse)?.(scroll)
+          else transcript.scroll(scroll)
         } else if (snapshot.panel) {
           const rows = panelRows ?? []
           const capacity = panelRowCapacity(
             snapshot.panel.kind,
             composerHeight === undefined ? terminalHeight : composerPanelContentHeight(snapshot.panel, composerHeight)
           )
-          const nextStart = scrollPanelViewport(panelViewportStartRef.current, scroll, rows.length, capacity)
-          panelViewportStartRef.current = nextStart
-          setPanelViewportStart(nextStart)
+          setPanelViewportStart(scrollPanelViewport(panelViewportStartRef.current, scroll, rows.length, capacity))
         } else if (snapshot.configuration && dockElement.current && elementContainsMouse(dockElement.current, mouse)) {
           const configuration = snapshot.configuration
           const dockWidth = configurationDockWidth(terminalWidth, false)
           const dockHeight = passiveConfigurationDockHeight(
-            configurationDockHeight(snapshot, terminalHeight, party),
+            configurationDockHeight(snapshot, terminalHeight, terminalWidth, party),
             configuration,
             snapshot.configurationDiffs,
             dockLanguage,
@@ -1057,7 +1041,7 @@ export function ChatApp({
             dockHeight,
             (language) => snapshot.configurationDiffs?.[language]
           )
-          setDockScroll((value) => scrollDetail(value ?? 0, scroll, maxScroll, false, 3))
+          setDockScroll((value) => scrollDetail(value ?? 0, scroll, maxScroll, false))
         } else if (suggestions.length > 0) {
           const nextSelection = moveSelection(
             suggestionSelectionRef.current,
@@ -1066,11 +1050,10 @@ export function ChatApp({
             suggestions.length
           )
           if (nextSelection !== undefined) {
-            suggestionSelectionRef.current = nextSelection
             setSuggestionSelection(nextSelection)
           }
         } else {
-          setTranscriptScroll((value) => scrollTranscript(value, scroll, maxTranscriptScrollRef.current))
+          transcript.scroll(scroll)
         }
         return
       }
@@ -1081,7 +1064,7 @@ export function ChatApp({
       const footerAction =
         !snapshot.panel || footerTarget === 'settings' || footerTarget === 'setup' ? footerTarget : undefined
       const jumpToBottomHit =
-        !snapshot.panel && viewPropsRef.current.transcriptScroll > 0 && jumpToBottomElement.current
+        !snapshot.panel && viewPropsRef.current.transcriptTop !== undefined && jumpToBottomElement.current
           ? elementContainsMouse(jumpToBottomElement.current, mouse)
           : false
       const panelRowIndex = snapshot.panel ? elementAtMouse(panelRowElements, mouse) : undefined
@@ -1098,9 +1081,12 @@ export function ChatApp({
       const suggestionIndex =
         !snapshot.panel && suggestions.length > 0 ? elementAtMouse(suggestionElements, mouse) : undefined
       const queuedPromptTarget =
-        !snapshot.panel && statusElement.current && elementContainsMouse(statusElement.current, mouse)
+        (!snapshot.panel || snapshot.panel.kind === 'permission') &&
+        statusElement.current &&
+        elementContainsMouse(statusElement.current, mouse)
           ? elementAtMouse(queuedPromptElements, mouse)
           : undefined
+      const attachmentTarget = !snapshot.panel ? elementAtMouse(attachmentElements, mouse) : undefined
       const backgroundTaskHit =
         !snapshot.panel && backgroundTaskElement.current
           ? elementContainsMouse(backgroundTaskElement.current, mouse)
@@ -1109,35 +1095,26 @@ export function ChatApp({
       const devJobsHit =
         snapshot.devJobs?.length && devJobsElement.current ? elementContainsMouse(devJobsElement.current, mouse) : false
       const devPanelClick = snapshot.panel?.kind === 'dev' ? devPanelClicks.at(mouse) : undefined
-      const sliderElement =
-        snapshot.panel?.kind === 'effort' || snapshot.panel?.kind === 'permissions' || snapshot.panel?.kind === 'voice'
-          ? panelSliderElement.current
-          : undefined
-      const sliderHit = sliderElement ? elementContainsMouse(sliderElement, mouse) : false
-      const searchElement =
-        snapshot.panel?.kind === 'models' ||
-        snapshot.panel?.kind === 'sessions' ||
-        snapshot.panel?.kind === 'help' ||
-        snapshot.panel?.kind === 'tasks' ||
-        snapshot.panel?.kind === 'permissions'
-          ? panelSearchElement.current
-          : undefined
-      const searchHit = searchElement ? elementContainsMouse(searchElement, mouse) : false
+      const sliderKey = snapshot.panel ? elementAtMouse(panelSliderElements, mouse) : undefined
+      const searchHit = panelSearchElement.current ? elementContainsMouse(panelSearchElement.current, mouse) : false
       const frogHit =
         !snapshot.panel && suggestions.length === 0 && frogElement.current
           ? elementContainsMouse(frogElement.current, mouse)
           : false
       if (mouse.action === 'move' && !leftMouseDownRef.current) {
         if (snapshot.panel?.kind === 'dev') devPanelClicks.hoverAt(mouse)?.()
-        setHoveredPanelRow(panelRowIndex)
-        setHoveredPanelControl(panelControlTarget)
-        setHoveredPanelFilter(panelFilterId)
-        setHoveredSuggestion(suggestionIndex)
-        setHoveredAction(footerAction)
-        setHoveredJumpToBottom(jumpToBottomHit)
-        setHoveredMetadata(metadataTarget)
-        setHoveredBackgroundTask(backgroundTaskHit)
-        setHoveredDevJobs(devJobsHit)
+        setHovered({
+          hoveredPanelRow: panelRowIndex,
+          hoveredPanelControl: panelControlTarget,
+          hoveredPanelFilter: panelFilterId,
+          hoveredSuggestion: suggestionIndex,
+          hoveredAction: footerAction,
+          hoveredJumpToBottom: jumpToBottomHit,
+          hoveredMetadata: metadataTarget,
+          hoveredBackgroundTask: backgroundTaskHit,
+          hoveredDevJobs: devJobsHit,
+          hoveredAttachment: attachmentTarget,
+        })
       }
       if (mouse.action === 'press' && button === 0) {
         resetHover()
@@ -1145,47 +1122,51 @@ export function ChatApp({
         leftMouseDownRef.current = true
         frogPressRef.current = frogHit ? { column: mouse.column, row: mouse.row } : undefined
         toolGroupPressRef.current = toolGroupTarget
+        attachmentPressRef.current = attachmentTarget
+        setFocusedAttachment(undefined)
         setScreenSelection([])
-        selectionDragRef.current =
-          sliderHit ||
-          panelControlTarget ||
-          toolGroupTarget ||
-          queuedPromptTarget ||
+        transcript.clearSelection()
+        const overControl =
+          sliderKey !== undefined ||
+          panelControlTarget !== undefined ||
+          toolGroupTarget !== undefined ||
+          queuedPromptTarget !== undefined ||
+          attachmentTarget !== undefined ||
           backgroundTaskHit ||
           devJobsHit ||
           jumpToBottomHit
+        const transcriptOnScreen =
+          !snapshot.panel || snapshot.panel.kind === 'dev' || isComposerPanel(snapshot.panel.kind)
+        const overTranscript = !overControl && transcriptOnScreen && !panelHit && transcript.contains(mouse)
+        if (overTranscript) transcript.press(mouse)
+        selectionDragRef.current =
+          overControl || overTranscript
             ? undefined
             : {
                 anchor: mouse,
-                lines: sanitizeTerminalText(
-                  renderToString(
-                    createElement(ChatView, {
-                      ...viewPropsRef.current,
-                      input: currentEditor.input,
-                      cursor: currentEditor.cursor,
-                    }),
-                    { columns: terminalWidth }
-                  )
-                ).split('\n'),
+                lines: screenRef.current
+                  ? sanitizeTerminalText(elementText(screenRef.current, overlayRef.current)).split('\n')
+                  : [],
               }
-        setPressedMetadata(metadataTarget)
-        setPressedPanelFilter(panelFilterId)
-        setPressedPanelRow(panelRowIndex)
-        setPressedPanelControl(panelControlTarget)
-        setPressedSuggestion(suggestionIndex)
-        setPressedQueuedPrompt(queuedPromptTarget)
+        setPressed({
+          pressedMetadata: metadataTarget,
+          pressedPanelFilter: panelFilterId,
+          pressedPanelRow: panelRowIndex,
+          pressedPanelControl: panelControlTarget,
+          pressedSuggestion: suggestionIndex,
+          pressedQueuedPrompt: queuedPromptTarget,
+        })
         setFocusedQueuedPrompt(undefined)
         if (!backgroundTaskHit && !devJobsHit) setFocusedStatus(undefined)
         if (searchHit) {
+          if (snapshot.panel?.kind === 'models' && snapshot.panel.awsProfile?.open) activateProfile(AWS_PROFILE_TOGGLE)
           setModelPanelFocus('search')
-        } else if (sliderHit && snapshot.panel?.kind === 'permissions') {
+        } else if (sliderKey && snapshot.panel?.kind === 'permissions') {
           setModelPanelFocus('providers')
         } else if (panelFilterId) {
-          setModelPanelFocus(panelFilterId.startsWith('aws-profile:') ? 'profiles' : 'providers')
-          setSettingsPanelFocus('categories')
+          setModelPanelFocus(panelFilterId.startsWith(AWS_PROFILE_VALUE) ? 'profiles' : 'providers')
         } else if (panelRowIndex !== undefined) {
           setModelPanelFocus('models')
-          setSettingsPanelFocus('settings')
         }
       }
       const leftRelease = mouse.action === 'release' && leftMouseDownRef.current
@@ -1207,47 +1188,25 @@ export function ChatApp({
         selectionDragRef.current = undefined
         resetPressed()
       }
-      const updateSliderSelection = (): void => {
-        const slider = panelSlider(snapshot.panel)
-        if (!sliderElement || !slider || slider.disabled) {
-          return
-        }
-        if (snapshot.panel?.kind === 'voice') {
-          const index = panelRows?.findIndex((row) => row.value === 'voice:enabled') ?? -1
-          if (index >= 0) {
-            panelSelectionRef.current = index
-            setPanelSelection(index)
-          }
-        }
-        const option = sliderOptionAtMouse(slider, sliderElement, mouse)
-        if (!option || option.id === panelSliderValueRef.current) {
-          return
-        }
+      const updateSliderSelection = (key: string): void => {
+        const slider = panelSlider(snapshot.panel, key)
+        const element = panelSliderElements.get(key)
+        const option = slider && element && sliderOptionAtMouse(slider, element, mouse)
+        if (!option || option.id === panelSliderValueRef.current) return
         panelSliderValueRef.current = option.id
-        void activateRow({
-          label: slider.label,
-          description: option.label,
-          value:
-            snapshot.panel?.kind === 'permissions'
-              ? `permissions:preset:${option.id}`
-              : snapshot.panel?.kind === 'voice'
-                ? `voice:enabled=${option.id}`
-                : `effort:${option.id}`,
-        })
+        void activateRow({ label: slider.label, description: option.label, value: `${key}${option.id}` })
       }
 
-      if (mouse.action === 'move' && panelSliderDraggingRef.current) {
-        updateSliderSelection()
-        return
+      if (mouse.action === 'press' && button === 0) panelSliderDraggingRef.current = sliderKey
+      if (mouse.action === 'press' && button === 0 && sliderKey) {
+        panelSliderValueRef.current = panelSlider(snapshot.panel, sliderKey)?.options.find(({ active }) => active)?.id
+        if (snapshot.panel?.kind === 'effort') selectPanelRow(sliderKey === SPEED_VALUE ? SPEED_ROW : EFFORT_ROW)
+        const index = panelRows?.findIndex(({ value }) => `${value}=` === sliderKey) ?? -1
+        if (index >= 0) setPanelSelection(index)
       }
-      if (mouse.action === 'press' && button === 0 && sliderHit) {
-        panelSliderDraggingRef.current = true
-        updateSliderSelection()
-        return
-      }
-      if (mouse.action === 'release' && panelSliderDraggingRef.current) {
-        panelSliderDraggingRef.current = false
-        updateSliderSelection()
+      if (panelSliderDraggingRef.current) {
+        updateSliderSelection(panelSliderDraggingRef.current)
+        if (mouse.action === 'release') panelSliderDraggingRef.current = undefined
         return
       }
       if (completedSelection) {
@@ -1293,10 +1252,10 @@ export function ChatApp({
         setPanelKeyboard(true)
         devPanelClick()
       } else if (jumpToBottomHit) {
-        setTranscriptScroll(0)
+        transcript.follow()
       } else if (panelFilterId) {
-        if (snapshot.panel?.kind === 'models' && panelFilterId.startsWith('aws-profile:')) {
-          void activateRow({ label: '', description: '', value: panelFilterId })
+        if (snapshot.panel?.kind === 'models' && panelFilterId.startsWith(AWS_PROFILE_VALUE)) {
+          activateProfile(panelFilterId)
         } else if (snapshot.panel?.kind === 'settings' && snapshot.panel.settingsCategory) {
           void activateRow({ label: '', description: '', value: panelFilterId })
         } else if (!snapshot.panel && (panelFilterId === 'typescript' || panelFilterId === 'python')) {
@@ -1304,8 +1263,8 @@ export function ChatApp({
           setDockScroll(undefined)
         } else {
           if (snapshot.panel?.kind === 'models' && snapshot.panel.awsProfile?.open) {
-            void controller.activatePanelRow({ label: '', description: '', value: 'aws-profile:toggle' })
-            setModelProfileSelection(0)
+            activateProfile(AWS_PROFILE_TOGGLE)
+            setModelPanelFocus('providers')
           }
           setPanelFilter(panelFilterId)
           setDetailScroll(0)
@@ -1321,10 +1280,7 @@ export function ChatApp({
         if (!row?.value || !target) {
           return
         }
-        if (snapshot.panel?.kind === 'voice') {
-          panelSelectionRef.current = target.index
-          setPanelSelection(target.index)
-        }
+        setPanelSelection(target.index)
         void activateRow({
           ...row,
           value:
@@ -1336,17 +1292,17 @@ export function ChatApp({
         })
       } else if (panelRowIndex !== undefined) {
         if (snapshot.panel?.kind === 'agents' && snapshot.panel.renameInput) return
-        panelSelectionRef.current = panelRowIndex
         setPanelSelection(panelRowIndex)
         const row = panelRows?.[panelRowIndex]
-        if (row?.value && (snapshot.panel?.kind !== 'settings' || !row.control)) {
+        if (row?.value && (!['settings', 'voice'].includes(snapshot.panel?.kind ?? '') || !row.control)) {
           void activateRow(row)
         }
+      } else if (queuedPromptTarget) {
+        activateQueuedPrompt(queuedPromptTarget)
       } else if (snapshot.panel && !panelHit && !metadataTarget && !footerAction) {
         if (snapshot.panel.kind === 'dev' && snapshot.panel.sticky) setPanelKeyboard(false)
         else controller.dismissPanel()
       } else if (suggestionIndex !== undefined) {
-        suggestionSelectionRef.current = suggestionIndex
         setSuggestionSelection(suggestionIndex)
         const suggestion = suggestions[suggestionIndex]
         if (suggestion) {
@@ -1360,8 +1316,8 @@ export function ChatApp({
             }
           }
         }
-      } else if (queuedPromptTarget) {
-        activateQueuedPrompt(queuedPromptTarget)
+      } else if (attachmentTarget) {
+        if (attachmentPressRef.current === attachmentTarget) removeAttachment(attachmentTarget)
       } else if (backgroundTaskHit) {
         const tasks = listedBackgroundTasks(snapshot)
         const task = tasks.find((candidate) => candidate.id === viewPropsRef.current.focusedBackgroundTask) ?? tasks[0]
@@ -1380,8 +1336,10 @@ export function ChatApp({
       }
     },
     [
+      activateProfile,
       activateRow,
       activateQueuedPrompt,
+      attachmentElements,
       availableUpdate,
       copyText,
       controller,
@@ -1396,52 +1354,180 @@ export function ChatApp({
       queuedPromptElements,
       resetHover,
       resetPanelPosition,
+      removeAttachment,
       resetPressed,
+      selectPanelRow,
       setEditor,
       suggestionElements,
       toolGroupElements,
+      transcript,
     ]
+  )
+
+  const handlePanelInput = useCallback(
+    (character: string, key: Key): void => {
+      const view = { ...viewPropsRef.current, panelSelection: panelSelectionRef.current }
+      const panel = view.snapshot.panel!
+      const modelId = panelModelId(panel, view.panelRows?.[hovered.hoveredPanelRow ?? view.panelSelection])
+      if (modelId && isCopyShortcut(character, key)) {
+        copyText(modelId)
+        return
+      }
+      const keys = panelKeys(view)
+      if (!keys) return
+      handlePanelKey(character, key, keys, {
+        close: () => void controller.dismissPanel(),
+        focus: (area) => {
+          setSettingDraft(undefined)
+          setModelPanelFocus(area)
+        },
+        select: (index) => {
+          setSettingDraft(undefined)
+          selectPanelRow(index)
+        },
+        setFilter: (filter) => {
+          if (panel.kind === 'settings') {
+            void activateRow({ label: '', description: '', value: filter })
+            return
+          }
+          setPanelFilter(filter)
+          setDetailScroll(0)
+          resetPanelPosition()
+        },
+        setQuery: (edit) => {
+          setPanelQuery(edit)
+          resetPanelPosition()
+        },
+        activate: (row) => void activateRow(typeof row === 'string' ? { label: '', description: '', value: row } : row),
+        scroll: (pressed) => {
+          const scroll = panelScroll(view)
+          if (scroll) setDetailScroll((value) => scrollByKey(value, pressed, scroll))
+        },
+        openDetails: (name) => {
+          rememberDetailParent()
+          if (panel.kind === 'mcp') controller.openMcpDetail(name)
+          else controller.openSkillDetail(name)
+        },
+        retryMcpServer: (name) => void controller.retryMcpServer(name),
+        selectProfile: setModelProfileSelection,
+        activateProfile,
+        editNumber: ({ value: setting = '', control }, edit) => {
+          const draft = settingDraftRef.current
+          const digits = draft?.key === setting ? draft.text : control?.kind === 'number' ? control.value : ''
+          const text = edit(digits)
+          if (text !== undefined) setSettingDraft({ key: setting, text })
+        },
+        saveNumber: (row) => {
+          const draft = settingDraftRef.current
+          if (draft?.key !== row.value) return
+          setSettingDraft(undefined)
+          void activateRow({ ...row, value: `${row.value}=${draft?.text || '0'}` })
+        },
+        dropNumber: () => {
+          const dropped = settingDraftRef.current !== undefined
+          setSettingDraft(undefined)
+          return dropped
+        },
+        editAgentName: (text, pressed) =>
+          setAgentNameEditor(
+            (current) => reduceInputSequence(current, text.replace(/\r?\n/g, ' '), pressed as Key, 'idle').state
+          ),
+        toggleVoiceMute: () => void controller.toggleVoiceMute?.(),
+        openProject: openConfigurationProject,
+        copyError: () => copyText(errorPanelText(panel)),
+        fixError: () => {
+          if (panel.kind === 'error' && panel.fixDirectory) fixErrorInNewTab(errorPanelText(panel), panel.fixDirectory)
+        },
+        setUpModel: () => {
+          controller.dismissPanel()
+          void controller.submit('/setup')
+        },
+      })
+    },
+    [
+      activateProfile,
+      activateRow,
+      controller,
+      copyText,
+      fixErrorInNewTab,
+      hovered.hoveredPanelRow,
+      openConfigurationProject,
+      rememberDetailParent,
+      resetPanelPosition,
+      selectPanelRow,
+      setSettingDraft,
+    ]
+  )
+
+  /** Returns true for a key that belongs to the message and not to the panel that opened while the user typed it. */
+  const keepTyping = useCallback(
+    (character: string, key: Key, panel: ChatPanel | undefined): boolean => {
+      const { guard } = composer
+      const typed = isTypedText(character, key)
+      const enter = key.return && !typed
+      guard.pressed(enter)
+      const covered = panel !== undefined && panel.kind !== 'dev' && !typesMessage(panel) && guard.typingOn()
+      const asked = panel?.kind === 'permission' || (covered && (typed || enter))
+      if (typed) guard.typed()
+      if (!asked) {
+        if (enter || covered) guard.textUsed()
+        return false
+      }
+      const refusal = enter ? guard.refusal() : undefined
+      // A space alone is a try to press the highlighted choice.
+      const drafted = typed && (composer.editor.input !== '' || character.trim() !== '')
+      if (drafted) setEditor(reduceInputSequence(composer.editor, character, key, 'idle').state)
+      setPermissionNotice(refusal ?? (drafted ? 'Typing goes to your message.' : undefined))
+      return typed || refusal !== undefined
+    },
+    [composer, setEditor]
   )
 
   const handleInput = useCallback(
     (character: string, key: Key): void => {
-      const {
-        snapshot,
-        terminalWidth,
-        terminalHeight,
-        suggestions,
-        panelRows,
-        panelQuery,
-        panelFilter,
-        modelPanelFocus,
-        modelProfileSelection,
-        settingsPanelFocus,
-        composerHeight,
-        party,
-      } = viewPropsRef.current
-      const currentEditor = editorRef.current
+      const { snapshot, terminalHeight } = viewPropsRef.current
+      // The panel covers them.
+      const suggestions = typesMessage(snapshot.panel) ? [] : viewPropsRef.current.suggestions
+      const currentEditor = composer.editor
       const mouse = parseMouseInput(character)
       if (mouse) {
         handleMouse(mouse)
         return
       }
+      const stoppedDrag = transcript.dragging
+      transcript.cancel()
       selectionDragRef.current = undefined
       setScreenSelection([])
       resetHover()
-      setPressedPanelRow(undefined)
-      setPressedPanelControl(undefined)
-      setPressedSuggestion(undefined)
-      setPressedQueuedPrompt(undefined)
-      if (!snapshot.panel && editingQueuedPromptId && key.ctrl && character === 'd') {
+      resetPressed()
+      if (editingQueuedPromptId && key.ctrl && character === 'd') {
         controller.removeQueuedPrompt(editingQueuedPromptId)
+        finishQueuedPromptEdit()
         return
       }
       if (key.ctrl && (character === 'c' || character === 'd')) {
         handleExit(character === 'c' ? 130 : 0)
         return
       }
+      if (stoppedDrag && key.escape) return
+      const scrollPage = Math.max(3, terminalHeight - 8)
+      const asked = snapshot.panel?.kind === 'permission'
+      if (asked && key.ctrl && transcript.scrollKey(key, scrollPage)) return
+      const beside = typesMessage(snapshot.panel)
+      const typed = isTypedText(character, key)
+      const sends = beside && key.return && !typed && currentEditor.input.trim() !== ''
+      if (sends && !composer.guard.typingOn()) controller.dismissPanel()
+      // A list with nothing in it has no search, so typing goes on with the message.
+      const list = ['mcp', 'skills', 'sessions'].includes(snapshot.panel?.kind ?? '')
+      const leavesList = typed && character.trim() !== '' && list && !searchesList(snapshot.panel)
+      if (leavesList) controller.dismissPanel()
+      if (keepTyping(character, key, snapshot.panel)) return
       // A sticky panel can hand the keyboard to the input; Tab takes it back.
-      const inputHasKeyboard = snapshot.panel?.kind === 'dev' && snapshot.panel.sticky === true && !panelKeyboard
+      const inputHasKeyboard =
+        sends ||
+        leavesList ||
+        (beside && typed) ||
+        (snapshot.panel?.kind === 'dev' && snapshot.panel.sticky === true && !panelKeyboard)
       if (snapshot.panel?.kind === 'dev') {
         if (!inputHasKeyboard) return
         // ↑ with nothing typed returns to the question; from the status line it comes back to the input first.
@@ -1455,638 +1541,76 @@ export function ChatApp({
         return
       }
 
-      if (snapshot.composerStatus) {
-        return
-      }
-
-      if (
-        snapshot.panel?.kind === 'voice' &&
-        shouldToggleVoiceMute(character, key, currentEditor.input, snapshot.voice?.status)
-      ) {
-        controller.toggleVoiceMute?.()
+      if (snapshot.panel && snapshot.panel.kind !== 'models' && snapshot.composerStatus && !inputHasKeyboard) {
+        if (key.escape) controller.dismissPanel()
         return
       }
 
       if (snapshot.panel && !inputHasKeyboard) {
-        if (snapshot.panel.kind === 'agents' && snapshot.panel.renameInput) {
-          if (key.escape) {
-            controller.dismissPanel()
-          } else if (key.return) {
-            void activateRow({ label: 'Save', description: '', value: 'rename:save' })
-          } else if (!key.tab) {
-            setAgentNameEditor(
-              (current) => reduceInputSequence(current, character.replace(/\r?\n/g, ' '), key, 'idle').state
-            )
-          }
-          return
-        }
-        if (
-          snapshot.panel.kind === 'detail' ||
-          snapshot.panel.kind === 'help-detail' ||
-          snapshot.panel.kind === 'error'
-        ) {
-          if (key.escape || key.return || key.backspace || key.delete || character === '\u007f') {
-            controller.dismissPanel()
-            return
-          }
-          if (snapshot.panel.kind === 'error' && snapshot.panel.copyable && isCopyShortcut(character, key)) {
-            copyText(errorPanelText(snapshot.panel))
-            return
-          }
-          if (snapshot.panel.kind === 'error' && snapshot.panel.fixDirectory && character.toLowerCase() === 'f') {
-            fixErrorInNewTab(errorPanelText(snapshot.panel), snapshot.panel.fixDirectory)
-            return
-          }
-          if (snapshot.panel.kind === 'error' && snapshot.panel.modelSetup && character.toLowerCase() === 's') {
-            controller.dismissPanel()
-            void controller.submit('/setup')
-            return
-          }
-          const errorLayout =
-            snapshot.panel.kind === 'error'
-              ? errorPanelLayout(snapshot.panel, Math.max(1, terminalWidth - 2), composerHeight)
-              : undefined
-          const page = errorLayout?.contentHeight ?? detailPageSize(composerHeight ?? terminalHeight)
-          const maxScroll =
-            snapshot.panel.kind === 'detail' || snapshot.panel.kind === 'help-detail'
-              ? maxDetailScroll(snapshot.panel, terminalWidth, composerHeight)
-              : errorLayout!.maxScroll
-          const followTail = 'followTail' in snapshot.panel && snapshot.panel.followTail === true
-          if (key.upArrow) {
-            setDetailScroll((value) => scrollDetail(value, -1, maxScroll, followTail, 1))
-          } else if (key.downArrow) {
-            setDetailScroll((value) => scrollDetail(value, 1, maxScroll, followTail, 1))
-          } else if (key.pageUp) {
-            setDetailScroll((value) => scrollDetail(value, -1, maxScroll, followTail, page))
-          } else if (key.pageDown) {
-            setDetailScroll((value) => scrollDetail(value, 1, maxScroll, followTail, page))
-          } else if (key.home) {
-            setDetailScroll(followTail ? maxScroll : 0)
-          } else if (key.end) {
-            setDetailScroll(followTail ? 0 : maxScroll)
-          }
-          return
-        }
-
-        if (snapshot.panel.kind === 'config') {
-          if (key.escape) {
-            controller.dismissPanel()
-            return
-          }
-          if (character.toLowerCase() === 'e' && snapshot.panel.configuration.project) {
-            openConfigurationProject()
-            return
-          }
-          if (key.leftArrow || key.rightArrow || key.tab) {
-            setPanelFilter(
-              cyclePanelFilter(
-                snapshot.panel.filters ?? [],
-                panelFilter,
-                key.leftArrow || (key.tab && key.shift) ? -1 : 1
-              )
-            )
-            setDetailScroll(0)
-            return
-          }
-          const { maxScroll, codeSize } = configurationScrollBounds(
-            snapshot.panel.configuration,
-            panelFilter,
-            configurationDockWidth(terminalWidth, true),
-            configurationDockHeight(snapshot, terminalHeight, party),
-            (language) => activeConfigurationDiff(snapshot, language)
-          )
-          if (key.upArrow) {
-            setDetailScroll((value) => scrollDetail(value, -1, maxScroll, false, 1))
-          } else if (key.downArrow) {
-            setDetailScroll((value) => scrollDetail(value, 1, maxScroll, false, 1))
-          } else if (key.pageUp) {
-            setDetailScroll((value) => scrollDetail(value, -1, maxScroll, false, codeSize.height))
-          } else if (key.pageDown) {
-            setDetailScroll((value) => scrollDetail(value, 1, maxScroll, false, codeSize.height))
-          } else if (key.home) {
-            setDetailScroll(0)
-          } else if (key.end) {
-            setDetailScroll(maxScroll)
-          }
-          return
-        }
-
-        if (snapshot.panel.kind === 'export' && snapshot.panel.nameInput) {
-          if (key.escape) {
-            controller.dismissPanel()
-          } else if (key.return) {
-            const name = panelQuery.trim() || snapshot.panel.nameInput.defaultName
-            void activateRow({
-              label: 'Continue',
-              description: name,
-              value: `export:name:${snapshot.panel.nameInput.language}:${encodeURIComponent(name)}`,
-            })
-          } else {
-            const edit = queryEdit(character, key, ' ')
-            if (edit) setPanelQuery(edit)
-          }
-          return
-        }
-
-        const rows = panelRows ?? []
-        const rowCapacity =
-          snapshot.panel.kind === 'agents'
-            ? agentGridLayout(terminalWidth, terminalHeight).capacity
-            : panelRowCapacity(
-                snapshot.panel.kind,
-                composerHeight === undefined
-                  ? terminalHeight
-                  : composerPanelContentHeight(snapshot.panel, composerHeight)
-              )
-        if (snapshot.panel.kind === 'permission' && key.escape) {
-          const escapeRow = permissionEscapeRow(rows, snapshot.panel.stage)
-          if (escapeRow) {
-            void activateRow(escapeRow)
-          }
-          return
-        }
-        if (snapshot.panel.kind === 'permission' && (key.pageUp || key.pageDown || key.home || key.end)) {
-          const maximum = maxPermissionScroll(
-            snapshot.panel,
-            terminalHeight,
-            terminalWidth,
-            composerHeight,
-            panelSelectionRef.current
-          )
-          const pageSize = Math.max(
-            1,
-            permissionPanelLayout(
-              Math.max(1, terminalWidth - 2),
-              composerHeight ?? terminalHeight,
-              snapshot.panel.rows.length
-            ).previewHeight - 1
-          )
-          if (key.home) {
-            setDetailScroll(0)
-          } else if (key.end) {
-            setDetailScroll(maximum)
-          } else {
-            setDetailScroll((value) => scrollDetail(value, key.pageUp ? -1 : 1, maximum, false, pageSize))
-          }
-          return
-        }
-        if (key.escape) {
-          if (snapshot.panel.kind === 'settings' && settingDraftRef.current) {
-            setSettingDraft(undefined)
-            return
-          }
-          if (snapshot.panel.kind === 'models' && snapshot.panel.awsProfile?.open) {
-            void activateRow({ label: '', description: '', value: 'aws-profile:toggle' })
-            return
-          }
-          if (
-            (snapshot.panel.kind === 'models' ||
-              snapshot.panel.kind === 'sessions' ||
-              snapshot.panel.kind === 'help' ||
-              snapshot.panel.kind === 'tasks' ||
-              snapshot.panel.kind === 'permissions' ||
-              snapshot.panel.kind === 'mcp') &&
-            modelPanelFocus === 'search'
-          ) {
-            setPanelQuery('')
-            setModelPanelFocus('models')
-            resetPanelPosition()
-          } else if (panelQuery) {
-            setPanelQuery('')
-          } else {
-            controller.dismissPanel()
-          }
-          return
-        }
-        const copyableModelId = panelModelId(snapshot.panel, rows[hoveredPanelRow ?? panelSelectionRef.current])
-        if (copyableModelId && isCopyShortcut(character, key)) {
-          copyText(copyableModelId)
-          return
-        }
-        if (snapshot.panel.kind === 'mcp') {
-          if (modelPanelFocus === 'search') {
-            if (key.return || key.downArrow) {
-              setModelPanelFocus('models')
-              return
-            }
-            const edit = queryEdit(character, key)
-            if (edit) {
-              setPanelQuery(edit)
-              resetPanelPosition()
-            }
-            return
-          }
-          const selected = rows[Math.min(panelSelectionRef.current, rows.length - 1)]
-          const name = selected?.value?.startsWith('mcp:toggle:')
-            ? decodeURIComponent(selected.value.slice('mcp:toggle:'.length))
-            : undefined
-          if (key.rightArrow) {
-            if (name) {
-              rememberDetailParent()
-              controller.openMcpDetail(name)
-            }
-            return
-          }
-          if (character === 'R' && !key.ctrl && !key.meta && !key.super) {
-            if (name && snapshot.panel.canRetry) {
-              void controller.retryMcpServer(name)
-            }
-            return
-          }
-          if (key.return) {
-            if (selected?.control) void activateRow(selected)
-            return
-          }
-          if (character === '/') {
-            setModelPanelFocus('search')
-            return
-          }
-          const nextSelection = moveSelection(panelSelectionRef.current, key, rows.length, rowCapacity)
-          if (nextSelection !== undefined) {
-            selectPanelRow(nextSelection, rowCapacity, rows.length)
-            return
-          }
-          const edit = snapshot.panel.searchable ? queryEdit(character, key) : undefined
-          if (edit) {
-            setModelPanelFocus('search')
-            setPanelQuery(edit)
-            resetPanelPosition()
-          }
-          return
-        }
-        if (snapshot.panel.kind === 'effort') {
-          const slider = snapshot.panel.slider
-          // Arrow keys already apply the effort, so Enter just closes like Escape.
-          if (key.return) {
-            controller.dismissPanel()
-            return
-          }
-          if (key.leftArrow || key.rightArrow) {
-            const option = slider.disabled ? undefined : adjacentSliderOption(slider, key.leftArrow ? -1 : 1)
-            if (option) {
-              void activateRow({ label: slider.label, description: option.label, value: `effort:${option.id}` })
-            }
-            return
-          }
-          return
-        }
-        if (snapshot.panel.kind === 'tasks' || snapshot.panel.kind === 'permissions') {
-          if (key.tab) {
-            setModelPanelFocus(
-              snapshot.panel.kind === 'tasks'
-                ? modelPanelFocus === 'models'
-                  ? 'search'
-                  : 'models'
-                : modelPanelFocus === 'providers'
-                  ? 'models'
-                  : 'providers'
-            )
-            return
-          }
-          if (snapshot.panel.kind === 'permissions' && modelPanelFocus === 'providers') {
-            if (key.leftArrow || key.rightArrow) {
-              const option = adjacentSliderOption(snapshot.panel.slider, key.leftArrow ? -1 : 1)
-              if (option) {
-                void activateRow({
-                  label: snapshot.panel.slider.label,
-                  description: option.label,
-                  value: `permissions:preset:${option.id}`,
-                })
-              }
-            }
-            return
-          }
-          if (modelPanelFocus === 'search' && (key.downArrow || key.return)) {
-            setModelPanelFocus('models')
-            return
-          }
-          if (modelPanelFocus === 'models') {
-            const selected = rows[Math.min(panelSelectionRef.current, rows.length - 1)]
-            const activate = key.return || (snapshot.panel.kind === 'permissions' && character === ' ')
-            if (activate && selected?.value) {
-              void activateRow(selected)
-              return
-            }
-            const nextSelection = moveSelection(panelSelectionRef.current, key, rows.length, rowCapacity)
-            if (nextSelection !== undefined) {
-              selectPanelRow(nextSelection, rowCapacity, rows.length)
-              return
-            }
-            if (character === '/') {
-              setModelPanelFocus('search')
-            }
-            return
-          }
-          const edit = queryEdit(character, key)
-          if (edit) {
-            setPanelQuery(edit)
-            resetPanelPosition()
-          }
-          return
-        }
-        if (snapshot.panel.kind === 'models' || snapshot.panel.kind === 'sessions' || snapshot.panel.kind === 'help') {
-          if (snapshot.panel.kind === 'models' && snapshot.panel.awsProfile?.open && (key.tab || character === '/')) {
-            void controller.activatePanelRow({ label: '', description: '', value: 'aws-profile:toggle' })
-            setModelProfileSelection(0)
-          }
-          if (snapshot.panel.kind === 'help' && character === '/' && modelPanelFocus !== 'search') {
-            setModelPanelFocus('search')
-            return
-          }
-          if (key.tab) {
-            setModelPanelFocus(
-              snapshot.panel.kind === 'models'
-                ? cycleModelPanelFocus(modelPanelFocus, snapshot.panel, key.shift ? -1 : 1, panelFilter)
-                : modelPanelFocus === 'providers'
-                  ? 'models'
-                  : modelPanelFocus === 'models'
-                    ? 'providers'
-                    : 'models'
-            )
-            return
-          }
-          if (snapshot.panel.kind === 'models' && modelPanelFocus === 'profiles') {
-            const items = awsProfileItems(snapshot.panel, panelFilter)
-            if (key.return && items[modelProfileSelection]) {
-              void activateRow({ label: '', description: '', value: items[modelProfileSelection]!.id })
-            } else if (key.upArrow && modelProfileSelection === 0) {
-              setModelPanelFocus('providers')
-            } else if (character === '/') {
-              setModelPanelFocus('search')
-            } else {
-              const next = moveSelection(modelProfileSelection, key, items.length, rowCapacity)
-              if (next !== undefined) setModelProfileSelection(next)
-            }
-            return
-          }
-          if (modelPanelFocus === 'search' && (key.downArrow || key.return)) {
-            setModelPanelFocus('models')
-            return
-          }
-          if (snapshot.panel.kind === 'help' && modelPanelFocus === 'providers' && (key.return || key.rightArrow)) {
-            setModelPanelFocus('models')
-            return
-          }
-          if (modelPanelFocus === 'providers' && snapshot.panel.filters?.length && (key.upArrow || key.downArrow)) {
-            if (snapshot.panel.kind === 'models' && awsProfileItems(snapshot.panel, panelFilter).length) {
-              const index = snapshot.panel.filters.findIndex((item) => item.id === panelFilter)
-              if ((key.downArrow && index === snapshot.panel.filters.length - 1) || (key.upArrow && index === 0)) {
-                setModelPanelFocus('profiles')
-                setModelProfileSelection(key.upArrow ? awsProfileItems(snapshot.panel, panelFilter).length - 1 : 0)
-                return
-              }
-              if (snapshot.panel.awsProfile?.open) {
-                void controller.activatePanelRow({ label: '', description: '', value: 'aws-profile:toggle' })
-                setModelProfileSelection(0)
-              }
-            }
-            setPanelFilter(cyclePanelFilter(snapshot.panel.filters, panelFilter, key.upArrow ? -1 : 1))
-            resetPanelPosition()
-            return
-          }
-          if (modelPanelFocus === 'models') {
-            const selected = rows[Math.min(panelSelectionRef.current, rows.length - 1)]
-            if (key.return && selected?.value) {
-              void activateRow(selected)
-              return
-            }
-            const nextSelection = moveSelection(panelSelectionRef.current, key, rows.length, rowCapacity)
-            if (nextSelection !== undefined) {
-              selectPanelRow(nextSelection, rowCapacity, rows.length)
-              return
-            }
-          }
-          if (modelPanelFocus === 'models' && character === '/') {
-            setModelPanelFocus('search')
-            return
-          }
-          const edit =
-            modelPanelFocus === 'search' || snapshot.panel.kind === 'help' ? queryEdit(character, key) : undefined
-          if (edit) {
-            if (snapshot.panel.kind === 'help') setModelPanelFocus('search')
-            setPanelQuery(edit)
-            resetPanelPosition()
-          }
-          return
-        }
-        if (snapshot.panel.kind === 'settings') {
-          if (key.tab) {
-            setSettingsPanelFocus(settingsPanelFocus === 'categories' ? 'settings' : 'categories')
-            return
-          }
-          if (settingsPanelFocus === 'categories') {
-            if ((key.upArrow || key.downArrow) && snapshot.panel.filters?.length) {
-              const category = cyclePanelFilter(
-                snapshot.panel.filters,
-                `settings:${snapshot.panel.settingsCategory}`,
-                key.upArrow ? -1 : 1
-              )
-              void activateRow({ label: '', description: '', value: category })
-            } else if (key.return || key.rightArrow) {
-              setSettingsPanelFocus('settings')
-            }
-            return
-          }
-          const selected = rows[Math.min(panelSelectionRef.current, rows.length - 1)]
-          if (selected?.value && selected.control?.kind === 'number') {
-            const draft = settingDraftRef.current?.key === selected.value ? settingDraftRef.current.text : undefined
-            const text = numberSettingEdit(draft ?? selected.control.value, selected.control.max, character, key)
-            if (text !== undefined) {
-              setSettingDraft({ key: selected.value, text })
-              return
-            }
-            if (key.return) {
-              if (draft !== undefined) {
-                setSettingDraft(undefined)
-                void activateRow({ ...selected, value: `${selected.value}=${draft || '0'}` })
-              }
-              return
-            }
-            // Any other printable key is not a digit: the field takes whole numbers only.
-            if (character && !key.ctrl && !key.meta && !key.tab && !key.upArrow && !key.downArrow) return
-          }
-          setSettingDraft(undefined)
-          if (key.leftArrow || key.rightArrow) {
-            const value = selected && settingArrowValue(selected, key.leftArrow ? -1 : 1)
-            if (selected && value) {
-              void activateRow({ ...selected, value })
-            }
-            return
-          }
-          if ((key.return || character === ' ') && selected?.value) {
-            void activateRow(selected)
-            return
-          }
-          const nextSelection = moveSelection(panelSelectionRef.current, key, rows.length, rowCapacity)
-          if (nextSelection !== undefined) {
-            selectPanelRow(nextSelection, rowCapacity, rows.length)
-          }
-          return
-        }
-        if (key.tab) {
-          const nextSelection = cycleMultiColumnPanelSelection(
-            snapshot.panel.kind,
-            rows,
-            panelSelectionRef.current,
-            key.shift ? -1 : 1
-          )
-          if (nextSelection !== undefined) {
-            selectPanelRow(nextSelection, rowCapacity, rows.length)
-            return
-          }
-        }
-        if (key.tab && snapshot.panel.filters?.length) {
-          setPanelFilter(cyclePanelFilter(snapshot.panel.filters, panelFilter, key.shift ? -1 : 1))
-          resetPanelPosition()
-          return
-        }
-        if (snapshot.panel.kind === 'voice') {
-          if (key.leftArrow || key.rightArrow) {
-            const selected = rows[Math.min(panelSelectionRef.current, rows.length - 1)]
-            const value = selected && settingArrowValue(selected, key.leftArrow ? -1 : 1)
-            if (selected && value) {
-              void activateRow({ ...selected, value })
-            }
-            return
-          }
-          const nextSelection = moveMultiColumnPanelSelection(
-            snapshot.panel.kind,
-            rows,
-            panelSelectionRef.current,
-            key,
-            Math.max(1, Math.floor(rowCapacity / 2))
-          )
-          if (nextSelection !== undefined) {
-            selectPanelRow(nextSelection, rowCapacity, rows.length)
-            return
-          }
-        }
-        if (snapshot.panel.kind === 'export' && (key.leftArrow || key.rightArrow)) {
-          const nextSelection = Math.max(
-            0,
-            Math.min(rows.length - 1, panelSelectionRef.current + (key.leftArrow ? -1 : 1))
-          )
-          selectPanelRow(nextSelection, rowCapacity, rows.length)
-          return
-        }
-        if ((snapshot.panel.kind === 'voice' || snapshot.panel.kind === 'tools') && character === ' ') {
-          const selected = rows[Math.min(panelSelectionRef.current, rows.length - 1)]
-          if (selected?.value) {
-            void activateRow(selected)
-          }
-          return
-        }
-        if (snapshot.panel.kind === 'agents') {
-          const selected = rows[Math.min(panelSelectionRef.current, rows.length - 1)]
-          if (
-            character.toLowerCase() === 'r' &&
-            !key.ctrl &&
-            !key.meta &&
-            selected?.value?.startsWith('conversation:')
-          ) {
-            void activateRow({ ...selected, value: `${selected.value}=rename` })
-            return
-          }
-          if (key.return) {
-            if (selected?.value) void activateRow(selected)
-            return
-          }
-          const { columns } = agentGridLayout(terminalWidth, terminalHeight)
-          const next =
-            key.tab && rows.length > 0
-              ? (panelSelectionRef.current + (key.shift ? -1 : 1) + rows.length) % rows.length
-              : moveAgentGridSelection(panelSelectionRef.current, key, rows.length, columns, rowCapacity)
-          if (next !== undefined) {
-            panelSelectionRef.current = next
-            setPanelSelection(next)
-            const start = revealAgentGridSelection(
-              next,
-              panelViewportStartRef.current,
-              rowCapacity,
-              rows.length,
-              columns
-            )
-            panelViewportStartRef.current = start
-            setPanelViewportStart(start)
-            return
-          }
-        }
-        if (snapshot.panel.kind === 'permission' && (key.upArrow || key.downArrow || key.leftArrow || key.rightArrow)) {
-          const layout = permissionPanelLayout(
-            Math.max(1, terminalWidth - 2),
-            composerHeight ?? terminalHeight,
-            rows.length
-          )
-          const next = movePermissionSelection(panelSelectionRef.current, key, rows.length, layout.optionGrid)
-          if (next !== undefined) {
-            selectPanelRow(next, layout.optionCapacity, rows.length)
-          }
-          return
-        }
-        if (key.rightArrow && snapshot.panel.kind === 'skills') {
-          const selected = rows[Math.min(panelSelectionRef.current, rows.length - 1)]
-          if (selected?.value) {
-            rememberDetailParent()
-            controller.openSkillDetail(decodeURIComponent(selected.value))
-          }
-          return
-        }
-        if (key.return) {
-          const selected = rows[Math.min(panelSelectionRef.current, rows.length - 1)]
-          if (selected?.value) {
-            void activateRow(selected)
-          } else if (!snapshot.panel.searchable) {
-            controller.dismissPanel()
-          }
-          return
-        }
-        const nextSelection = moveSelection(panelSelectionRef.current, key, rows.length, rowCapacity)
-        if (nextSelection !== undefined) {
-          selectPanelRow(nextSelection, rowCapacity, rows.length)
-          return
-        }
-        const edit = snapshot.panel.searchable ? queryEdit(character, key) : undefined
-        if (edit) {
-          setPanelQuery(edit)
-          resetPanelPosition()
-        }
+        handlePanelInput(character, key)
         return
       }
 
-      if (key.meta && (key.upArrow || key.downArrow)) {
+      if ((key.meta || key.super) && (key.upArrow || key.downArrow)) {
         const prompts = snapshot.queuedPrompts.filter((prompt) => prompt.source !== 'peer')
         const index = prompts.findIndex((prompt) => prompt.id === editingQueuedPromptId)
         const next = index < 0 ? (key.upArrow ? prompts.length - 1 : 0) : index + (key.upArrow ? -1 : 1)
         if (prompts[next]) editQueuedPrompt(prompts[next].id)
         return
       }
+      if (
+        (suggestions.length === 0 || key.ctrl) &&
+        transcript.scrollKey(key, scrollPage, currentEditor.input.length === 0)
+      ) {
+        return
+      }
+
       const statuses = statusTargets(snapshot)
+      const waiting = snapshot.queuedPrompts.filter((prompt) => prompt.source !== 'peer')
+      // Keys can arrive faster than the screen draws.
+      const queueTarget = focusedQueuedPromptRef.current
       if (
         key.tab &&
-        (focusedQueuedPrompt ||
+        (queueTarget ||
           focusedStatus ||
+          focusedAttachment ||
           (suggestions.length === 0 &&
             !currentEditor.input.startsWith('/') &&
-            (queuedPromptElements.size > 0 || statuses.length > 0)))
+            (attachmentElements.size > 0 || waiting.length > 0 || statuses.length > 0)))
       ) {
-        const targets: (QueuedPromptTarget | 'status' | undefined)[] = [
+        const files = composer
+          .filesIn(currentEditor.input)
+          .map(({ marker }) => marker)
+          .filter((marker) => attachmentElements.has(marker))
+        const targets: ('queue' | 'status' | { file: string } | undefined)[] = [
           undefined,
-          ...snapshot.queuedPrompts.flatMap((prompt) =>
-            QUEUED_PROMPT_ACTIONS.map(({ action }): QueuedPromptTarget => `${prompt.id}:${action}`)
-          ),
+          ...files.map((file) => ({ file })),
+          ...(waiting.length > 0 ? (['queue'] as const) : []),
           ...(statuses.length > 0 ? (['status'] as const) : []),
         ]
-        let index = Math.max(0, targets.indexOf(focusedStatus ? 'status' : focusedQueuedPrompt))
-        let selected: (typeof targets)[number]
-        do {
-          index = (index + (key.shift ? -1 : 1) + targets.length) % targets.length
-          selected = targets[index]
-        } while (selected && selected !== 'status' && !queuedPromptElements.has(selected))
-        setFocusedQueuedPrompt(selected === 'status' ? undefined : selected)
+        const index = focusedAttachment
+          ? files.indexOf(focusedAttachment) + 1
+          : Math.max(0, targets.indexOf(focusedStatus ? 'status' : queueTarget ? 'queue' : undefined))
+        const selected = targets[(index + (key.shift ? -1 : 1) + targets.length) % targets.length]
+        setFocusedAttachment(typeof selected === 'object' ? selected.file : undefined)
+        setFocusedQueuedPrompt(selected === 'queue' ? `${waiting.at(key.shift ? -1 : 0)!.id}:steer` : undefined)
         setFocusedStatus(selected === 'status' ? statuses[0] : undefined)
         return
       }
-      if (focusedStatus) {
+      if (focusedAttachment) {
+        setFocusedAttachment(undefined)
+        const remove = key.return || key.backspace || key.delete || character === '\u007f'
+        if (remove && attachmentElements.has(focusedAttachment)) {
+          removeAttachment(focusedAttachment)
+          return
+        }
+        if (key.escape) return
+      }
+      if (typed) {
+        setFocusedStatus(undefined)
+        setFocusedQueuedPrompt(undefined)
+      }
+      if (focusedStatus && !typed) {
         if (key.escape || key.upArrow) {
           setFocusedStatus(undefined)
         } else if (key.return) {
@@ -2099,9 +1623,20 @@ export function ChatApp({
         }
         return
       }
-      if (focusedQueuedPrompt) {
+      if (queueTarget && !typed) {
         if (key.escape) setFocusedQueuedPrompt(undefined)
-        else if (key.return) activateQueuedPrompt(focusedQueuedPrompt)
+        else if (key.return) activateQueuedPrompt(queueTarget)
+        else if (key.leftArrow || key.rightArrow || key.upArrow || key.downArrow) {
+          const { id, action } = parseQueuedPromptTarget(queueTarget)
+          const move = (length: number, from: number, back: boolean, on: boolean): number =>
+            Math.max(0, Math.min(length - 1, from + Number(on) - Number(back)))
+          const message = waiting.findIndex((prompt) => prompt.id === id)
+          const next = move(waiting.length, message, key.upArrow, key.downArrow)
+          const actions = queuedPromptActions(next, waiting.length)
+          const chosen = actions.indexOf(action)
+          const button = chosen < 0 ? 'steer' : actions[move(actions.length, chosen, key.leftArrow, key.rightArrow)]!
+          setFocusedQueuedPrompt(`${waiting[next]?.id ?? id}:${button}`)
+        }
         return
       }
       if (
@@ -2128,11 +1663,11 @@ export function ChatApp({
         return
       }
       if (key.escape && snapshot.parentAgent && controller.returnToParent?.()) return
+      const newline = isNewlineKey(character, key)
       if (suggestions.length > 0) {
         const current = Math.min(suggestionSelectionRef.current, suggestions.length - 1)
         const next = moveSelection(current, key, suggestions.length, suggestions.length)
         if (next !== undefined) {
-          suggestionSelectionRef.current = next
           setSuggestionSelection(next)
           return
         }
@@ -2141,7 +1676,7 @@ export function ChatApp({
           setEditor(completeSuggestion(currentEditor, selected))
           return
         }
-        if (key.return) {
+        if (key.return && !newline) {
           if (selected.replacement && currentEditor.input.trim() !== selected.replacement.trim()) {
             setEditor(completeSuggestion(currentEditor, selected))
             return
@@ -2156,78 +1691,59 @@ export function ChatApp({
         }
       }
 
-      if (key.pageUp || key.pageDown || (key.ctrl && (key.upArrow || key.downArrow || key.home || key.end))) {
-        if (key.ctrl && key.home) {
-          setTranscriptScroll(maxTranscriptScrollRef.current)
-          return
-        }
-        if (key.ctrl && key.end) {
-          setTranscriptScroll(0)
-          return
-        }
-        const direction = key.pageUp || key.upArrow ? -1 : 1
-        setTranscriptScroll((value) =>
-          scrollTranscript(
-            value,
-            direction,
-            maxTranscriptScrollRef.current,
-            key.pageUp || key.pageDown ? Math.max(3, terminalHeight - 8) : 3
-          )
-        )
-        return
-      }
-
       if (shouldToggleVoiceMute(character, key, currentEditor.input, snapshot.voice?.status)) {
         controller.toggleVoiceMute?.()
         return
       }
 
-      if (key.return && !currentEditor.input.trim()) {
+      if (key.return && !newline && !currentEditor.input.trim()) {
         if (editingQueuedPromptId && controller.updateQueuedPrompt(editingQueuedPromptId, '')) {
           finishQueuedPromptEdit()
           return
         }
-        if (attachmentsRef.current.length > 0) {
-          dispatchPrompt('')
+        if (snapshot.queueHeld) {
+          controller.sendHeld?.()
           return
         }
       }
 
       const result = reduceInputSequence(currentEditor, character, key, phase)
       setEditor(result.state)
+      setTypedInput(result.state.input === currentEditor.input ? undefined : result.state.input)
       if (result.action === 'submit') {
         dispatchPrompt(result.prompt)
       } else if (result.action === 'cancel') {
-        controller.cancel()
+        const unanswered = controller.cancelAndRecall()
+        if (unanswered) restoreMessage(unanswered.text)
       }
     },
     [
-      activateRow,
       activateQueuedPrompt,
+      attachmentElements,
       controller,
-      copyText,
       dispatchPrompt,
       editingQueuedPromptId,
       editQueuedPrompt,
       finishQueuedPromptEdit,
+      focusedAttachment,
       focusedQueuedPrompt,
       focusedStatus,
       frog,
       handleExit,
       handleMouse,
-      openConfigurationProject,
-      hoveredPanelRow,
+      handlePanelInput,
+      keepTyping,
       panelKeyboard,
-      rememberDetailParent,
       resetHover,
-      resetPanelPosition,
+      removeAttachment,
+      restoreMessage,
       queuedPromptElements,
-      selectPanelRow,
       setEditor,
+      transcript,
     ]
   )
-  const inputHandlerRef = useRef({ handleInput, editingQueuedPromptId, currentInputQueue })
-  inputHandlerRef.current = { handleInput, editingQueuedPromptId, currentInputQueue }
+  const inputHandlerRef = useRef({ handleInput, currentInputQueue })
+  inputHandlerRef.current = { handleInput, currentInputQueue }
   useTerminalInput(
     (text, key) => {
       const pending = currentInputQueue()
@@ -2240,7 +1756,8 @@ export function ChatApp({
     { isActive: updatePromptVersion === undefined }
   )
   usePaste(
-    (text) => {
+    (pasted) => {
+      const text = plainPaste(normalizeLineBreaks(pasted), (typed) => controller.commandTokens(typed))
       const existing = currentInputQueue()
       if (existing) {
         existing.events.push({ kind: 'paste', text })
@@ -2253,29 +1770,36 @@ export function ChatApp({
       }
       const pending: InputQueue = {
         events: [{ kind: 'paste', text }],
-        controller,
         conversationId: current.conversationId,
         panelId: current.panel?.id,
       }
       pendingInputRef.current = pending
       void (async (): Promise<void> => {
         while (inputHandlerRef.current.currentInputQueue() === pending && pending.events.length > 0) {
-          const next = pending.events.shift()!
-          const currentSnapshot = controller.getSnapshot()
-          if (next.kind === 'paste' && !currentSnapshot.panel && !inputHandlerRef.current.editingQueuedPromptId) {
+          const next = pending.events[0]!
+          const currentSnapshot = controllerRef.current.getSnapshot()
+          const text = composer.editor.input
+          if (next.kind === 'paste' && !currentSnapshot.panel && takesFiles(text) && !fileCommandAtEnd(text)) {
             const work = attachmentWorkRef.current
-            const paths = await filePathsFromPaste(next.text, currentSnapshot.runtime.cwd).catch(() => undefined)
+            // Among other text, a bare name is a word of the message.
+            const boxEmpty = composer.editor.input.trim() === ''
+            const paths = await filePathsFromPaste(next.text, currentSnapshot.runtime.cwd, boxEmpty).catch(
+              () => undefined
+            )
             if (inputHandlerRef.current.currentInputQueue() !== pending) return
             if (paths) {
               await attachPaths(paths, work)
               if (inputHandlerRef.current.currentInputQueue() !== pending) return
+              pending.events.shift()
             } else {
+              pending.events.shift()
               inputHandlerRef.current.handleInput(next.text, {} as Key)
             }
           } else {
+            pending.events.shift()
             inputHandlerRef.current.handleInput(next.text, next.kind === 'key' ? next.key : ({} as Key))
           }
-          pending.panelId = controller.getSnapshot().panel?.id
+          pending.panelId = controllerRef.current.getSnapshot().panel?.id
           await new Promise<void>((resolve) => {
             inputCommitRef.current.resolve = resolve
             setInputRevision(++inputCommitRef.current.revision)
@@ -2312,17 +1836,21 @@ export function ChatApp({
   return (
     <ChatView
       {...viewProps}
-      {...(entranceFade !== undefined ? { entranceFade } : {})}
+      {...hovered}
+      {...pressed}
+      entranceFade={fadesIn}
       {...(restartedIntroAt.current !== undefined || introStartedAt !== undefined
         ? { introStartedAt: restartedIntroAt.current ?? introStartedAt }
         : {})}
       snapshot={viewProps.snapshot}
+      screenRef={screenRef}
+      overlayRef={overlayRef}
       onActionElement={registerFooterElement}
-      {...(hoveredAction !== undefined ? { hoveredAction } : {})}
       {...(installableUpdate ? { availableUpdate: installableUpdate } : {})}
-      {...(hoveredMetadata ? { hoveredMetadata } : {})}
       {...(controller.voice ? { voice: controller.voice } : {})}
-      onMaxTranscriptScroll={updateMaxTranscriptScroll}
+      onTranscriptElement={transcript.setViewport}
+      onTranscriptMeasure={transcript.measured}
+      onDeckElement={transcript.setDeck}
       onMetadataElement={registerMetadataElement}
       onPanelElement={registerPanelElement}
       onDockElement={registerDockElement}
@@ -2332,16 +1860,6 @@ export function ChatApp({
       onPanelSearchElement={registerPanelSearchElement}
       onPanelSliderElement={registerPanelSliderElement}
       onSuggestionElement={registerSuggestionElement}
-      {...(pressedMetadata ? { pressedMetadata } : {})}
-      {...(pressedPanelFilter ? { pressedPanelFilter } : {})}
-      {...(pressedPanelRow !== undefined ? { pressedPanelRow } : {})}
-      {...(pressedPanelControl ? { pressedPanelControl } : {})}
-      {...(hoveredPanelControl ? { hoveredPanelControl } : {})}
-      {...(pressedSuggestion !== undefined ? { pressedSuggestion } : {})}
-      {...(hoveredPanelRow !== undefined ? { hoveredPanelRow } : {})}
-      {...(hoveredPanelFilter ? { hoveredPanelFilter } : {})}
-      {...(hoveredSuggestion !== undefined ? { hoveredSuggestion } : {})}
-      {...(pressedQueuedPrompt ? { pressedQueuedPrompt } : {})}
       {...(focusedQueuedPrompt ? { focusedQueuedPrompt } : {})}
       {...(editingQueuedPromptId ? { editingQueuedPromptId } : {})}
       {...(frog ? { frog, onFrogComplete: finishFrog } : {})}
@@ -2349,6 +1867,7 @@ export function ChatApp({
       selection={screenSelection}
       {...(clipboardNotice ? { clipboardNotice } : {})}
       onQueuedPromptElement={registerQueuedPromptElement}
+      attachmentRemoval={{ ...viewProps.attachmentRemoval, onElement: registerAttachmentElement }}
       onBackgroundTaskElement={registerBackgroundTaskElement}
       onDevJobsElement={registerDevJobsElement}
       devPanelClicks={devPanelClicks}
@@ -2357,7 +1876,6 @@ export function ChatApp({
       onStatusElement={registerStatusElement}
       onFrogElement={registerFrogElement}
       onJumpToBottomElement={registerJumpToBottomElement}
-      hoveredJumpToBottom={hoveredJumpToBottom}
       onToolGroupElement={registerToolGroupElement}
     />
   )
@@ -2386,6 +1904,40 @@ function openStatus(controller: ChatControllerApi, focus: StatusFocus): void {
   else controller.openDevCommand?.(focus.job.command, { job: focus.job.id })
 }
 
+/** State that input handlers read through its ref: several keys can come in one read, before the next render. */
+function useLatestState<T>(initial: T): [T, { readonly current: T }, (next: T) => void] {
+  const latest = useRef(initial)
+  const [value, setValue] = useState(initial)
+  const set = useCallback((next: T): void => {
+    latest.current = next
+    setValue(next)
+  }, [])
+  return [value, latest, set]
+}
+
+type Hovered = HoveredParts & { hoveredAttachment?: string | undefined }
+
+const NOTHING_HOVERED: Hovered = {
+  hoveredJumpToBottom: false,
+  hoveredBackgroundTask: false,
+  hoveredDevJobs: false,
+}
+const NOTHING_PRESSED: PressedParts = {}
+
+/** Setting parts that are all as they were draws nothing, because the mouse reports every cell it crosses. */
+function useMouseParts<T extends object>(nothing: T): [T, { readonly current: T }, (next: T) => void, () => void] {
+  const [parts, latest, setParts] = useLatestState(nothing)
+  const set = useCallback((next: T): void => {
+    const keys = Object.keys({ ...latest.current, ...next }) as (keyof T)[]
+    if (keys.some((key) => latest.current[key] !== next[key])) setParts(next)
+  }, [])
+  return [parts, latest, set, useCallback(() => set(nothing), [])]
+}
+
+function useElementSetter(ref: { current: DOMElement | undefined }): (element: DOMElement | null) => void {
+  return useCallback((element) => void (ref.current = element ?? undefined), [ref])
+}
+
 function useElementMap<K>(): [Map<K, DOMElement>, (key: K, element: DOMElement | null) => void] {
   const elements = useRef(new Map<K, DOMElement>()).current
   const register = useCallback(
@@ -2397,65 +1949,9 @@ function useElementMap<K>(): [Map<K, DOMElement>, (key: K, element: DOMElement |
   return [elements, register]
 }
 
-function configurationScrollBounds(
-  configuration: ChatConfigurationSource,
-  language: string,
-  dockWidth: number,
-  dockHeight: number,
-  diffFor: (language: ChatConfigurationLanguage) => ChatDiffPreview | undefined
-): { maxScroll: number; codeSize: { width: number; height: number } } {
-  const selected = configurationDocument(configuration, language)
-  const codeSize = configurationDockCodeSize(dockWidth, dockHeight)
-  const maxScroll = maxConfigurationScroll(
-    selected.document.source,
-    codeSize.width,
-    codeSize.height,
-    diffFor(selected.language)
-  )
-  return { maxScroll, codeSize }
-}
-
-function activeConfigurationDiff(
-  snapshot: ChatSnapshot,
-  language: ChatConfigurationLanguage
-): ChatDiffPreview | undefined {
-  const active = (snapshot.activeTurn ?? snapshot.completedTurns.at(-1))?.entries.some(
-    (entry) => entry.type === 'tool' && isConfigurationTool(entry.name)
-  )
-  return active ? snapshot.configurationDiffs?.[language] : undefined
-}
-
-function parseQueuedPromptTarget(target: QueuedPromptTarget): { id: string; action: QueuedPromptAction } | undefined {
+function parseQueuedPromptTarget(target: QueuedPromptTarget): { id: string; action: QueuedPromptAction } {
   const separator = target.lastIndexOf(':')
-  const id = target.slice(0, separator)
-  const action = target.slice(separator + 1)
-  if (!id || (action !== 'edit' && action !== 'steer' && action !== 'delete' && action !== 'up' && action !== 'down')) {
-    return undefined
-  }
-  return { id, action }
-}
-
-/** The change a key makes to a single-line panel query, or `undefined` when the key does not edit it. */
-function queryEdit(character: string, key: Key, newline = ''): ((query: string) => string) | undefined {
-  if (key.backspace || key.delete || character === '\u007f') {
-    return (query) => graphemes(query).slice(0, -1).join('')
-  }
-  if (key.ctrl && character === 'u') return (): string => ''
-  if (key.ctrl || key.meta || key.super || !character) return undefined
-  const clean = sanitizeTerminalText(character).replaceAll('\n', newline)
-  return clean ? (query): string => query + clean : undefined
-}
-
-/**
- * The digits of a number setting after a key, or `undefined` when the key does not edit them. Only digits go in:
- * a key or a paste with anything else changes nothing, and a number over the maximum is not taken.
- */
-export function numberSettingEdit(text: string, max: number, character: string, key: Partial<Key>): string | undefined {
-  if (key.backspace || key.delete || character === '\u007f') return text.slice(0, -1)
-  if (key.ctrl && character === 'u') return ''
-  if (key.ctrl || key.meta || key.super || !/^\d+$/u.test(character)) return undefined
-  const digits = `${text}${character}`.replace(/^0+(?=\d)/u, '')
-  return Number(digits) <= max ? digits : text
+  return { id: target.slice(0, separator), action: target.slice(separator + 1) as QueuedPromptAction }
 }
 
 /** The snapshot with the unsaved digits of a number setting shown in its row. */
@@ -2474,17 +1970,9 @@ function withSettingDraft(snapshot: ChatSnapshot, draft: { key: string; text: st
   }
 }
 
-function panelSlider(panel: ChatPanel | undefined): ChatPanelSlider | undefined {
-  if (panel?.kind === 'effort' || panel?.kind === 'permissions') return panel.slider
-  if (panel?.kind === 'voice') {
-    const control = panel.rows.find((row) => row.value === 'voice:enabled')?.control
-    return control?.kind === 'segmented'
-      ? { label: 'Voice', options: control.options.map(({ value: id, ...option }) => ({ id, ...option })) }
-      : undefined
-  }
-  return undefined
-}
-
-function activeSliderOption(panel: ChatPanel | undefined): string | undefined {
-  return panelSlider(panel)?.options.find((option) => option.active)?.id
+/** The slider that the panel draws under `key`, which is what comes before the ids of its stops. */
+function panelSlider(panel: ChatPanel | undefined, key: string): ChatPanelSlider | undefined {
+  if (panel?.kind === 'effort') return key === SPEED_VALUE ? speedSlider(panel.ultrafast === true) : panel.slider
+  if (panel?.kind === 'permissions') return panel.slider
+  return rowSlider(panel?.rows.find(({ value }) => `${value}=` === key))
 }

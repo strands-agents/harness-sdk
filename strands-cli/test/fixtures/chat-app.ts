@@ -1,5 +1,5 @@
 import { createElement, type ReactElement } from 'react'
-import { type Instance } from 'ink'
+import { type Instance } from '#ink'
 import { afterEach } from 'vitest'
 
 import type { ChatBackend } from '../../src/agent/types.js'
@@ -31,8 +31,14 @@ export async function mountElement(element: ReactElement, columns = 100, rows = 
       await instance.waitUntilRenderFlush()
     }
   }
+  const resize = async (nextColumns: number, nextRows: number): Promise<void> => {
+    output.columns = nextColumns
+    output.rows = nextRows
+    output.emit('resize')
+    await instance.waitUntilRenderFlush()
+  }
   const row = (text: string): number => frame().findIndex((line) => line.includes(text))
-  return { instance, press, row, lines: frame, screen: (): string => frame().join('\n') }
+  return { instance, press, resize, row, lines: frame, screen: (): string => frame().join('\n') }
 }
 
 /** The chat on a terminal of `columns` by `rows`. */
@@ -46,6 +52,7 @@ export async function mountChat({
     settings: { animations: false },
     runtime: { model: 'model-00', cwd: '/work' },
     devCommands,
+    nextWorkingWord: () => 'Working',
   })
   const view = await mountElement(createElement(ChatApp, { controller }), columns, rows)
   mounted.push({ instance: view.instance, controller })

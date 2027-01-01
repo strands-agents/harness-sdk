@@ -2,12 +2,13 @@ import type { BackgroundAgentActivity } from '../../agent/background.js'
 import { PROVIDER_IDS, PROVIDER_LABELS } from '../../config/store.js'
 import type { LoadedMcp } from '../../agent/mcp.js'
 import { mcpFailure } from '../mcp-diagnostics.js'
+import { contextWindowNote, contextWindowStops, type ContextWindowSetting } from '../../model/context-window.js'
 import { modelDisplayName } from '../../model/metadata.js'
 import { sanitizeDiffPreview } from '../../agent/file-changes.js'
 import { PERMISSION_CHOICES, permissionToolDescription, permissionToolNames } from '../permission-options.js'
 import { sessionWorkspaceLabel, type ChatSessionRuntime } from '../../session/sessions.js'
 import type { SkillInfo } from '../../agent/skills.js'
-import { sanitizeTerminalText } from '../../terminal/text.js'
+import { escapePermissionText, sanitizeTerminalText } from '../../terminal/text.js'
 import { isActiveTask } from './state.js'
 import {
   type ChatBackend,
@@ -34,6 +35,7 @@ import {
 import { SETTINGS_CATEGORIES, SETTING_DEFINITIONS, settingDescription, settingValue } from '../../config/settings.js'
 
 export const SETTINGS_SETUP_ACTION = 'settings-action:setup'
+export const CONTEXT_WINDOW_SETTING = 'contextWindowLimit'
 export const SETTINGS_UPDATE_ACTION = 'settings-action:update'
 export type SettingsUpdateStatus = 'checking' | 'current' | 'available' | 'development' | 'error'
 
@@ -103,25 +105,6 @@ function permissionScopeRows(request: ChatPermissionRequest, stage: PermissionSt
   ]
 }
 
-/** Shows control and bidirectional characters as escapes, so displayed input never hides what runs. */
-export function escapePermissionText(value: string): string {
-  return [...value].map((character) => (hiddenCharacter(character) ? unicodeEscape(character) : character)).join('')
-}
-
-function hiddenCharacter(character: string): boolean {
-  const code = character.codePointAt(0) ?? 0
-  return (
-    (code <= 0x1f && character !== '\n') ||
-    (code >= 0x7f && code <= 0x9f) ||
-    (code >= 0x202a && code <= 0x202e) ||
-    (code >= 0x2066 && code <= 0x2069)
-  )
-}
-
-function unicodeEscape(character: string): string {
-  return `\\u${(character.codePointAt(0) ?? 0).toString(16).padStart(4, '0')}`
-}
-
 export function formatPermissionPanelBody(request: ChatPermissionRequest): string {
   try {
     return escapePermissionText(JSON.stringify(request.input, null, 2))
@@ -136,6 +119,20 @@ export function modelFilters(catalogs: readonly string[], protocol: ChatBackend[
   return [{ id: 'all', label: 'All' }, ...[...available].map((id) => ({ id, label: labels[id] ?? id }))]
 }
 
+/** Installs what voice lacks. */
+export const VOICE_INSTALL = 'voice:install'
+export const VOICE_CHECK = 'voice:check'
+export const SPEED_STANDARD = 'speed:standard'
+export const SPEED_ULTRAFAST = 'speed:ultrafast'
+/** Before the values of the AWS profile list in `/model`. */
+export const AWS_PROFILE_VALUE = 'aws-profile:'
+export const AWS_PROFILE_TOGGLE = `${AWS_PROFILE_VALUE}toggle`
+export const awsProfileValue = (profile: string): string => `${AWS_PROFILE_VALUE}select:${encodeURIComponent(profile)}`
+/** Before the id of a stop on the effort, the speed, or the permission slider. */
+export const EFFORT_VALUE = 'effort:'
+export const SPEED_VALUE = 'speed:'
+export const PERMISSION_PRESET_VALUE = 'permissions:preset:'
+
 export function effortSlider(efforts: readonly ChatEffortOption[]): ChatPanelSlider | undefined {
   if (efforts.length === 0) {
     return undefined
@@ -148,6 +145,16 @@ export function effortSlider(efforts: readonly ChatEffortOption[]): ChatPanelSli
       ...(effort.active ? { active: true } : {}),
     })),
     ...(efforts.length <= 1 ? { disabled: true } : {}),
+  }
+}
+
+export function speedSlider(ultrafast: boolean): ChatPanelSlider {
+  return {
+    label: 'Speed',
+    options: [
+      { id: 'standard', label: 'Standard', active: !ultrafast },
+      { id: 'ultrafast', label: 'Ultrafast', active: ultrafast },
+    ],
   }
 }
 
@@ -222,6 +229,7 @@ export function settingsRows(
             ? { kind: 'number', value: String(settingValue(settings, key)), max: max ?? Number.MAX_SAFE_INTEGER }
             : {
                 kind: 'segmented',
+                ...(control === 'slider' ? { slider: true } : {}),
                 options: options.map((option) => ({
                   label: option.label,
                   value: String(option.value),
@@ -242,6 +250,21 @@ export function settingsRows(
     : rows
 }
 
+export function contextWindowRow(setting: ContextWindowSetting | { unavailable: string }): ChatPanelRow {
+  const label = 'Context window limit'
+  if ('unavailable' in setting) return { label, description: setting.unavailable }
+  return {
+    label,
+    description: contextWindowNote(setting),
+    value: CONTEXT_WINDOW_SETTING,
+    control: {
+      kind: 'segmented',
+      slider: true,
+      options: contextWindowStops(setting).map(({ id: value, ...stop }) => ({ value, ...stop })),
+    },
+  }
+}
+
 export function settingsUpdateRow(version: string, status: SettingsUpdateStatus): ChatPanelRow {
   const description =
     status === 'development'
@@ -257,7 +280,7 @@ export function settingsUpdateRow(version: string, status: SettingsUpdateStatus)
   return {
     label: 'CLI version',
     description,
-    value: SETTINGS_UPDATE_ACTION,
+    ...(status === 'available' ? { value: SETTINGS_UPDATE_ACTION } : {}),
   }
 }
 
@@ -298,6 +321,7 @@ export function sanitizePanelRow(row: ChatPanelRow): ChatPanelRow {
   return {
     label: sanitizeTerminalText(row.label),
     description: sanitizeTerminalText(row.description),
+    ...(row.searchText !== undefined ? { searchText: row.searchText } : {}),
     ...(row.columns ? { columns: row.columns.map(sanitizeTerminalText) } : {}),
     ...(row.value !== undefined ? { value: sanitizeTerminalText(row.value) } : {}),
     ...(row.bold !== undefined ? { bold: row.bold } : {}),
@@ -314,6 +338,7 @@ export function sanitizePanelRow(row: ChatPanelRow): ChatPanelRow {
         ? {
             control: {
               kind: 'segmented',
+              ...(row.control.slider ? { slider: true } : {}),
               options: row.control.options.map((option) => ({
                 label: sanitizeTerminalText(option.label),
                 value: sanitizeTerminalText(option.value),
@@ -542,6 +567,8 @@ export function permissionSettingsRows(
     return {
       label: toolName,
       description: permissionToolDescription(allowed, toolDescription),
+      // The descriptions are written for the model and name other tools.
+      searchText: toolName,
       ...(custom ? { value: `permissions:tool:${encodeURIComponent(toolName)}` } : {}),
       control: { kind: 'toggle', checked: allowed },
     }

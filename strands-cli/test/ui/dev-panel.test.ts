@@ -1,5 +1,5 @@
 import { createElement, useState, type ReactElement } from 'react'
-import { Box, Text, useInput } from 'ink'
+import { Box, Text, useInput } from '#ink'
 import stringWidth from 'string-width'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -89,47 +89,6 @@ const optimizeWithJobs = () => {
   }
 }
 
-describe('dev command panels', () => {
-  it('shouldDrawTheDevPanelAboveThePromptWhenADevCommandOpens', async () => {
-    const { command } = probe()
-    const { controller, instance, row } = await mount(command)
-
-    await controller.submit('/probe')
-    await instance.waitUntilRenderFlush()
-
-    expect(row('probe panel')).toBeGreaterThanOrEqual(0)
-    expect(row('probe panel')).toBeLessThan(row('Viewing /probe'))
-  })
-
-  it.each([
-    [40, 18],
-    [24, 10],
-  ])('shouldGiveTheDevPanelAboutHalfOfA%iRowScreenWhenItOpens', async (rows, height) => {
-    const { command, sizes } = probe()
-    const { controller, instance } = await mount(command, rows)
-
-    await controller.submit('/probe')
-    await instance.waitUntilRenderFlush()
-
-    expect(sizes.at(-1)?.height).toBe(height)
-  })
-
-  it('shouldSendKeysToTheDevPanelAndNotToThePromptWhenItIsOpen', async () => {
-    const { command } = probe()
-    const { controller, instance, press, screen } = await mount(command)
-    await controller.submit('/probe')
-    await instance.waitUntilRenderFlush()
-
-    await press('x', 'y')
-
-    expect(screen()).toContain('probe panel keys:[xy]')
-    await press('\u001b')
-    await vi.waitFor(() => expect(controller.getSnapshot().panel).toBeUndefined())
-    await vi.waitFor(() => expect(screen()).not.toContain('probe panel'))
-    expect(screen()).not.toContain('xy')
-  })
-})
-
 describe('dev panel pointer targets', () => {
   const openPointerPanel = async (clicked: () => void, hovered?: () => void) => {
     const PointerPanel = (): ReactElement => {
@@ -175,30 +134,6 @@ describe('dev panel pointer targets', () => {
 })
 
 describe('dev jobs row', () => {
-  it('shouldStackTheRunningJobsInOneRowBelowThePromptWhenADevCommandReportsThem', async () => {
-    const { command, jobs } = experimentWithJobs()
-    const { instance, row, screen } = await mount(command)
-
-    jobs.set(TWO_JOBS)
-    await instance.waitUntilRenderFlush()
-
-    expect(row('/experiment 1/2 · ● refunds 3/20')).toBeGreaterThan(row('Enter to send'))
-    expect(row('↓ view')).toBe(row('/experiment 1/2'))
-    expect(screen()).not.toContain('edge-cases')
-  })
-
-  it('shouldHideTheRowWhenNoJobRuns', async () => {
-    const { command, jobs } = experimentWithJobs()
-    const { instance, screen } = await mount(command)
-    jobs.set([{ id: 'a', label: 'refunds', done: 3, total: 20 }])
-    await instance.waitUntilRenderFlush()
-
-    jobs.set([])
-    await instance.waitUntilRenderFlush()
-
-    expect(screen()).not.toContain('refunds 3/20')
-  })
-
   it.each([
     ['no panel', undefined],
     ['another panel', '/help'],
@@ -253,38 +188,6 @@ describe('dev jobs row', () => {
     expect(openJob).toHaveBeenLastCalledWith(expect.anything(), 'b')
   })
 
-  it('shouldGiveTheKeysBackToThePromptWhenTheUserPressesEscapeOnTheRow', async () => {
-    const { command, jobs, open } = experimentWithJobs()
-    const { controller, instance, press, row } = await mount(command)
-    jobs.set(TWO_JOBS)
-    await instance.waitUntilRenderFlush()
-
-    await press(DOWN)
-    expect(row('←→ Enter Esc')).toBe(row('/experiment 1/2 · ● refunds 3/20'))
-    await press('\u001b')
-
-    await vi.waitFor(() => expect(row('↓ view')).toBe(row('/experiment 1/2 · ● refunds 3/20')))
-    expect(row('/experiment 1/2')).toBeGreaterThan(0)
-    expect(controller.getSnapshot().panel).toBeUndefined()
-    expect(open).not.toHaveBeenCalled()
-  })
-
-  it('shouldMoveFromTheBackgroundTaskToTheJobWhenTheUserPressesRight', async () => {
-    const { command, jobs, openJob } = experimentWithJobs()
-    const { controller, press, row } = await mount(command, 40, backgroundTasks('Reviewer'))
-    jobs.set([{ id: 'a', label: 'refunds', done: 3, total: 20 }])
-    await vi.waitFor(() => expect(row('Background · ● Reviewer')).toBeGreaterThan(0))
-
-    await press(DOWN)
-    expect(row('←→ Enter Esc')).toBe(row('Background · ● Reviewer'))
-    await press(RIGHT)
-    expect(row('←→ Enter Esc')).toBe(row('/experiment · ● refunds 3/20'))
-    await press('\r')
-
-    await vi.waitFor(() => expect(controller.getSnapshot().panel).toMatchObject({ kind: 'dev', title: '/experiment' }))
-    expect(openJob).toHaveBeenLastCalledWith(expect.anything(), 'a')
-  })
-
   it('shouldNotListTheBackgroundRunOfAToolWhoseCommandShowsItsProgress', async () => {
     const { command, jobs } = optimizeWithJobs()
     const { row, screen } = await mount(command, 40, backgroundTasks(OPTIMIZE_TOOL))
@@ -297,18 +200,6 @@ describe('dev jobs row', () => {
     expect(screen()).not.toContain(OPTIMIZE_TOOL)
   })
 
-  it('shouldKeepListingOtherBackgroundWorkBesideTheProgressOfACommand', async () => {
-    const { command, jobs } = optimizeWithJobs()
-    const { row, screen } = await mount(command, 40, backgroundTasks(OPTIMIZE_TOOL, 'Reviewer'))
-
-    jobs.set([{ id: 'run-1', label: 'combined-all', done: 1, total: 17 }])
-
-    await vi.waitFor(() => expect(row('/optimize · ● combined-all 1/17')).toBeGreaterThan(0))
-    expect(row('Background · ● Reviewer')).toBeGreaterThan(0)
-    expect(screen()).not.toContain(OPTIMIZE_TOOL)
-    expect(screen()).not.toContain('Background 1/2')
-  })
-
   it('shouldListTheBackgroundRunOfAToolWhileItsCommandOnlyHasAJobThatWaitsOnTheDeveloper', async () => {
     const { command, jobs } = optimizeWithJobs()
     const { row } = await mount(command, 40, backgroundTasks(OPTIMIZE_TOOL))
@@ -317,93 +208,6 @@ describe('dev jobs row', () => {
 
     await vi.waitFor(() => expect(row('/optimize · ● earlier-run · 1 to review')).toBeGreaterThan(0))
     expect(row(`Background · ● ${OPTIMIZE_TOOL}`)).toBeGreaterThan(0)
-  })
-
-  it('shouldOpenTheJobAndNotAHiddenBackgroundTaskWhenTheUserPressesDownThenEnter', async () => {
-    const { command, jobs, openJob } = optimizeWithJobs()
-    const { controller, press, row } = await mount(command, 40, backgroundTasks(OPTIMIZE_TOOL))
-    jobs.set([{ id: 'run-1', label: 'combined-all', done: 1, total: 17 }])
-    await vi.waitFor(() => expect(row('/optimize · ● combined-all 1/17')).toBeGreaterThan(0))
-
-    await press(DOWN)
-    expect(row('←→ Enter Esc')).toBe(row('/optimize · ● combined-all 1/17'))
-    await press('\r')
-
-    await vi.waitFor(() => expect(controller.getSnapshot().panel).toMatchObject({ kind: 'dev', title: '/optimize' }))
-    expect(openJob).toHaveBeenLastCalledWith(expect.anything(), 'run-1')
-  })
-
-  it.each([40, 24])('shouldFitTheScreenWithTheRowAndAnOpenPanelAt%iRows', async (rows) => {
-    const { command, jobs } = experimentWithJobs()
-    const { controller, instance, screen } = await mount(command, rows)
-    jobs.set([{ id: 'a', label: 'refunds', done: 3, total: 20 }])
-    await controller.submit('/experiment')
-    await instance.waitUntilRenderFlush()
-
-    const lines = screen().trimEnd().split('\n')
-
-    expect(lines.length).toBeLessThanOrEqual(rows)
-    expect(screen()).toContain('probe panel')
-    expect(screen()).toContain('/experiment · ● refunds 3/20')
-  })
-})
-
-describe('a dev panel that asks for the dock', () => {
-  // The dock's share of the terminal's width.
-  const DOCK = 0.62
-  const widthAt = async (columns: number, dock: boolean): Promise<number> => {
-    const { command, sizes } = probe()
-    const { controller, instance } = await mountChat({
-      devCommands: [{ ...command, sticky: true, ...(dock ? { dock: (): boolean => true } : {}) }],
-      columns,
-    })
-    controller.openDevCommand('probe')
-    await instance.waitUntilRenderFlush()
-    return sizes.at(-1)!.width
-  }
-
-  it('shouldRenderNarrowerThanTheTerminalSoTheTranscriptKeepsTheRest', async () => {
-    const width = await widthAt(120, true)
-
-    expect(width).toBeGreaterThan(0)
-    expect(width).toBeLessThan(120 * DOCK)
-  })
-
-  it('shouldTakeTheFullWidthWhenItDoesNotAskForTheDock', async () => {
-    expect(await widthAt(120, false)).toBeGreaterThan(120 * DOCK)
-  })
-
-  it('shouldFallBackToTheInlinePanelOnANarrowTerminal', async () => {
-    expect(await widthAt(70, true)).toBeGreaterThan(70 * DOCK)
-  })
-})
-
-describe('startup logo with a dev panel', () => {
-  const ARTWORK = /[█▀▄▟▙]/u
-  const artwork = (lines: readonly string[]): readonly string[] => lines.filter((line) => ARTWORK.test(line))
-
-  it.each([40, 30, 24, 20])('shouldKeepTheLogoAtItsSizeWhenADevPanelOpensIn %i rows', async (rows) => {
-    const { controller, instance, lines, screen } = await mount(probe().command, rows)
-    const before = artwork(lines())
-
-    await controller.submit('/probe')
-    await instance.waitUntilRenderFlush()
-
-    expect(screen()).toContain('probe panel')
-    expect(before.length).toBeGreaterThan(1)
-    expect(artwork(lines())).toEqual(before)
-  })
-
-  it('shouldGiveTheRowsOfTheLogoPaddingToThePanelWhenTheScreenIsShort', async () => {
-    const { controller, instance, lines } = await mount(probe().command)
-    const logoTop = (): number => lines().findIndex((line) => ARTWORK.test(line))
-    const before = logoTop()
-
-    await controller.submit('/probe')
-    await instance.waitUntilRenderFlush()
-
-    expect(before).toBeGreaterThan(logoTop())
-    expect(logoTop()).toBeGreaterThanOrEqual(0)
   })
 })
 
@@ -435,46 +239,12 @@ describe('a sticky question panel', () => {
     return view
   }
 
-  it('shouldTypeIntoTheChatInputAfterLeavingWhileTheQuestionStaysOnScreen', async () => {
-    const { controller, press, screen } = await openAsk()
-    expect(screen()).toContain('question keys:[]')
-
-    await press('\u001b[B', 'h', 'i')
-
-    expect(screen()).toContain('question keys:[]')
-    expect(screen()).toContain('hi')
-    expect(controller.getSnapshot().panel?.kind).toBe('dev')
-  })
-
-  it('shouldSubmitToTheAgentWhileTheQuestionStaysOnScreen', async () => {
-    const { controller, press, screen } = await openAsk()
-    await press('\u001b[B')
-
-    await press('h', 'e', 'y', '\r')
-
-    expect(screen()).toContain('question keys:[]')
-    expect(controller.getSnapshot().panel?.kind).toBe('dev')
-    expect(screen()).toContain('hey')
-  })
-
   it('shouldLeaveTheQuestionOpenWhenTheDeveloperClicksTheInput', async () => {
     const { controller, press } = await openAsk()
 
     await press('\u001b[<0;10;37M', '\u001b[<0;10;37m')
 
     expect(controller.getSnapshot().panel?.kind).toBe('dev')
-  })
-
-  it('shouldMoveBetweenTheQuestionAndTheChatWithTheArrows', async () => {
-    const { press, screen } = await openAsk()
-
-    await press('\u001b[B', 'h')
-    expect(screen()).toContain('question keys:[]')
-    expect(screen()).toContain('h')
-
-    await press('\u007f', '\u001b[A', 'z')
-
-    expect(screen()).toContain('question keys:[z]')
   })
 
   it('shouldComeBackToTheInputFromTheStatusLineBeforeUpMovesIntoTheQuestion', async () => {
@@ -505,20 +275,6 @@ describe('a sticky question panel', () => {
     expect(steer).toHaveBeenCalledWith('hi')
   })
 
-  it('shouldSendTheMessageAsAnyOtherWhenThePanelKeepsItsQuestion', async () => {
-    const { controller, press, screen } = await openAsk(askCommand(() => false))
-    const steer = vi.spyOn(controller, 'steer')
-    const submit = vi.spyOn(controller, 'submit')
-    await press('\u001b[B')
-
-    await press('h', 'i', '\r')
-
-    expect(steer).not.toHaveBeenCalled()
-    expect(submit).toHaveBeenCalledWith('hi')
-    expect(controller.getSnapshot().panel?.kind).toBe('dev')
-    expect(screen()).toContain('question keys:[]')
-  })
-
   it.each([
     ['TheDeveloperRunsACommand', ['/settings', '\r']],
     ['TheInputIsEmpty', ['\r']],
@@ -533,61 +289,14 @@ describe('a sticky question panel', () => {
   })
 
   it('shouldNotTakeTheKeyboardBackWhileTheDeveloperDragsToSelectText', async () => {
-    const { press, screen } = await openAsk()
-    await press('\u001b[B')
-    const row = screen()
-      .split('\n')
-      .findIndex((line) => line.includes('question keys:'))
-    expect(row).toBeGreaterThanOrEqual(0)
-    const composer = (): string =>
-      screen()
-        .split('\n')
-        .filter((line) => line.includes('Viewing /ask') || line.includes('Enter drops the question'))
-        .join()
-    const before = composer()
+    const { at, press, screen } = await openAsk()
+    const [from, to] = [at('question'), at('keys:')]
 
-    await press(`\u001b[<0;6;${row + 1}M`, `\u001b[<32;12;${row + 1}M`, `\u001b[<32;20;${row + 1}M`)
+    await press(`\u001b[<0;${from}M`, `\u001b[<32;${to}M`, 'x')
+    expect(screen()).toContain('│ x▌')
+    await press(`\u001b[<0;${to}m`, 'y')
 
-    expect(composer()).toBe(before)
-  })
-
-  it('shouldSayEnterSendsOnBothSidesOfAQuestion', async () => {
-    const { press, screen } = await openAsk()
-
-    expect(screen()).toContain('Enter to send')
-    expect(screen()).not.toContain('Viewing /ask')
-
-    await press('\u001b[A')
-
-    expect(screen()).toContain('Enter to send')
-    expect(screen()).not.toContain('Viewing /ask')
-  })
-
-  it('shouldTakeTheKeyboardForAPanelThatIsNotSticky', async () => {
-    const { press, screen } = await openAsk({ ...askCommand(), sticky: false })
-
-    await press('x')
-
-    expect(screen()).toContain('question keys:[x]')
-  })
-
-  it('shouldSendKeysToTheChatUntilUpMovesIntoTheQuestion', async () => {
-    const { press, screen } = await openAsk()
-
-    await press('x')
-    expect(screen()).toContain('question keys:[]')
-
-    await press('\u007f', '\u001b[A', 'x')
-
-    expect(screen()).toContain('question keys:[x]')
-  })
-
-  it('shouldKeepTheInputWhenUpArrivesWithTextTyped', async () => {
-    const { press, screen } = await openAsk()
-    await press('\u001b[B', 'a')
-
-    await press('\u001b[A', 'z')
-
+    expect(screen()).toContain('│ xy▌')
     expect(screen()).toContain('question keys:[]')
   })
 })

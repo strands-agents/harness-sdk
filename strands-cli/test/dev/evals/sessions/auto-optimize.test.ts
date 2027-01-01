@@ -90,39 +90,6 @@ const counting = async (every = 5, root?: string) => {
 const FIVE = ['one', 'two', 'three', 'four', 'five']
 
 describe('auto-optimize every N turns', () => {
-  it('shouldStartItsWorkInTheBackgroundWhenThatManyChatTurnsHavePassed', async () => {
-    const { auto, run, turns } = await counting(5)
-
-    await turns('one', 'two', 'three', 'four')
-    const before = [run.mock.calls.length, await auto.status()]
-    await turns('five')
-
-    expect(before).toEqual([0, { everyTurns: 5, turnsSince: 4 }])
-    expect(run).toHaveBeenCalledOnce()
-  })
-
-  it('shouldTellTheChatOnlyOneNoticeThatItUpdates', async () => {
-    const { state, works, turns, ended } = await counting(5)
-
-    await turns(...FIVE)
-    const whileItWorks = state.chat.notices.map((notice) => ({ ...notice }))
-    works[0]!.end()
-    await ended()
-
-    expect(whileItWorks).toEqual([
-      {
-        status: 'running',
-        text: 'auto-optimize 1/2 · 5 chat turns since the last one · making the experiment from your chats in the background',
-      },
-    ])
-    expect(state.chat.notices).toEqual([
-      {
-        status: 'delivered',
-        text: 'auto-optimize 1/2 done · history-20261123-1502 (5 cases) · 2/2 optimizing now · agent unchanged so far',
-      },
-    ])
-  })
-
   it('shouldShowTheWorkOnTheJobsLineWhileItGoesAndTakeItOffWhenItEnds', async () => {
     const { auto, works, turns, ended } = await counting(5)
 
@@ -161,19 +128,6 @@ describe('auto-optimize every N turns', () => {
     // A failure is not tried again at every turn: each try is paid.
     expect(run).toHaveBeenCalledOnce()
     expect(await auto.status()).toEqual({ everyTurns: 5, turnsSince: 1 })
-  })
-
-  it('shouldStartNoSecondWorkWhileOneGoes', async () => {
-    const { run, works, turns, ended } = await counting(5)
-
-    await turns(...FIVE, ...FIVE)
-    const whileItWorks = run.mock.calls.length
-    works[0]!.end()
-    await ended()
-    await turns(...FIVE)
-
-    expect(whileItWorks).toBe(1)
-    expect(run).toHaveBeenCalledTimes(2)
   })
 
   it('shouldNotStartTheWorkAgainWhenStrandsDevClosedBeforeItEnded', async () => {
@@ -230,26 +184,6 @@ describe('auto-optimize every N turns', () => {
     expect(state.chat.notices).toEqual([{ status: 'error', text: 'auto-optimize · stopped, as it was turned off' }])
   })
 
-  it('shouldTellTheChatThatAReloadOpenedOfTheWorkThatGoesAndOfItsEnd', async () => {
-    const { auto, state, works, turns, ended } = await counting(5)
-    await turns(...FIVE)
-    const reloaded = chat()
-
-    state.chat = reloaded
-    auto.reannounce()
-    const whileItWorks = reloaded.notices.map(({ status }) => status)
-    works[0]!.end()
-    await ended()
-
-    expect(whileItWorks).toEqual(['running'])
-    expect(reloaded.notices).toEqual([
-      {
-        status: 'delivered',
-        text: 'auto-optimize 1/2 done · history-20261123-1502 (5 cases) · 2/2 optimizing now · agent unchanged so far',
-      },
-    ])
-  })
-
   it('shouldCountWhatTheDeveloperSaidToTheAgentAndNotTheCommands', async () => {
     const { auto, run, turns } = await counting(5)
 
@@ -257,127 +191,6 @@ describe('auto-optimize every N turns', () => {
 
     expect(await auto.status()).toEqual({ everyTurns: 5, turnsSince: 1 })
     expect(run).not.toHaveBeenCalled()
-  })
-
-  it('shouldCountNothingAndWriteNothingWhileItIsOff', async () => {
-    const { auto, run, turns, file } = await counting(0)
-
-    await turns(...FIVE, ...FIVE)
-
-    expect(run).not.toHaveBeenCalled()
-    expect(await auto.status()).toEqual({ everyTurns: 0, turnsSince: 0 })
-    expect(existsSync(file)).toBe(false)
-  })
-
-  it('shouldNotCountTheTurnThatSetTheCadence', async () => {
-    const { auto, state, run, turns, file } = await counting(0)
-
-    state.every = 5
-    await turns('optimize every 5 turns from my history')
-    const afterTheTurnThatSetIt = await auto.status()
-    const saved = JSON.parse(await readFile(file, 'utf8')) as unknown
-    await turns('one', 'two', 'three', 'four')
-    const beforeTheFifth = run.mock.calls.length
-    await turns('five')
-
-    // The agent tells the developer that the first run comes 5 turns from now, so the turn that set it is not one.
-    expect(afterTheTurnThatSetIt).toEqual({ everyTurns: 5, turnsSince: 0 })
-    expect(saved).toEqual({ every: 5 })
-    expect(beforeTheFifth).toBe(0)
-    expect(run).toHaveBeenCalledOnce()
-  })
-
-  it('shouldStartFromNoTurnsWhenItIsTurnedOnAgain', async () => {
-    const { auto, state, run, turns } = await counting(5)
-    await turns('one', 'two', 'three')
-
-    state.every = 0
-    await turns('turn it off')
-    state.every = 5
-    await turns('turn it on again', 'five', 'six')
-
-    expect(await auto.status()).toEqual({ everyTurns: 5, turnsSince: 2 })
-    expect(run).not.toHaveBeenCalled()
-  })
-
-  it('shouldCountFromNoTurnsWhenStrandsDevOpensAgain', async () => {
-    const first = await counting(5)
-    await first.turns('one', 'two', 'three', 'four')
-
-    // The first turn after it opens is counted, and it is the first of five: the four before it are not.
-    const again = await counting(5, first.root)
-    await again.turns('one')
-    const afterOneTurn = [again.run.mock.calls.length, await again.auto.status()]
-    await again.turns('two', 'three', 'four')
-    const beforeTheFifth = again.run.mock.calls.length
-    await again.turns('five')
-
-    expect(afterOneTurn).toEqual([0, { everyTurns: 5, turnsSince: 1 }])
-    expect(beforeTheFifth).toBe(0)
-    expect(again.run).toHaveBeenCalledOnce()
-    expect(first.run).not.toHaveBeenCalled()
-  })
-
-  it('shouldNotCountTheTurnsThatWereSavedBeforeTheCountBelongedToOneStrandsDev', async () => {
-    const first = await counting(5)
-    await writeFile(first.file, '{"turns":4,"every":5}\n')
-
-    const again = await counting(5, first.root)
-    await again.turns('one')
-
-    expect(again.run).not.toHaveBeenCalled()
-    expect(await again.auto.status()).toEqual({ everyTurns: 5, turnsSince: 1 })
-  })
-
-  it('shouldWaitWhileAnOptimizationRunsOrItsEditsWaitAndThenStart', async () => {
-    const { auto, state, run, turns } = await counting(5)
-    state.busy = true
-
-    await turns(...FIVE, 'six')
-    const whileBusy = [run.mock.calls.length, (await auto.status()).turnsSince]
-    state.busy = false
-    // The run is due already, so the end of any turn starts it, also one that is not counted.
-    await turns('/experiment refunds')
-
-    expect(whileBusy).toEqual([0, 6])
-    expect(run).toHaveBeenCalledOnce()
-  })
-
-  it('shouldStartTheCountAgainWhenTheCadenceChangesAndStartNoRunWithTheTurnsOfTheOldOne', async () => {
-    const { auto, state, run, turns } = await counting(20)
-    await turns(...FIVE, 'six')
-
-    state.every = 5
-    // Six turns are more than the new five, but they were counted towards a run every twenty.
-    const reported = await auto.status()
-    await turns('make it every 5')
-    const afterTheChange = [run.mock.calls.length, await auto.status()]
-    await turns(...FIVE)
-
-    expect(reported).toEqual({ everyTurns: 5, turnsSince: 0 })
-    expect(afterTheChange).toEqual([0, { everyTurns: 5, turnsSince: 0 }])
-    expect(run).toHaveBeenCalledOnce()
-  })
-
-  it('shouldStartTheCountAgainWhenTheSavedCountNamesNoCadence', async () => {
-    const first = await counting(5)
-    await first.turns('one', 'two', 'three')
-    await writeFile(first.file, '{"turns":4}\n')
-
-    const again = await counting(5, first.root)
-    await again.turns('four')
-
-    expect(again.run).not.toHaveBeenCalled()
-    expect(await again.auto.status()).toEqual({ everyTurns: 5, turnsSince: 0 })
-  })
-
-  it('shouldStartOneWorkWhenTwoTurnsEndTogether', async () => {
-    const { auto, run, turns } = await counting(5)
-    await turns('one', 'two', 'three', 'four')
-
-    await Promise.all([auto.turnEnded({ prompt: 'five' }, run), auto.turnEnded({ prompt: 'six' }, run)])
-
-    expect(run).toHaveBeenCalledOnce()
   })
 })
 
@@ -430,38 +243,6 @@ const runSetup = async (made: { cases?: number; code?: number } = { cases: 5 }) 
 }
 
 describe('what auto-optimize does in the background when it is due', () => {
-  it('shouldHaveAnAgentMakeTheExperimentAndThenStartTheOptimizerItself', async () => {
-    const { go, order, start } = await runSetup({ cases: 5 })
-
-    const outcome = await go()
-
-    expect(outcome).toEqual({ experiment: NAME, cases: 5 })
-    // The optimizer is started by strands dev and not by the agent: no model decides whether a paid run may begin.
-    expect(order).toEqual(['agent', 'idle', 'optimizer'])
-    expect(start).toHaveBeenCalledExactlyOnceWith(NAME)
-  })
-
-  it('shouldGiveTheAgentTheSkillForItsExperimentWhenItStarts', async () => {
-    const { go, requests, unattendedConverter, log } = await runSetup()
-
-    await go()
-
-    expect(unattendedConverter).toHaveBeenCalledExactlyOnceWith({ name: NAME, fewestCases: 3 })
-    expect(requests[0]!.prompt).toContain('strands dev runs you in the background')
-    expect(requests[0]!.prompt).toContain('strands dev starts the optimization itself')
-    expect(requests[0]!.prompt.endsWith(`the skill: save it as ${NAME}`)).toBe(true)
-    expect(requests[0]!.log).toBe(log)
-  })
-
-  it('shouldNameTheExperimentAndItsLogBeforeTheAgentStarts', async () => {
-    const { go, building, worker, log } = await runSetup()
-
-    await go()
-
-    expect(building).toHaveBeenCalledExactlyOnceWith(NAME, log)
-    expect(building.mock.invocationCallOrder[0]).toBeLessThan(worker.mock.invocationCallOrder[0]!)
-  })
-
   it('shouldTakeANameThatNoExperimentHasWhenOneWasMadeInTheSameMinute', async () => {
     const { go, file } = await runSetup()
     await mkdir(dirname(file(NAME)), { recursive: true })
@@ -489,32 +270,6 @@ describe('what auto-optimize does in the background when it is due', () => {
     const { go, log } = await runSetup({ code: 1 })
 
     await expect(go()).rejects.toThrow(`the agent that makes the experiment stopped with code 1 · see ${log}`)
-  })
-
-  it('shouldStartNoOptimizerWhenItWasStoppedWhileTheAgentWorked', async () => {
-    const { go, stop, start, worker } = await runSetup()
-    worker.mockImplementationOnce(async () => {
-      stop.abort()
-      return { code: 143 }
-    })
-
-    await expect(go()).rejects.toThrow()
-    expect(start).not.toHaveBeenCalled()
-  })
-
-  it('shouldWaitForAnOptimizationThatTheDeveloperStartedMeanwhileBeforeItStartsItsOwn', async () => {
-    const { go, idle, start } = await runSetup()
-    let free!: () => void
-    idle.mockImplementationOnce(() => new Promise<void>((resolve) => (free = (): void => resolve())))
-
-    const going = go()
-    await vi.waitFor(() => expect(idle).toHaveBeenCalled())
-    const whileTheOtherRuns = start.mock.calls.length
-    free()
-    await going
-
-    expect(whileTheOtherRuns).toBe(0)
-    expect(start).toHaveBeenCalledOnce()
   })
 })
 

@@ -1,6 +1,9 @@
+import { readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { setImmediate } from 'node:timers'
+import type { HarnessAgentConfig } from '@strands-agents/harness'
 import { createElement, useState, type ReactElement } from 'react'
-import { Box, useStdout } from 'ink'
+import { Box, useStdout } from '#ink'
 import { useInput } from '../ui/input.js'
 
 import type { RequestSetup, SetupChange } from '../agent/configuration.js'
@@ -20,12 +23,14 @@ import {
   type PreparationFailure,
   type PreparationProgress,
 } from '../project/preparation.js'
-import type { ImportedAgentProject } from '../project/import.js'
+import { pythonProviderExtras } from '../project/export.js'
+import { importAgentProject, type ImportedAgentProject } from '../project/import.js'
+import { installProjectDependencies } from '../project/install.js'
 import { errorMessage, sanitizeTerminalText } from '../terminal/text.js'
 import { isModelCredentialFailure } from '../model/credential-failure.js'
 import { AgentOptionsNotEditable, readAgentModel, saveAgentOptions } from './agent-options.js'
 import { fixInNewTab, type FixOutcome } from './fix-in-new-tab.js'
-import { readDevWorkspace } from './workspace.js'
+import { optionalDetails, readDevWorkspace, type DevWorkspace } from './workspace.js'
 
 const PANEL_FIXED_ROWS = 10
 const DETAILS_MIN_ROWS = 2
@@ -242,6 +247,18 @@ interface DevChatOpening {
   readonly onAgentModel: (model: string | undefined) => void
 }
 
+/** A new Python project has the packages of the model it was made with, and another provider can need more. */
+const installModelProvider = async ({ root, config }: DevWorkspace, profile: HarnessAgentConfig): Promise<void> => {
+  const extras = pythonProviderExtras(profile)
+  const path = join(root, 'requirements.txt')
+  if (!extras || config.origin.kind !== 'created' || config.language !== 'python') return
+  if (!(await optionalDetails(path))?.isFile()) return
+  const requirements = await readFile(path, 'utf8')
+  if (!requirements.includes(`strands-harness${extras}`))
+    await writeFile(path, `${requirements.trimEnd()}\nstrands-harness${extras}\n`)
+  await installProjectDependencies(importAgentProject(root))
+}
+
 export const openDevChat = async <Chat extends DevChat>(
   { workspace: path, config, launch, requestSetup, onAgentModel }: DevChatOpening,
   create: () => Promise<Chat>
@@ -251,6 +268,7 @@ export const openDevChat = async <Chat extends DevChat>(
   const notices: { title: string; message: string }[] = []
   if (launch?.configuration) {
     const chosen = launch.configuration.profile.model
+    await installModelProvider(workspace, launch.configuration.profile)
     await saveAgentOptions(workspace, { model: chosen }).catch((error: unknown) => {
       if (!(error instanceof AgentOptionsNotEditable)) throw error
       const message = `${errorMessage(error)} Set the model to ${chosen} in the agent file, and the agent reloads.`

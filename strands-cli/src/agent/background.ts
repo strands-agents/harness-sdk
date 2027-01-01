@@ -2,6 +2,8 @@ import {
   type Agent,
   type AgentStreamEvent,
   type AgentResult,
+  type JSONValue,
+  type Snapshot,
   type Tool,
   type ToolContext,
   type ToolResultContent,
@@ -13,13 +15,16 @@ import { sanitizeTerminalText, sanitizeTerminalValue } from '../terminal/text.js
 import { isRecord } from '../values.js'
 import { type BackgroundAgentInbox } from './messaging.js'
 import { type ChatEntry, type ChatTask, type ChatEvent, type ChatRunResult } from './types.js'
-import { projectAgentEvent as projectChatEvent, projectAgentResult } from './events.js'
+import { projectAgentEvent as projectChatEvent, projectAgentResult, projectToolResultContent } from './events.js'
+import { toolOutcome, type ToolOutcome } from './tool-outcome.js'
 
 type BackgroundTextEntry = Omit<Extract<ChatEntry, { type: 'reasoning' | 'assistant' }>, 'id'>
 
 interface BackgroundToolEntry extends Omit<Extract<ChatEntry, { type: 'tool' }>, 'id' | 'background' | 'result'> {
   status: Exclude<Extract<ChatEntry, { type: 'tool' }>['status'], 'cancelled'>
   result?: string
+  /** Why the call was not allowed to run. */
+  denied?: string
 }
 
 type BackgroundAgentActivityEntry = BackgroundTextEntry | BackgroundToolEntry
@@ -256,7 +261,11 @@ export function observeSubagentActivity(subagentTool: Tool, observer: Background
       } else {
         observer.onError({
           toolUseId,
-          error: next.value.error ?? new Error(formatToolResult(next.value.content) || 'Subagent failed.'),
+          error:
+            next.value.error ??
+            new Error(
+              formatToolResult({ content: next.value.content.map(projectToolResultContent) }) || 'Subagent failed.'
+            ),
         })
       }
       return next.value
@@ -355,12 +364,20 @@ function settleTool(
     activity.entries.push(tool)
   }
   tool.status = status
-  const result = formatToolResult(content)
+  const outcome = toolOutcome({
+    status,
+    result: content.map(projectToolResultContent),
+    ...(error ? { error: sanitizeTerminalText(error) } : {}),
+  })
+  const result = formatToolResult(outcome)
   if (result) {
     tool.result = result
   }
-  if (error) {
-    tool.error = sanitizeTerminalText(error)
+  if (outcome.error) {
+    tool.error = outcome.error
+  }
+  if (outcome.denied) {
+    tool.denied = outcome.denied
   }
 }
 
@@ -370,29 +387,14 @@ function findTool(activity: MutableActivity, toolUseId: string): BackgroundToolE
   )
 }
 
-function formatToolResult(content: readonly ToolResultContent[]): string {
-  return sanitizeTerminalText(
-    content
-      .map((block) => {
-        if (block.type === 'textBlock') {
-          return block.text
-        }
-        if (block.type === 'jsonBlock') {
-          return JSON.stringify(block.json, null, 2)
-        }
-        if (block.type === 'imageBlock') {
-          return `[image: ${block.format}]`
-        }
-        if (block.type === 'videoBlock') {
-          return `[video: ${block.format}]`
-        }
-        if (block.type === 'documentBlock') {
-          return `[document: ${block.name}.${block.format}]`
-        }
-        return '[unsupported content]'
-      })
-      .join('\n')
-  )
+function formatToolResult({ content, exitCode }: ToolOutcome): string {
+  const texts = content.map((item) => {
+    if (item.type === 'text') return item.text
+    if (item.type === 'json') return JSON.stringify(item.value, null, 2)
+    if (item.type === 'document') return `[document: ${item.name}.${item.format}]`
+    return `[${item.type}: ${item.format}]`
+  })
+  return [...texts, exitCode ? `exit ${exitCode}` : ''].filter(Boolean).join('\n')
 }
 
 function cloneActivity(activity: MutableActivity): BackgroundAgentActivity {
@@ -414,6 +416,8 @@ function cloneActivity(activity: MutableActivity): BackgroundAgentActivity {
   }
 }
 
+const BACKGROUND_TASKS_KEY = 'strands.backgroundTasks'
+
 interface StoredBackgroundTask {
   taskId: string
   toolUseId: string
@@ -423,6 +427,12 @@ interface StoredBackgroundTask {
   error?: { message?: string }
   lastUpdatedAt?: string
 }
+
+/** Without this, models check on running tasks again and again instead of ending the turn. */
+export const BACKGROUND_TASK_INSTRUCTIONS =
+  '# Background tasks\n' +
+  'Results of background tasks are delivered to you automatically, even after your turn has ended. While you wait for ' +
+  'them, end your turn instead of checking on the tasks.'
 
 export function interactiveBackgroundTasks(
   options: HarnessAgentOptions
@@ -438,8 +448,38 @@ export function hasReadyBackgroundResults(agent: Agent): boolean {
   return readBackgroundTasks(agent).some((task) => task.deliveryState === 'ready')
 }
 
+/**
+ * The tasks that finish during a turn, for when it fails and the snapshot from before it is restored. The SDK drops a
+ * task once its result is in the history, where the context manager can shorten the result, so they are kept from before.
+ */
+export class FinishedTasks {
+  private readonly _tasks = new Map<string, JSONValue>()
+
+  /** The SDK delivers the finished tasks right after these two events. */
+  record(event: AgentStreamEvent, agent: Agent): void {
+    if (event.type !== 'beforeModelCallEvent' && event.type !== 'afterInvocationEvent') return
+    const tasks = agent.appState.get(BACKGROUND_TASKS_KEY)
+    if (!Array.isArray(tasks)) return
+    for (const task of tasks) {
+      const { taskId, status } = readStoredBackgroundTask(task) ?? {}
+      if (taskId && isTerminal(status)) this._tasks.set(taskId, task)
+    }
+  }
+
+  restoreIn(snapshot: Snapshot): Snapshot {
+    const state = asRecord(snapshot.data?.state)
+    const tasks = state?.[BACKGROUND_TASKS_KEY]
+    if (!Array.isArray(tasks)) return snapshot
+    const restored = tasks.map((task) => this._tasks.get(String(asRecord(task)?.taskId)) ?? task)
+    return {
+      ...snapshot,
+      data: { ...snapshot.data, state: { ...state, [BACKGROUND_TASKS_KEY]: restored } as JSONValue },
+    }
+  }
+}
+
 export function readBackgroundTasks(agent: Agent): ChatTask[] {
-  const state = agent.appState.get('strands.backgroundTasks')
+  const state = agent.appState.get(BACKGROUND_TASKS_KEY)
   if (!Array.isArray(state)) {
     return []
   }
@@ -450,7 +490,6 @@ export function readBackgroundTasks(agent: Agent): ChatTask[] {
       if (!record) {
         return []
       }
-      const terminal = record.status === 'completed' || record.status === 'failed' || record.status === 'cancelled'
       return [
         {
           id: record.taskId,
@@ -459,7 +498,7 @@ export function readBackgroundTasks(agent: Agent): ChatTask[] {
           source: 'background' as const,
           detail: `${record.toolName} | ${record.taskId}`,
           toolUseId: record.toolUseId,
-          deliveryState: terminal ? ('ready' as const) : ('pending' as const),
+          deliveryState: isTerminal(record.status) ? ('ready' as const) : ('pending' as const),
           ...(record.result ? { result: formatStoredResult(record.result) } : {}),
           ...(record.error?.message ? { error: sanitizeTerminalText(record.error.message) } : {}),
           updatedAt: record.lastUpdatedAt,
@@ -469,6 +508,9 @@ export function readBackgroundTasks(agent: Agent): ChatTask[] {
     .sort((left, right) => (right.updatedAt ?? '').localeCompare(left.updatedAt ?? ''))
     .map(({ updatedAt: _updatedAt, ...task }) => task)
 }
+
+const isTerminal = (status: StoredBackgroundTask['status'] | undefined): boolean =>
+  status === 'completed' || status === 'failed' || status === 'cancelled'
 
 function readStoredBackgroundTask(value: unknown): StoredBackgroundTask | undefined {
   const record = asRecord(value)
@@ -508,7 +550,8 @@ function formatStoredResult(value: { content?: unknown }): string {
           return record.text
         }
         if (record.json !== undefined) {
-          return JSON.stringify(record.json, null, 2)
+          const result = [{ type: 'json' as const, value: record.json as JSONValue }]
+          return formatToolResult(toolOutcome({ status: 'success', result }))
         }
         if (record.type === 'imageBlock' || record.image !== undefined) {
           return '[image]'

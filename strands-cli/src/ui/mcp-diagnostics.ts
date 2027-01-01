@@ -56,5 +56,5 @@ export function mcpFailure(server: McpServerInfo): { summary: string; guidance: 
 function retryGuidance(server: McpServerInfo): string {
   return server.canRetry === false
     ? 'After fixing the configuration, open /setup and save or restart Strands.'
-    : 'Return to the server list and press R to retry. Retry uses the loaded settings. After editing configuration or environment files, open /setup and save or restart Strands.'
+    : 'Return to the server list and press Ctrl+R to retry. Retry uses the loaded settings. After editing configuration or environment files, open /setup and save or restart Strands.'
 }

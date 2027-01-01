@@ -171,10 +171,10 @@ New agents use the same project exporter and dependency installer as exported ag
 `strands-workspace/` in the launch directory, and its workspace is inside that project. With `--workspace`, or for a
 Base CLI that has only a saved profile, the new project is in `agent/` inside the workspace. Selecting an existing agent
 records its project path without copying or regenerating its source. Base CLI uses the saved source project when one
-exists. Otherwise, the agent is the saved profile in `~/.strands/cli.toml`. For a profile, the agent file in
-`strands-dev/agent/` is only a view of the profile. Dev writes it again at each start and after each change to
-`cli.toml`. Local model modules and static imports are packaged without changing the saved profile. Credentials remain
-external.
+exists. Otherwise, the agent is the saved profile in `~/.strands/harnesses/`. For a profile, the agent file in
+`strands-dev/agent/` is only a view of the profile. Dev writes it again at each start and after each change to the
+harness file or `cli.toml`. Local model modules and static imports are packaged without changing the saved profile.
+Credentials remain external.
 
 ### Prepare and validate the selected project
 
@@ -213,10 +213,9 @@ redacted.
 
 `f` opens the Strands CLI in a new terminal tab to fix the project. The first message has the error, the project folder,
 and how dev loads agents. In a dev chat, a failed turn opens the **Agent turn failed** panel. That panel and the **Agent
-reload failed** panel have the same key. The new tab uses the built-in agent, not a saved default agent.
+reload failed** panel do the same with `Ctrl+F`. The new tab uses the built-in agent, not a saved default agent.
 
-A turn that fails because the model credentials expired opens no panel. The failed turn tells you to refresh the
-credentials and restart.
+A turn that fails because the model credentials expired opens no panel. See [Expired credentials](#expired-credentials).
 
 In tmux, dev opens a new tmux window. On macOS, dev opens an iTerm2 tab, a Ghostty tab (Ghostty 1.3 or later), or a
 Terminal window. In other terminals, dev copies a command and shows it. Run that command in a new tab.
@@ -287,11 +286,8 @@ binding cannot point into its own `tmp/`. Dev never changes the global CLI defau
 
 The dev session always runs the bound persistent agent. Editing its configuration changes that agent, not a temporary
 copy. Runtime state stays separate from the agent source. The existing watcher reloads the bound project when its source
-changes. After a successful reload, the status shows `↻ agent.ts reloaded · session kept` (or the Python filename). Dev
-reloads the agent only when one of its source files changes. Source files are code, instruction text (`.md` and `.txt`),
-configuration (`.yaml`, `.yml`, `.toml`), Cedar policies, skill files, MCP configuration, and dependency manifests. A
-change to another file, for example a log, a `.json` data file, or a `.jsonl` file, does not reload the agent. Files in
-`.agent/` and `.strands/` do not reload the agent, but skill files in their `skills/` folders do. Reload waits for
+changes. After a successful reload, the status shows `↻ agent.ts reloaded · session kept` (or the Python filename). The
+same files reload the agent as with `strands --agent`; see [Import and export](#import-and-export). Reload waits for
 active work to finish. A failed replacement keeps the previous agent and conversation active without showing a success
 message. Legacy `.strands/config.json` agents remain in place. Startup creates a `.config` binding without moving or
 rewriting their source. For the old `strands-dev/base-cli/` layout, select Base CLI and type the folder that contains
@@ -309,8 +305,8 @@ Dev saves each change that you make in the CLI during a dev session.
 - `/model` and `/effort` write `model` and `effort` into the `createHarness` or `create_harness` call of the agent file.
   Dev uses the same code writer as `/export`.
 - For a Base CLI that is a saved profile, `/model`, `/effort`, and the Apply step of `/optimize` write the profile in
-  `~/.strands/cli.toml`. Then dev writes the view again. Plain `strands` reads the changed profile the next time it
-  starts.
+  `~/.strands/harnesses/<name>/harness.json`. Then dev writes the view again. Plain `strands` reads the changed profile
+  the next time it starts.
 - The harness ignores `effort` when the agent passes a model object, for example `new BedrockModel({...})`. For a
   `BedrockModel`, `AnthropicModel`, or `OpenAIModel` object, `/effort` writes the reasoning fields into the object
   instead. These are the same fields that the harness sends for that model id at that effort, in
@@ -538,8 +534,10 @@ In interactive chat, the agent can also inspect and change its own configuration
 the turn; the conversation is retained. Quickstart, Customize, and TypeScript/Python exports use the updated profile. A
 failed rebuild restores the previous profile. For TypeScript agents loaded from source, the CLI edits the source
 definition and reloads it instead; source exports retain that code. Agent drafts and exports contain only the agent
-definition. CLI preferences, provider setup, and Ask/Bypass permissions stay under your control in `/settings`,
-`/setup`, and `/permissions`.
+definition. The agent can also change the **Appearance** settings when you ask, for example “Switch to the oak theme.”
+This is saved at once, without approval; to prevent it, add `"strands_config(appearance)"` to `permissions.deny`. Other
+CLI preferences, provider setup, and Ask/Bypass permissions stay under your control in `/settings`, `/setup`, and
+`/permissions`.
 
 ## Run modes
 
@@ -566,15 +564,21 @@ strands --acp-server                         # serve ACP on stdin/stdout
 When stdin is piped, its complete contents become the request only when no positional request was given. In plain mode,
 type `exit` or `quit`; in Ink, use `/exit`. Ctrl-D exits either interactive mode, except while editing a queued message.
 In Ink, Ctrl-C cancels an active turn or exits with status 130 when idle. The composer stays editable during a turn:
-Enter queues a follow-up, and Escape interrupts without discarding the current draft. Use Alt+↑/↓ or click Edit to edit
-a queued message. Enter saves and Esc restores your draft. Click Delete, or press Ctrl+D while editing, to remove it.
-Saving empty text deletes a message unless it has attachments. Tab and Shift+Tab focus the queue's Edit, Steer, Delete,
-and reorder buttons; Enter activates the focused button and Esc returns to your draft. Steer redirects the running turn,
-or interrupts it and runs that queued message next when live steering is unavailable. Prefix an Ink input with `!` to
-run a shell command directly in the active workspace without invoking the model, for example `!git status`. Each command
-runs once through the agent's shell sandbox while the full-screen UI remains open, and its output is rendered inline
-without compact summarization. Ctrl-C cancels the active command without exiting the CLI. Output past the inline safety
-limit is saved to a file whose path is shown inline. Interactive shell sessions and prompts are not supported.
+Enter queues a follow-up. Escape stops the running work without discarding the current draft, and sends the first queued
+message right away if there is one. Steer does the same for the message you choose: Tab reaches the queue, ↑/↓ picks a
+message, ←/→ a button (↑, ↓, Edit, Steer, or Delete), Enter runs it, and Esc returns to your draft. With the mouse,
+click a button. Alt+↑/↓ also opens a queued message for editing: Enter saves, Esc restores your draft, and Ctrl+D
+removes it. Saving empty text deletes a message.
+
+Prefix an Ink input with `!` to run a shell command directly in the active workspace without invoking the model, for
+example `!git status`. Each command runs once through the agent's shell sandbox while the full-screen UI remains open,
+and its output is rendered inline without compact summarization. Ctrl-C cancels the active command without exiting the
+CLI. Output past the inline safety limit is saved to a file whose path is shown inline. Interactive shell sessions and
+prompts are not supported.
+
+In Ink, Shift+Enter adds a line. In tmux, this needs `set -s extended-keys on` in `~/.tmux.conf`. Apple's Terminal and
+GNOME Terminal send the same byte for Enter and Shift+Enter, so use Ctrl+J there. Escape before a response appears also
+returns the message you sent to the prompt, unless another message waits.
 
 ## Options
 
@@ -600,6 +604,7 @@ Run `strands --help` for the parser's current list.
 | `--context-manager <mode>`    | Harness backend | `auto` (default), `agentic`, or `off`; object forms go through `--set`                                                                  |
 | `--session <mode>`            | Harness backend | Conversation persistence: `on` (default) or `off`                                                                                       |
 | `--session-id <id>`           | Harness backend | Resume a conversation by id (defaults to a fresh one); writes `session.id`                                                              |
+| `-c`, `--continue`            | Harness backend | Resume the last conversation of this folder; cannot be combined with `--session-id`                                                     |
 | `--skills <dirs>`             | Harness backend | Comma-separated Agent Skills directories or URLs, or `off`; defaults to `./.agent/skills`                                               |
 | `--memory <mode>`             | Harness backend | Long-term memory: `on` (default) or `off`                                                                                               |
 | `--interventions <policy>`    | Harness backend | Gate tool calls with `ask`, `smart`, a `.cedar` policy file, or a natural-language rule                                                 |
@@ -624,8 +629,27 @@ Run `strands` or `/setup` to configure:
 - skills directories, context management, caching, and long-term memory,
 - the default tool-approval mode.
 
-Configuration is stored in `~/.strands/cli.toml`. Explicit CLI flags override the saved profile. Applying `/setup`
-changes reloads the agent while preserving the conversation.
+Explicit CLI flags override the saved profile. Applying `/setup` changes reloads the agent while preserving the
+conversation.
+
+### Where configuration is stored
+
+- `~/.strands/harnesses/<name>/harness.json` holds an agent, in the fields that `defineHarnessAgentConfig` from
+  `@strands-agents/harness` accepts. An optional `baseDir` is the path that relative paths start from; without it, they
+  start from the folder that you run `strands` in.
+- `~/.strands/cli.toml` holds your `[settings]`, `[providers]`, and `[permissions]` for every agent. Its
+  `harness = "<name>"` line selects the harness that `strands` starts, unless an `agentProject` line names an imported
+  agent. Your first harness is named `default`.
+
+To use another harness, put its `harness.json` in a new folder there and set `harness` to the folder's name, above the
+first `[section]`. A harness can name MCP servers and local modules that run on your machine, so copy one only from
+someone you trust.
+
+You can edit both files by hand, also while `strands` runs: a save keeps your edits, but not the comments in `cli.toml`.
+
+A `[profile]` in `cli.toml` from an earlier version moves to `harnesses/default/` the next time `strands` starts, and
+the earlier file stays as `~/.strands/cli.toml.default.bak`. Earlier versions do not read `harnesses/`: to go back to
+one with your agent, copy the backup over `cli.toml`.
 
 ### Web search and Exa
 
@@ -657,6 +681,12 @@ included. TypeScript projects include `npm run build` for compiling code to impo
 In interactive mode, each TypeScript conversation runs in its own process. Reloading or rebuilding its agent evaluates
 the source again, so module globals reset and are not shared between conversations. Model changes and reloads keep the
 conversation; `/clear` starts fresh.
+
+In an open chat, the agent reloads when one of its source files changes: code, dependency manifests, instruction text
+and templates (such as `.md`, `.txt`, and `.jinja`), configuration (`.yaml`, `.yml`, `.toml`, `.env`), Cedar policies,
+MCP configuration, and everything in a `skills/` folder. With `strands --agent`, a data file (such as `.json` or `.csv`)
+reloads it too, unless the file changes while the agent works. Other files, such as logs, do not. Files in dependency
+and build folders do not count, and in `.agent/` and `.strands/` only skills do.
 
 Run `strands --agent ./agent.zip` directly: the CLI extracts the project into its cache and installs its declared
 dependencies on first launch. For an existing source folder, install its dependencies (`npm install`, or create `.venv`
@@ -706,11 +736,23 @@ Workspace, saved-profile, and imported-project `.env` and `.env.local` files are
 trusted files explicitly, in precedence order: `strands --env-file .env --env-file .env.local`. This also loads custom
 environment variables used by agent code or MCP configuration. `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` in
 selected files also control setup discovery. Existing shell values take precedence over saved provider settings, which
-take precedence over selected files, except for an AWS profile chosen in setup or `/model`. That choice persists and
-overrides the shell profile and Bedrock API token; choose the environment/default credential chain to restore automatic
-authentication. For an imported agent, use `strands --agent ./project --env-file ./project/.env`. In setup, **Refresh**
-reloads those files and rechecks AWS credentials without restarting; new exports in another shell require restarting the
-CLI. Amazon Bedrock API tokens also need `AWS_REGION` or `AWS_DEFAULT_REGION` matching the region that issued the token.
+take precedence over selected files, except for an API key typed in setup and an AWS profile chosen in setup or
+`/model`. The chosen profile persists and overrides the profile, access keys, and Bedrock API token of the shell; choose
+the environment/default credential chain to restore automatic authentication. With a profile that a version before 0.8
+saved, Claude on Bedrock goes on using access keys from the shell, as it did there, until you choose the profile again.
+For an imported agent, use `strands --agent ./project --env-file ./project/.env`. In setup, **Refresh** reloads those
+files and rechecks AWS credentials without restarting. Amazon Bedrock API tokens also need `AWS_REGION` or
+`AWS_DEFAULT_REGION` matching the region that issued the token.
+
+### Expired credentials
+
+When the model provider rejects your credentials, the message stays at the front of the queue. Refresh the credentials
+in another terminal, for example with `aws sso login`, then press Enter to send it again in the same chat. If tools had
+already run in that turn, their work is kept, and Enter continues from there. This covers AWS profiles, the shared
+credentials file, and files passed with `--env-file`.
+
+Keys exported in the shell that started Strands cannot change from outside. Choose an AWS profile in `/model`, or enter
+another API key in `/setup`.
 
 ## MCP configuration
 
@@ -739,9 +781,17 @@ missing-credential failure leaves that server unavailable without blocking start
 own files stops startup; a problem in another tool's file skips that server or file and is listed under `/mcp`. Stdio
 servers run with their stderr discarded, so server diagnostics never print over the terminal UI.
 
+A server with a `command` has 120 seconds to start, one with a `url` has 60, and any server of a Python agent has 30.
+Set `startupTimeout`, in milliseconds, to change this. A Python agent waits for its servers before it takes a message,
+then runs without those that did not start and names them in the chat.
+
+Set `"autoReconnect": true` for a streamable HTTP server that drops its session, for example when it restarts. The tool
+call that finds the session gone is then sent again and can run twice, so leave this off for tools that are not safe to
+repeat.
+
 In `/mcp`, select a server and press **→** for its full error, configuration source, and recovery steps. **Enter**
 enables or disables it; the switch shows whether the server is enabled, while the status shows whether it connected.
-Press **R** to retry a failed connection with the loaded settings. Use **/** to search.
+Press **Ctrl+R** to retry a failed connection with the loaded settings. Use **/** to search.
 
 Retry does not reread configuration or environment files. After editing those files, open `/setup` and save to rebuild
 the agent, or restart Strands. New environment variables exported in another shell require a restart. Remote servers
@@ -800,11 +850,13 @@ disables skills entirely.
 
 The Ink backend installs the Strands Harness SDK's Cedar intervention before constructing the agent through
 `createHarness()`. Cedar automatically permits workspace-local `read` calls (after canonical-path and symlink checks),
-`todo_write`, `retrieve_context`, and `retrieve_offloaded_content`. Every other built-in or MCP tool call opens a
-permission panel with **Allow once**, **Always allow**, **Deny once**, and **Always deny**. Saved choices let you select
-a specific action or the whole tool. Saved allow and deny rules are written to `~/.strands/cli.toml` and apply across
-launches. Shell scopes match command text; they do not sandbox what commands execute. A denial is returned to the agent
-as a denied tool call.
+`todo_write`, `retrieve_context`, and `retrieve_offloaded_content`. The CLI also permits every `strands_config` action
+except `apply`. Every other built-in or MCP tool call opens a permission panel with **Allow once**, **Always allow**,
+**Deny once**, and **Always deny**. Saved choices let you select a specific action or the whole tool. Saved allow and
+deny rules are written to `~/.strands/cli.toml` and apply across launches. Shell scopes match command text; they do not
+sandbox what commands execute. A deny rule that names a program, such as `shell(rm *)`, also covers it by its path, such
+as `/bin/rm`. `web_fetch` rules check the address of the call, not where a redirect leads. A denial is returned to the
+agent as a denied tool call. Subagents and background agents follow the same permissions and rules.
 
 The CLI reads user-level permission settings from `~/.strands/cli.toml`:
 
@@ -816,6 +868,12 @@ allow = ["shell", "edit"]
 
 `permissions.mode` accepts `"default"` or `"bypassPermissions"`. Bypass mode skips approval prompts; saved deny rules
 still apply. It does not disable additional interventions supplied by the caller or an operating-system sandbox.
+
+An intervention that asks, such as `--interventions ask`, uses the same prompt, also in bypass mode and for tools that
+you always allow. So does an agent with such an intervention that your agent runs as a tool. The plain terminal chat
+asks with `[y/N]`, and `--acp-server` asks the ACP client. Print mode cannot ask: it refuses the call and exits with
+status 1.
+
 Permission configuration is user-owned; the CLI does not load a project config file that could silently enable bypass
 mode. Use `/permissions` to inspect or change the mode and remove saved tool grants. Use `/settings` to persist
 presentation preferences in the same file. Disabling animations also skips the startup intro on later launches.
@@ -824,8 +882,8 @@ preserved when saving.
 
 This approval layer is not an operating-system sandbox. Unless a caller supplies a Strands `sandbox`, the harness's
 shell, file, MCP, delegate, and Background Task work runs in the host process with the user's permissions. Plain, print,
-and ACP server modes have no permission UI and therefore use stock harness tool behavior; library consumers can pass
-their own `interventions` and `sandbox` options to `createHarness()`.
+and ACP server modes have no permission panel, so tool calls run without approval unless `interventions` is set; library
+consumers can pass their own `interventions` and `sandbox` options to `createHarness()`.
 
 An Ink `!<command>` shell escape is an explicit user action, so it does not pass through the agent's tool-approval
 intervention. It executes through the same `agent.sandbox` used by the harness's tools and inherits that sandbox's
@@ -838,6 +896,8 @@ These commands are local to the full-screen Ink UI:
 | Command                        | Action                                                             |
 | ------------------------------ | ------------------------------------------------------------------ |
 | `/help`                        | Browse controls, commands, and the current agent's available tools |
+| `/docs`                        | Open the harness docs in your browser                              |
+| `/qq <question>`               | Ask a quick question while the agent works                         |
 | `/context`                     | Show context usage and prompt-cache activity                       |
 | `/compact`                     | Summarize older conversation context                               |
 | `/clear`                       | Rebuild the agent with a fresh conversation                        |
@@ -849,7 +909,7 @@ These commands are local to the full-screen Ink UI:
 | `/rename [name]`               | Rename the active agent                                            |
 | `/sessions`                    | Browse and resume saved sessions                                   |
 | `/skills`                      | Browse available and active Agent Skills                           |
-| `/file [clear\|<paths>...]`    | Attach files to the next message                                   |
+| `/file [<paths>...]`           | Attach files to the next message                                   |
 | `/mcp`                         | Inspect MCP servers, read failure details, and retry connections   |
 | `/permissions`                 | Configure persistent tool approvals                                |
 | `/voice [on\|off\|status]`     | Open the bidirectional voice supervisor                            |
@@ -860,12 +920,19 @@ These commands are local to the full-screen Ink UI:
 | `!<command>`                   | Run a shell command in the active agent's sandbox                  |
 | `/exit`                        | Exit the CLI                                                       |
 
+`/qq` answers beside the conversation, right away, also while the agent works. The answer comes from the same model, which
+sees the conversation and the tool that runs now, but cannot use tools. Neither the question nor the answer goes into the
+conversation, and Esc closes them. It is unavailable for a model whose provider keeps the conversation.
+
 Slash commands provide inline signatures and argument completion. Press Tab or Enter on a completion to replace the
 current argument token.
 
-Use `/file` to open the native macOS or Windows file picker, or pass one or more quoted paths directly. Dragging or
-pasting file paths into the composer attaches them too. Images, supported documents, and UTF-8 text files are sent with
-the next message; `/file clear` removes the draft attachments.
+Drag files into the message box, or paste their paths, to attach images, supported documents, and UTF-8 text files.
+Each file appears in your sentence as `[Image #1]` or `[notes.md]`, and the model gets it at that place. Delete this
+name, or click the ✕ below the preview, to remove the file; `/file clear` removes all files. `/file` opens the native
+macOS or Windows file picker, or takes one or more quoted paths. `/file <paths>` also works at the end of a message that
+you have started, and adds the files there. In a line that starts with `!` or a built-in command, a dropped file is only
+its path.
 
 `/help` groups **Controls**, **Commands**, and **Available tools** in a searchable panel. Select a control or tool for
 its full text, drag to copy, and press Esc to return. Tool names and descriptions come from the active backend;
@@ -875,14 +942,17 @@ connection's capabilities, including Python and ACP backends.
 In a dev chat, press Ctrl+Y to copy the full text of an error message. This works in the chat error panel and on the dev
 setup screen.
 
-An available Agent Skill can also be invoked directly with `/skill-name [prompt]` or `$skill-name [prompt]`. The CLI
-activates it through the SDK's `skills` tool, then runs the trailing prompt with that skill's instructions active.
+You can name an available Agent Skill anywhere in a message as `/skill-name` or `$skill-name`, also several in one
+message: "check my change with /review and write the /changelog". Type `/` at the start of a word to pick one. The CLI
+activates each through the SDK's `skills` tool and sends the whole message with their instructions. A name in the accent
+color will run. Commands such as `/clear` run only at the start of a message. Paths, code in backticks, and the names in
+a paste of more than 8 lines stay plain text.
 
 `/voice` opens the experimental bidirectional voice control panel without starting audio. Use `/voice on` to start
-listening without opening the panel, or select **On** in the panel. Choose Amazon Nova Sonic or OpenAI Realtime as the
-conversational supervisor. It handles live audio, endpointing, and spoken responses, answers ordinary conversation
-directly, and routes status, delegation, and cancellation through the active harness conversation. The selected coding
-model still owns files, tools, approvals, and execution.
+listening without opening the panel, or select **On** in the panel. Choose Amazon Nova Sonic, OpenAI Realtime, or Gemini
+Live as the conversational supervisor. It handles live audio, endpointing, and spoken responses, answers ordinary
+conversation directly, and routes status, delegation, and cancellation through the active harness conversation. The
+selected coding model still owns files, tools, approvals, and execution.
 
 The panel controls the provider, supported voices, and fast/balanced/patient end-of-turn detection. While voice mode is
 on, the voice model speaks directly and turns completed harness responses into short grounded updates. A themed frog
@@ -891,9 +961,15 @@ while delegated work runs; only an explicit cancel request stops that work.
 
 With an empty composer, one Space tap toggles microphone mute, including while the voice panel is open. Provider, voice,
 and endpointing changes restart an active sidecar; selections made while voice is off apply on the next start.
-`/voice off` releases the audio devices. Missing credentials appear as an error in the voice panel. Nova requires AWS
-credentials and model access; OpenAI requires `OPENAI_API_KEY`. Both require `uv`, Python 3.13, and PortAudio. The
-published npm package includes the Python sidecar; `uv` installs its Python dependencies on first use.
+`/voice off` releases the audio devices. Nova requires AWS credentials and model access; OpenAI requires
+`OPENAI_API_KEY`; Gemini requires `GEMINI_API_KEY`. All require a microphone and speaker on the computer that runs
+`strands`, so voice does not work over SSH.
+
+The first use downloads about 100 MB: Python 3.13 and the speech packages, installed by [uv](https://docs.astral.sh/uv).
+If you do not have uv, `/voice` offers to download it from PyPI for voice alone, into `~/.strands/cli/cache`. The
+downloads follow `HTTPS_PROXY`; the one of uv does so from Node.js 22.21 on. On macOS, Windows, and Linux desktops,
+nothing else is needed. A Linux system without a sound library, such as Windows Subsystem for Linux, also needs
+`libpulse`; `/voice` shows the command for it.
 
 ## ACP server
 
@@ -932,15 +1008,28 @@ To use a preconfigured SDK `Model` instance, use the library directly (see [Beyo
 In Ink, `/model` discovers available Amazon Bedrock models. A compatible Bedrock-family change is applied live; changing
 model family rebuilds the agent immediately while preserving the conversation. The model and context items in the status
 strip remain interactive during a turn; live model changes affect the next model call, while rebuilds wait for the
-active turn to finish.
+active turn to finish. Amazon Nova 2 models do not reason until you choose a level.
+
+#### Ultrafast
+
+`/effort` also offers Ultrafast, at up to 6x the standard price, for some GPT-6 models: from OpenAI, on Amazon Bedrock
+with a `us.` or `global.` model ID, and on Bedrock Mantle in `us-east-1`. The choice is saved for later chats. It
+applies only to the full-screen chat with a saved profile: subagents, authored agents, and the other run modes use the
+standard speed. For prices, limits, and access, see
+[OpenAI's guide](https://developers.openai.com/api/docs/guides/ultrafast-mode) or the model's card in the
+[Amazon Bedrock guide](https://docs.aws.amazon.com/bedrock/latest/userguide/model-cards-openai.html).
 
 ### Remembering a conversation
 
 Every run persists by default, minting a fresh session id when you don't supply one, for interactive chats and one-shot
-`-p` runs alike. Use `/sessions` to browse and resume them. Pass `--session-id` to choose a memorable id or pick up that
-exact conversation directly:
+`-p` runs alike. `strands --continue` (or `-c`) opens the conversation in this folder that you used last, and starts a new
+one when there is none. Use `/sessions` to browse and resume the others. Pass `--session-id` to choose a memorable id or
+pick up that exact conversation directly:
 
 ```bash
+strands --continue
+strands -c -p "now add tests for it"
+
 strands --session-id my-project "let's refactor the parser"
 # ...later...
 strands --session-id my-project "where did we leave off?"
@@ -951,17 +1040,19 @@ Pass `--session off` to disable conversation saving. Long-term memory is control
 For built-in profiles and TypeScript agents, resuming restores the saved conversation while keeping the current agent's
 instructions and system prompt. Python agents follow the Python SDK: both resume and startup with a saved session ID
 restore the saved system prompt along with the conversation, replacing the current prompt. Session files are trusted
-input: resume only sessions you created, not ones that came with a cloned repository.
+input: resume only sessions you created, not ones that came with a cloned repository. `--continue` does not tell them
+apart, so check `.agent/sessions` before you use it in a new clone.
 
 When a turn fails, the conversation stays as it was before the turn. The chat shows a command that resumes the session
-after a restart. In a dev chat, when the model provider reports expired credentials, refresh the credentials. Then
-restart the CLI, because the CLI process can keep the expired credentials. A dev chat keeps each failed message, and a
-resumed dev chat shows it again. Thus you can send it again.
+after a restart. When [credentials expire](#expired-credentials), no restart is necessary. A dev chat keeps each failed
+message, and a resumed dev chat shows it again. Thus you can send it again.
 
 Sessions use the Harness default, `./.agent/sessions`. Set `session.dir` to keep them somewhere else; authored agents
 (`--agent`) keep their own session configuration. Relative paths resolve against the profile's base directory, or the
-current workspace when no base directory is set. For authored agents with sessions disabled or a custom session manager,
-`--session-id` is ignored; the authored configuration controls session identity. In Ink, `/sessions` lists sessions from
+current workspace when no base directory is set. Several folders can share one `session.dir`: `--continue` opens the last
+conversation that you used in the current folder. Conversations of version 0.7 and earlier do not tell their folder, so
+they count for each. For authored agents with sessions disabled or a custom session manager, `--session-id` and
+`--continue` are ignored; the authored configuration controls session identity. In Ink, `/sessions` lists sessions from
 registered workspaces and can resume them across worktrees. The CLI keeps this catalog under `~/.strands/sessions/`;
 existing sessions there or under `~/.strands/cli/sessions/` remain available without moving them.
 
@@ -969,6 +1060,18 @@ existing sessions there or under `~/.strands/cli/sessions/` remain available wit
 reopen the session. Leave out the name to have the agent's auxiliary model—or its active model when no auxiliary model
 is available—suggest a three-word name in the background from a copy of the conversation; if that fails, the existing
 name stays.
+
+### Limiting the context window
+
+To summarize a conversation before it fills the model's context window, for example to lower the cost of each call, set
+**Context window limit** under **Agent** in `/settings`, or **Context window** on the Data step of `/setup`. For one
+launch, use `--set agentConfig.contextWindowLimit=120000`; the minimum is 32,000 tokens. The `auto` context strategy
+summarizes older messages at 85% of the limit, and `agentic` at 100%. With the strategy `off`, the limit has no effect.
+It does not apply to subagents.
+
+For an agent loaded from source, set the limit in the source, after the agent is created:
+`agent.model.updateConfig({ contextWindowLimit: 100000 })` in TypeScript or
+`agent.model.update_config(context_window_limit=100000)` in Python.
 
 ### Background Tasks
 
@@ -983,9 +1086,8 @@ Background activity appears in one row below the input. Press Down from an empty
 to focus it; Left/Right chooses a task and Enter opens its live activity. Tab stays with slash-command completion. Esc
 returns to the input without losing the draft.
 
-Live subagents also appear in `/agents` while they are available for peer messages. Select a card and press Enter (or
-click it) to watch its activity; Esc returns to the cards. These views are read-only, and the cards disappear when the
-delegated task finishes.
+Subagents also appear in `/agents`. Select a card and press Enter (or click it) to open its chat, which shows its
+activity and takes messages; Esc returns to the parent chat. A subagent that has finished stays there as idle.
 
 `/rename <name>` names the active agent in chat, `/agents`, and peer messages, independently of its session title. Names
 are saved with file-backed sessions and restored when reopened. `/rename` without a name opens the editor; in `/agents`,
@@ -1026,8 +1128,8 @@ identifiers of any kind and no prompts, model ids, paths, or environment details
 startup never waits on it and failures are silent. Nothing is sent from `--print`, piped, plain, or `--acp-server` runs,
 or when running an authored agent (`--agent`, imported projects).
 
-Turn it off with `STRANDS_CLI_TELEMETRY=off` (or `DO_NOT_TRACK=1`), the **Usage ping** toggle in `/settings` (takes
-effect at the next launch), or `telemetry = false` under `[settings]` in `~/.strands/cli.toml`.
+Turn it off with `STRANDS_CLI_TELEMETRY=off` (or `DO_NOT_TRACK=1`), the **Send anonymous usage data** toggle in
+`/settings` (takes effect at the next launch), or `telemetry = false` under `[settings]` in `~/.strands/cli.toml`.
 
 `strands dev` does not send the launch ping. It sends one ping for each step of the dev workflow to the same endpoint,
 `https://telemetry.strandsagents.com/ping`, with the same off switches. The whole payload is:
@@ -1069,8 +1171,9 @@ Contributions are welcome: bug reports, features, docs, or a well-scoped PR. See
 we work, and the pull-request flow. Please also review our
 [Code of Conduct](https://github.com/strands-agents/harness-sdk/blob/main/CODE_OF_CONDUCT.md).
 
-The cache patch in `src/terminal/ink.ts` bounds Ink 7.1.1's text-layout caches in memory during streaming. Review this
-patch when upgrading Ink; it works with read-only installations without changing dependency files.
+The CLI ships a patched Ink 8 renderer; see
+[patches/ink](https://github.com/strands-agents/harness-sdk/blob/main/strands-cli/patches/ink/README.md) before you
+upgrade Ink.
 
 ## Security
 

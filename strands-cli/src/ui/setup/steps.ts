@@ -17,7 +17,22 @@ import {
   type ProviderEnvironmentKey,
 } from '../../config/store.js'
 import { type AwsConfigurationDiscovery, type LiteLlmDiscovery, type OllamaDiscovery } from '../../model/discovery.js'
-import { effortOptions, profileEffort, effortDisplayLabel, effortForModel } from '../../model/selection.js'
+import {
+  contextWindowNote,
+  contextWindowStopLimit,
+  contextWindowStops,
+  modelContextWindow,
+  profileContextWindowLimit,
+  withContextWindowLimit,
+} from '../../model/context-window.js'
+import { formatTokenCount } from '../../model/metadata.js'
+import {
+  effortOptions,
+  profileEffort,
+  effortDisplayLabel,
+  effortForModel,
+  resolveModelTarget,
+} from '../../model/selection.js'
 import {
   builtinToolChoices,
   enabledProfileTools,
@@ -129,11 +144,12 @@ export function appearanceSettings(settings: ChatSettings): AppearanceSettings {
 
 export function wizardSettingsRows(settings: ChatSettings, update: (settings: ChatSettings) => void): WizardRow[] {
   return SETTING_DEFINITIONS.filter(({ section }) => section !== 'Workspace').map(
-    ({ key, label, section, options }) => ({
+    ({ key, label, section, control, options }) => ({
       id: key,
       label,
       description: '',
       section,
+      ...(control === 'slider' ? { slider: true } : {}),
       choices: options.map(({ label: optionLabel, value }) => ({
         label: optionLabel,
         value,
@@ -374,6 +390,7 @@ export function rowsForStep(
           })),
           activate: noop,
         },
+        contextWindowRow(draft, updateProfile),
         {
           id: 'caching',
           label: 'Prompt caching',
@@ -477,6 +494,11 @@ export function rowsForStep(
       ]
     }
     default: {
+      const limit = draft.profile.contextManager === false ? null : profileContextWindowLimit(draft.profile)
+      const windowLimit =
+        limit === null || limit >= (profileModelWindow(draft.profile) ?? Infinity)
+          ? ''
+          : ` (${formatTokenCount(limit)} limit)`
       const context =
         draft.profile.contextManager === false
           ? 'Context off'
@@ -507,7 +529,7 @@ export function rowsForStep(
         {
           id: 'data',
           label: 'Data',
-          description: `${context} · Memory ${profileMemoryEnabled(draft.profile) ? 'on' : 'off'} · Skills ${profileSkillsEnabled(draft.profile) ? 'on' : 'off'}`,
+          description: `${context}${windowLimit} · Memory ${profileMemoryEnabled(draft.profile) ? 'on' : 'off'} · Skills ${profileSkillsEnabled(draft.profile) ? 'on' : 'off'}`,
           activate: noop,
         },
         {
@@ -695,6 +717,33 @@ function setFeatureEnabled(
   }
 }
 
+function profileModelWindow(profile: HarnessAgentConfig): number | undefined {
+  return modelContextWindow(resolveModelTarget(profile.model).modelId)
+}
+
+function contextWindowRow(
+  { profile }: SetupDraft,
+  updateProfile: (update: Partial<HarnessAgentConfig>) => void
+): WizardRow {
+  const window = profileModelWindow(profile)
+  const setting = { limit: profileContextWindowLimit(profile), ...(window !== undefined ? { window } : {}) }
+  return {
+    id: 'context-window',
+    label: 'Context window',
+    description: contextWindowNote(setting),
+    // Nothing keeps the conversation inside a limit without a context strategy.
+    disabled: profile.contextManager === false,
+    slider: true,
+    choices: contextWindowStops(setting).map((stop) => ({
+      label: stop.label,
+      active: stop.active === true,
+      activate: () =>
+        updateProfile({ agentConfig: withContextWindowLimit(profile.agentConfig, contextWindowStopLimit(stop.id)) }),
+    })),
+    activate: noop,
+  }
+}
+
 function setBackgroundTasksEnabled(current: SetupDraft, enabled: boolean): SetupDraft {
   const value = current.profile.agentConfig.backgroundTasks
   if ((value !== false) === enabled) return current
@@ -762,8 +811,9 @@ export interface WizardRow {
   field?: EditableField
   selectOptions?: readonly SelectOption[]
   status?: 'success' | 'warning' | 'error'
-  descriptionColor?: string
   choices?: readonly { label: string; value?: string | number | boolean; active: boolean; activate(): void }[]
+  /** Draws the choices as the stops of a slider. */
+  slider?: true
   activate(): void
 }
 

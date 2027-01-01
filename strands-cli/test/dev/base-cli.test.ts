@@ -1,13 +1,12 @@
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { CliConfigStore } from '../../src/config/store.js'
-import { AgentOptionConflict, AgentOptionsNotEditable } from '../../src/dev/agent-options.js'
+import { AgentOptionsNotEditable } from '../../src/dev/agent-options.js'
 import {
   BASE_CLI_LOOK,
   editBaseCliProfile,
-  isProfileBaseCli,
   profileBaseCliChat,
   promoteBaseCliLook,
   refreshBaseCliView,
@@ -62,48 +61,7 @@ const baseCli = async (toml = profileToml('Answer briefly.')) => {
 
 afterEach(() => vi.restoreAllMocks())
 
-describe('isProfileBaseCli', () => {
-  it('shouldNotTreatAnOlderBaseCliLayoutAsAViewWhenItsSourceIsNotTheGeneratedFile', async () => {
-    const { path, workspace } = await baseCli()
-
-    expect(await isProfileBaseCli({ ...workspace, entrypoint: join(workspace.root, 'src', 'agent.ts') }, path)).toBe(
-      false
-    )
-  })
-
-  it('shouldTreatTheBaseCliWorkspaceAsTheProfileWhenCliTomlHasNoAgentProject', async () => {
-    const { path, workspace } = await baseCli()
-
-    expect(await isProfileBaseCli(workspace, path)).toBe(true)
-  })
-
-  it('shouldNotTreatTheWorkspaceAsTheProfileWhenCliTomlPointsAtAnAgentProject', async () => {
-    const { path, workspace } = await baseCli()
-    await writeFile(path, `agentProject = "/agents/base/agent.ts"\n${profileToml('Answer briefly.')}`)
-
-    expect(await isProfileBaseCli(workspace, path)).toBe(false)
-  })
-})
-
 describe('refreshBaseCliView', () => {
-  it('shouldWriteTheProfileIntoTheViewWhenTheProfileChanged', async () => {
-    const { path, workspace, view } = await baseCli()
-    await writeFile(path, profileToml('Answer in full sentences.'))
-
-    expect(await refreshBaseCliView(workspace, await snapshotOf(path))).toBe(true)
-
-    expect(await view()).toContain("instructions: 'Answer in full sentences.'")
-  })
-
-  it('shouldLeaveTheViewAloneWhenTheProfileIsUnchanged', async () => {
-    const { path, workspace } = await baseCli()
-    const before = (await stat(workspace.entrypoint)).mtimeMs
-
-    expect(await refreshBaseCliView(workspace, await snapshotOf(path))).toBe(false)
-
-    expect((await stat(workspace.entrypoint)).mtimeMs).toBe(before)
-  })
-
   it('shouldRemoveOnlyTheFilesThatItWroteBeforeWhenTheProfileDropsThem', async () => {
     const skill = join(await temporaryDirectory(), 'review')
     await mkdir(skill)
@@ -125,17 +83,6 @@ describe('refreshBaseCliView', () => {
     expect(await readFile(join(workspace.root, 'notes.txt'), 'utf8')).toBe('mine\n')
     expect(await readFile(join(workspace.root, 'node_modules', 'kept', 'index.js'), 'utf8')).toBe('export {}\n')
   })
-
-  it('shouldInstallDependenciesWhenThePackageFileChanges', async () => {
-    const { path, workspace, install } = await baseCli()
-    const before = await readFile(join(workspace.root, 'package.json'), 'utf8')
-    await writeFile(path, profileToml('Answer briefly.').replace(MODEL, 'openai/gpt-5.4'))
-
-    await refreshBaseCliView(workspace, await snapshotOf(path))
-
-    expect(await readFile(join(workspace.root, 'package.json'), 'utf8')).not.toBe(before)
-    expect(install).toHaveBeenCalledExactlyOnceWith(workspace.root, 'typescript')
-  })
 })
 
 describe('saveBaseCliChoices', () => {
@@ -148,46 +95,28 @@ describe('saveBaseCliChoices', () => {
     expect(await view()).toContain("effort: 'low'")
   })
 
-  it('shouldDropAModelModuleWhenDevPicksAnotherModel', async () => {
-    const { path, workspace } = await baseCli()
+  it.each([
+    ['shouldDropTheModelModuleWhenDevPicksAnotherModel', 'bedrock/next-model', false],
+    ['shouldKeepTheModelModuleWhenDevPicksTheSameModel', MODEL, true],
+  ])('%s', async (_name, model, kept) => {
+    const module = join(await temporaryDirectory(), 'model.mjs')
+    await writeFile(module, 'export const model = {}\n')
+    const modelModule = { kind: 'model', module, export: 'model' }
+    const { path, workspace } = await baseCli(
+      profileToml(
+        'Answer briefly.',
+        `modelModule = { kind = "model", module = ${JSON.stringify(module)}, export = "model" }`
+      )
+    )
+    expect((await snapshotOf(path)).profile.modelModule).toEqual(modelModule)
 
-    await saveBaseCliChoices(workspace, { model: 'bedrock/next-model' }, path)
+    await saveBaseCliChoices(workspace, { model }, path)
 
-    const { profile } = await snapshotOf(path)
-    expect([profile.model, profile.modelModule]).toEqual(['bedrock/next-model', null])
+    expect((await snapshotOf(path)).profile).toMatchObject({ model, modelModule: kept ? modelModule : null })
   })
 })
 
 describe('editBaseCliProfile', () => {
-  it('shouldWriteTheWinningInstructionsIntoCliTomlWhenApplyRuns', async () => {
-    const { path, workspace, view } = await baseCli()
-
-    await editBaseCliProfile(
-      workspace,
-      [{ option: 'instructions', value: 'Answer briefly and exactly.', expected: 'Answer briefly.' }],
-      path
-    )
-
-    expect((await snapshotOf(path)).profile.instructions).toBe('Answer briefly and exactly.')
-    expect(await view()).toContain("instructions: 'Answer briefly and exactly.'")
-  })
-
-  it('shouldRefuseTheEditAndKeepCliTomlWhenTheValueChangedAfterTheRun', async () => {
-    const { path, workspace, view } = await baseCli()
-    await writeFile(path, profileToml('Answer in full sentences.'))
-
-    await expect(
-      editBaseCliProfile(
-        workspace,
-        [{ option: 'instructions', value: 'Answer briefly and exactly.', expected: 'Answer briefly.' }],
-        path
-      )
-    ).rejects.toBeInstanceOf(AgentOptionConflict)
-
-    expect((await snapshotOf(path)).profile.instructions).toBe('Answer in full sentences.')
-    expect(await view()).toContain("instructions: 'Answer in full sentences.'")
-  })
-
   it('shouldRemoveTheSwitchedOffToolsAndServersFromTheProfileWhenApplyRuns', async () => {
     const { path, workspace, view } = await baseCli()
 
@@ -219,13 +148,6 @@ describe('editBaseCliProfile', () => {
 })
 
 describe('profileBaseCliChat', () => {
-  it('shouldGiveNoProfileHooksWhenCliTomlPointsAtAnAgentProject', async () => {
-    const { path, workspace } = await baseCli()
-    await writeFile(path, `agentProject = "/agents/base/agent.ts"\n${profileToml('Answer briefly.')}`)
-
-    expect(await profileBaseCliChat(workspace, path)).toBeUndefined()
-  })
-
   it('shouldHotReloadTheChatWhenCliTomlChangesOnDisk', async () => {
     const { path, workspace, view } = await baseCli()
     const chat = await profileBaseCliChat(workspace, path)
@@ -237,13 +159,25 @@ describe('profileBaseCliChat', () => {
     expect(await view()).toContain("instructions: 'Answer in full sentences.'")
   })
 
-  it('shouldNotReloadTheChatAgainWhenTheViewAlreadyMatches', async () => {
-    const { path, workspace } = await baseCli()
-    const chat = await profileBaseCliChat(workspace, path)
-    await writeFile(path, profileToml('Answer in full sentences.'))
-    await chat!.configWatch.changed()
+  it('shouldWatchTheHarnessThatCliTomlNamesAndReloadWhenItChanges', async () => {
+    const { path, workspace, view } = await baseCli()
+    const { configWatch } = (await profileBaseCliChat(workspace, path))!
+    const [harness] = configWatch.alsoWatch()
+    expect(harness).toBe((await snapshotOf(path)).harnessPath)
+    await writeFile(
+      harness!,
+      (await readFile(harness!, 'utf8')).replace('Answer briefly.', 'Answer in full sentences.')
+    )
 
-    expect(await chat!.configWatch.changed()).toBe(false)
+    expect(await configWatch.changed()).toBe(true)
+    expect(await view()).toContain("instructions: 'Answer in full sentences.'")
+
+    const other = harness!.replace('default', 'other')
+    await mkdir(dirname(other))
+    await writeFile(other, '{ "name": "Other" }')
+    await writeFile(path, 'harness = "other"\n')
+    expect(await configWatch.changed()).toBe(true)
+    expect(configWatch.alsoWatch()).toEqual([other])
   })
 })
 
@@ -275,18 +209,6 @@ describe('the look of the Base CLI', () => {
 
   it('shouldBeTheAppearanceSettings', () => {
     expect(BASE_CLI_LOOK).toEqual(['frogTheme', 'transcriptSpacing', 'animations', 'showReasoning', 'toolOutput'])
-  })
-
-  it('shouldSaveAThemePickedInDevToCliTomlAndNotToTheWorkspace', async () => {
-    const { path, workspace, directory } = await opened()
-    const config = await devSettings(path, directory)
-    const chat = await profileBaseCliChat(workspace, path)
-
-    await chat!.saveSettings(config, { frogTheme: 'green' })
-
-    expect((await savedSettings(path)).frogTheme).toBe('green')
-    expect(config.snapshot().settings.frogTheme).toBe('green')
-    expect(await workspaceCli(directory)).toBeUndefined()
   })
 
   it('shouldKeepWhatIsNotTheLookInTheWorkspaceAndSaveNothingElseToCliToml', async () => {

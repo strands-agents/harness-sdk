@@ -1,13 +1,17 @@
 import { useEffect, useState, type ReactElement } from 'react'
-import type { DOMElement } from 'ink'
+import type { DOMElement } from '#ink'
 import stringWidth from 'string-width'
 
-import type { ChatPanelRow } from '../chat/controller.js'
-import { panelControlTarget } from '../interaction.js'
+import type { ChatPanel, ChatPanelRow } from '../chat/controller.js'
+import { PanelHelpFooter } from '../footer.js'
+import { panelControlTarget, voiceSetupLayout } from '../interaction.js'
 import { EffortSlider } from './models.js'
 import { PanelSection } from './shared.js'
 import { visibleOptions } from './settings.js'
 import { Box, Text, useTheme } from '../theme.js'
+
+/** As far from Off to On as from one stop to the next in `/effort`. */
+const SWITCH_WIDTH = 17
 
 interface VoiceInteraction {
   selected: number
@@ -17,7 +21,7 @@ interface VoiceInteraction {
   hoveredControl?: string
   onRowElement?: (index: number, element: DOMElement | null) => void
   onControlElement?: (key: string, element: DOMElement | null) => void
-  onSliderElement?: (element: DOMElement | null) => void
+  onSliderElement?: (key: string, element: DOMElement | null) => void
 }
 
 interface VoiceRow {
@@ -76,17 +80,7 @@ function VoiceSection({
     const action = row.value === 'voice:enabled'
     const endpointing = row.value === 'voice:endpointing'
     const provider = row.value === 'voice:provider'
-    const rowHeight = action
-      ? Math.min(3, capacity)
-      : endpointing
-        ? outlined
-          ? 4
-          : 2
-        : provider && outlined
-          ? 3
-          : !row.value
-            ? Math.min(2, capacity)
-            : 1
+    const rowHeight = action ? Math.min(3, capacity) : endpointing ? (outlined ? 4 : 2) : provider && outlined ? 3 : 1
     return {
       row,
       index,
@@ -117,7 +111,7 @@ function VoiceSection({
       <Box paddingX={1} flexDirection="column" overflow="hidden">
         {layout.slice(window.start, window.end).map((entry) => (
           <VoiceControlRow
-            key={entry.row.value === 'voice:voice' ? entry.row.label : (entry.row.value ?? 'detail')}
+            key={entry.row.value === 'voice:voice' ? entry.row.label : entry.row.value}
             entry={entry}
             width={contentWidth}
             outlined={outlined}
@@ -151,6 +145,8 @@ function VoiceControlRow({
   const provider = row.value === 'voice:provider'
   const language = row.value === 'voice:voice'
   const narrow = width < 28
+  // The switch, "End of turn", and its options have odd widths, which only an odd width centers on one column.
+  const centeredWidth = width % 2 ? width : Math.max(1, width - 1)
   const label = endpointing
     ? width < 15
       ? 'Turn end'
@@ -166,8 +162,8 @@ function VoiceControlRow({
         : narrow && language
           ? compactLanguage(row.label)
           : row.label
-  const labelWidth = !label ? 0 : endpointing ? width : Math.min(narrow ? 6 : 16, Math.max(1, width - 9))
-  const controlWidth = endpointing ? width : Math.max(1, width - labelWidth)
+  const labelWidth = !label ? 0 : endpointing ? centeredWidth : Math.min(narrow ? 6 : 16, Math.max(1, width - 9))
+  const controlWidth = endpointing ? centeredWidth : Math.max(1, width - labelWidth)
   const labelElement = label ? (
     <Box
       width={labelWidth}
@@ -207,24 +203,18 @@ function VoiceControlRow({
       overflow="hidden"
     >
       {action && row.control?.kind === 'segmented' ? (
-        <Box width={width} justifyContent="center">
+        <Box width={centeredWidth} height={gap ? 2 : height} justifyContent="center">
           <EffortSlider
             slider={{
               label: 'Voice',
               options: row.control.options.map((option) => ({ id: option.value, ...option })),
             }}
-            width={Math.max(5, Math.min(24, width - 2))}
+            width={Math.max(5, Math.min(SWITCH_WIDTH, centeredWidth - 2))}
             compact
-            showStops
             focused={highlighted}
-            paintBackground={false}
-            {...(onSliderElement ? { onElement: onSliderElement } : {})}
+            onElement={(element) => onSliderElement?.(`${row.value}=`, element)}
           />
         </Box>
-      ) : !row.value ? (
-        <Text color={theme.error} wrap="wrap">
-          {row.description}
-        </Text>
       ) : (
         <>
           {labelElement}
@@ -367,4 +357,91 @@ function rowWindow(
   }
   while (start > 0 && endAt(start - 1) === rows.length) start--
   return { start, end: endAt(start) }
+}
+
+/** What voice needs before it can start, and the button that installs it. */
+export function VoiceSetupPanel({
+  panel,
+  width,
+  height,
+  selected,
+  highlighted,
+  onPanelElement,
+  onRowElement,
+}: {
+  panel: Extract<ChatPanel, { kind: 'voice-setup' }>
+  width: number
+  height: number
+  selected: boolean
+  highlighted: boolean
+  onPanelElement?: (element: DOMElement | null) => void
+  onRowElement?: (index: number, element: DOMElement | null) => void
+}): ReactElement {
+  const { accent, border, error, selection } = useTheme()
+  const { framed, columns, text, command, note, button, gaps } = voiceSetupLayout(panel, width, height)
+  const gap = (name: (typeof gaps)[number]): ReactElement | null =>
+    gaps.includes(name) ? <Box height={1} flexShrink={0} /> : null
+  return (
+    <Box
+      ref={onPanelElement}
+      width={width}
+      height={height}
+      flexDirection="column"
+      alignItems="center"
+      overflow="hidden"
+      {...(framed ? { borderStyle: 'single' as const, borderColor: accent } : {})}
+    >
+      {gap('top')}
+      <Centered lines={[panel.title]} bold color={accent} />
+      {gap('title')}
+      <Centered lines={text} />
+      {gap('command')}
+      {command.length > 0 ? (
+        <Box flexShrink={0}>
+          <Text dimColor>{'$ '}</Text>
+          <Text>{command.join('\n')}</Text>
+        </Box>
+      ) : null}
+      {gap('button')}
+      {button ? (
+        <Box
+          ref={(element) => onRowElement?.(0, element)}
+          flexShrink={0}
+          paddingX={2}
+          borderStyle="single"
+          borderColor={selected || highlighted ? accent : border}
+          borderDimColor={!selected && !highlighted}
+          backgroundColor={highlighted ? selection : undefined}
+        >
+          <Text color={accent} bold={selected}>
+            {panel.rows[0]!.label}
+          </Text>
+        </Box>
+      ) : null}
+      <Centered lines={note} {...(panel.note?.tone === 'danger' ? { color: error } : { dimColor: true })} />
+      {gap('hint')}
+      <PanelHelpFooter width={columns} centered />
+      {gap('bottom')}
+    </Box>
+  )
+}
+
+function Centered({
+  lines,
+  ...style
+}: {
+  lines: readonly string[]
+  bold?: boolean
+  dimColor?: boolean
+  color?: string
+}): ReactElement {
+  return (
+    <Box flexDirection="column" alignItems="center" flexShrink={0}>
+      {lines.map((line, index) => (
+        <Text key={index} {...style}>
+          {line}
+        </Text>
+      ))}
+    </Box>
+  )
 }

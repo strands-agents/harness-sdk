@@ -24,7 +24,7 @@ export interface PermissionRules {
 type PermissionSubject =
   | { kind: 'command'; command: string }
   | { kind: 'path'; path: string }
-  | { kind: 'url'; url: string; key: string; segments: readonly string[] }
+  | { kind: 'url'; url: string; place: string }
   | { kind: 'action'; action: string }
 
 interface ShellParse {
@@ -36,6 +36,9 @@ interface ShellParse {
 interface ShellState extends ShellParse {
   token: string
   quote: string | undefined
+  /** The brackets that are still open. A `#` in them can be part of an expression. */
+  brackets: string
+  heredoc: boolean
 }
 
 const WILDCARD = '*'
@@ -45,6 +48,15 @@ const MAX_SYMLINKS = 40
 export const FILE_TOOLS: ReadonlySet<string> = new Set(['read', 'write', 'edit'])
 const SHELL_SEPARATORS = ['&&', '||', ';', '|', '&', '\n']
 const SHELL_OPAQUE = new Set(['`', '<', '>', '(', ')', '{', '}'])
+const SHELL_CLOSING: Readonly<Record<string, string>> = { ')': '(', ']': '[' }
+// A `${name}`, also with an operator, that has no quote, escape or expansion in it, and no `#` that may start a comment.
+const PLAIN_EXPANSION = String.raw`\$\{[^\s|](?:[^"'\x60\\{}$#]|(?<![\s;&|<>()])#|\$(?![({['"]))*\}`
+// Shells differ in how they read these, or read on after them in a way that the parser does not follow.
+const UNCERTAIN_EXPANSION = String.raw`\$\[|(?!${PLAIN_EXPANSION})\$\{`
+const UNCERTAIN_IN_QUOTES = new RegExp(UNCERTAIN_EXPANSION, 'uy')
+const UNCERTAIN = new RegExp(String.raw`${UNCERTAIN_EXPANSION}|\$'|[<>]\(|\\\n#`, 'uy')
+// PowerShell also quotes with curly quotes and here-strings, escapes with backticks, and has verbatim arguments.
+const UNCERTAIN_POWERSHELL = /[\u2018-\u201f]|`(?:["'`#<]|\n#)|@["']|--%/uy
 const SHELL_ASSIGNMENT = /^[A-Za-z_]\w*(\[[^\]]*\])?\+?=/u
 const SHELL_REDIRECT = /^\d*&?[<>]/u
 const SHELL_KEYWORDS = new Set(['!', '{', 'if', 'then', 'elif', 'else', 'do', 'while', 'until', 'time', 'coproc'])
@@ -145,7 +157,8 @@ function linkTarget(path: string): string | undefined {
 function permissionSubject(toolName: string, input: JSONValue, workspace: string): PermissionSubject | undefined {
   if (!isRecord(input)) return undefined
   if (toolName === 'shell' && typeof input.command === 'string' && input.command.trim()) {
-    return { kind: 'command', command: input.command.trim() }
+    // A shell takes any other leading space character for a part of the first word.
+    return { kind: 'command', command: input.command.replace(/^[ \t\n]+/u, '').trimEnd() }
   }
   if (FILE_TOOLS.has(toolName) && typeof input.path === 'string' && input.path.trim()) {
     return { kind: 'path', path: canonicalPath(resolve(workspace, input.path)) }
@@ -161,12 +174,7 @@ function urlSubject(value: string): PermissionSubject | undefined {
   try {
     const url = new URL(value.trim())
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined
-    return {
-      kind: 'url',
-      url: value.trim(),
-      key: `${url.host}${url.pathname}`,
-      segments: [url.host, ...url.pathname.split('/').filter(Boolean)],
-    }
+    return { kind: 'url', url: value.trim(), place: `${url.host}${url.pathname}` }
   } catch {
     return undefined
   }
@@ -180,13 +188,33 @@ function exactUrlMatches(
 ): boolean {
   try {
     const rule = new URL(pattern.trim())
-    if (deny) return `${rule.host}${rule.pathname}` === subject.key
+    if (deny) return urlKey(`${rule.host}${rule.pathname}`, deny) === urlKey(subject.place, deny)
     const call = new URL(subject.url)
-    call.hash = rule.hash = ''
+    for (const url of [call, rule]) {
+      url.hash = ''
+      url.host = urlKey(url.host)
+      url.pathname = urlKey(url.pathname)
+    }
     return call.href === rule.href
   } catch {
     return false
   }
+}
+
+// One spelling per place: no trailing dot on the host, unreserved characters decoded, other escapes in
+// uppercase, no repeated slashes. Deny also decodes `/` and `@`, which many servers read alike in both spellings.
+function urlKey(hostAndPath: string, deny = false): string {
+  const slash = hostAndPath.indexOf('/')
+  const host = slash < 0 ? hostAndPath : hostAndPath.slice(0, slash)
+  const path = slash < 0 ? '' : hostAndPath.slice(slash)
+  const decodes = deny ? /^[\w.~@/-]$/u : /^[\w.~-]$/u
+  // A stray `%` becomes `%25`, so decoding never forms a new escape such as `%2%65` -> `%2e`.
+  const decoded = path.replace(/%(?:[\da-f]{2})?/giu, (code) => {
+    if (code === '%') return '%25'
+    const character = String.fromCharCode(Number.parseInt(code.slice(1), 16))
+    return decodes.test(character) ? character : code.toUpperCase()
+  })
+  return host.replace(/\.(?=$|:\d*$)/u, '') + decoded.replace(/\/{2,}/gu, '/')
 }
 
 function toolPatterns(rules: readonly string[], toolName: string): { whole: boolean; patterns: string[] } {
@@ -220,9 +248,14 @@ function subjectDenied(subject: PermissionSubject, pattern: string, workspace: s
   if (subject.kind !== 'command') return subjectMatches(subject, pattern, true)
   return (
     subject.command === pattern ||
-    parseShell(subject.command).segments.some(
-      (words) => commandWordsMatch(words, pattern) || commandWordsMatch(commandWords(words), pattern, unquoteWord)
-    )
+    parseShell(subject.command).segments.some((words) => {
+      const [program = '', ...rest] = commandWords(words)
+      return (
+        commandWordsMatch(words, pattern) ||
+        // A rule that names a program also covers it by its path.
+        [program, basename(program)].some((name) => commandWordsMatch([name, ...rest], pattern, unquoteWord))
+      )
+    })
   )
 }
 
@@ -270,7 +303,7 @@ function subjectMatches(
 ): boolean {
   if (subject.kind === 'action') return subject.action === pattern
   if (pattern.includes('://')) return exactUrlMatches(subject, pattern, deny)
-  return prefixMatches(subject.key, pattern, '/')
+  return prefixMatches(urlKey(subject.place, deny), urlKey(pattern, deny), '/')
 }
 
 // A pattern that can't be resolved still matches as written, so it can't block calls it doesn't name.
@@ -299,10 +332,11 @@ function commandWordsMatch(
   pattern: string,
   normalize: (word: string) => string = (word) => word
 ): boolean {
-  const prefix = pattern.endsWith(` ${WILDCARD}`)
-  const parsed = parseShell(prefix ? pattern.slice(0, -2) : pattern)
-  const expected = parsed.segments[0]?.map(normalize)
-  if (!expected || parsed.segments.length !== 1) return false
+  const { segments } = parseShell(pattern)
+  // In a comment the wildcard is not one.
+  const prefix = pattern.endsWith(` ${WILDCARD}`) && segments.at(-1)?.at(-1) === WILDCARD
+  const expected = segments[0]?.slice(0, prefix ? -1 : undefined).map(normalize)
+  if (!expected?.length || segments.length !== 1) return false
   if (!prefix && words.length !== expected.length) return false
   return words.length >= expected.length && expected.every((word, index) => words[index] === word)
 }
@@ -349,15 +383,16 @@ function pathScopes(toolName: string, path: string, workspace: string): Permissi
 }
 
 function urlScopes(toolName: string, subject: Extract<PermissionSubject, { kind: 'url' }>): PermissionScope[] {
+  const segments = urlKey(subject.place).split('/').filter(Boolean)
   const lengths: number[] = []
-  for (let length = subject.segments.length - 1; length >= 1 && lengths.length < MAX_PREFIX_LEVELS; length--) {
+  for (let length = segments.length - 1; length >= 1 && lengths.length < MAX_PREFIX_LEVELS; length--) {
     lengths.push(length)
   }
   if (!lengths.includes(1)) lengths.push(1)
   return [
     { rule: `${toolName}(${subject.url})`, label: subject.url },
     ...lengths.map((length) => {
-      const pattern = [...subject.segments.slice(0, length), WILDCARD].join('/')
+      const pattern = [...segments.slice(0, length), WILDCARD].join('/')
       return { rule: `${toolName}(${pattern})`, label: pattern }
     }),
   ]
@@ -367,11 +402,23 @@ function displayPath(path: string, workspace: string): string {
   return containsPath(workspace, path) && path !== workspace ? relative(workspace, path) : path
 }
 
-function parseShell(command: string): ShellParse {
-  const state: ShellState = { segments: [[]], token: '', quote: undefined, opaque: false, substitution: false }
+function parseShell(input: string): ShellParse {
+  // PowerShell also ends a line at a lone carriage return.
+  const command = process.platform === 'win32' ? input.replace(/\r\n?/gu, '\n') : input
+  const state: ShellState = {
+    segments: [[]],
+    token: '',
+    quote: undefined,
+    opaque: false,
+    substitution: false,
+    brackets: '',
+    heredoc: false,
+  }
   for (let index = 0; index < command.length; index++) {
+    if (isUncertain(state, command, index)) state.opaque = state.substitution = true
     index = shellStep(state, command, index)
   }
+  if (state.quote) state.opaque = state.substitution = true
   endToken(state)
   const segments = state.segments.filter((segment) => segment.length > 0)
   return { segments, opaque: state.opaque, substitution: state.substitution }
@@ -390,11 +437,16 @@ function shellStep(state: ShellState, command: string, index: number): number {
     else if (state.quote === '"') markSubstitution(state, command, index)
     return index
   }
+  if (startsComment(state, command, index)) {
+    const end = command.indexOf('\n', index)
+    return (end < 0 ? command.length : end) - 1
+  }
   if (character === '"' || character === "'") {
     state.quote = character
     state.token += character
     return index
   }
+  trackNesting(state, command, index)
   if (SHELL_OPAQUE.has(character)) state.opaque = true
   markSubstitution(state, command, index)
   const separator = SHELL_SEPARATORS.find((candidate) => command.startsWith(candidate, index))
@@ -405,6 +457,42 @@ function shellStep(state: ShellState, command: string, index: number): number {
   }
   state.token += character
   return index
+}
+
+/** Whether a shell may read on from here in another way than the parser does. */
+function isUncertain(state: ShellState, command: string, index: number): boolean {
+  // A quote in the text of a here-document is not one for the shell.
+  if (state.quote && state.heredoc && command[index] === '\n') return true
+  if (process.platform === 'win32' && matchesAt(UNCERTAIN_POWERSHELL, command, index)) return true
+  if (state.quote === "'") return false
+  if (state.quote) return matchesAt(UNCERTAIN_IN_QUOTES, command, index)
+  return matchesAt(UNCERTAIN, command, index) || (command[index] === '#' && isUncertainHash(state, command, index))
+}
+
+/** Whether a `#` that does not surely start a comment may start one. */
+function isUncertainHash(state: ShellState, command: string, index: number): boolean {
+  if (startsComment(state, command, index)) return false
+  // In a word it does not, but a parenthesis, a brace and an unusual space can end a word.
+  return process.platform === 'win32' || !state.token || /[<>(){}]$|[^\x21-\x7e]$/u.test(state.token)
+}
+
+function startsComment(state: ShellState, command: string, index: number): boolean {
+  if (command[index] !== '#' || state.token || state.brackets) return false
+  return index === 0 || /[ \t\n;&|]/u.test(command[index - 1]!)
+}
+
+function trackNesting(state: ShellState, command: string, index: number): void {
+  const character = command[index]!
+  if (character === '(' || character === '[') state.brackets += character
+  else if (SHELL_CLOSING[character] && state.brackets.endsWith(SHELL_CLOSING[character])) {
+    state.brackets = state.brackets.slice(0, -1)
+  }
+  state.heredoc ||= command.startsWith('<<', index)
+}
+
+function matchesAt(pattern: RegExp, text: string, index: number): boolean {
+  pattern.lastIndex = index
+  return pattern.test(text)
 }
 
 function endToken(state: ShellState): void {

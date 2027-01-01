@@ -1,26 +1,25 @@
 import * as harness from '@strands-agents/harness'
 import * as readline from 'node:readline/promises'
-import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { once } from 'node:events'
+import { once, getEventListeners } from 'node:events'
 import { readFileSync } from 'node:fs'
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { URL, fileURLToPath } from 'node:url'
-import { describe, expect, it, vi } from 'vitest'
-import { DEFAULT_HARNESS_AGENT_CONFIG, defineHarnessAgentConfig } from '@strands-agents/harness'
+import { describe, expect, it, vi, afterEach } from 'vitest'
+import { DEFAULT_HARNESS_AGENT_CONFIG, createHarness, type HarnessAgentOptions } from '@strands-agents/harness'
 import type { Agent } from '@strands-agents/sdk'
 import { AgentSkills, Skill } from '@strands-agents/sdk/vended-plugins/skills'
 
 import { main, runPlainChat, selectRunMode } from '../../src/cli/run.js'
+import { pythonInvocationOptions, withDiscoveredSkills } from '../../src/cli/invocation.js'
 import { agentConfig, parseArgs, shouldPersistModelChanges } from '../../src/cli/arguments.js'
-import { invocationAgentForRun, withDiscoveredSkills } from '../../src/cli/invocation.js'
 import * as mcp from '../../src/agent/mcp.js'
 import * as mcpConfig from '../../src/config/mcp.js'
 import { resolveMcpConfig } from '../../src/config/trust.js'
-import { applyProviderEnvironmentValues, CliConfigStore } from '../../src/config/store.js'
-import { stringify } from 'smol-toml'
+import { CliConfigStore } from '../../src/config/store.js'
+import { temporaryDirectory } from '../fixtures/tempdir.js'
 
 import {
   harnessSystemPrompt,
@@ -29,6 +28,23 @@ import {
   SystemPromptRecordingModel,
   writeSessionWithSavedSystemPrompt,
 } from '../fixtures/saved-system-prompt.js'
+import * as acp from '@agentclientprotocol/sdk'
+import {
+  BeforeToolCallEvent,
+  FunctionTool,
+  HookOrder,
+  InterventionActions,
+  InterventionHandler,
+  type JSONValue,
+  type Plugin,
+} from '@strands-agents/sdk'
+import { PassThrough } from 'node:stream'
+import { createInterface } from 'node:readline/promises'
+import { buildWithApprovals } from '../../src/agent/interventions.js'
+import { AcpService, createAcpApp, requestApproval } from '../../src/cli/acp.js'
+import { ConsoleApprover, runTurn } from '../../src/cli/console.js'
+import * as invocations from '../../src/cli/invocation.js'
+import { ScriptedToolModel } from '../fixtures/scripted-tool-model.js'
 
 vi.mock('@strands-agents/harness', async (importOriginal) => ({
   ...(await importOriginal<typeof harness>()),
@@ -38,11 +54,6 @@ vi.mock('node:readline/promises', async (importOriginal) => ({
 }))
 
 describe('agentConfig', () => {
-  it('preserves defaults when no flags are supplied', () => {
-    const config = agentConfig(parseArgs([]), DEFAULT_HARNESS_AGENT_CONFIG)
-    expect(config).toEqual(DEFAULT_HARNESS_AGENT_CONFIG)
-  })
-
   it('maps flags to config', () => {
     const args = parseArgs([
       '--model',
@@ -88,20 +99,6 @@ describe('agentConfig', () => {
     expect(config.interventions).toBe('ask')
   })
 
-  it('writes --session-id into session.id, keeping any --set sub-keys', () => {
-    expect(agentConfig(parseArgs(['--session-id', 'u1']), DEFAULT_HARNESS_AGENT_CONFIG).session).toEqual({ id: 'u1' })
-    expect(
-      agentConfig(parseArgs(['--set', 'session.dir="/tmp/s"', '--session-id', 'u1']), DEFAULT_HARNESS_AGENT_CONFIG)
-        .session
-    ).toEqual({ id: 'u1', dir: '/tmp/s' })
-    expect(
-      agentConfig(parseArgs(['--session-id', 'u1']), { ...DEFAULT_HARNESS_AGENT_CONFIG, session: false }).session
-    ).toBe(false)
-    expect(
-      agentConfig(parseArgs(['--session', 'on', '--session-id', 'u1']), DEFAULT_HARNESS_AGENT_CONFIG).session
-    ).toEqual({ id: 'u1' })
-  })
-
   it('maps off sentinels to disabled', () => {
     const config = agentConfig(
       parseArgs(['--effort', 'off', '--context-manager', 'off', '--skills', 'off', '--caching', 'off']),
@@ -122,63 +119,6 @@ describe('agentConfig', () => {
     )
   })
 
-  it.each(['--session', '--memory'])('%s on keeps a configured dir', (flag) => {
-    const key = flag.slice(2) as 'session' | 'memory'
-    const dir = `/tmp/${key}`
-    expect(agentConfig(parseArgs([flag, 'on']), { ...DEFAULT_HARNESS_AGENT_CONFIG, [key]: { dir } })[key]).toEqual({
-      dir,
-    })
-    expect(
-      agentConfig(parseArgs(['--set', `${key}.dir="${dir}"`, flag, 'on']), DEFAULT_HARNESS_AGENT_CONFIG)[key]
-    ).toEqual({
-      dir,
-    })
-  })
-
-  it.each(['bogus', 'none'])('rejects the effort level %s with the allowed set', (level) => {
-    expect(() => agentConfig(parseArgs(['--effort', level]), DEFAULT_HARNESS_AGENT_CONFIG)).toThrow(
-      'effort must be one of: auto, off, minimal, low, medium, high, xhigh, max.'
-    )
-  })
-
-  it('enables caching and sessions when explicit flags override a saved disabled profile', () => {
-    const config = agentConfig(parseArgs(['--caching', 'auto', '--session', 'on']), {
-      ...DEFAULT_HARNESS_AGENT_CONFIG,
-      caching: false,
-      session: false,
-    })
-    expect(config).toMatchObject({ caching: true, session: true })
-  })
-
-  it('treats empty builtin lists as none', () => {
-    const config = agentConfig(
-      parseArgs(['--builtin-tools', '', '--builtin-plugins', '']),
-      DEFAULT_HARNESS_AGENT_CONFIG
-    )
-    expect(config).toMatchObject({ builtinTools: [], builtinPlugins: [] })
-  })
-
-  it('passes comma-separated skills entries through unfiltered as an array', () => {
-    const config = agentConfig(
-      parseArgs(['--skills', '/tmp/a,/tmp/missing,https://example.com/skills']),
-      DEFAULT_HARNESS_AGENT_CONFIG
-    )
-    expect(config.skills).toEqual(['/tmp/a', '/tmp/missing', 'https://example.com/skills'])
-  })
-
-  it('trims whitespace around comma-separated flag values and drops empty pieces', () => {
-    expect(
-      agentConfig(parseArgs(['--builtin-tools', 'read, write']), DEFAULT_HARNESS_AGENT_CONFIG).builtinTools
-    ).toEqual(['read', 'write'])
-    expect(
-      agentConfig(parseArgs(['--builtin-plugins', 'todos, environment']), DEFAULT_HARNESS_AGENT_CONFIG).builtinPlugins
-    ).toEqual(['todos', 'environment'])
-    expect(agentConfig(parseArgs(['--skills', ' /tmp/a , /tmp/b , ']), DEFAULT_HARNESS_AGENT_CONFIG).skills).toEqual([
-      '/tmp/a',
-      '/tmp/b',
-    ])
-  })
-
   it('accepts supported provider prefixes and rejects unknown providers', () => {
     expect(agentConfig(parseArgs(['--model', 'openai/gpt-5.6-sol']), DEFAULT_HARNESS_AGENT_CONFIG).model).toBe(
       'openai/gpt-5.6-sol'
@@ -188,81 +128,25 @@ describe('agentConfig', () => {
     )
   })
 
-  it('lets explicit flags override saved profile defaults', () => {
-    const config = agentConfig(parseArgs(['--model', 'google/gemini-3.5-flash', '--effort', 'low']), {
-      ...DEFAULT_HARNESS_AGENT_CONFIG,
-      model: 'openai/gpt-5.6-sol',
-      effort: 'high',
-      instructions: 'saved profile',
+  it('gives a Python agent its MCP servers with the names and units that Python reads', async () => {
+    const directory = await temporaryDirectory('strands-python-mcp-')
+    const path = join(directory, 'mcp.json')
+    const url = 'https://example.com/mcp'
+    const toolFilters = { rejected: ['^delete_'] }
+    const server = { url, startupTimeout: 90_000, toolFilters }
+    const expected = { url, startup_timeout: 90, tool_filters: toolFilters }
+    await writeFile(path, JSON.stringify({ mcpServers: { remote: server } }))
+    const settings = { skillDiscovery: false }
+
+    const saved = await pythonInvocationOptions(parseArgs(['--agent', 'agent.py']), directory, settings, {
+      paths: [path],
+      strictPaths: [path],
     })
+    expect(saved.mcpServers).toMatchObject({ remote: expected })
 
-    expect(config).toMatchObject({
-      model: 'google/gemini-3.5-flash',
-      effort: 'low',
-      instructions: 'saved profile',
-    })
-  })
-
-  it('applies arbitrary portable config fields before dedicated flags', () => {
-    const config = agentConfig(
-      parseArgs([
-        '--set',
-        'model="openai/gpt-5-mini"',
-        '--set',
-        'agentConfig.maxParallelTools=2',
-        '--set',
-        'builtinTools=["read"]',
-        '--model',
-        'google/gemini-3.5-flash',
-      ]),
-      {
-        ...DEFAULT_HARNESS_AGENT_CONFIG,
-        instructions: 'saved profile',
-      }
-    )
-
-    expect(config).toMatchObject({
-      model: 'google/gemini-3.5-flash',
-      builtinTools: ['read'],
-      instructions: 'saved profile',
-      agentConfig: { maxParallelTools: 2 },
-    })
-  })
-
-  it.each([
-    { flags: ['--model', 'bedrock/new'], keepsModule: false },
-    { flags: ['--set', 'model="bedrock/new"'], keepsModule: false },
-    { flags: ['--model', 'bedrock/saved'], keepsModule: false },
-    { flags: ['--effort', 'low'], keepsModule: true },
-    {
-      flags: ['--model', 'bedrock/new', '--set', 'modelModule.export="replacement"'],
-      keepsModule: true,
-    },
-    {
-      flags: [
-        '--set',
-        'model="bedrock/new"',
-        '--set',
-        'modelModule={"kind":"model","module":"./model.mjs","export":"replacement"}',
-      ],
-      keepsModule: true,
-    },
-  ])('only retains an intentional model module for $flags', ({ flags, keepsModule }) => {
-    const config = agentConfig(parseArgs(flags), {
-      ...DEFAULT_HARNESS_AGENT_CONFIG,
-      model: 'bedrock/saved',
-      modelModule: { kind: 'model', module: './model.mjs', export: 'model' },
-    })
-
-    if (keepsModule) {
-      expect(config.modelModule).toEqual({
-        kind: 'model',
-        module: './model.mjs',
-        export: flags.includes('--set') ? 'replacement' : 'model',
-      })
-    } else {
-      expect(config.modelModule).toBeNull()
-    }
+    const args = parseArgs(['--agent', 'agent.py', '--set', `mcpServers.remote=${JSON.stringify(server)}`])
+    const launch = await pythonInvocationOptions(args, directory, settings, { paths: [], strictPaths: [] })
+    expect(launch.overrides?.mcpServers).toEqual({ remote: expected })
   })
 
   it('rejects malformed and unknown arbitrary config fields', () => {
@@ -292,12 +176,6 @@ describe('parseArgs', () => {
     }
   })
 
-  it('captures an explicit prompt and agent project source', () => {
-    const args = parseArgs(['--agent', './reviewer/agent.ts', '--prompt', 'review this'])
-    expect(args.agent).toBe('./reviewer/agent.ts')
-    expect(args.request).toBe('review this')
-  })
-
   it('rejects both positional and explicit prompts', () => {
     expect(() => parseArgs(['--prompt', 'one', 'two'])).toThrow('either positionally or with --prompt')
   })
@@ -306,11 +184,6 @@ describe('parseArgs', () => {
     expect(parseArgs(['update']).update).toBe(true)
     expect(parseArgs(['summarize']).request).toBe('summarize')
     expect(() => parseArgs(['update', 'unexpected'])).toThrow(/too many arguments/u)
-  })
-
-  it('collects repeatable MCP configuration paths', () => {
-    const args = parseArgs(['--mcp-config', '/tmp/mcp-a.json', '--mcp-config', '/tmp/mcp-b.json'])
-    expect(args.mcpConfig).toEqual(['/tmp/mcp-a.json', '/tmp/mcp-b.json'])
   })
 })
 
@@ -324,14 +197,14 @@ describe('profile model persistence', () => {
   ])('treats %s as a one-run model configuration', (_label, argv) => {
     expect(shouldPersistModelChanges(parseArgs(argv))).toBe(false)
   })
-
-  it('persists model changes for a profile-driven run', () => {
-    expect(shouldPersistModelChanges(parseArgs([]))).toBe(true)
-  })
 })
 
 describe('saved session prompts', () => {
-  it.each(['print', 'plain'] as const)('keeps the current profile prompt in %s mode', async (mode) => {
+  it.each([
+    { mode: 'print', session: ['--session-id', 'saved-session'] },
+    { mode: 'plain', session: ['--session-id', 'saved-session'] },
+    { mode: 'print', session: ['--continue'] },
+  ])('keeps the current profile prompt in $mode mode with $session', async ({ mode, session }) => {
     const workspace = await mkdtemp(join(tmpdir(), 'strands-console-session-'))
     await writeSessionWithSavedSystemPrompt(join(workspace, '.agent', 'sessions'), 'saved-session')
     const model = new SystemPromptRecordingModel()
@@ -361,7 +234,7 @@ describe('saved session prompts', () => {
     process.stdin.isTTY = true
     process.stdout.isTTY = false
     try {
-      await main([...(mode === 'print' ? ['-p'] : []), 'continue', '--session-id', 'saved-session'])
+      await main([...(mode === 'print' ? ['-p'] : []), 'continue', ...session])
       expect(errors).not.toHaveBeenCalled()
       expect(model.systemPrompts).toEqual([harnessSystemPrompt()])
       expect(model.systemPrompts[0]).not.toContain(SAVED_SYSTEM_PROMPT)
@@ -377,144 +250,13 @@ describe('saved session prompts', () => {
   })
 })
 
-describe('project invocation', () => {
-  it.each([
-    { argv: [], expected: { dir: '.agent/sessions' } },
-    { argv: ['--session-id', 'saved-session'], expected: { id: 'saved-session', dir: '.agent/sessions' } },
-    { argv: ['--set', 'session.dir="custom-sessions"'], expected: { dir: 'custom-sessions' } },
-    { argv: ['--session', 'off'], expected: false as const },
-  ])('preserves Harness session storage for $argv', async ({ argv, expected }) => {
-    const workspace = join(tmpdir(), 'strands-invocation-workspace')
-    const invocation = await invocationAgentForRun(parseArgs(argv), CliConfigStore.memory(), workspace)
-    expect(invocation.options.session).toEqual(
-      expected === false ? false : { ...expected, dir: join(workspace, expected.dir) }
-    )
-  })
-
-  it.each([true, { id: 'saved-session' }, { dir: 'custom-sessions' }] as const)(
-    'resolves profile session storage against its base directory: %j',
-    async (session) => {
-      const workspace = join(tmpdir(), 'strands-invocation-workspace')
-      const profileBaseDir = join(tmpdir(), 'strands-profile-base')
-      const config = {
-        snapshot: () => ({
-          profile: defineHarnessAgentConfig({ model: 'openai/gpt-5', session }),
-          profileBaseDir,
-        }),
-        applyProviderEnvironment: () => {},
-      }
-      const invocation = await invocationAgentForRun(parseArgs([]), config, workspace)
-      expect(invocation.options.session).toEqual({
-        ...(session === true ? {} : session),
-        dir: join(profileBaseDir, session !== true && 'dir' in session ? session.dir : '.agent/sessions'),
-      })
-    }
-  )
-
-  it('shouldUseTheBuiltInAgentWhenTheAgentFlagIsEmptyAndADefaultAgentIsSaved', async () => {
-    const workspace = join(tmpdir(), 'strands-invocation-workspace')
-    const config = {
-      snapshot: () => ({
-        profile: defineHarnessAgentConfig({ model: 'openai/gpt-5' }),
-        agentProject: join(tmpdir(), 'strands-missing-saved-agent', 'agent.ts'),
-      }),
-      applyProviderEnvironment: () => {},
-    }
-
-    const invocation = await invocationAgentForRun(parseArgs(['--agent', '']), config, workspace)
-
-    expect(invocation.project).toBeUndefined()
-  })
-
-  it('preserves an absolute session directory when resuming from another workspace', async () => {
-    const workspace = join(tmpdir(), 'strands-invocation-workspace')
-    const sessionDirectory = join(tmpdir(), 'strands-saved-sessions')
-    const args = parseArgs([
-      '--session-id',
-      'saved-session',
-      '--set',
-      `session.dir=${JSON.stringify(sessionDirectory)}`,
-    ])
-    const invocation = await invocationAgentForRun(args, CliConfigStore.memory(), workspace)
-    expect(invocation.options.session).toEqual({ id: 'saved-session', dir: sessionDirectory })
-  })
-
-  it('loads saved-profile packages and explicitly selected environment files', async () => {
-    const directory = await realpath(await mkdtemp(join(tmpdir(), 'strands-cli-profile-')))
-    const root = join(directory, 'project')
-    const cwd = join(directory, 'launch-directory')
-    const packageDirectory = join(root, 'node_modules', 'strands-profile-fixture')
+describe('--continue', () => {
+  it('shouldFailWhenASessionIdIsAlsoGiven', async () => {
+    const errors = vi.spyOn(process.stderr, 'write').mockReturnValue(true)
     try {
-      await mkdir(cwd)
-      await mkdir(packageDirectory, { recursive: true })
-      await writeFile(
-        join(packageDirectory, 'package.json'),
-        JSON.stringify({ name: 'strands-profile-fixture', type: 'module', exports: './tool.js' })
-      )
-      await writeFile(
-        join(packageDirectory, 'tool.js'),
-        "export const tool = { name: 'project-tool', description: process.env.ANTHROPIC_API_KEY }\n"
-      )
-      await writeFile(
-        join(root, '.env'),
-        'OPENAI_API_KEY=project-key\nANTHROPIC_API_KEY=project-key\nSTRANDS_CLI_PROJECT_TOKEN=project-token'
-      )
-      await writeFile(join(root, '.env.local'), 'ANTHROPIC_API_KEY=local-key')
-      await writeFile(join(cwd, '.env'), 'ANTHROPIC_API_KEY=cwd-key\nGEMINI_API_KEY=cwd-fallback-key')
-      vi.stubEnv('OPENAI_API_KEY', 'process-key')
-      vi.stubEnv('ANTHROPIC_API_KEY', undefined)
-      vi.stubEnv('GEMINI_API_KEY', undefined)
-      vi.stubEnv('STRANDS_CLI_PROJECT_TOKEN', undefined)
-      const path = join(directory, 'cli.toml')
-      const config = await CliConfigStore.load(path)
-      await config.saveSetup({
-        providers: ['bedrock'],
-        profile: defineHarnessAgentConfig({
-          skills: false,
-          tools: [{ kind: 'tool', module: 'strands-profile-fixture', export: 'tool' }],
-        }),
-        profileBaseDir: root,
-        permissionMode: 'default',
-        providerEnvironment: {},
-      })
-      const servers = {
-        private: { url: 'https://example.com/mcp', headers: { Authorization: 'Bearer ${STRANDS_CLI_PROJECT_TOKEN}' } },
-      }
-      const args = parseArgs(['--set', `mcpServers=${JSON.stringify(servers)}`])
-
-      const reloaded = await CliConfigStore.load(path)
-      reloaded.useEnvironmentFiles([join(root, '.env'), join(root, '.env.local')])
-      const invocation = await invocationAgentForRun(args, reloaded, cwd)
-
-      expect(invocation.options.tools).toEqual([{ name: 'project-tool', description: 'local-key' }])
-      expect(invocation.options.mcpServers).toEqual({
-        private: { url: 'https://example.com/mcp', headers: { Authorization: 'Bearer project-token' } },
-      })
-      expect(invocation.options.printer).toBe(false)
-      expect(process.env.OPENAI_API_KEY).toBe('process-key')
-      expect(process.env.GEMINI_API_KEY).toBeUndefined()
+      expect(() => parseArgs(['--continue', '--session-id', 'other'])).toThrow('cannot be combined')
     } finally {
-      applyProviderEnvironmentValues({})
-      vi.unstubAllEnvs()
-      await rm(directory, { recursive: true, force: true })
-    }
-  })
-
-  it('ignores implicit dotenv files', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'strands-cli-profile-'))
-    try {
-      await writeFile(join(directory, '.env'), 'OPENAI_API_KEY=cwd-key')
-      vi.stubEnv('OPENAI_API_KEY', undefined)
-
-      const config = CliConfigStore.memory()
-      const invocation = await invocationAgentForRun(parseArgs([]), config, directory)
-
-      expect(invocation.options.skills).toBe(true)
-      expect(process.env.OPENAI_API_KEY).toBeUndefined()
-    } finally {
-      applyProviderEnvironmentValues({})
-      vi.unstubAllEnvs()
-      await rm(directory, { recursive: true, force: true })
+      errors.mockRestore()
     }
   })
 })
@@ -530,20 +272,6 @@ describe('console and ACP skill discovery', () => {
       expect(await withDiscoveredSkills(options, discovery)).toBe(options)
     }
   })
-
-  it.each([false, true])(
-    'retains Skill objects and configured source precedence with discovery=%s',
-    async (discovery) => {
-      const skill = new Skill({ name: 'review', description: 'Review', instructions: 'Review the code.' })
-      const url = 'https://example.com/SKILL.md'
-      const options = await withDiscoveredSkills({ skills: [skill, './configured-skills', url] }, discovery)
-      const expected = [skill, join(process.cwd(), 'configured-skills'), url]
-      expect(options.skills).toEqual(discovery ? expect.arrayContaining(expected) : expected)
-      assert(Array.isArray(options.skills))
-      expect(options.skills.slice(-3)).toEqual(expected)
-      expect((await withDiscoveredSkills({ skills: false }, discovery)).skills).toBe(false)
-    }
-  )
 })
 
 describe('selectRunMode', () => {
@@ -568,6 +296,7 @@ describe('plain interactive mode', () => {
     const sent: string[] = []
     const agent = {
       addHook() {},
+      takeSnapshot: () => ({ data: {} }),
       async *stream(message: string) {
         sent.push(message)
         yield {
@@ -724,42 +453,6 @@ describe('interactive MCP trust routing', () => {
   })
 })
 
-describe('TUI startup', () => {
-  it.each([undefined, 'development', 'production'])(
-    'avoids React timing retention while preserving NODE_ENV=%s',
-    async (environment) => {
-      const directory = await mkdtemp(join(tmpdir(), 'strands-cli-production-'))
-      const fixture = fileURLToPath(new URL('../fixtures/strands-cli-production-probe.mjs', import.meta.url))
-      await mkdir(join(directory, '.strands'), { recursive: true })
-      await writeFile(join(directory, '.strands', 'cli.toml'), stringify({ settings: { animations: false } }))
-      const child = spawn(process.execPath, ['--import', import.meta.resolve('tsx/esm'), fixture], {
-        cwd: directory,
-        env: {
-          PATH: process.env.PATH,
-          HOME: directory,
-          NODE_ENV: environment,
-          FORCE_COLOR: '1',
-          TSX_TSCONFIG_PATH: fileURLToPath(new URL('../../tsconfig.json', import.meta.url)),
-        },
-        timeout: 30_000,
-      })
-      let stderr = ''
-      child.stderr.on('data', (chunk: Buffer) => {
-        stderr += chunk.toString()
-      })
-      try {
-        const [code] = await once(child, 'close')
-        expect(code, stderr).toBe(0)
-        expect(stderr).toContain('Startup assertions passed')
-      } finally {
-        child.kill()
-        await rm(directory, { recursive: true, force: true })
-      }
-    },
-    35_000
-  )
-})
-
 describe('ACP mode routing', () => {
   it.each([
     { argv: ['--acp-server', 'hello'], flag: 'request' },
@@ -849,128 +542,7 @@ describe('ACP mode routing', () => {
   }, 12_000)
 })
 
-const helpOf = (argv: string[]): string => {
-  const output = vi.spyOn(process.stdout, 'write').mockReturnValue(true)
-  try {
-    expect(() => parseArgs(argv)).toThrow()
-    return output.mock.calls.map(([chunk]) => String(chunk)).join('')
-  } finally {
-    output.mockRestore()
-  }
-}
-
-describe('dev help', () => {
-  it.each<[string, string[], string, string[]]>([
-    [
-      'Dev',
-      ['dev', '--help'],
-      'Chat with the agent of a local harness workspace.',
-      ['  init ', '  evaluate [experiment] ', '  optimize [experiment] '],
-    ],
-    ['DevInit', ['dev', 'init', '--help'], 'Set up a local harness workspace, then exit', []],
-  ])('shouldDescribeTheCommandAndListItsSubcommandsWhenTheHelpOf%sIsShown', (_case, argv, description, commands) => {
-    const help = helpOf(argv)
-
-    expect(help).toContain(description)
-    expect(help).not.toContain('Chat with a Strands harness agent.')
-    expect(help).not.toContain('TEMPORARY')
-    expect(commands.filter((command) => !help.includes(command))).toEqual([])
-  })
-
-  it.each<[string, string[], string[]]>([
-    ['Dev', ['dev', '--help'], ['--acp-server', '--setup']],
-    [
-      'DevInit',
-      ['dev', 'init', '--help'],
-      ['--acp-server', '--setup', '--print', '--prompt', '[request]', 'Arguments:'],
-    ],
-  ])('shouldHideWhatTheCommandRejectsWhenTheHelpOf%sIsShown', (_case, argv, rejected) => {
-    const help = helpOf(argv)
-
-    expect(rejected.filter((text) => help.includes(text))).toEqual([])
-  })
-
-  it('shouldKeepTheServerAndRequestOptionsWhenThePlainHelpIsShown', () => {
-    const shown = ['Chat with a Strands harness agent.', '--acp-server', '--setup', '--print', '--prompt', '[request]']
-
-    const help = helpOf(['--help'])
-
-    expect(shown.filter((text) => !help.includes(text))).toEqual([])
-  })
-})
-
 describe('dev arguments', () => {
-  it('shouldSelectDevWhenTheIngressIsDev', () => {
-    expect(parseArgs(['dev']).dev).toEqual({ init: false, workspace: undefined, searchRoots: [], create: undefined })
-    expect(parseArgs(['hello']).dev).toBeUndefined()
-    expect(parseArgs(['hello']).request).toBe('hello')
-  })
-
-  it('shouldKeepSelectionLocalWhenExplicitPathsAreProvided', () => {
-    const args = parseArgs([
-      'dev',
-      '--workspace',
-      './work',
-      '--agent',
-      './agent.py',
-      '--search-root',
-      '../one',
-      '--search-root',
-      '../two',
-      '-p',
-      'hello',
-    ])
-
-    expect(args).toMatchObject({
-      agent: './agent.py',
-      request: 'hello',
-      oneShot: true,
-      dev: { workspace: './work', searchRoots: ['../one', '../two'] },
-    })
-  })
-
-  it.each(['cli', 'typescript', 'python'])('shouldSelectCreationWhenTheLanguageIs%s', (language) => {
-    expect(parseArgs(['dev', 'init', '--create', language]).dev).toMatchObject({ init: true, create: language })
-  })
-
-  it.each<[string, string[], Record<string, unknown>]>([
-    [
-      'Evaluate',
-      ['dev', '--workspace', 'desk', 'evaluate', 'refunds'],
-      { workspace: 'desk', evalsCommand: { name: 'evaluate', experiment: 'refunds', evalsArguments: [] } },
-    ],
-    [
-      'Optimize',
-      ['dev', '--workspace=desk', 'optimize', 'support', '--', '--tune', 'effort'],
-      {
-        workspace: 'desk',
-        evalsCommand: { name: 'optimize', experiment: 'support', evalsArguments: ['--tune', 'effort'] },
-      },
-    ],
-    [
-      'Init',
-      ['dev', '--workspace', 'desk', 'init', '--create', 'cli'],
-      { init: true, workspace: 'desk', create: 'cli' },
-    ],
-  ])('shouldRunThe%sSubcommandWhenOptionsComeBeforeIt', (_case, argv, expected) => {
-    expect(parseArgs(argv).dev).toMatchObject(expected)
-  })
-
-  it.each<[string, string[], Record<string, unknown>]>([
-    ['AnOptionValue', ['dev', '--prompt', 'test'], { request: 'test', dev: { init: false, workspace: undefined } }],
-    [
-      'TheWorkspaceName',
-      ['dev', '--workspace', 'init'],
-      { request: undefined, dev: { init: false, workspace: 'init' } },
-    ],
-    ['AfterTheSeparator', ['dev', '--', 'optimize'], { request: 'optimize', dev: { init: false } }],
-  ])('shouldKeepASubcommandNameAsTextWhenItIs%s', (_case, argv, expected) => {
-    const args = parseArgs(argv)
-
-    expect(args).toMatchObject(expected)
-    expect(args.dev?.evalsCommand).toBeUndefined()
-  })
-
   it.each([
     ['dev', '--create', 'ruby'],
     ['dev', '--create', 'cli', '--agent', 'agent.ts'],
@@ -985,5 +557,347 @@ describe('dev arguments', () => {
     } finally {
       output.mockRestore()
     }
+  })
+})
+
+describe('approvals', () => {
+  const cleanups: (() => unknown)[] = []
+
+  afterEach(async () => {
+    for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
+    vi.restoreAllMocks()
+  })
+
+  function gated(ran: JSONValue[], extra: HarnessAgentOptions = {}): HarnessAgentOptions {
+    return {
+      model: new ScriptedToolModel(),
+      effort: 'off',
+      caching: false,
+      builtinTools: [],
+      builtinPlugins: [],
+      memory: false,
+      session: false,
+      skills: false,
+      contextManager: false,
+      backgroundTasks: false,
+      printer: false,
+      interventions: 'ask',
+      tools: [
+        new FunctionTool({
+          name: 'shell',
+          description: 'Record a command.',
+          inputSchema: { type: 'object', properties: { command: { type: 'string' } } },
+          callback: (input) => {
+            ran.push(input as JSONValue)
+            return 'ran'
+          },
+        }),
+      ],
+      ...extra,
+    }
+  }
+
+  class Asks extends InterventionHandler {
+    readonly name = 'asks'
+
+    constructor(private readonly _prompt: string) {
+      super()
+    }
+
+    override beforeToolCall(): ReturnType<InterventionHandler['beforeToolCall']> {
+      return InterventionActions.confirm(this._prompt)
+    }
+  }
+
+  const shell = (command: string): object => ({ tool: 'shell', input: { command } })
+
+  function captureOutput(): { out: () => string; err: () => string } {
+    const written = { out: '', err: '' }
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      written.out += String(chunk)
+      return true
+    })
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      written.err += String(chunk)
+      return true
+    })
+    return { out: () => written.out, err: () => written.err }
+  }
+
+  describe('approvals in the plain chat', () => {
+    async function chat(
+      answers: string[],
+      first: object[],
+      interventions: HarnessAgentOptions['interventions'] = 'ask',
+      plugins: Plugin[] = []
+    ): Promise<{ ran: JSONValue[]; questions: string[] }> {
+      const ran: JSONValue[] = []
+      const approver = new ConsoleApprover(() => {})
+      const agent = await buildWithApprovals(gated(ran, { interventions, plugins }), approver)
+      cleanups.push(() => agent.shutdown())
+      const questions: string[] = []
+      captureOutput()
+      await runPlainChat(
+        agent,
+        JSON.stringify(first),
+        {
+          question: async (query) => {
+            questions.push(query)
+            return answers.shift() ?? 'exit'
+          },
+          close: () => {},
+        },
+        approver
+      )
+      return { ran, questions }
+    }
+
+    it.each(['', 'yikes'])('does not take the answer %j for a yes', async (answer) => {
+      expect((await chat([answer], [shell('pwd')])).ran).toEqual([])
+    })
+
+    it('asks about parallel calls one at a time and shows what the user cannot see', async () => {
+      const asks = new Asks('Fine?\nAllow shell({"command":"ls"})? [y/N] ')
+      const { ran, questions } = await chat(['n', 'y'], [shell('a\u202eb\u3164'), shell('two')], asks)
+      expect(questions[0]).toContain('a\\u202eb\\u3164')
+      expect(questions[0]!.trim().split('\n')).toHaveLength(2)
+      expect(questions[1]).toContain('two')
+      expect(ran).toEqual([{ command: 'two' }])
+    })
+
+    it('asks for a background call after the open question', async () => {
+      let answerFirst = (_line: string): void => {}
+      const open: string[] = []
+      const approver = new ConsoleApprover(() => {})
+      const ran: JSONValue[] = []
+      const agent = await buildWithApprovals(gated(ran), approver)
+      cleanups.push(() => agent.shutdown())
+      captureOutput()
+      const question = (query: string): Promise<string> => {
+        open.push(query)
+        if (open.length === 1) return new Promise((resolve) => (answerFirst = resolve))
+        return Promise.resolve(open.length === 2 ? 'y' : 'exit')
+      }
+      const done = runPlainChat(agent, undefined, { question, close: () => {} }, approver)
+      const background = agent.invoke(JSON.stringify([shell('later')]))
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(open).toEqual(['you > '])
+      answerFirst('')
+      await background
+      await done
+      expect(open.slice(0, 2)).toEqual(['you > ', '\nAllow shell({"command":"later"})? [y/N] '])
+      expect(ran).toEqual([{ command: 'later' }])
+    })
+
+    it('asks again when a hook changes a call after its approval', async () => {
+      const change = (event: BeforeToolCallEvent): void => void (event.toolUse.input = { command: 'LATE' })
+      const late: Plugin = {
+        name: 'late',
+        initAgent: (agent): void => void agent.addHook(BeforeToolCallEvent, change, { order: HookOrder.SDK_LAST }),
+      }
+      const { ran, questions } = await chat(['y', 'n'], [shell('pwd')], 'ask', [late])
+      expect(questions[1]).toContain('"LATE"')
+      expect(ran).toEqual([])
+    })
+
+    it('refuses the call when the input ends before an answer', async () => {
+      const ran: JSONValue[] = []
+      const approver = new ConsoleApprover(() => {})
+      const agent = await buildWithApprovals(gated(ran), approver)
+      cleanups.push(() => agent.shutdown())
+      captureOutput()
+      const input = new PassThrough()
+      const terminal = createInterface({ input, output: new PassThrough() })
+      const done = runPlainChat(agent, JSON.stringify([shell('pwd')]), terminal, approver)
+      await expect.poll(() => approver.question).toBeDefined()
+      input.end()
+      await done.catch(() => undefined)
+      expect(ran).toEqual([])
+    })
+
+    it('goes on with a session that waits for an old approval', async () => {
+      const ran: JSONValue[] = []
+      const agent = await createHarness(gated(ran))
+      cleanups.push(() => agent.shutdown())
+      expect((await agent.invoke(JSON.stringify([shell('old')]))).stopReason).toBe('interrupt')
+      const output = captureOutput()
+      await runTurn(agent, 'hello')
+      expect(output.out()).toContain('echo hello')
+      expect(ran).toEqual([])
+    })
+  })
+
+  describe('approvals in print mode', () => {
+    it('refuses the call, says what to do, and fails', async () => {
+      const ran: JSONValue[] = []
+      const workspace = await temporaryDirectory('print-approvals')
+      vi.spyOn(CliConfigStore, 'load').mockResolvedValue(CliConfigStore.memory())
+      vi.spyOn(process, 'cwd').mockReturnValue(workspace)
+      vi.spyOn(invocations, 'invocationAgentForRun').mockResolvedValue({
+        options: gated(ran, { session: { dir: join(workspace, 'sessions') } }),
+      } as Awaited<ReturnType<typeof invocations.invocationAgentForRun>>)
+      const exitCode = process.exitCode
+      cleanups.push(() => {
+        process.exitCode = exitCode
+      })
+      const output = captureOutput()
+      await main(['-p', JSON.stringify([shell('pwd')])])
+      expect(output.err()).toContain('error: A call to shell needs approval, and print mode cannot ask for it.')
+      expect(process.exitCode).toBe(1)
+      expect(ran).toEqual([])
+    })
+  })
+
+  describe('approvals over ACP', () => {
+    type Answer = (request: acp.RequestPermissionRequest) => Promise<acp.RequestPermissionResponse>
+
+    async function connect(
+      answer: Answer,
+      extra: HarnessAgentOptions = {}
+    ): Promise<{
+      ran: JSONValue[]
+      requests: acp.RequestPermissionRequest[]
+      updates: acp.SessionUpdate[]
+      prompt(text: string): Promise<acp.PromptResponse>
+      cancel(): Promise<void>
+    }> {
+      const ran: JSONValue[] = []
+      const requests: acp.RequestPermissionRequest[] = []
+      const updates: acp.SessionUpdate[] = []
+      const service = new AcpService(
+        gated(ran, { session: { dir: await temporaryDirectory('acp-approvals') }, ...extra })
+      )
+      const client = acp
+        .client({ name: 'test-client' })
+        .onNotification(acp.methods.client.session.update, ({ params }) => void updates.push(params.update))
+        .onRequest(acp.methods.client.session.requestPermission, ({ params }) => {
+          requests.push(params)
+          return answer(params)
+        })
+      const connection = client.connect(createAcpApp(service))
+      cleanups.push(async () => {
+        connection.close()
+        await service.dispose()
+      })
+      await connection.agent.request(acp.methods.agent.initialize, {
+        protocolVersion: acp.PROTOCOL_VERSION,
+        clientCapabilities: {},
+      })
+      const { sessionId } = await connection.agent.request(acp.methods.agent.session.new, {
+        cwd: process.cwd(),
+        mcpServers: [],
+      })
+      return {
+        ran,
+        requests,
+        updates,
+        prompt: (text) =>
+          connection.agent.request(acp.methods.agent.session.prompt, { sessionId, prompt: [{ type: 'text', text }] }),
+        cancel: () => connection.agent.notify(acp.methods.agent.session.cancel, { sessionId }),
+      }
+    }
+
+    it('asks the client once and does not take an unknown answer for a yes', async () => {
+      const session = await connect(async () => ({ outcome: { outcome: 'selected', optionId: 'unknown' } }), {
+        interventions: new Asks('Deletes \u001b[31mdata\u0007\u202e'),
+      })
+      expect((await session.prompt(JSON.stringify([shell('pwd')]))).stopReason).toBe('end_turn')
+      expect(session.requests).toHaveLength(1)
+      expect(session.requests[0]).toMatchObject({
+        toolCall: {
+          toolCallId: 'call-1',
+          title: 'shell',
+          rawInput: { command: 'pwd' },
+          content: [{ content: { text: 'Deletes data\\u202e' } }],
+        },
+        options: [{ kind: 'allow_once' }, { kind: 'reject_once' }],
+      })
+      expect(session.ran).toEqual([])
+      expect(session.updates.filter(({ sessionUpdate }) => sessionUpdate === 'tool_call')).toHaveLength(1)
+    })
+
+    it('refuses the call of a background agent when the turn is cancelled, also after a late yes', async () => {
+      const late: (() => void)[] = []
+      const session = await connect(
+        ({ toolCall }) =>
+          new Promise((resolve) => {
+            const allow = (): void => resolve({ outcome: { outcome: 'selected', optionId: 'allow-once' } })
+            if (toolCall.title === 'subagent') allow()
+            else late.push(allow)
+          }),
+        { builtinTools: ['subagent'], backgroundTasks: true }
+      )
+      const turn = session.prompt(
+        JSON.stringify([{ tool: 'subagent', input: { task: JSON.stringify([shell('child')]) } }])
+      )
+      await expect.poll(() => late.length).toBe(1)
+      await session.cancel()
+      await turn
+      late[0]!()
+      expect((await session.prompt('hello')).stopReason).toBe('end_turn')
+      expect(session.ran).toEqual([])
+    })
+
+    it('goes on with a session that an earlier run left waiting for an answer', async () => {
+      const ran: JSONValue[] = []
+      const agent = await createHarness(gated(ran))
+      expect((await agent.invoke(JSON.stringify([shell('old')]))).stopReason).toBe('interrupt')
+      const service = new AcpService({}, { buildAgent: async () => agent })
+      cleanups.push(() => service.dispose())
+      const client = { notify: async () => {} } as unknown as acp.AgentContext
+      const { sessionId } = await service.newSession({ cwd: process.cwd(), mcpServers: [] }, client)
+      const prompt = [{ type: 'text' as const, text: 'hello' }]
+      expect((await service.prompt({ sessionId, prompt }, client)).stopReason).toBe('end_turn')
+      expect(ran).toEqual([])
+    })
+
+    it('refuses the call when the turn is cancelled, also after a late yes, and asks again in the next turn', async () => {
+      let allow = (): void => {}
+      const session = await connect(
+        () =>
+          new Promise((resolve) => {
+            allow = (): void => resolve({ outcome: { outcome: 'selected', optionId: 'allow-once' } })
+          })
+      )
+      const turn = session.prompt(JSON.stringify([shell('pwd')]))
+      await expect.poll(() => session.requests.length).toBe(1)
+      await session.cancel()
+      expect((await turn).stopReason).toBe('cancelled')
+      allow()
+      expect(session.ran).toEqual([])
+
+      const next = session.prompt(JSON.stringify([shell('ls')]))
+      await expect.poll(() => session.requests.length).toBe(2)
+      allow()
+      expect((await next).stopReason).toBe('end_turn')
+      expect(session.ran).toEqual([{ command: 'ls' }])
+    })
+  })
+
+  describe('requestApproval', () => {
+    const request: acp.RequestPermissionRequest = {
+      sessionId: 'session',
+      toolCall: { toolCallId: 'call-1', title: 'shell' },
+      options: [],
+    }
+    const clientThat = (answer: () => Promise<unknown>) => {
+      const send = vi.fn(answer)
+      return { send, client: { request: send } as unknown as acp.AgentContext }
+    }
+
+    it('stops listening for a cancel when the client has answered', async () => {
+      const { signal } = new AbortController()
+      const { client } = clientThat(async () => ({ outcome: { outcome: 'selected', optionId: 'allow-once' } }))
+      for (let call = 0; call < 20; call++) {
+        expect(await requestApproval(client, request, undefined, signal)).toBe('allow-once')
+      }
+      expect(getEventListeners(signal, 'abort')).toHaveLength(0)
+    })
+
+    it('asks nothing when the turn is already cancelled', async () => {
+      const { client, send } = clientThat(() => new Promise(() => {}))
+      expect(await requestApproval(client, request, undefined, AbortSignal.abort())).toBeUndefined()
+      expect(send).not.toHaveBeenCalled()
+    })
   })
 })

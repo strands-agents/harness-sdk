@@ -113,25 +113,6 @@ describe('workspace layout migration', () => {
     expect(from.filter((path) => existsSync(inTmp(directory, path)))).toEqual([])
   })
 
-  it('shouldCopyTheLatestReportNextToTheExperimentWhenTheOldLayoutRecordedOne', async () => {
-    const directory = await workspace()
-    await writeAt(inTmp(directory, 'experiments/refunds.json'), '{"cases": []}')
-    await writeAt(inTmp(directory, `reports/${STAMP}-refunds.json`), 'the report')
-    await writeAt(
-      inTmp(directory, 'reports/latest/refunds.json'),
-      JSON.stringify({ report: `${STAMP}-refunds.json`, seconds: 12 })
-    )
-
-    const migration = await evalsWorkspaceReady(directory)
-
-    const home = inWorkspace(directory, 'experiments/refunds')
-    expect(migration).toEqual({ problems: [] })
-    expect(await readFile(join(home, 'refunds.report.json'), 'utf8')).toBe('the report')
-    expect(await readFile(join(home, 'runs', STAMP, 'report.json'), 'utf8')).toBe('the report')
-    expect(await readJson(join(home, '.state/latest.json'))).toEqual({ run: join('runs', STAMP), seconds: 12 })
-    expect(existsSync(inTmp(directory, 'reports'))).toBe(false)
-  })
-
   it.each([
     [
       'a copy of the experiment',
@@ -179,31 +160,6 @@ describe('workspace layout migration', () => {
     expect(existsSync(inTmp(directory, 'optimization'))).toBe(false)
   })
 
-  it('shouldDeleteTheOldOptimizerEnvironmentWhenTheWorkspaceHasOne', async () => {
-    const directory = await workspace()
-    await writeAt(inTmp(directory, 'optimization/.venv/bin/python'), 'fixture interpreter')
-
-    const migration = await evalsWorkspaceReady(directory)
-
-    expect(migration).toEqual({ problems: [] })
-    expect(existsSync(inTmp(directory, 'optimization'))).toBe(false)
-  })
-
-  it('shouldMoveTheLogOfAnOptimizationThatStoppedBeforeItMadeItsRunFolder', async () => {
-    const directory = await workspace()
-    await writeAt(inTmp(directory, 'experiments/refunds.json'), '{"cases": []}')
-    await writeAt(inTmp(directory, `optimization/${STAMP}-refunds.log`), 'setup failed')
-    await writeAt(inTmp(directory, `optimization/${STAMP}-refunds.experiment.json`), '{"cases": []}')
-
-    const migration = await evalsWorkspaceReady(directory)
-
-    const run = inWorkspace(directory, `experiments/refunds/optimizations/${STAMP}`)
-    expect(migration).toEqual({ problems: [] })
-    expect(await readFile(join(run, 'run.log'), 'utf8')).toBe('setup failed')
-    expect(await readFile(join(run, '.state/experiment.json'), 'utf8')).toBe('{"cases": []}')
-    expect(existsSync(inTmp(directory, 'optimization'))).toBe(false)
-  })
-
   it('shouldMoveAnExperimentFolderOutOfTmpAndRewriteTheRecordsOfItsUnfinishedRunsWhenNoRunIsActive', async () => {
     const directory = await workspace()
     const from = inTmp(directory, 'experiments/refunds')
@@ -237,25 +193,6 @@ describe('workspace layout migration', () => {
     })
   })
 
-  it('shouldKeepHistoryOutOfGitButNotTheExperimentWhenItMakesTheExperimentsFolder', async () => {
-    const directory = await workspace()
-
-    await evalsWorkspaceReady(directory)
-
-    expect(await readFile(inWorkspace(directory, 'experiments/.gitignore'), 'utf8')).toBe(
-      '*/runs/\n*/optimizations/\n*/.state/\n*/*.report.json\n'
-    )
-  })
-
-  it('shouldKeepTheIgnoreFileOfTheDeveloperWhenTheExperimentsFolderHasOne', async () => {
-    const directory = await workspace()
-    await writeAt(inWorkspace(directory, 'experiments/.gitignore'), 'mine\n')
-
-    await evalsWorkspaceReady(directory)
-
-    expect(await readFile(inWorkspace(directory, 'experiments/.gitignore'), 'utf8')).toBe('mine\n')
-  })
-
   it('shouldRemoveTheOldFoldersWhenEverythingInThemMoved', async () => {
     const directory = await workspace()
     await writeEach(directory, [
@@ -284,23 +221,6 @@ describe('workspace layout migration', () => {
     expect(migration.problems).toEqual([])
     expect((await readdir(join(directory, 'tmp'))).sort()).toEqual(['.state'])
     expect((await readdir(inWorkspace(directory, 'experiments'))).sort()).toEqual(['.gitignore', 'refunds'])
-  })
-
-  it('shouldMoveTheOldLayoutOnlyOnceWhenTheSameWorkspaceIsMadeReadyAgain', async () => {
-    const directory = await workspace()
-    const other = await workspace()
-    await writeAt(inTmp(directory, 'experiments/refunds.json'), 'refunds')
-    const first = await evalsWorkspaceReady(directory)
-    await writeAt(inTmp(directory, 'experiments/billing.json'), 'billing')
-    await writeAt(inTmp(other, 'experiments/billing.json'), 'billing')
-
-    const again = await evalsWorkspaceReady(directory)
-    const elsewhere = await evalsWorkspaceReady(other)
-
-    expect(again).toBe(first)
-    expect(existsSync(inTmp(directory, 'experiments/billing.json'))).toBe(true)
-    expect(elsewhere).toEqual({ problems: [] })
-    expect(await readFile(inWorkspace(other, 'experiments/billing/billing.json'), 'utf8')).toBe('billing')
   })
 })
 

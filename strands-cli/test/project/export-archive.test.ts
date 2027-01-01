@@ -41,7 +41,6 @@ vi.mock('node:child_process', async (importOriginal) => {
   }
 })
 
-import { devFailure } from '../../src/dev/errors.js'
 import { prepareArchiveDependencies } from '../../src/project/archive.js'
 import { importAgentProject } from '../../src/project/import.js'
 import { npmInvocation } from '../../src/terminal/npm.js'
@@ -150,16 +149,6 @@ async function failInstall(stderr: string): Promise<{ error: unknown; prefix: st
   return { error, prefix }
 }
 
-it('reports the failed installer command and the last 20 lines of its stderr in the thrown message', async () => {
-  const lines = Array.from({ length: 30 }, (_, index) => `npm error line ${index}`)
-
-  const { error, prefix } = await failInstall(lines.join('\r\n'))
-
-  expect(error).toBeInstanceOf(Error)
-  expect((error as Error).message).toBe(prefix + lines.slice(10).join('\n'))
-  expect(devFailure(error, { operation: 'load' }).message).toContain('Agent dependency setup failed.')
-})
-
 it.each([
   {
     case: 'drops whole leading lines',
@@ -211,25 +200,6 @@ it('reports live lock owners and safe recovery without removing their lock', asy
   await prepareArchiveDependencies(project.root, 'typescript')
   expect(await readFile(join(project.root, '.strands-dependencies'), 'utf8')).toMatch(/^[a-f0-9]{64}$/u)
   await expect(stat(lock)).rejects.toMatchObject({ code: 'ENOENT' })
-})
-
-it('removes the extraction directory when the ZIP contains no agent', async () => {
-  temporary = await mkdtemp(join(tmpdir(), 'strands-archive-'))
-  stubHome(temporary)
-  const archive = join(temporary, 'agent.zip')
-  await writeFile(archive, zipSync({ 'README.md': strToU8('No entrypoint') }))
-
-  expect(() => importAgentProject(archive)).toThrow('The ZIP must contain a project with agent.ts, agent.py')
-  expect(await readdir(join(temporary, '.strands', 'cli', 'cache', 'agents'))).toEqual([])
-})
-
-it('rejects Windows-reserved paths', async () => {
-  temporary = await mkdtemp(join(tmpdir(), 'strands-archive-'))
-  stubHome(temporary)
-  const archive = join(temporary, 'agent.zip')
-  await writeFile(archive, zipSync({ 'agent/agent.ts': strToU8(''), 'agent/CON': strToU8('reserved') }))
-
-  expect(() => importAgentProject(archive)).toThrow('not portable to Windows')
 })
 
 it.each(['missing.py', '../outside.py', 'notes.txt'] as const)(

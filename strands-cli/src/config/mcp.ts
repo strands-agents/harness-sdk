@@ -201,6 +201,11 @@ function validateServer(path: string, name: string, value: Record<string, unknow
     ...(value.continueOnError !== undefined
       ? { continueOnError: booleanValue(value.continueOnError, path, name, 'continueOnError') }
       : { continueOnError: true }),
+    // Versions before 0.8 took any value for these two and did not use it, so a wrong one does not stop the start.
+    ...(typeof value.startupTimeout === 'number' && value.startupTimeout > 0
+      ? { startupTimeout: value.startupTimeout }
+      : {}),
+    ...(typeof value.autoReconnect === 'boolean' ? { autoReconnect: value.autoReconnect } : {}),
     ...(toolFilters ? { toolFilters } : {}),
     ...(isRecord(tasksConfig)
       ? {
@@ -338,6 +343,7 @@ function mcpAuth(value: unknown, path: string, name: string): NonNullable<McpSer
     clientId: stringValue(value.clientId, path, name, 'auth.clientId'),
     clientSecret: stringValue(value.clientSecret, path, name, 'auth.clientSecret'),
     ...(value.scopes !== undefined ? { scopes: stringArray(value.scopes, path, name, 'auth.scopes') } : {}),
+    ...(value.issuer !== undefined ? { issuer: requiredString(value.issuer, path, name, 'auth.issuer') } : {}),
   }
 }
 

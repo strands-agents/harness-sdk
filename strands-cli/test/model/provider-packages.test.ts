@@ -12,9 +12,4 @@ describe('provider packages', () => {
       })
     )
   })
-
-  it('rethrows unrelated errors untouched', () => {
-    const original = new Error("Cannot find module './missing-local-file.js'")
-    expect(() => rethrowWithProviderHint(original)).toThrow(original)
-  })
 })

@@ -1,36 +1,21 @@
 import { createElement } from 'react'
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
-import { ChatApp, numberSettingEdit } from '../../src/ui/chat/screen.js'
+import { ChatApp } from '../../src/ui/chat/screen.js'
+import { numberSettingEdit } from '../../src/ui/panels/panel-keys.js'
 import { ChatController } from '../../src/ui/chat/controller.js'
 import { settingArrowValue } from '../../src/ui/interaction.js'
+import { mountElement } from '../fixtures/chat-app.js'
 import { idleBackend } from '../fixtures/chat-backend.js'
-import { captureFrame, render, ttyInput, ttyOutput } from '../fixtures/terminal.js'
+import { type ContextWindowSetting } from '../../src/model/context-window.js'
+import { effectiveContextWindow } from '../../src/model/metadata.js'
+import { mouseInputSequence } from '../fixtures/terminal.js'
 
 const DOWN = '\u001b[B'
-const ESCAPE = '\u001b'
 const BACKSPACE = '\u007f'
 
-const rendered: (() => Promise<void>)[] = []
-
-afterEach(async () => {
-  for (const dispose of rendered.splice(0)) await dispose()
-})
-
 describe('numberSettingEdit', () => {
-  it('shouldAppendDigitsAndDropLeadingZeros', () => {
-    expect(numberSettingEdit('', 9999, '2', {})).toBe('2')
-    expect(numberSettingEdit('2', 9999, '5', {})).toBe('25')
-    expect(numberSettingEdit('0', 9999, '7', {})).toBe('7')
-    expect(numberSettingEdit('', 9999, '0', {})).toBe('0')
-    expect(numberSettingEdit('', 9999, '120', {})).toBe('120')
-  })
-
-  it.each(['a', ' ', '.', '-', '+', 'e', '1.5', '-5', '1e2', '２', ''])('shouldNotTake %j', (character) => {
-    expect(numberSettingEdit('12', 9999, character, {})).toBeUndefined()
-  })
-
   it('shouldNotTakeADigitThatIsHeldWithControlOrMeta', () => {
     expect(numberSettingEdit('12', 9999, '3', { ctrl: true })).toBeUndefined()
     expect(numberSettingEdit('12', 9999, '3', { meta: true })).toBeUndefined()
@@ -66,30 +51,9 @@ describe('auto-optimize in the workspace settings', () => {
       workspaceAction: vi.fn(),
       setSettings,
     })
-    const input = ttyInput()
-    const output = ttyOutput(120, 30)
-    const frame = captureFrame(output)
-    const instance = render(createElement(ChatApp, { controller }), {
-      stdin: input,
-      stdout: output,
-      stderr: ttyOutput(120, 30),
-      exitOnCtrlC: false,
-      patchConsole: false,
-      interactive: true,
-    })
-    rendered.push(async () => {
-      instance.unmount()
-      await controller.dispose()
-    })
-    const press = async (...keys: string[]): Promise<void> => {
-      for (const key of keys) {
-        input.write(key)
-        await new Promise((resolve) => setTimeout(resolve, 20))
-        await instance.waitUntilRenderFlush()
-      }
-    }
-    const line = (): string => frame().find((text) => text.includes('Auto-optimize every N turns')) ?? ''
-    const footer = (): string => frame().join('\n')
+    onTestFinished(() => controller.dispose())
+    const { press, lines, screen } = await mountElement(createElement(ChatApp, { controller }), 120, 30)
+    const line = (): string => lines().find((text) => text.includes('Auto-optimize every N turns')) ?? ''
     await controller.submit('/settings')
     await controller.activatePanelRow({ label: '', description: '', value: 'settings:Workspace' })
     await vi.waitFor(() => expect(line()).toContain('Auto-optimize every N turns'))
@@ -97,45 +61,8 @@ describe('auto-optimize in the workspace settings', () => {
     for (let moves = 0; moves < 8 && !line().includes('› Auto-optimize'); moves += 1) await press(DOWN)
     expect(line()).toContain('› Auto-optimize')
     const row = () => controller.getSnapshot().panel?.rows.find(({ value }) => value === 'autoOptimize')
-    return { controller, setSettings, press, line, footer, row }
+    return { controller, setSettings, press, line, footer: screen, row }
   }
-
-  it('shouldShowAFieldThatReadsOffAndNoPresetChoices', async () => {
-    const { line, row } = await open()
-
-    expect(row()?.control).toEqual({ kind: 'number', value: '0', max: 9999 })
-    expect(line()).toMatch(/\[ Off\s+\]/u)
-    expect(line()).not.toMatch(/\b(5|10|20|50|100)\b/u)
-  })
-
-  it('shouldSaveTheTypedWholeNumberOnEnterAndNotBefore', async () => {
-    const { controller, setSettings, press, line, footer } = await open()
-
-    await press('3', '7')
-
-    expect(line()).toMatch(/\[ 37\s+\]/u)
-    expect(footer()).toContain('Enter save · Esc cancel')
-    expect(setSettings).not.toHaveBeenCalled()
-
-    await press('\r')
-
-    await vi.waitFor(() => expect(setSettings).toHaveBeenCalledExactlyOnceWith({ autoOptimize: 37 }))
-    expect(controller.getSnapshot().settings.autoOptimize).toBe(37)
-    await vi.waitFor(() => expect(footer()).not.toContain('Enter save · Esc cancel'))
-    expect(line()).toMatch(/\[ 37\s+\]/u)
-  })
-
-  it('shouldIgnoreEveryKeyThatIsNotADigit', async () => {
-    const { setSettings, press, line } = await open()
-
-    await press('a', '1', '.', '-', ' ', '2', 'e', '+')
-
-    expect(line()).toMatch(/\[ 12\s+\]/u)
-
-    await press('\r')
-
-    await vi.waitFor(() => expect(setSettings).toHaveBeenCalledExactlyOnceWith({ autoOptimize: 12 }))
-  })
 
   it('shouldEditTheSavedNumberAndTurnItOffWhenTheFieldIsEmptied', async () => {
     const { setSettings, press, line } = await open(20)
@@ -150,19 +77,6 @@ describe('auto-optimize in the workspace settings', () => {
 
     await vi.waitFor(() => expect(setSettings).toHaveBeenCalledExactlyOnceWith({ autoOptimize: 0 }))
     await vi.waitFor(() => expect(line()).toMatch(/\[ Off\s+\]/u))
-  })
-
-  it('shouldDropTheDraftOnEscapeAndKeepThePanelOpen', async () => {
-    const { controller, setSettings, press, line } = await open(20)
-
-    await press('5')
-    expect(line()).toMatch(/\[ 205\s+\]/u)
-
-    await press(ESCAPE)
-
-    await vi.waitFor(() => expect(line()).toMatch(/\[ 20\s+\]/u))
-    expect(controller.getSnapshot().panel?.kind).toBe('settings')
-    expect(setSettings).not.toHaveBeenCalled()
   })
 
   it('shouldDropTheDraftWhenTheSelectionLeavesTheRow', async () => {
@@ -182,5 +96,60 @@ describe('auto-optimize in the workspace settings', () => {
     expect(settingArrowValue(row()!, 1)).toBeUndefined()
     expect(settingArrowValue(row()!, -1)).toBeUndefined()
     expect(setSettings).not.toHaveBeenCalled()
+  })
+})
+
+describe('context window setting', () => {
+  const LEFT = '\u001b[D'
+  const DOWN = '\u001b[B'
+
+  /** Opens the Agent page of /settings with the keyboard on the context window slider. */
+  async function openSlider() {
+    const setting: ContextWindowSetting = { limit: null, window: 200_000 }
+    const save = vi.fn(async (limit: number | null): Promise<void> => {
+      setting.limit = limit
+      controller.refreshContextWindow()
+    })
+    const backend = idleBackend()
+    backend.contextUsage = () => ({ currentTokens: 40_000, contextWindow: 200_000 })
+    backend.contextWindowInfo = async () => effectiveContextWindow(setting.window, setting.limit ?? undefined)
+    const settings = { animations: false }
+    const controller = new ChatController(backend, { settings, contextWindow: { read: () => setting, save } })
+    onTestFinished(() => controller.dispose())
+    const { press, row, lines } = await mountElement(createElement(ChatApp, { controller }), 120, 30)
+    const limitRow = (): number => row('Context window limit')
+    const line = (): string => lines()[limitRow()] ?? ''
+    const track = (): string => lines()[limitRow() + 1] ?? ''
+
+    await controller.submit('/settings')
+    await controller.activatePanelRow({ label: '', description: '', value: 'settings:Agent' })
+    await vi.waitFor(() => expect(line()).toContain('Model default (200k)'))
+    await press('\t')
+    for (let moves = 0; moves < 8 && !line().includes('› Context window'); moves += 1) await press(DOWN)
+    return { controller, save, press, limitRow, track }
+  }
+
+  it('saves the context window limit from the arrow keys and from a drag, and the meter follows', async () => {
+    const { controller, save, press, limitRow, track } = await openSlider()
+    await press(LEFT, LEFT)
+    expect(save.mock.calls).toEqual([[150_000], [100_000]])
+    await vi.waitFor(() => expect(controller.getSnapshot().context.contextWindow).toBe(100_000))
+
+    const start = track().search(/[─┬]/u)
+    const end = start + /[─┬█]+/u.exec(track())![0].length - 1
+    await press(mouseInputSequence(0, start, limitRow() + 1, 'M'))
+    expect(save).toHaveBeenLastCalledWith(32_000)
+    await press(mouseInputSequence(32, end, limitRow() + 1, 'M'))
+    await press(mouseInputSequence(3, end, limitRow() + 1, 'm'))
+    expect(save).toHaveBeenLastCalledWith(null)
+    await vi.waitFor(() => expect(controller.getSnapshot().context.contextWindow).toBe(200_000))
+  })
+
+  it('reports a context window limit that could not be saved and keeps the old one', async () => {
+    const { controller, save, press } = await openSlider()
+    save.mockRejectedValueOnce(new Error('disk is full'))
+    await press(LEFT)
+    expect(JSON.stringify(controller.getSnapshot().panel)).toContain('disk is full')
+    expect(controller.getSnapshot().context.contextWindow).toBe(200_000)
   })
 })

@@ -1,11 +1,12 @@
 import type { AgentResult, Message } from '@strands-agents/sdk'
 import { createHash } from 'node:crypto'
 
-import type { ChatContextBreakdown, ChatContextUsage } from '../agent/types.js'
+import type { ChatContextBreakdown, ChatContextUsage, TokenUsage } from '../agent/types.js'
 import type { AgentModelRuntime } from '../model/runtime.js'
 import { isRecord } from '../values.js'
 
 const CONTEXT_METADATA_KEY = 'strands.context.v1'
+const TURN_USAGE_METADATA_KEY = 'strands.turn-usage.v1'
 const CONTEXT_CATEGORY_KINDS = new Set<ChatContextBreakdown['categories'][number]['kind']>([
   'systemPrompt',
   'tools',
@@ -15,6 +16,18 @@ const CONTEXT_CATEGORY_KINDS = new Set<ChatContextBreakdown['categories'][number
   'injectedContext',
   'other',
 ])
+
+/** Keeps what a whole turn used on its last message, because the messages do not have the usage of its subagents. */
+export function storeTurnUsage(message: Message | undefined, usage: TokenUsage): void {
+  if (message?.role !== 'assistant') return
+  const custom = { ...message.metadata?.custom, [TURN_USAGE_METADATA_KEY]: { ...usage } }
+  message.metadata = { ...message.metadata, custom }
+}
+
+export function storedTurnUsage(message: Message): TokenUsage | undefined {
+  const usage = message.metadata?.custom?.[TURN_USAGE_METADATA_KEY]
+  return isRecord(usage) && typeof usage.totalTokens === 'number' ? (usage as unknown as TokenUsage) : undefined
+}
 
 export function restoreContext(runtime: AgentModelRuntime, scope: string | undefined): ChatContextUsage | undefined {
   const message = runtime.agent.messages?.at(-1)
@@ -97,7 +110,11 @@ function contextFingerprint(runtime: AgentModelRuntime, scope: string | undefine
     runtime: runtime.forkConfiguration(),
     modelType: agent.model.constructor.name,
     modelConfig: agent.model.getConfig(),
-    systemPrompt: agent.systemPrompt,
+    // The skills plugin adds its list with the first message after a start.
+    systemPrompt:
+      typeof agent.systemPrompt === 'string'
+        ? agent.systemPrompt.replace(/\s*<available_skills>[^]*?<\/available_skills>/u, '')
+        : agent.systemPrompt,
     tools: (agent.tools ?? []).map((tool) => tool.toolSpec),
   }
   try {

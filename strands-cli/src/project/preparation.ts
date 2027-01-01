@@ -40,9 +40,12 @@ export const redactPreparationOutput = (text: string, environment: NodeJS.Proces
       safe = safe.split(value).join('[redacted]')
   }
   return safe
-    .replace(/(https?:\/\/)[^\s/@]+:[^\s/@]+@/giu, '$1[redacted]@')
-    .replace(/((?:api[_-]?key|token|password|secret|authorization)\s*[=:]\s*)(?:Bearer\s+)?[^\s,;]+/giu, '$1[redacted]')
-    .replace(/\b(?:sk-[\w-]{16,}|gh[pousr]_[\w]{20,}|AKIA[\w]{16})\b/gu, '[redacted]')
+    .replace(/(https?:\/\/)[^\s/]+@/giu, '$1[redacted]@')
+    .replace(
+      /((?:api[_-]?key|access[_-]?key[\w-]*|token|password|secret[\w-]*|authorization)["']?\s*[=:]\s*["']?)(?:(?:Bearer|Basic)\s+)?[^\s,;]+/giu,
+      '$1[redacted]'
+    )
+    .replace(/\b(?:sk-[\w-]{16,}|gh[pousr]_[\w]{20,}|(?:AKIA|ASIA)[\w]{16}|AIza[\w-]{30,})\b/gu, '[redacted]')
 }
 
 export interface PreparationOptions {
@@ -207,11 +210,7 @@ const runPreparation = async (
       ])
         Reflect.deleteProperty(env, key)
       env.UV_NO_CONFIG = '1'
-
       env.UV_PROJECT_ENVIRONMENT = join(plan.project.root, '.venv')
-      delete env.VIRTUAL_ENV
-      delete env.UV_WORKING_DIR
-      delete env.UV_PROJECT
     }
     await new Promise<void>((resolvePromise, reject) => {
       const child = spawn(invocation.command, invocation.args, {
@@ -321,7 +320,7 @@ const SETUP_INPUTS = ['.npmrc', '.python-version', 'setup.py', 'setup.cfg', 'uv.
 
 export interface PreparationCacheState {
   dependencies: string | undefined
-  build: string | undefined
+  build?: string | undefined
   environmentReady: boolean
 }
 
@@ -458,10 +457,7 @@ const environmentFingerprint = async (plan: ProjectPreparationPlan): Promise<{ v
   return { value: createHash('sha256').update(JSON.stringify(states)).digest('hex'), ready }
 }
 
-export const preparationCacheState = async (
-  plan: ProjectPreparationPlan
-): Promise<PreparationCacheState & { environment: string }> => {
-  const environment = await environmentFingerprint(plan)
+const buildFingerprint = async (plan: ProjectPreparationPlan): Promise<string | undefined> => {
   const source = await sourceFingerprint(plan.project.root)
   const outputs = await Promise.all(
     ['dist', 'build'].map(async (name) => {
@@ -483,6 +479,17 @@ export const preparationCacheState = async (
       }
     })
   )
+  return source && outputs.every((output) => output.fingerprint !== undefined)
+    ? createHash('sha256')
+        .update(JSON.stringify([source, outputs, plan.commands.filter((step) => step.stage === 'build')]))
+        .digest('hex')
+    : undefined
+}
+
+const dependencyState = async (
+  plan: ProjectPreparationPlan
+): Promise<PreparationCacheState & { environment: string }> => {
+  const environment = await environmentFingerprint(plan)
   const setupInputs = await Promise.all(
     SETUP_INPUTS.map(async (name) => {
       const path = join(plan.project.root, name)
@@ -517,18 +524,15 @@ export const preparationCacheState = async (
             ])
           )
           .digest('hex')
-  return {
-    dependencies,
-    environment: environment.value,
-    environmentReady: environment.ready,
-    build:
-      source && outputs.every((output) => output.fingerprint !== undefined)
-        ? createHash('sha256')
-            .update(JSON.stringify([source, outputs, plan.commands.filter((step) => step.stage === 'build')]))
-            .digest('hex')
-        : undefined,
-  }
+  return { dependencies, environment: environment.value, environmentReady: environment.ready }
 }
+
+export const preparationCacheState = async (
+  plan: ProjectPreparationPlan
+): Promise<PreparationCacheState & { environment: string }> => ({
+  ...(await dependencyState(plan)),
+  build: await buildFingerprint(plan),
+})
 
 export const cachedPreparation = async (
   path: string,
@@ -554,6 +558,13 @@ export const cachedPreparation = async (
       return { dependencies: false, build: false }
     throw error
   }
+}
+
+/** Whether the dependencies are installed as the project declares them now. */
+export const dependenciesInstalled = async (plan: ProjectPreparationPlan): Promise<boolean> => {
+  const path = join(plan.project.root, '.strands/state/setup/prepared.json')
+  if ((await fileState(path)) === 'missing') return false
+  return (await cachedPreparation(path, await dependencyState(plan))).dependencies
 }
 
 export const savePreparationCache = async (

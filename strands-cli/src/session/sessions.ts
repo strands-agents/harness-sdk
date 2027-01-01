@@ -1,11 +1,14 @@
 import { type HarnessAgentOptions, type SessionConfig } from '@strands-agents/harness'
-import { SessionManager } from '@strands-agents/sdk'
-import { promises as fs } from 'node:fs'
-import { basename, join, posix, resolve, win32 } from 'node:path'
+import { AfterInvocationEvent, SessionManager, type Agent } from '@strands-agents/sdk'
+import { promises as fs, type Stats } from 'node:fs'
+import { basename, join, posix, relative, resolve, win32 } from 'node:path'
+import { writePrivateFile } from '../config/harness-config.js'
 import { isMissingPathError } from '../paths.js'
-import { errorMessage, graphemes, sanitizeTerminalText } from '../terminal/text.js'
+import { withProcessLock } from '../process-lock.js'
+import { errorMessage, graphemes, oneLine, sanitizeTerminalText } from '../terminal/text.js'
 import { isRecord } from '../values.js'
 import type { SessionRootCatalog } from './catalog.js'
+import { isAttachedText } from './desktop-profile.js'
 
 /** The `session` option unpacked: `enabled` mirrors the harness toggle (`undefined` leaves the default on). */
 export interface SessionSettings {
@@ -30,10 +33,6 @@ export function sessionSettings(session: HarnessAgentOptions['session']): Sessio
     ...(session.id !== undefined ? { id: session.id } : {}),
     ...(session.dir !== undefined ? { dir: session.dir } : {}),
   }
-}
-
-export function sessionId(options: Pick<HarnessAgentOptions, 'session'>): string | undefined {
-  return sessionSettings(options.session).id
 }
 
 export function sessionDir(options: Pick<HarnessAgentOptions, 'session'>): string | undefined {
@@ -111,7 +110,8 @@ export { SessionRootCatalog } from './catalog.js'
 
 const SESSION_REFERENCE_PREFIX = 'strands-session:'
 const SESSION_METADATA_FILE = 'cli-session.json'
-const sessionNameWrites = new Map<string, Promise<void>>()
+/** Has the folder that last used the session. `project/worker.py` writes it too. */
+const SESSION_FOLDER_FILE = 'cli-folder.json'
 export const DEFAULT_SESSION_DIR = './.agent/sessions'
 
 interface SessionInfo extends Partial<SessionMetadata> {
@@ -260,21 +260,12 @@ export class FileSessionRuntime implements ChatSessionRuntime {
       throw new Error('The current session is not file-backed.')
     }
     const sessionId = sanitizeSessionId(this._host.sessionId)
-    const normalizedName = normalizeSessionText(name)
+    const normalizedName = oneLine(name)
     if (!normalizedName) {
       throw new Error(`${field === 'name' ? 'Session' : 'Agent'} names cannot be empty.`)
     }
     const directory = join(resolve(this._host.sessionDirectory), sessionId)
-    const writing = (sessionNameWrites.get(directory) ?? Promise.resolve()).then(() =>
-      writeSessionNames(directory, { [field]: normalizedName })
-    )
-    const pending = writing.catch(() => undefined)
-    sessionNameWrites.set(directory, pending)
-    try {
-      await writing
-    } finally {
-      if (sessionNameWrites.get(directory) === pending) sessionNameWrites.delete(directory)
-    }
+    await writeSessionNames(directory, { [field]: normalizedName })
     return {
       sessionId: sanitizeTerminalText(sessionId),
       name: normalizedName,
@@ -366,8 +357,8 @@ async function readSessionNames(sessionDirectory: string): Promise<SessionNameDo
     if (isRecord(document) && document.version === 1) {
       return {
         version: 1,
-        ...(typeof document.name === 'string' ? { name: normalizeSessionText(document.name) } : {}),
-        ...(typeof document.agentName === 'string' ? { agentName: normalizeSessionText(document.agentName) } : {}),
+        ...(typeof document.name === 'string' ? { name: oneLine(document.name) } : {}),
+        ...(typeof document.agentName === 'string' ? { agentName: oneLine(document.agentName) } : {}),
       }
     }
   } catch {
@@ -381,26 +372,29 @@ async function writeSessionNames(
   names: Pick<SessionNameDocument, 'name' | 'agentName'>
 ): Promise<void> {
   await fs.mkdir(sessionDirectory, { recursive: true })
-  const document = { ...(await readSessionNames(sessionDirectory)), ...names }
-  await fs.writeFile(join(sessionDirectory, SESSION_METADATA_FILE), `${JSON.stringify(document, null, 2)}\n`, {
-    mode: 0o600,
-  })
+  const path = join(sessionDirectory, SESSION_METADATA_FILE)
+  await withProcessLock(
+    `${path}.lock`,
+    async () => {
+      const document = { ...(await readSessionNames(sessionDirectory)), ...names }
+      await writePrivateFile(path, `${JSON.stringify(document, null, 2)}\n`)
+    },
+    (holders) =>
+      `Another strands process (${holders.join(', ')}) is still renaming this session. Try again when it finishes.`
+  )
 }
 
-function normalizeSessionText(text: string): string {
-  return sanitizeTerminalText(text).replace(/\s+/g, ' ').trim()
-}
-
-async function readSessionMetadata(sessionDirectory: string): Promise<SessionMetadata | undefined> {
+/** The latest snapshot of each agent in a session, newest first. */
+async function latestSnapshots(sessionDirectory: string): Promise<{ path: string; stat: Stats }[]> {
   const scopeDirectory = join(sessionDirectory, 'scopes', 'agent')
   let agents
   try {
     agents = await fs.readdir(scopeDirectory, { withFileTypes: true })
   } catch {
-    return undefined
+    return []
   }
 
-  const candidates = (
+  return (
     await Promise.all(
       agents
         .filter((entry) => entry.isDirectory())
@@ -416,8 +410,10 @@ async function readSessionMetadata(sessionDirectory: string): Promise<SessionMet
   )
     .filter((candidate) => candidate !== undefined)
     .sort((left, right) => right.stat.mtimeMs - left.stat.mtimeMs)
+}
 
-  for (const candidate of candidates) {
+async function readSessionMetadata(sessionDirectory: string): Promise<SessionMetadata | undefined> {
+  for (const candidate of await latestSnapshots(sessionDirectory)) {
     try {
       const snapshot = JSON.parse(await fs.readFile(candidate.path, 'utf8')) as unknown
       if (!isRecord(snapshot) || !isRecord(snapshot.data) || !Array.isArray(snapshot.data.messages)) {
@@ -433,6 +429,61 @@ async function readSessionMetadata(sessionDirectory: string): Promise<SessionMet
     } catch {
       continue
     }
+  }
+  return undefined
+}
+
+/**
+ * Records after each turn that `workspace` uses the session, because several folders can share a session directory. The
+ * path is relative, so that a project can move together with its sessions.
+ */
+export function recordSessionFolder(
+  agent: Agent,
+  options: Pick<HarnessAgentOptions, 'session' | 'sessionManager'>,
+  workspace: string
+): void {
+  const { dir = DEFAULT_SESSION_DIR, manager = options.sessionManager } = sessionSettings(options.session)
+  const id = agent.sessionManager?.sessionId
+  if (!id || manager) return
+  const directory = resolve(dir)
+  const path = join(directory, id, SESSION_FOLDER_FILE)
+  agent.addHook(AfterInvocationEvent, async () => {
+    try {
+      // The new file takes the place of a link instead of following it.
+      await fs.rm(path, { force: true })
+      await fs.writeFile(path, `${JSON.stringify({ folder: relative(directory, workspace) })}\n`, {
+        mode: 0o600,
+        flag: 'wx',
+      })
+    } catch {
+      // Without the record, every folder can continue the session.
+    }
+  })
+}
+
+async function sessionFolder(sessionDirectory: string): Promise<unknown> {
+  try {
+    const record = JSON.parse(await fs.readFile(join(sessionDirectory, SESSION_FOLDER_FILE), 'utf8')) as unknown
+    return isRecord(record) ? record.folder : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * The session in this directory that the workspace used last. Sessions without a message do not count. Those of earlier
+ * versions do not tell their folder, so they count for each.
+ */
+export async function lastUsedSession(directory: string, workspace: string): Promise<string | undefined> {
+  const folder = relative(resolve(directory), workspace)
+  const ids = await fs.readdir(directory).catch(() => [])
+  const used = await Promise.all(
+    ids.map(async (id) => ({ id, at: (await latestSnapshots(join(directory, id)))[0]?.stat.mtimeMs ?? 0 }))
+  )
+  for (const { id } of used.sort((left, right) => right.at - left.at)) {
+    const path = join(directory, id)
+    if (((await sessionFolder(path)) ?? folder) !== folder) continue
+    if ((await readSessionMetadata(path))?.messageCount) return id
   }
   return undefined
 }
@@ -454,8 +505,9 @@ function messagePreview(messages: readonly unknown[]): string | undefined {
     }
     const text = message.content
       .flatMap((block) => (isRecord(block) && typeof block.text === 'string' ? [block.text] : []))
+      .filter((text) => !isAttachedText(text))
       .join(' ')
-    const normalized = normalizeSessionText(text)
+    const normalized = oneLine(text)
     if (normalized) {
       const characters = graphemes(normalized)
       return characters.length <= 120 ? normalized : `${characters.slice(0, 117).join('')}...`

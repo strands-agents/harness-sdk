@@ -7,6 +7,7 @@ import {
   parseEvalsDevCommandArguments,
   type EvalsDevCommandName,
 } from '../dev/evals/shell/arguments.js'
+import { requireContextWindowLimit } from '../model/context-window.js'
 import { readCliVersion } from '../package-version.js'
 import { isRecord } from '../values.js'
 
@@ -40,6 +41,7 @@ export interface ParsedArgs {
   contextManager: string | undefined
   session: string | undefined
   sessionId: string | undefined
+  continueSession: boolean
   skills: string | undefined
   memory: string | undefined
   interventions: string | undefined
@@ -143,6 +145,7 @@ const chatProgram = (name: ChatCommandName): Command => {
     .option('--context-manager <mode>', "context management: 'auto', 'agentic', or 'off'")
     .option('--session <mode>', "conversation persistence: 'on' or 'off'")
     .option('--session-id <id>', 'persist and resume this conversation by id')
+    .addOption(new Option('-c, --continue', 'resume the last conversation of this folder').hideHelp(init))
     .option('--skills <dirs>', "comma-separated directories to load skills from, or 'off' to disable")
     .option('--memory <mode>', "long-term memory: 'on' or 'off'")
     .option(
@@ -183,6 +186,12 @@ const parseChatArgs = (argv: string[], name: ChatCommandName): ParsedArgs => {
   if (opts.prompt !== undefined && program.args[0] !== undefined) {
     program.error('error: pass the initial request either positionally or with --prompt, not both.')
   }
+  if (opts.continue && opts.sessionId !== undefined) {
+    program.error('error: --continue and --session-id cannot be combined.')
+  }
+  if (opts.continue && (opts.session === 'off' || opts.acpServer)) {
+    program.error('error: --continue cannot be combined with --session off or --acp-server.')
+  }
   return {
     ...(dev ? { dev: { init, workspace: opts.workspace, searchRoots: opts.searchRoot, create: opts.create } } : {}),
     update: false,
@@ -204,6 +213,7 @@ const parseChatArgs = (argv: string[], name: ChatCommandName): ParsedArgs => {
     contextManager: opts.contextManager,
     session: opts.session,
     sessionId: opts.sessionId,
+    continueSession: Boolean(opts.continue),
     skills: opts.skills,
     memory: opts.memory,
     interventions: opts.interventions,
@@ -240,6 +250,7 @@ function parseUpdateArgs(argv: string[]): ParsedArgs {
     contextManager: undefined,
     session: undefined,
     sessionId: undefined,
+    continueSession: false,
     skills: undefined,
     memory: undefined,
     interventions: undefined,
@@ -298,7 +309,9 @@ export function agentConfig(args: ParsedArgs, defaults: HarnessAgentConfig): Har
   if (args.skills !== undefined) {
     config.skills = args.skills === 'off' ? false : commaSeparated(args.skills)
   }
-  return normalizeHarnessAgentConfig(config)
+  const normalized = normalizeHarnessAgentConfig(config)
+  if (assignsContextWindowLimit(args)) requireContextWindowLimit(normalized.agentConfig.contextWindowLimit)
+  return normalized
 }
 
 export function projectConfigOverrides(args: ParsedArgs): Partial<HarnessAgentConfig> {
@@ -329,6 +342,10 @@ export function shouldPersistModelChanges(args: ParsedArgs): boolean {
     args.effort === undefined &&
     !assignedFields.some((field) => field === 'model' || field === 'effort')
   )
+}
+
+export function assignsContextWindowLimit(args: ParsedArgs): boolean {
+  return args.configSet.some((assignment) => /^agentConfig(?:\.contextWindowLimit)?=/u.test(assignment))
 }
 
 function applyConfigAssignment(config: Record<string, unknown>, assignment: string): void {

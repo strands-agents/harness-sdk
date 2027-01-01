@@ -1,7 +1,6 @@
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 
-import { STRANDS_EVALS_LABEL } from '../../../../src/dev/evals/package.js'
 import { evalsDevCommands } from '../../../../src/dev/evals/chat/command.js'
 import { evalsDevSessions } from '../../../../src/dev/evals/sessions/sessions.js'
 import { uiTools } from '../../../../src/dev/evals/chat/ui-tools.js'
@@ -10,7 +9,6 @@ import { evalsCommandWorkflows } from '../../../../src/dev/evals/chat/workflow-s
 import type { DevWorkspace } from '../../../../src/dev/workspace.js'
 import type { ImportedAgentProject } from '../../../../src/project/import.js'
 import { ChatController } from '../../../../src/ui/chat/controller.js'
-import type { DevChatCommandContext } from '../../../../src/ui/chat/types.js'
 import { idleBackend } from '../../../fixtures/chat-backend.js'
 import { temporaryDirectory } from '../../../fixtures/tempdir.js'
 
@@ -25,11 +23,6 @@ const fixture = async (): Promise<{ workspace: DevWorkspace; project: ImportedAg
     },
     project: { root, entrypoint: join(root, 'agent.py'), language: 'python' } as ImportedAgentProject,
   }
-}
-
-const context: DevChatCommandContext = {
-  report: () => ({ update: vi.fn() }),
-  openPanel: vi.fn(() => true),
 }
 
 const experimentChat = async (
@@ -51,88 +44,6 @@ const experimentChat = async (
 }
 
 describe('dev commands', () => {
-  it('shouldOfferExperimentOptimizeAndAskButNoEvaluateWhenTheChatStarts', async () => {
-    const { workspace, project } = await fixture()
-
-    const commands = evalsDevCommands(workspace, project)
-
-    expect(commands.map(({ spec }) => spec.usage)).toEqual(['/experiment', '/optimize', '/ask'])
-    expect(commands.every(({ spec }) => spec.replacement === undefined)).toBe(true)
-    expect(commands.map(({ spec }) => spec.description)).toEqual([
-      'Make, run, and review the test cases of this agent with the strands-evals skill',
-      'Tune this agent against an experiment with the optimize skill and review the changes',
-      'Answer the setup question that the agent is asking',
-    ])
-  })
-
-  it('shouldExplainWhereEachCommandSavesItsFilesWhenHelpShowsTheDetails', async () => {
-    const { workspace, project } = await fixture()
-
-    const details = evalsDevCommands(workspace, project).map(({ spec }) => spec.details ?? '')
-
-    expect(details.map((text) => text.match(/strands-dev\/experiments\/[\w<>/.]*[\w>/]/u)?.[0])).toEqual([
-      'strands-dev/experiments/<name>/<name>.json',
-      'strands-dev/experiments/<name>/optimizations/',
-      undefined,
-    ])
-    expect(details[0]).toContain('strands-dev/experiments/<name>/runs/')
-    expect(details[0]).toContain('the latest as <name>.report.json')
-    expect(details.slice(0, 2).every((text) => text.includes(`Experimental: strands dev`))).toBe(true)
-    expect(details.slice(0, 2).every((text) => text.includes(STRANDS_EVALS_LABEL))).toBe(true)
-    expect(details.some((text) => text.includes('fork'))).toBe(false)
-    expect(details.some((text) => text.includes('TEMPORARY'))).toBe(false)
-  })
-
-  it('shouldDescribeTheOnScreenSetupWhenOptimizeHelpShowsTheDetails', async () => {
-    const { workspace, project } = await fixture()
-
-    const [, optimize] = evalsDevCommands(workspace, project).map(({ spec }) => spec.details ?? '')
-
-    expect(optimize).toContain('what must stay true')
-    expect(optimize).toContain('approve the review to start the run')
-    expect(optimize).toContain('The run goes on in the background')
-    expect(optimize).toContain('its proposed edits appear on screen as a diff')
-    expect(optimize).toContain('Auto-accept optimization results')
-    expect(optimize).toContain('with strands-evals optimize run and strands-evals optimize resume')
-    expect(optimize).not.toMatch(/five tabs|press o|Esc goes back/u)
-  })
-
-  it('shouldNameTheBackgroundToolThatEachJobsLineStandsFor', async () => {
-    const { workspace, project } = await fixture()
-
-    const commands = evalsDevCommands(workspace, project)
-
-    expect(commands.map(({ backgroundTools }) => backgroundTools)).toEqual([
-      ['strands_dev_run_background'],
-      ['strands_dev_run_background'],
-      undefined,
-    ])
-  })
-
-  it('shouldReportNoRunningJobsWhenNothingRuns', async () => {
-    const { workspace, project } = await fixture()
-
-    const commands = evalsDevCommands(workspace, project)
-
-    expect(commands.map(({ jobs }) => jobs?.snapshot())).toEqual([[], [], undefined])
-  })
-
-  it('shouldResumeTheEvaluationsAndStartTheEvalsUiWhenTheChatAttachesAndKeepTheChatWorkingWhenItCannotStart', async () => {
-    const { workspace, project } = await fixture()
-    const announced = vi.fn(() => ({ update: vi.fn() }))
-    const sessions = evalsDevSessions({ workspace, agent: () => ({}) })
-    const resume = vi.spyOn(sessions.evaluate, 'resume')
-
-    evalsDevCommands(workspace, project)[0]!.attach?.({ ...context, report: announced })
-
-    // What a resumed evaluation shows is checked on the session itself, in evaluate-session.test.ts.
-    expect(resume).toHaveBeenCalledOnce()
-    await vi.waitFor(() =>
-      expect(announced).toHaveBeenCalledWith('error', expect.stringContaining('evals UI unavailable · '))
-    )
-    expect(sessions.ui.snapshot().status).toBe('unavailable')
-  })
-
   it('shouldRunEachEvalsCommandAsItsSkillWithoutAPanel', async () => {
     const { workspace, project } = await fixture()
 

@@ -1,14 +1,30 @@
 import * as acp from '@agentclientprotocol/sdk'
-import { createHarness, type HarnessAgentOptions } from '@strands-agents/harness'
-import { McpClient, type Agent, type McpServerConfig, type Usage } from '@strands-agents/sdk'
+import type { HarnessAgentOptions } from '@strands-agents/harness'
+import {
+  InterventionActions,
+  McpClient,
+  type Agent,
+  type BeforeToolCallEvent,
+  type McpServerConfig,
+  type Usage,
+} from '@strands-agents/sdk'
 import { randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 import { Readable, Writable } from 'node:stream'
+import { setImmediate } from 'node:timers/promises'
 
 import { hasReadyBackgroundResults, interactiveBackgroundTasks, readBackgroundTasks } from '../agent/background.js'
 import { projectAgentEvent, projectAgentResult } from '../agent/events.js'
-import { loadMcp } from '../agent/mcp.js'
-import { requireBedrockRegion } from '../model/aws-config.js'
+import {
+  buildWithApprovals,
+  dropPendingInterrupt,
+  type ToolCallApprover,
+  type ToolCallDecision,
+} from '../agent/interventions.js'
+import { loadMcp, MCP_START_TIMEOUT_MS } from '../agent/mcp.js'
+import type { AgentFactory } from '../project/typescript.js'
+import { followAwsCredentialFiles, requireBedrockRegion } from '../model/aws-config.js'
+import { buildWithContextWindowLimit } from '../model/context-window.js'
 import { HARNESS_VERSION, readCliVersion } from '../package-version.js'
 import {
   AGENT_DEFINITION_META_KEY,
@@ -16,7 +32,16 @@ import {
   sessionAgentDefinitionFromMeta,
 } from '../session/agent-definition.js'
 import { upgradeDesktopAgentProfileMessages } from '../session/desktop-profile.js'
-import { DEFAULT_SESSION_DIR, hasSavedSession, sessionDir, sessionSettings, withSession } from '../session/sessions.js'
+import {
+  DEFAULT_SESSION_DIR,
+  hasSavedSession,
+  recordSessionFolder,
+  sessionDir,
+  sessionSettings,
+  withSession,
+} from '../session/sessions.js'
+import { modelErrorMessage } from '../model/credential-failure.js'
+import { errorMessage, escapePermissionText, sanitizeTerminalText } from '../terminal/text.js'
 import { latestRootModelUsage, RunUsage } from '../usage.js'
 import {
   backgroundTaskUpdate,
@@ -29,10 +54,10 @@ import {
 const SESSION_SHUTDOWN_TIMEOUT_MS = 1_000
 const BACKGROUND_TASKS_META_KEY = 'strands/backgroundTasks'
 
-type AgentBuilder = (options: HarnessAgentOptions) => Promise<Agent>
-
 interface AcpSession {
   agent: Agent
+  /** The connection that prompts this session, which also answers its approvals until the prompt is cancelled. */
+  client: { current: acp.AgentContext | undefined; cancel: AbortController }
   mcpClients: readonly McpClient[]
   activePrompt?: Promise<void>
   background?: { publish: () => Promise<void>; dispose: () => void }
@@ -40,7 +65,7 @@ interface AcpSession {
 
 export class AcpService {
   private readonly _agentOptions: HarnessAgentOptions
-  private readonly _buildAgent: AgentBuilder
+  private readonly _buildAgent: AgentFactory | undefined
   private readonly _sharedMcpClients: readonly McpClient[]
   private readonly _sessions = new Map<string, AcpSession>()
   private readonly _openingSessions = new Set<string>()
@@ -51,12 +76,12 @@ export class AcpService {
   constructor(
     agentOptions: HarnessAgentOptions = {},
     options: {
-      buildAgent?: AgentBuilder
+      buildAgent?: AgentFactory
       sharedMcpClients?: readonly McpClient[]
     } = {}
   ) {
     this._agentOptions = { ...agentOptions, printer: false }
-    this._buildAgent = options.buildAgent ?? createHarness
+    this._buildAgent = options.buildAgent
     this._sharedMcpClients = options.sharedMcpClients ?? []
   }
 
@@ -135,7 +160,7 @@ export class AcpService {
   async prompt(params: acp.PromptRequest, client: acp.AgentContext): Promise<acp.PromptResponse> {
     const session = this._sessions.get(params.sessionId)
     if (!session) {
-      throw new Error(`Unknown session ${params.sessionId}.`)
+      throw acp.RequestError.resourceNotFound(params.sessionId)
     }
     if (session.activePrompt) {
       throw new Error(`Session ${params.sessionId} is already processing a prompt.`)
@@ -143,14 +168,20 @@ export class AcpService {
     if (session.background && params.prompt.length === 0 && !hasReadyBackgroundResults(session.agent)) {
       return { stopReason: 'end_turn' }
     }
+    session.client.current = client
+    // An open question of a background agent keeps the signal it has.
+    if (session.client.cancel.signal.aborted) session.client.cancel = new AbortController()
+    const dropped = dropPendingInterrupt(session.agent)
     const stream = session.agent.stream(projectPrompt(params.prompt))
     let settlePrompt: () => void
     session.activePrompt = new Promise<void>((resolve) => {
       settlePrompt = resolve
     })
     try {
+      if (dropped) await sendChatEvent(client, params.sessionId, { type: 'notice', text: dropped })
       const runUsage = RunUsage.start(session.agent)
       let latestModelUsage: Usage | undefined
+      const announcedCalls = new Set<string>()
       let next = await stream.next()
       while (!next.done) {
         // The SDK removes delivered tasks from state after these events.
@@ -159,6 +190,11 @@ export class AcpService {
         }
         latestModelUsage = latestRootModelUsage(session.agent, next.value) ?? latestModelUsage
         for (const event of projectAgentEvent(next.value)) {
+          // A call comes with the answer of the model and again when it runs.
+          if (event.type === 'toolStart') {
+            if (announcedCalls.has(event.toolUseId)) continue
+            announcedCalls.add(event.toolUseId)
+          }
           if (
             session.background &&
             event.type === 'toolResult' &&
@@ -176,7 +212,8 @@ export class AcpService {
     } catch (error) {
       const iterator: AsyncIterator<unknown, unknown> = stream
       await iterator.return?.().catch(() => undefined)
-      throw error
+      const message = modelErrorMessage(error)
+      throw message === errorMessage(error) ? error : new Error(message, { cause: error })
     } finally {
       settlePrompt!()
       delete session.activePrompt
@@ -184,7 +221,9 @@ export class AcpService {
   }
 
   cancel(sessionId: string): void {
-    this._sessions.get(sessionId)?.agent.cancel()
+    const session = this._sessions.get(sessionId)
+    session?.agent.cancel()
+    session?.client.cancel.abort()
   }
 
   async dispose(): Promise<void> {
@@ -217,15 +256,19 @@ export class AcpService {
         ...(options.backgroundUpdates ? { backgroundTasks: interactiveBackgroundTasks(this._agentOptions) } : {}),
       }
       requireBedrockRegion(agentOptions.model)
-      agent = await this._buildAgent(agentOptions)
+      const client: AcpSession['client'] = { current: undefined, cancel: new AbortController() }
+      agent = await buildWithContextWindowLimit(agentOptions, (configured) =>
+        buildWithApprovals(configured, acpApprover(sessionId, client), this._buildAgent)
+      )
       this._assertOpen()
       if (options.resume && agent.sessionManager?.sessionId !== sessionId) {
         throw acp.RequestError.resourceNotFound(sessionId)
       }
+      recordSessionFolder(agent, agentOptions, process.cwd())
       await initializeAgentDefinition(agent)
       agent.messages = upgradeDesktopAgentProfileMessages(agent.messages)
       this._assertOpen()
-      const session = { agent, mcpClients }
+      const session = { agent, client, mcpClients }
       this._sessions.set(sessionId, session)
       return session
     } catch (error) {
@@ -323,12 +366,13 @@ export function createAcpApp(
 export async function runAcpServer(
   agentOptions: HarnessAgentOptions = {},
   options: {
-    buildAgent?: AgentBuilder
+    buildAgent?: AgentFactory
     mcpPaths?: readonly string[]
     mcpStrictPaths?: readonly string[]
     mcpDigests?: Readonly<Record<string, string>>
   } = {}
 ): Promise<void> {
+  followAwsCredentialFiles()
   const sharedMcp = options.mcpPaths?.length
     ? await loadMcp({
         paths: options.mcpPaths,
@@ -364,12 +408,14 @@ async function loadAcpMcpClients(servers: readonly acp.McpServer[]): Promise<Mcp
         command: server.command,
         args: [...server.args],
         env: Object.fromEntries(server.env.map((item) => [item.name, item.value])),
+        startupTimeout: MCP_START_TIMEOUT_MS.local,
       }
     } else if (server.type === 'http' || server.type === 'sse') {
       definitions[server.name] = {
         url: server.url,
         transport: server.type === 'sse' ? 'sse' : 'streamable-http',
         headers: Object.fromEntries(server.headers.map((item) => [item.name, item.value])),
+        startupTimeout: MCP_START_TIMEOUT_MS.remote,
       }
     } else {
       throw new Error(`ACP-transport MCP servers are not supported: MCP server ${server.name}.`)
@@ -378,11 +424,70 @@ async function loadAcpMcpClients(servers: readonly acp.McpServer[]): Promise<Mcp
   return McpClient.loadServers(definitions, { applicationVersion: HARNESS_VERSION }, { prefixWithServerName: true })
 }
 
+function acpApprover(sessionId: string, client: AcpSession['client']): ToolCallApprover {
+  return {
+    confirm: async ({ agent, toolUse }: BeforeToolCallEvent, reason): Promise<ToolCallDecision> => {
+      // A subagent has a signal of its own, which does not end with the prompt.
+      const signal = AbortSignal.any([agent.cancelSignal, client.cancel.signal])
+      const cancelled = InterventionActions.deny('The turn was cancelled.')
+      if (signal.aborted) return cancelled
+      if (!client.current) return InterventionActions.deny('No client can answer.')
+      const optionId = await requestApproval(
+        client.current,
+        {
+          sessionId,
+          toolCall: { toolCallId: toolUse.toolUseId, title: toolUse.name, rawInput: toolUse.input },
+          options: [
+            { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+            { optionId: 'deny', name: 'Deny once', kind: 'reject_once' },
+          ],
+        },
+        reason,
+        signal
+      )
+      if (optionId === 'allow-once') return InterventionActions.proceed()
+      return signal.aborted ? cancelled : InterventionActions.deny(`Tool call denied by the user: ${toolUse.name}`)
+    },
+  }
+}
+
+/** Asks the client about a tool call. Anything but a chosen option, and any answer after a cancel, gives `undefined`. */
+export async function requestApproval(
+  client: acp.AgentContext,
+  { toolCall, ...request }: acp.RequestPermissionRequest,
+  reason: string | undefined,
+  signal: AbortSignal
+): Promise<string | undefined> {
+  if (signal.aborted) return undefined
+  const text = reason && escapePermissionText(sanitizeTerminalText(reason))
+  const answer = client.request(acp.methods.client.session.requestPermission, {
+    ...request,
+    toolCall: {
+      ...toolCall,
+      status: 'pending',
+      ...(text ? { content: [{ type: 'content', content: { type: 'text', text } }] } : {}),
+    },
+  })
+  let stop = (): void => {}
+  const cancelled = new Promise<undefined>((resolve) => {
+    stop = (): void => resolve(undefined)
+  })
+  signal.addEventListener('abort', stop, { once: true })
+  const response: Partial<acp.RequestPermissionResponse> | null | undefined = await Promise.race([
+    answer.catch(() => undefined),
+    cancelled,
+  ]).finally(() => signal.removeEventListener('abort', stop))
+  // The connection can hand over an answer before it has handled a cancel that came first.
+  await setImmediate()
+  const outcome = response?.outcome
+  return !signal.aborted && outcome?.outcome === 'selected' ? outcome.optionId : undefined
+}
+
 async function disconnectMcpClients(clients: readonly McpClient[]): Promise<void> {
   await Promise.allSettled(clients.map((client) => client.disconnect()))
 }
 
-async function disposeSession(session: AcpSession): Promise<void> {
+async function disposeSession(session: Omit<AcpSession, 'client'>): Promise<void> {
   session.background?.dispose()
   session.agent.cancel()
   await settleWithin(Promise.resolve(session.activePrompt).then(() => session.agent.shutdown())).catch(() => undefined)

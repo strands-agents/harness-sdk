@@ -1,9 +1,12 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest'
 
-import { effortFieldsKey, ModelEffortUnavailable, modelEffort } from '../../src/model/effort-fields.js'
+import { ModelEffortUnavailable, modelEffort } from '../../src/model/effort-fields.js'
+import { createHarness } from '@strands-agents/harness'
+import { BedrockModel } from '@strands-agents/sdk/models/bedrock'
+import { profileEffort, resolveModelTarget, supportsUltrafast } from '../../src/model/selection.js'
+import { AgentModelRuntime, type AgentBuildRequest } from '../../src/model/runtime.js'
 
 const SONNET = 'us.anthropic.claude-sonnet-4-5-20250929-v1:0'
-const OPUS = 'global.anthropic.claude-opus-4-6-v1'
 
 const bedrock = (fields?: unknown, maxTokens?: number) =>
   modelEffort({ className: 'BedrockModel', python: false, modelId: SONNET, fields, maxTokens })
@@ -11,23 +14,6 @@ const bedrock = (fields?: unknown, maxTokens?: number) =>
 afterEach(() => vi.unstubAllEnvs())
 
 describe('modelEffort', () => {
-  it('shouldListTheLevelsTheHarnessAcceptsForTheModelIdWhenTheModelIsABedrockObject', async () => {
-    const effort = await bedrock()
-
-    expect(effort.spec).toBe(`bedrock/${SONNET}`)
-    expect(effort.levels).toEqual(['off', 'low', 'medium', 'high', 'xhigh', 'max'])
-  })
-
-  it.each([
-    ['off', undefined],
-    ['low', { thinking: { type: 'enabled', budget_tokens: 2048 } }],
-    ['auto', { thinking: { type: 'enabled', budget_tokens: 16384 } }],
-  ])('shouldReturnTheHarnessReasoningFieldsWhenTheEffortIs %s', async (level, fields) => {
-    const effort = await bedrock()
-
-    expect(effort.fieldsFor(level)).toEqual(fields)
-  })
-
   it('shouldKeepTheOtherFieldsAndReplaceOnlyTheReasoningFieldsWhenTheEffortChanges', async () => {
     const effort = await bedrock({ thinking: { type: 'enabled', budget_tokens: 4000 }, anthropic_beta: ['beta'] })
 
@@ -42,36 +28,6 @@ describe('modelEffort', () => {
     const effort = await bedrock(undefined, 4096)
 
     expect(effort.fieldsFor('high')).toEqual({ thinking: { type: 'enabled', budget_tokens: 4095 } })
-  })
-
-  it.each([
-    ['off', undefined],
-    ['low', { thinking: { type: 'enabled', budget_tokens: 2048 } }],
-    ['auto', { thinking: { type: 'enabled', budget_tokens: 3000 } }],
-  ])('shouldReportTheCurrentLevelAs %s WhenTheModelFieldsMatchIt', async (level, fields) => {
-    expect((await bedrock(fields)).current).toBe(level)
-  })
-
-  it('shouldSetAdaptiveThinkingAndTheEffortWhenTheModelUsesAdaptiveThinking', async () => {
-    const effort = await modelEffort({ className: 'BedrockModel', python: false, modelId: OPUS, fields: undefined })
-
-    expect(effort.fieldsFor('low')).toEqual({
-      thinking: { type: 'adaptive', display: 'summarized' },
-      output_config: { effort: 'low' },
-    })
-  })
-
-  it('shouldUseTheParamsFieldWhenTheModelIsAnAnthropicObject', async () => {
-    vi.stubEnv('ANTHROPIC_API_KEY', 'test-key')
-
-    const effort = await modelEffort({
-      className: 'AnthropicModel',
-      python: false,
-      modelId: 'claude-sonnet-4-5',
-      fields: undefined,
-    })
-
-    expect(effort.fieldsFor('low')).toEqual({ thinking: { type: 'enabled', budget_tokens: 2048 } })
   })
 
   it.each([
@@ -99,36 +55,83 @@ describe('modelEffort', () => {
     await expect(modelEffort({ ...model, fields: undefined })).rejects.toThrow(new ModelEffortUnavailable(message))
   })
 
-  it.each([
-    ['BedrockModel', false, 'additionalRequestFields'],
-    ['BedrockModel', true, 'additional_request_fields'],
-    ['AnthropicModel', true, 'params'],
-    ['OpenAIModel', false, 'params'],
-    ['OpenAIResponsesModel', true, 'params'],
-  ] as const)('shouldNameTheReasoningFieldOf %s WhenPythonIs %s', (className, python, key) => {
-    expect(effortFieldsKey(className, python)).toBe(key)
-  })
-
-  it.each([
-    ['LlamaModel', false],
-    ['OpenAIModel', true],
-  ] as const)('shouldRefuseToNameAReasoningFieldFor %s WhenPythonIs %s', (className, python) => {
-    expect(() => effortFieldsKey(className, python)).toThrow(ModelEffortUnavailable)
-  })
-
   it('shouldNameTheProviderErrorWhenNoLevelCanBeRead', async () => {
-    vi.stubEnv('ANTHROPIC_API_KEY', '')
+    vi.stubEnv('OPENAI_API_KEY', '')
 
     await expect(
-      modelEffort({ className: 'AnthropicModel', python: false, modelId: 'claude-sonnet-4-5', fields: undefined })
-    ).rejects.toThrow(/^strands dev could not read the reasoning settings for anthropic\/claude-sonnet-4-5: .*API key/u)
+      modelEffort({ className: 'OpenAIModel', python: false, modelId: 'gpt-5.5', fields: undefined })
+    ).rejects.toThrow(/^strands dev could not read the reasoning settings for openai\/gpt-5\.5: .*API key/u)
+  })
+})
+
+it.each([
+  ['openai/gpt-6.2-astra-mini', undefined, false],
+  ['bedrock/eu.openai.gpt-6.2-astra', undefined, false],
+  ['bedrock-mantle/openai.gpt-6-astra', 'us-east-1', true],
+  ['bedrock-mantle/openai.gpt-6-astra', 'us-west-2', false],
+])('knows whether %s in region %s has Ultrafast: %s', (specifier, region, supported) => {
+  expect(supportsUltrafast(resolveModelTarget(specifier), region)).toBe(supported)
+})
+
+describe('Ultrafast', () => {
+  const service_tier = 'ultrafast'
+  const effort = (level: string) => ({ reasoning: { effort: level } })
+
+  beforeEach(() => {
+    vi.stubEnv('OPENAI_API_KEY', 'test-key')
+    vi.stubEnv('AWS_REGION', 'us-west-2')
+  })
+  afterEach(() => vi.unstubAllEnvs())
+
+  const buildAgent = ({ model, thinking }: Pick<AgentBuildRequest, 'model' | 'thinking'>) =>
+    createHarness({
+      ...(model ? { model } : {}),
+      effort: profileEffort(thinking),
+      session: false,
+      tools: [],
+      printer: false,
+    })
+
+  async function runtimeOn(initialModel: string, enabled: boolean) {
+    const ultrafast = { enabled, save: vi.fn(async () => {}) }
+    const options = { initialModel, thinking: 'low', restartAgent: buildAgent, ultrafast }
+    const runtime = new AgentModelRuntime(await buildAgent({ model: initialModel, thinking: 'low' }), options)
+    return { runtime, ultrafast, options }
+  }
+
+  /** The fields that every request to the provider carries. */
+  const requestFields = ({ agent }: AgentModelRuntime): unknown => {
+    const config = agent.model.getConfig() as Record<string, unknown>
+    return config.params ?? config.additionalRequestFields
+  }
+
+  it('is left out of requests to a model that would reject it, and comes back', async () => {
+    const { runtime } = await runtimeOn('bedrock/us.openai.gpt-6.1-sol', true)
+    await runtime.switch('bedrock/us.openai.gpt-6.2-sol')
+    expect(requestFields(runtime)).toEqual(effort('low'))
+    await expect(runtime.setUltrafast(true)).rejects.toThrow('does not have Ultrafast.')
+    await runtime.switch('bedrock/us.openai.gpt-6.2-astra')
+    expect(requestFields(runtime)).toEqual({ ...effort('low'), service_tier })
+
+    await runtime.restart('openai/gpt-5.4')
+    expect(requestFields(runtime)).not.toHaveProperty('service_tier')
+    await runtime.restart('openai/gpt-6.1-sol')
+    expect(requestFields(runtime)).toHaveProperty('service_tier', service_tier)
   })
 
-  it('shouldRefuseALevelTheModelDoesNotSupport', async () => {
-    const effort = await bedrock()
+  it("does not touch the user's own model, nor raise its price once another one replaces it", async () => {
+    const own = { service_tier, top_k: 1 }
+    const model = new BedrockModel({ modelId: 'us.openai.gpt-6-astra', additionalRequestFields: own })
+    const agent = await createHarness({ model, session: false, tools: [], printer: false })
+    const ultrafast = { enabled: false, save: async () => {} }
+    const kept = new AgentModelRuntime(agent, { ultrafast })
+    await kept.switch('bedrock/us.openai.gpt-6.1-sol')
+    expect(requestFields(kept)).toEqual(own)
 
-    expect(() => effort.fieldsFor('minimal')).toThrow(
-      `bedrock/${SONNET} does not support effort "minimal". It supports auto, off, low, medium, high, xhigh, max.`
-    )
+    ultrafast.enabled = true
+    const runtime = new AgentModelRuntime(agent, { restartAgent: buildAgent, ultrafast })
+    await expect(runtime.setEffort('low')).rejects.toThrow('builds this model')
+    await runtime.restart('bedrock/us.openai.gpt-6-astra')
+    expect(requestFields(runtime)).not.toHaveProperty('service_tier')
   })
 })

@@ -9,19 +9,21 @@ import {
   type Usage,
 } from '@strands-agents/sdk'
 
+import { isModelCredentialFailure } from '../model/credential-failure.js'
 import { contextWindowLimit } from '../model/metadata.js'
 import type { AgentModelRuntime } from '../model/runtime.js'
 import { effortDisplayLabel } from '../model/selection.js'
-import { clearStoredContext, persistContext, restoreContext, storeContext } from '../session/context.js'
-import { sanitizeTerminalText } from '../terminal/text.js'
+import { clearStoredContext, persistContext, restoreContext, storeContext, storeTurnUsage } from '../session/context.js'
+import { errorMessage, oneLine, sanitizeTerminalText } from '../terminal/text.js'
 import { latestRootModelUsage, RunUsage } from '../usage.js'
 import type { BackgroundAgentActivity, BackgroundAgentActivityStore } from './background.js'
-import { hasReadyBackgroundResults, isBackgroundTaskTool, readBackgroundTasks } from './background.js'
-import { ContextBreakdownCapture } from './context.js'
+import { FinishedTasks, hasReadyBackgroundResults, isBackgroundTaskTool, readBackgroundTasks } from './background.js'
+import { ContextBreakdownCapture, contextArchive } from './context.js'
 import { projectAgentEvent, projectAgentResult } from './events.js'
-import type { LiveSteering } from './messaging.js'
-import { peerMessageMetadata, peerMessagePrompt, type PeerMessage } from './messaging.js'
+import { dropPendingInterrupt } from './interventions.js'
+import { InputKeptError, peerMessage, type LiveSteering, type PeerMessage, type SteeringInput } from './messaging.js'
 import type { CedarPermissions, ToolPermissionBroker } from './permissions.js'
+import { answerQuickQuestion } from './quick-question.js'
 import { ShellRunner } from './shell.js'
 import type {
   ChatBackend,
@@ -31,6 +33,7 @@ import type {
   ChatEvent,
   ChatForkState,
   ChatModelOption,
+  ChatContextWindow,
   ChatPermissionMode,
   ChatPermissionStatus,
   ChatRunResult,
@@ -46,6 +49,15 @@ interface HarnessTodo {
 const TASK_REFRESH_INTERVAL_MS = 200
 const ALWAYS_BACKGROUND_TOOL_NAMES = new Set(['subagent'])
 const COMPACT_PRESERVE_RECENT_MESSAGES = 2
+
+/** Ends a failed turn after its last tool results, so that the next message can go on from them, if it has any. */
+function closeFinishedWork(agent: Agent, history: ReadonlySet<Message>): boolean {
+  const added = agent.messages.filter((message) => !history.has(message))
+  if (added.at(-1)?.role !== 'user' || !added.some(({ role }) => role === 'assistant')) return false
+  const text = 'The turn stopped here, because the model provider did not accept the credentials.'
+  agent.messages.push(new Message({ role: 'assistant', content: [new TextBlock(text)] }))
+  return true
+}
 
 interface StrandsChatBackendOptions {
   sourceDefinition?: Omit<NonNullable<ChatConversation['sourceSelection']>, 'selected'>
@@ -154,6 +166,10 @@ export class StrandsChatBackend implements ChatBackend {
     return this._runtime.list().then((models) => models.map(sanitizeModelOption))
   }
 
+  contextWindowInfo(): Promise<ChatContextWindow | undefined> {
+    return this._runtime.contextWindowInfo()
+  }
+
   modelChangeMode(modelId: string): 'live' | 'restart' {
     return this._runtime.changeMode(modelId)
   }
@@ -174,16 +190,28 @@ export class StrandsChatBackend implements ChatBackend {
     return this._runtime.setEffort(effort).then(sanitizeTerminalText)
   }
 
+  ultrafast(): boolean | undefined {
+    return this._runtime.ultrafast
+  }
+
+  setUltrafast(enabled: boolean): Promise<void> {
+    return this._runtime.setUltrafast(enabled)
+  }
+
   streamShell(command: string): AsyncGenerator<ChatEvent, ChatRunResult, undefined> {
     return this._shell.stream(command)
   }
 
-  queueSteering(prompt: string, onConsumed: () => void): boolean {
-    this._steering?.observeAgent(this._runtime.agent)
-    return this._steering?.enqueue(this._runtime.agent, prompt, onConsumed) ?? false
+  queueSteering(input: SteeringInput, onConsumed: () => void): boolean {
+    const { agent } = this._runtime
+    this._steering?.observeAgent(agent)
+    if (!this._steering?.enqueue(agent, input, onConsumed)) return false
+    // The user does not wait for the end of a long answer or tool. Other agents do.
+    if (typeof input === 'string') this._steering.deliverNow(agent)
+    return true
   }
 
-  drainSteering(): string[] {
+  drainSteering(): SteeringInput[] {
     return this._steering?.drain(this._runtime.agent) ?? []
   }
 
@@ -211,11 +239,15 @@ export class StrandsChatBackend implements ChatBackend {
     const text = result.lastMessage.content
       .flatMap((block) => (block.type === 'textBlock' ? [block.text] : []))
       .join(' ')
-    const name = sanitizeTerminalText(text).replace(/\s+/g, ' ').trim()
+    const name = oneLine(text)
     if (result.stopReason !== 'endTurn' || !/^(?:\p{L}[\p{L}\p{N}]* ){2}\p{L}[\p{L}\p{N}]*$/u.test(name)) {
       throw new Error('The model did not return a three-word name. Try /sessions rename again.')
     }
     return name
+  }
+
+  answerQuickQuestion(prompt: string, cancelSignal: AbortSignal, onText: (text: string) => void): Promise<string> {
+    return answerQuickQuestion(this._runtime.agent, prompt, cancelSignal, onText)
   }
 
   forkState(): ChatForkState {
@@ -226,13 +258,16 @@ export class StrandsChatBackend implements ChatBackend {
   }
 
   async forkStash(): Promise<Record<string, JSONValue> | undefined> {
-    return this._runtime.agent.contextManager?.stash?.takeSnapshot()
+    return contextArchive(this._runtime.agent)?.takeSnapshot()
   }
 
   async captureConversation(): Promise<Snapshot> {
-    const agent = this._runtime.agent
-    await agent.memoryManager?.flush()
-    return agent.takeSnapshot({ include: ['messages', 'state'] })
+    await this._runtime.agent.memoryManager?.flush()
+    return this.conversationSnapshot()
+  }
+
+  conversationSnapshot(): Snapshot {
+    return this._runtime.agent.takeSnapshot({ include: ['messages', 'state'] })
   }
 
   sourceSelection(): ChatConversation['sourceSelection'] {
@@ -243,8 +278,7 @@ export class StrandsChatBackend implements ChatBackend {
   }
 
   modelSelection(): NonNullable<ChatConversation['selection']> {
-    const { model, thinking } = this._runtime.forkConfiguration()
-    return { model, thinking }
+    return this._runtime.forkConfiguration()
   }
 
   async compact(): Promise<ChatContextUsage | undefined> {
@@ -379,14 +413,8 @@ export class StrandsChatBackend implements ChatBackend {
     return yield* this._streamAgent(prompt)
   }
 
-  async *streamPeer(message: PeerMessage): AsyncGenerator<ChatEvent, ChatRunResult, undefined> {
-    return yield* this._streamAgent([
-      new Message({
-        role: 'user',
-        content: [new TextBlock(peerMessagePrompt(message))],
-        metadata: { custom: peerMessageMetadata(message) },
-      }),
-    ])
+  async *streamPeer(...messages: readonly PeerMessage[]): AsyncGenerator<ChatEvent, ChatRunResult, undefined> {
+    return yield* this._streamAgent([peerMessage(messages)])
   }
 
   async *streamBackgroundResults(): AsyncGenerator<ChatEvent, ChatRunResult, undefined> {
@@ -398,7 +426,12 @@ export class StrandsChatBackend implements ChatBackend {
 
   async *_streamAgent(args: Parameters<Agent['stream']>[0]): AsyncGenerator<ChatEvent, ChatRunResult, undefined> {
     await this._runtime.prepareInvocation()
+    const dropped = dropPendingInterrupt(this._runtime.agent)
+    if (dropped) yield { type: 'notice', text: dropped }
     const snapshot = this._runtime.agent.takeSnapshot({ preset: 'session' })
+    const history = new Set(this._runtime.agent.messages)
+    const tookInput = (): boolean => this._runtime.agent.messages.some((message) => !history.has(message))
+    const finishedTasks = new FinishedTasks()
     const contextCapture = new ContextBreakdownCapture()
     const initialTasks = this._taskUpdate()
     if (initialTasks) {
@@ -417,6 +450,7 @@ export class StrandsChatBackend implements ChatBackend {
         const event = next.value
         const rootEvent = !('agent' in event) || event.agent === this._runtime.agent
         if (rootEvent) {
+          finishedTasks.record(event, this._runtime.agent)
           if (event.type === 'beforeModelCallEvent') {
             contextCapture.beforeModelCall(this._runtime.agent)
           }
@@ -435,20 +469,22 @@ export class StrandsChatBackend implements ChatBackend {
       }
       const usage = runUsage.total()
       const result = projectAgentResult(this._runtime.agent, next.value, latestModelUsage, usage)
+      if (result.stopReason === 'cancelled' && !tookInput()) result.inputDropped = true
       const breakdown = contextCapture.breakdown(result.context)
       if (breakdown && result.context) result.context.breakdown = breakdown
+      const answer = result.inputDropped ? undefined : this._runtime.agent.messages.at(-1)
+      if (result.usage) storeTurnUsage(answer, result.usage)
       if (usage?.incomplete) {
         result.watchUsage = (listener): (() => void) =>
           runUsage.onComplete((total) => {
-            listener(
-              total
-                ? {
-                    ...total,
-                    cacheReadInputTokens: total.cacheReadInputTokens ?? 0,
-                    cacheWriteInputTokens: total.cacheWriteInputTokens ?? 0,
-                  }
-                : undefined
-            )
+            const complete = total && {
+              ...total,
+              cacheReadInputTokens: total.cacheReadInputTokens ?? 0,
+              cacheWriteInputTokens: total.cacheWriteInputTokens ?? 0,
+            }
+            // The turn that reads the results of the subagents saves it.
+            if (complete) storeTurnUsage(answer, complete)
+            listener(complete)
           })
       }
       const contextWindow = await this._contextWindow?.()
@@ -458,14 +494,22 @@ export class StrandsChatBackend implements ChatBackend {
       await persistContext(this._runtime, this._contextScope, next.value, result.context)
       return result
     } catch (error) {
+      if (isModelCredentialFailure(errorMessage(error)) && closeFinishedWork(this._runtime.agent, history)) {
+        await this._runtime.agent.sessionManager?.saveSnapshot({ target: this._runtime.agent, isLatest: true })
+        throw new InputKeptError([error], errorMessage(error), { cause: error })
+      }
+      let inputKept = tookInput()
       try {
-        this._runtime.agent.loadSnapshot(snapshot)
+        this._runtime.agent.loadSnapshot(finishedTasks.restoreIn(snapshot))
+        inputKept = false
         await this._runtime.agent.sessionManager?.saveSnapshot({
           target: this._runtime.agent,
           isLatest: true,
         })
       } catch (rollbackError) {
-        throw new AggregateError(
+        // The SDK refuses to restore a snapshot while background tasks run.
+        const RollbackError = inputKept ? InputKeptError : AggregateError
+        throw new RollbackError(
           [error, rollbackError],
           'Model invocation failed, and the previous session state could not be fully restored.',
           { cause: rollbackError }
@@ -480,7 +524,8 @@ export class StrandsChatBackend implements ChatBackend {
   cancel(): void {
     this._shell.cancel()
     this._permissions?.cancelAll(this._runtime.agent)
-    this._runtime.cancel()
+    if (this._steering) this._steering.cancel(this._runtime.agent)
+    else this._runtime.cancel()
   }
 
   async dispose(): Promise<void> {

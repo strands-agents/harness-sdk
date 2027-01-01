@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
-import { usePaste, type Key } from 'ink'
+import { usePaste, type Key } from '#ink'
 import { useInput } from '../input.js'
 
 import { emptyEditor, reduceInputSequence, type EditorState } from '../../terminal/composer.js'
-import { graphemes, sanitizeTerminalText } from '../../terminal/text.js'
+import { graphemes, oneLine, sanitizeTerminalText } from '../../terminal/text.js'
 import type { DevChatPanelProps } from '../chat/types.js'
+import { WHEEL_ROWS } from '../interaction.js'
 import { EditableText } from '../text-input.js'
 import { Box, Text, useTheme } from '../theme.js'
 import { useDevPanelClicks } from './dev.js'
@@ -37,8 +38,6 @@ interface ListItem {
 
 // The cursor and the mark that a list row draws before its label.
 const LIST_MARK_COLUMNS = 4
-
-const oneLine = (text: string): string => sanitizeTerminalText(text).replace(/\s+/gu, ' ').trim()
 
 const indented = (text: string): string => `${/^ */u.exec(text)?.[0] ?? ''}${oneLine(text)}`
 
@@ -163,11 +162,11 @@ const ItemList = ({
   )
 }
 
-/** Labels share the row with a detail and keep to a third of it; with no detail beside them they take what they need. */
+/** Labels share the row with a detail and keep to half of it; with no detail beside them they take what they need. */
 const labelWidthFor = (labels: readonly string[], width: number, detailed: boolean): number =>
   Math.min(
     Math.max(8, ...labels.map((label) => oneLine(label).length)),
-    Math.max(8, detailed ? Math.floor(width / 3) : width - LIST_MARK_COLUMNS)
+    Math.max(8, detailed ? Math.floor(width / 2) : width - LIST_MARK_COLUMNS)
   )
 
 const textValue = (text: string): EditorState => ({
@@ -178,7 +177,7 @@ const textValue = (text: string): EditorState => ({
 
 // Typed or pasted text; a field holds one line.
 const editText = (value: EditorState, input: string, key: Partial<Key> = {}): EditorState =>
-  reduceInputSequence(value, input.replace(/\r?\n/gu, ' '), key, 'idle').state
+  reduceInputSequence(value, input.replace(/\r\n?|\n/gu, ' '), key, 'idle').state
 
 const TextField = ({
   label,
@@ -288,8 +287,10 @@ const MARKS = {
 } as const
 
 // The typed text with a bar at the cursor, for a row that is edited in place.
-const withCursor = ({ input, cursor }: { input: string; cursor: number }): string =>
-  `${input.slice(0, cursor)}▏${input.slice(cursor)}`
+const withCursor = ({ input, cursor }: { input: string; cursor: number }): string => {
+  const typed = graphemes(input)
+  return [...typed.slice(0, cursor), '▏', ...typed.slice(cursor)].join('')
+}
 
 const chosen = (answer: WizardAnswer | undefined): readonly string[] => {
   if (Array.isArray(answer)) return answer
@@ -411,7 +412,6 @@ const rowHints = (
 
 const DIFF_INDENT = ' '.repeat(2)
 const DIFF_MARK_COLUMNS = 2
-const WHEEL_ROWS = 3
 const MIN_ROOM_FOR_POSITION = 3
 
 const diffPosition = (above: number, below: number, keys: boolean): string =>

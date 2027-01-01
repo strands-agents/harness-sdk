@@ -1,6 +1,6 @@
 import type { Transport } from '@modelcontextprotocol/client'
-import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
-import { McpClient, type McpServerConfig, type McpToolFilters } from '@strands-agents/sdk'
+import { StdioClientTransport, type StdioServerParameters } from '@modelcontextprotocol/client/stdio'
+import { McpClient, McpStartupTimeoutError, type McpServerConfig, type McpToolFilters } from '@strands-agents/sdk'
 
 import { readMcpDefinitions, type LoadMcpOptions } from '../config/mcp.js'
 import { HARNESS_VERSION, SDK_VERSION } from '../package-version.js'
@@ -193,11 +193,23 @@ export async function loadMcp(
   }
 }
 
-const CLIENT_DEFAULTS = { applicationVersion: HARNESS_VERSION }
+/** How long a server can take to start when its configuration sets no `startupTimeout`. */
+export const MCP_START_TIMEOUT_MS = { local: 120_000, remote: 60_000 } as const
+
+const clientDefaults = (definition: McpServerConfig): { applicationVersion: string; startupTimeout: number } => ({
+  applicationVersion: HARNESS_VERSION,
+  startupTimeout: MCP_START_TIMEOUT_MS[transportType(definition) === 'stdio' ? 'local' : 'remote'],
+})
 
 type McpTools = Awaited<ReturnType<McpClient['listTools']>>
 type ToolsChangedCallback = (oldTools: string[], newTools: McpTools) => void
 const SETTER_SUBSCRIBER = Symbol('onToolsChanged')
+/** A timer can fire slightly before its delay has passed on the clock. */
+const TIMER_SLACK_MS = 5
+
+const startupTimeoutMessage = (budgetMs: number): string =>
+  `The server did not start within ${Number((budgetMs / 1000).toFixed(1))} seconds. ` +
+  'To wait longer, set "startupTimeout" for it in the MCP configuration, in milliseconds.'
 
 interface DeferredConnection {
   /** Settles with whether the launch connection ended up connected. Absent for a disabled server. */
@@ -238,15 +250,19 @@ function deferConnection(
 
   const recordFailure = (error: unknown): void => {
     if (disabled) return
-    lastError = errorMessage(error)
+    lastError = error instanceof McpStartupTimeoutError ? startupTimeoutMessage(error.timeoutMs) : errorMessage(error)
   }
   const observeErrors = (protocol: McpClient['client']): McpClient['client'] => {
     const connect = protocol.connect.bind(protocol)
-    protocol.connect = async (...args): Promise<void> => {
+    protocol.connect = async (transport, connectOptions): Promise<void> => {
+      const started = globalThis.performance.now()
       try {
-        await connect(...args)
+        await connect(transport, connectOptions)
       } catch (error) {
-        recordFailure(error)
+        // At its startup timeout the SDK closes the connection, so the error itself only says that it closed.
+        const budget = connectOptions?.timeout
+        const timedOut = budget !== undefined && globalThis.performance.now() - started >= budget - TIMER_SLACK_MS
+        recordFailure(timedOut ? new Error(startupTimeoutMessage(budget)) : error)
         throw error
       }
     }
@@ -334,19 +350,15 @@ function deferConnection(
       Reflect.set(McpClient.prototype, 'onToolsChanged', subscribe(SETTER_SUBSCRIBER, callback), client)
     },
   })
-  // SDKs whose agents subscribe per consumer: wrap the listener the same way, and drop it when the consumer leaves.
-  const baseAddListener: unknown = Reflect.get(client, 'addToolsChangedListener')
-  if (typeof baseAddListener === 'function') {
-    Reflect.set(client, 'addToolsChangedListener', (consumerId: string, listener: ToolsChangedCallback): void => {
-      Reflect.apply(baseAddListener, client, [consumerId, subscribe(consumerId, listener)])
-    })
-    const baseRemoveConsumer: unknown = Reflect.get(client, 'removeConsumer')
-    Reflect.set(client, 'removeConsumer', (consumerId: string): unknown => {
-      subscribers.delete(consumerId)
-      return typeof baseRemoveConsumer === 'function'
-        ? Reflect.apply(baseRemoveConsumer, client, [consumerId])
-        : undefined
-    })
+  // Agents subscribe per consumer: wrap the listener the same way, and drop it when the consumer leaves.
+  const baseAddListener = client.addToolsChangedListener.bind(client)
+  client.addToolsChangedListener = (consumerId, listener): void => {
+    baseAddListener(consumerId, subscribe(consumerId, listener)!)
+  }
+  const baseRemoveConsumer = client.removeConsumer.bind(client)
+  client.removeConsumer = (consumerId): Promise<void> => {
+    subscribers.delete(consumerId)
+    return baseRemoveConsumer(consumerId)
   }
 
   const deliver = (tools: McpTools): void => {
@@ -436,10 +448,9 @@ async function refreshRemoteTransport(client: McpClient, name: string, definitio
   if (!replacement) {
     throw new Error(`Could not recreate the connection for ${name}.`)
   }
-  // The SDK loader owns auth parsing. Its URL retry rebuilds must use the refreshed credentials. An SDK
-  // release keeps them in `_urlConfig` or in `_buildTransport`, so copy whichever the replacement has.
-  for (const field of ['_transport', '_urlConfig', '_buildTransport']) {
-    if (field in replacement) Reflect.set(client, field, Reflect.get(replacement, field))
+  // The SDK loader owns auth parsing. Its retry rebuilds must use the refreshed credentials.
+  for (const field of ['_transport', '_buildTransport']) {
+    Reflect.set(client, field, Reflect.get(replacement, field))
   }
 }
 
@@ -454,24 +465,30 @@ async function refreshRemoteTransport(client: McpClient, name: string, definitio
 async function createClient(name: string, definition: McpServerConfig): Promise<McpClient | undefined> {
   let client: McpClient | undefined
   if (transportType(definition) !== 'stdio' || !definition.command) {
-    ;[client] = await McpClient.loadServers({ [name]: definition }, CLIENT_DEFAULTS, {
-      prefixWithServerName: true,
-    })
+    const load = async (configured: McpServerConfig): Promise<McpClient | undefined> =>
+      (
+        await McpClient.loadServers({ [name]: configured }, clientDefaults(configured), { prefixWithServerName: true })
+      )[0]
+    client = await load(definition)
+    // The SDK only logs why it skipped a server that may fail. Without continueOnError it throws the reason.
+    if (!client && definition.continueOnError) await load({ ...definition, continueOnError: false })
   } else {
-    // Construction failures propagate: loadMcp owns the continueOnError catch so the reason survives for /mcp.
+    // Interpolation failures propagate: loadMcp owns the continueOnError catch so the reason survives for /mcp.
+    const parameters: StdioServerParameters = {
+      command: interpolateEnv(definition.command),
+      ...(definition.args ? { args: definition.args.map(interpolateEnv) } : {}),
+      ...(definition.env ? { env: interpolateRecord(definition.env) } : {}),
+      ...(definition.cwd ? { cwd: interpolateEnv(definition.cwd) } : {}),
+      stderr: 'ignore',
+    }
     client = new McpClient({
-      ...CLIENT_DEFAULTS,
+      ...clientDefaults(definition),
       applicationName: name,
-      transport: new StdioClientTransport({
-        command: interpolateEnv(definition.command),
-        ...(definition.args ? { args: definition.args.map(interpolateEnv) } : {}),
-        ...(definition.env ? { env: interpolateRecord(definition.env) } : {}),
-        ...(definition.cwd ? { cwd: interpolateEnv(definition.cwd) } : {}),
-        stderr: 'ignore',
-      }),
+      transport: (): StdioClientTransport => new StdioClientTransport(parameters),
       prefix:
         definition.prefix !== undefined ? interpolateEnv(definition.prefix) : name.replace(/[^A-Za-z0-9_-]/g, '_'),
       ...(definition.continueOnError !== undefined ? { continueOnError: definition.continueOnError } : {}),
+      ...(definition.startupTimeout !== undefined ? { startupTimeout: definition.startupTimeout } : {}),
       ...(definition.tasksConfig ? { tasksConfig: definition.tasksConfig } : {}),
       ...(definition.toolFilters ? { toolFilters: compileToolFilters(definition.toolFilters) } : {}),
     })
@@ -485,11 +502,9 @@ async function createClient(name: string, definition: McpServerConfig): Promise<
 
 function assertMcpCompatibility(client: McpClient): void {
   const transport: unknown = Reflect.get(client, '_transport')
-  const rebuildsTransport = '_urlConfig' in client || '_buildTransport' in client
-  // A factory client builds its transport on connect, so it has none yet.
-  const transportPending = transport === undefined && typeof Reflect.get(client, '_buildTransport') === 'function'
   const transportReady =
-    transportPending ||
+    // A factory client builds its transport on connect, so it has none yet.
+    transport === undefined ||
     (typeof transport === 'object' &&
       transport !== null &&
       typeof Reflect.get(transport, 'start') === 'function' &&
@@ -500,7 +515,7 @@ function assertMcpCompatibility(client: McpClient): void {
   }
   if (
     typeof Reflect.get(client, '_createClient') !== 'function' ||
-    !rebuildsTransport ||
+    typeof Reflect.get(client, '_buildTransport') !== 'function' ||
     !transportReady ||
     !prototype ||
     typeof Object.getOwnPropertyDescriptor(prototype, 'onToolsChanged')?.set !== 'function'
@@ -512,12 +527,8 @@ function assertMcpCompatibility(client: McpClient): void {
 }
 
 function settleSseStartOnClose(client: McpClient): void {
-  const build: unknown = Reflect.get(client, '_buildTransport')
-  if (Reflect.get(client, '_transport') === undefined && typeof build === 'function') {
-    Reflect.set(client, '_buildTransport', () => settleStartOnClose((build as () => Transport)()))
-    return
-  }
-  settleStartOnClose(Reflect.get(client, '_transport') as Transport)
+  const build = Reflect.get(client, '_buildTransport') as () => Transport
+  Reflect.set(client, '_buildTransport', () => settleStartOnClose(build()))
 }
 
 function settleStartOnClose(transport: Transport): Transport {

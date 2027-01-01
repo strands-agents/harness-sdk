@@ -2,13 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Agent, type AgentStreamEvent } from '@strands-agents/sdk'
+import type { Agent, AgentStreamEvent } from '@strands-agents/sdk'
+import { BedrockModel } from '@strands-agents/sdk/models/bedrock'
 import { CliConfigStore } from '../../src/config/store.js'
+import { ProjectWatch } from '../../src/project/watch.js'
 import type { runInkChat } from '../../src/ui/run.js'
 
 const createHarness = vi.hoisted(() => vi.fn())
 const interactive = vi.hoisted(() => ({ run: vi.fn(), createTypescriptChat: vi.fn() }))
-vi.mock('../../src/terminal/ink.js', () => ({}))
 vi.mock('../../src/ui/run.js', () => ({ runInkChat: interactive.run }))
 vi.mock('../../src/ui/chat/runtime.js', () => ({ createTypescriptChat: interactive.createTypescriptChat }))
 vi.mock('@strands-agents/harness', async (importOriginal) => ({
@@ -22,6 +23,7 @@ const { main } = await import('../../src/cli/run.js')
 function fakeAgent(): { sent: string[] } & {
   addHook: ReturnType<typeof vi.fn>
   shutdown: Agent['shutdown']
+  takeSnapshot: () => { data: object }
   stream: (message: string) => AsyncGenerator<AgentStreamEvent, unknown>
 } {
   const sent: string[] = []
@@ -30,7 +32,7 @@ function fakeAgent(): { sent: string[] } & {
     yield textEvent
     return { metrics: { accumulatedUsage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } } }
   }
-  return { sent, stream, addHook: vi.fn(), shutdown: Agent.prototype.shutdown }
+  return { sent, stream, addHook: vi.fn(), shutdown: async () => undefined, takeSnapshot: () => ({ data: {} }) }
 }
 
 const textEvent = {
@@ -57,6 +59,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.unstubAllEnvs()
   vi.restoreAllMocks()
   createHarness.mockReset()
   interactive.run.mockReset()
@@ -98,7 +101,8 @@ describe('main', () => {
           signal,
           requestSetup,
           undefined,
-          undefined
+          undefined,
+          expect.any(ProjectWatch)
         )
         expect(errWrites.join('')).not.toContain('Authored source must not execute')
       } finally {
@@ -123,11 +127,12 @@ describe('main', () => {
     expect(errWrites.join('')).toContain('No request provided')
   })
 
-  it('reports a construction error cleanly', async () => {
-    createHarness.mockRejectedValue(new Error('Provider unavailable'))
-    await main(['-p', 'hi', '--effort', 'high'])
-    expect(process.exitCode).toBe(1)
-    expect(createHarness).toHaveBeenCalledOnce()
-    expect(errWrites.join('')).toContain('error: Provider unavailable')
+  it('limits the context window of a one-shot agent', async () => {
+    const model = new BedrockModel({ modelId: 'amazon.nova-pro-v1:0' })
+    vi.stubEnv('AWS_REGION', 'us-west-2')
+    createHarness.mockResolvedValue({ ...fakeAgent(), initialize: vi.fn(), model })
+    await main(['-p', 'hi', '--model', 'bedrock/amazon.nova-pro-v1:0', '--set', 'agentConfig.contextWindowLimit=64000'])
+    expect(errWrites.join('')).not.toContain('error:')
+    expect(model.modelInfo.limits?.contextWindow).toBe(64_000)
   })
 })

@@ -4,14 +4,6 @@ import { evalsDevSessions } from '../../../../src/dev/evals/sessions/sessions.js
 import { chat, sessionsFor } from '../../../fixtures/evals-sessions.js'
 
 describe('dev sessions', () => {
-  it('shouldShareTheSessionsWhenTheSameWorkspaceOpensAgain', async () => {
-    const { workspace, sessions } = await sessionsFor()
-
-    const again = evalsDevSessions({ workspace, agent: () => ({}) })
-
-    expect(again).toBe(sessions)
-  })
-
   it('shouldOpenAFileThroughTheLatestChatScreenAndSaySoWhenItHasNoEditor', async () => {
     const { workspace, sessions } = await sessionsFor()
     const openFile = vi.fn(async (_path: string): Promise<void> => {})

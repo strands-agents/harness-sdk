@@ -24,6 +24,8 @@ describe('/rename', () => {
       messages: [],
       skills: [],
       privatePaths: [],
+      missingServers: [],
+      takeReloadRequest: () => undefined,
     } as unknown as PythonBackend
     const open = vi.spyOn(PythonBackend, 'open').mockResolvedValue(backend)
     let manager: ConversationManager | undefined

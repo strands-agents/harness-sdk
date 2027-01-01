@@ -13,6 +13,8 @@ import { TerminalScreen } from './terminal-screen.mjs'
 const ANSI_ESCAPE = new RegExp(String.raw`\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007]*(?:\u0007|\u001b\\))`, 'gu')
 const SCREEN_QUIET_MS = 75
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds))
+/** An Enter that follows another one sooner could be the first one held down, so it answers no question. */
+const NEW_ENTER_MS = 750
 // Read the idle generation and turn count the live observer records; a missing or half-written file reads as none.
 const readLiveIdle = () => {
   try {
@@ -234,6 +236,7 @@ async function main() {
       terminal.write('\r')
       if (approve) {
         await waitFor(['Enter choose'], 8_000, false, start)
+        await sleep(NEW_ENTER_MS)
         terminal.write('\r')
       }
       await waitForStableScreen([...markers, 'Worked for', 'Enter to send'], 15_000, start)
@@ -272,19 +275,19 @@ async function main() {
       }
       await clickText('Delete')
       await waitForStableScreen(['keep this'], 8_000, 0, ['delete by mouse'])
+      terminal.write('\u001b[1;9A')
+      await waitForStableScreen(['Ctrl+D delete · keep this'])
       terminal.write('\u001b[1;3A')
-      await waitForStableScreen(['keep this · editing'])
-      terminal.write('\u001b[1;3A')
-      await waitForStableScreen(['clear with enter · editing'])
+      await waitForStableScreen(['Ctrl+D delete · clear with enter'])
       const clearStart = transcript.length
       terminal.write('\u0015')
       await waitForStableScreen(['Ctrl+D delete'], 8_000, clearStart)
       terminal.write('\r')
       await waitForStableScreen(['keep this'], 8_000, 0, ['clear with enter'])
       terminal.write('\u001b[1;3A')
-      await waitForStableScreen(['keep this · editing'])
+      await waitForStableScreen(['Ctrl+D delete · keep this'])
       terminal.write('\u001b[1;3A')
-      await waitForStableScreen(['delete by keyboard · editing'])
+      await waitForStableScreen(['Ctrl+D delete · delete by keyboard'])
       terminal.write('\u0004')
       await waitForStableScreen(['keep this'], 8_000, 0, ['delete by keyboard'])
       for (const prompt of ['steer this', 'delete button']) {
@@ -295,31 +298,29 @@ async function main() {
       }
       await typeInComposer('Keep my draft')
       terminal.write('\t')
-      await waitForStableScreen(['›↓', 'Queue · Tab/Shift+Tab'])
+      await waitForStableScreen(['›Steer', 'Enter sends it now'])
+      terminal.write('\u001b[D'.repeat(2))
+      await waitForStableScreen(['›↓', 'Enter moves it down'])
       terminal.write('\r')
       await waitForStableScreen(['Queued 2/3 · keep this'])
-      terminal.write('\u001b[Z')
+      terminal.write('\u001b[D')
       await waitForStableScreen(['›↑'])
       terminal.write('\r')
       await waitForStableScreen(['Queued 1/3 · keep this'])
-      terminal.write('\t')
-      await waitForStableScreen(['›↓'])
-      terminal.write('\t')
+      terminal.write('\u001b[C\u001b[D')
       await waitForStableScreen(['›Edit'])
       terminal.write('\r')
-      await waitForStableScreen(['keep this · editing'])
+      await waitForStableScreen(['Ctrl+D delete · keep this'])
       terminal.write('\u0015')
       await waitForStableScreen(['▌Enter to queue'])
       terminal.write('edited keep')
       await waitForStableScreen(['edited keep'])
       terminal.write('\r')
       await waitForStableScreen(['Queued 1/3 · edited keep', 'Keep my draft'])
-      terminal.write('\u001b[Z')
+      terminal.write('\u001b[Z\u001b[C')
       await waitForStableScreen(['›Delete'])
       terminal.write('\r')
       await waitForStableScreen(['Keep my draft'], 8_000, 0, ['delete button'])
-      terminal.write('\u001b[Z')
-      await waitForStableScreen(['›Delete'])
       terminal.write('\u001b[Z')
       await waitForStableScreen(['›Steer'])
       terminal.write('\r')
@@ -445,6 +446,7 @@ async function main() {
       await waitFor(['request approval'], 2_000, false)
       terminal.write('\r')
       await waitFor(['Allow once'], 8_000, false)
+      await sleep(NEW_ENTER_MS)
       terminal.write('\r')
       await waitFor(['Approval accepted', '__CHAT_IDLE__'], 8_000, false)
     } else if (setupExportMode) {
@@ -464,19 +466,19 @@ async function main() {
       for (const [command, markers, tabMarker] of [
         ['/help', ['Send a message', 'Search help', '› Controls'], undefined],
         ['/agents', ['Agents', 'Current', 'idle', '1/1', 'Enter open'], undefined],
-        ['/mcp', ['fixture-mcp', 'failed', 'Server is not accepting connections', '→ details', 'R retry'], undefined],
+        [
+          '/mcp',
+          ['fixture-mcp', 'failed', 'Server is not accepting connections', '→ details', 'Ctrl+R retry'],
+          undefined,
+        ],
         ['/model', ['Fixture Model Alpha', 'Fixture Model Beta'], '› Fixture Model Alpha'],
         ['/effort', ['Reasoning effort', 'Medium'], undefined],
         ['/tasks', ['Search tasks', 'Fixture background task', 'completed', 'Enter open'], undefined],
         ['/settings', ['Appearance', 'Auto-Discovery'], '› Theme'],
         ['/permissions', ['Permissions', 'Search tools', 'Ask', 'Bypass', 'Custom', 'Custom to edit'], undefined],
-        ['/voice', ['Off', 'On', 'Speaker', 'Nova', 'OpenAI', 'Nova 2.5 Sonic', 'tiffany', 'Space mute'], '› Provider'],
+        ['/voice', ['Off', 'On', 'Speaker', 'Nova', 'OpenAI', 'Nova 2.5 Sonic', 'tiffany', 'Enter next'], '› Provider'],
         ['/export', ['Export Lifecycle Fixture', 'Python', 'TypeScript'], undefined],
-        [
-          '/sessions ',
-          ['Directories', 'Sessions', 'Search sessions', '# messages', 'Fixture Session'],
-          '› Fixture Session',
-        ],
+        ['/sessions ', ['Directories', 'Sessions', 'Search sessions', 'msgs', 'Fixture Session'], '› Fixture Session'],
       ]) {
         const start = transcript.length
         terminal.write(command)
@@ -492,7 +494,7 @@ async function main() {
           ]) {
             const resizeStart = transcript.length
             resizeTerminal(columns, height)
-            await waitForStableScreen(['Agents', '1/1', columns < 30 ? 'Arrows' : 'Enter open'], 8_000, resizeStart)
+            await waitForStableScreen(['Agents', '1/1', columns < 30 ? 'Enter · R' : 'Enter open'], 8_000, resizeStart)
           }
           const chatStart = transcript.length
           terminal.write('\r')
@@ -509,7 +511,7 @@ async function main() {
           await waitFor(['› Send a message'], 8_000, false, tabStart)
           const detailStart = transcript.length
           terminal.write('\r')
-          await waitFor(['Send your message', 'scroll'], 8_000, false, detailStart)
+          await waitFor(['Send your message', 'Esc back'], 8_000, false, detailStart)
           const helpStart = transcript.length
           terminal.write('\u001b')
           await waitFor(['Search help', '› Send a message'], 8_000, false, helpStart)
@@ -533,9 +535,9 @@ async function main() {
           )
           const listStart = transcript.length
           terminal.write('\u001b')
-          await waitFor(['MCP servers (1)', 'R retry'], 8_000, false, listStart)
+          await waitFor(['MCP servers (1)', 'Ctrl+R retry'], 8_000, false, listStart)
           const retryStart = transcript.length
-          terminal.write('R')
+          terminal.write('\u0012')
           await waitFor(['fixture-mcp', 'connected', '1 tools'], 8_000, false, retryStart)
         }
         if (command === '/sessions ') {
@@ -545,7 +547,7 @@ async function main() {
         if (command === '/export') {
           const exportStart = transcript.length
           const selectedStyle = screen.locate('Python').style
-          terminal.write('\t')
+          terminal.write('\u001b[C')
           await waitForStyle('TypeScript', selectedStyle)
           terminal.write('\r')
           await waitFor(['Name exported folder'], 8_000, false, exportStart)

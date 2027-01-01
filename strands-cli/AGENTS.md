@@ -48,7 +48,7 @@ strands-cli/
 src/dev/
 ├── workspace.ts, create.ts, search.ts, prepare.ts     # the workspace: its binding, new projects, discovery, the launch
 ├── picker.tsx, project-setup.tsx                      # the screens before the chat
-├── base-cli.ts                                        # the cli.toml profile as a dev agent
+├── base-cli.ts                                        # the saved profile as a dev agent
 ├── agent-options.ts, agent-choices.ts, file-edits.ts  # edits to the agent source
 ├── chat-extension.ts, runtime.ts, failed-turns.ts     # what a dev chat adds to a chat
 ├── errors.ts, fix-in-new-tab.ts, telemetry.ts         # failures and their fix, usage pings
@@ -83,7 +83,7 @@ strands-dev          # builds on first run and whenever source changes
 Run the checks (from `strands-cli/`, or via `-w strands-cli` from the root):
 
 ```bash
-npm run build        # tsc build
+npm run build        # tsc build and the patched Ink that the tests import
 npm run type-check   # tsc --noEmit
 npm run lint         # eslint
 npm test             # vitest
@@ -122,6 +122,19 @@ npm run check        # lint + format:check + type-check + test:coverage
 - **Renderer reads the typed event union.** `TurnRenderer` switches on `AgentStreamEvent.type` (`modelStreamUpdateEvent`
   deltas, `beforeToolCallEvent`, `toolResultEvent`, and the returned `AgentResult` for usage). Prefer
   `beforeToolCallEvent` over the streaming `toolUseStart` for tool calls: it carries the fully-assembled input.
+- **Each part of the chat has one owner.** `blankRows` in `ui/chat/transcript-turn.tsx` spaces the blocks of a turn, so
+  a block has no outer margins. `chatActivity` in `ui/chat/turn-status.tsx` says what the chat is doing, above the
+  message box and not in the conversation. `toolOutcome` in `agent/tool-outcome.ts` says what a tool row shows of a
+  result.
+- **Nothing the user types is lost.** A screen that takes the place of the chat goes in `MessageFirst` in `ui/app.tsx`,
+  so that the keys of a message never answer it. While no agent is ready, `WaitingChat` holds what is sent.
+- **Slash panels share one set of keys.** A panel never reads a key itself: `ui/panels/panel-keys.ts` describes what its
+  keys do, and `ui/panel-navigation.ts` runs them and writes the hint line.
+  - Tab and Shift+Tab only move between areas, and arrows stay inside one.
+  - Enter or Space acts on the highlighted row. Space never closes a panel, grants a tool call, or runs an install.
+  - In a panel with a search field, typing searches, so a shortcut takes Ctrl. In others, a letter can be a shortcut if
+    the hint line names it.
+  - Esc undoes one thing per press: an open dropdown or edit, then the search, then the panel.
 - **Verify against a real model.** Unit tests mock the agent; before shipping a rendering or run-mode change, run the
   built binary against Bedrock end to end, including a tool-using turn.
 - **Style**: eslint + prettier (no semicolons, single quotes, width 120), matching `harness-ts`.

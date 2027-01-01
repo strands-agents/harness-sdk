@@ -8,7 +8,13 @@ import type { BackgroundAgentActivity } from '../agent/background.js'
 import type { SetupChange } from '../agent/configuration.js'
 import type { AgentExtension, AgentExtensionHost } from '../agent/extension.js'
 import type { LoadedMcp, McpServerInfo, McpStartupProgress } from '../agent/mcp.js'
-import type { AgentMessaging, PeerEndpointInfo, PeerMessage } from '../agent/messaging.js'
+import {
+  InputKeptError,
+  type AgentMessaging,
+  type PeerEndpointInfo,
+  type PeerMessage,
+  type SteeringInput,
+} from '../agent/messaging.js'
 import type { ChatSkillsRuntime, SkillActivation, SkillInfo } from '../agent/skills.js'
 import type {
   ChatBackend,
@@ -21,12 +27,22 @@ import type {
   ChatTask,
 } from '../agent/types.js'
 import type { ParsedArgs } from '../cli/arguments.js'
+import { appearanceUnavailable, type AppearanceHandler } from '../config/settings.js'
 import type { CliConfigSnapshot, CliConfigStore, DetectedProviderEnvironment } from '../config/store.js'
 import type { DevStateManager } from '../dev/runtime.js'
 import { modelChangeMode } from '../model/runtime.js'
-import { effortDisplayLabel, effortOptions, effortValue, validateEffortSelection } from '../model/selection.js'
+import {
+  effortDisplayLabel,
+  effortOptions,
+  effortValue,
+  ModelControlError,
+  OWN_MODEL_EFFORT,
+  validateEffortSelection,
+  type EffortInput,
+} from '../model/selection.js'
 import { terminateProcessTree } from '../terminal/process-tree.js'
-import { errorMessage, sanitizeTerminalText } from '../terminal/text.js'
+import { errorMessage, lastOutput, sanitizeTerminalText } from '../terminal/text.js'
+import { withMedia } from './conversation-copy.js'
 import type { ImportedAgentProject } from './import.js'
 
 /** @internal */
@@ -74,6 +90,7 @@ export interface TypescriptMetadata {
   turnedOffState: readonly DevStateManager[]
   currentModel: string
   provider: string
+  keptEfforts: readonly EffortInput[]
   selection: NonNullable<ChatConversation['selection']>
   sourceSelection: ChatConversation['sourceSelection']
   privatePaths: readonly string[] | null
@@ -94,7 +111,7 @@ export type TypescriptSetupChange = {
 /** @internal */
 export type TypescriptStream =
   | { kind: 'model'; prompt: string | ContentBlockData[] }
-  | { kind: 'peer'; message: PeerMessage }
+  | { kind: 'peer'; messages: readonly PeerMessage[] }
   | { kind: 'shell'; command: string }
   | { kind: 'background' }
 
@@ -117,9 +134,10 @@ export interface TypescriptCalls {
   next: { input: number; result: IteratorResult<ChatEvent, TypescriptRunResult> }
   return: { input: number; result: void }
   cancel: { input: void; result: void }
-  drainSteering: { input: void; result: string[] }
-  steer: { input: { id: number; prompt: string }; result: boolean }
+  drainSteering: { input: void; result: SteeringInput[] }
+  steer: { input: { id: number; content: SteeringInput }; result: boolean }
   listModels: { input: void; result: Awaited<ReturnType<NonNullable<ChatBackend['listModels']>>> }
+  contextWindowInfo: { input: void; result: Awaited<ReturnType<NonNullable<ChatBackend['contextWindowInfo']>>> }
   switchModel: { input: string; result: string | void }
   setEffort: { input: string; result: string }
   prepareRotation: {
@@ -131,7 +149,8 @@ export interface TypescriptCalls {
   flush: { input: void; result: void }
   compact: { input: void; result: ChatContextUsage | undefined }
   nameSession: { input: number; result: string }
-  cancelNaming: { input: number; result: void }
+  quickQuestion: { input: { id: number; prompt: string }; result: string }
+  cancelSideCall: { input: number; result: void }
   respondPermission: { input: { requestId: string; optionId?: string; rule?: string }; result: boolean }
   setPermissionMode: { input: CliConfigSnapshot['permissions']['mode']; result: void }
   allowPermission: { input: string; result: void }
@@ -169,19 +188,23 @@ export type TypescriptHostCall =
   | { operation: 'listPeers'; senderId: string }
   | { operation: 'sendPeer'; senderId: string; to: string; body: string }
   | { operation: 'extensionTool'; name: string; input: JSONValue }
+  | { operation: 'changeAppearance'; input: unknown }
 
 /** @internal */
 export type TypescriptWorkerMessage =
   | { type: 'response'; id: number; result: unknown }
-  | { type: 'error'; id: number; message: string }
+  | { type: 'error'; id: number; message: string; inputKept?: true }
   | { type: 'hostCall'; id: number; call: TypescriptHostCall }
   | { type: 'metadata'; value: TypescriptMetadata }
   | { type: 'tasks'; value: readonly ChatTask[] }
   | { type: 'permission'; value: ChatPermissionRequest | undefined }
   | { type: 'activity'; id: string; value: BackgroundAgentActivity | undefined }
   | { type: 'consumed'; id: number }
+  | { type: 'quickAnswer'; id: number; text: string }
   | { type: 'usage'; id: number; value: ChatRunResult['usage'] }
   | { type: 'peers'; value: readonly PeerEndpointInfo[] }
+  | { type: 'conversation'; value: Snapshot; media: string[] }
+  | { type: 'media'; id: string; value: object }
   | { type: 'configuration'; value: TypescriptSetupChange }
   | { type: 'configurationDiscarded' }
 
@@ -206,6 +229,8 @@ class TypescriptConnection {
   permission: ChatPermissionRequest | undefined
   readonly activities = new Map<string, BackgroundAgentActivity | undefined>()
   onMessage: ((message: TypescriptWorkerMessage) => void) | undefined
+  onAppearance: AppearanceHandler = appearanceUnavailable
+  onStop: ChatBackend['onStop']
   private readonly _pending = new Map<
     number,
     { operation: keyof TypescriptCalls; resolve(value: unknown): void; reject(error: Error): void }
@@ -214,8 +239,12 @@ class TypescriptConnection {
   private readonly _peers = new Map<string, { id: string; value: PeerEndpointInfo }>()
   private readonly _namespace = randomUUID()
   private _sequence = 0
+  /** What the agent printed since its last turn began or ended. Older output does not tell why it stopped. */
   private _diagnostics = ''
   private _failure: Error | undefined
+  /** The conversation as it was when the agent last answered. */
+  private _conversation!: Snapshot
+  private readonly _media = new Map<string, object>()
   private _disposal: Promise<void> | undefined
 
   constructor(
@@ -235,12 +264,12 @@ class TypescriptConnection {
     }
     _child.on('message', (message: TypescriptWorkerMessage) => this._receive(message))
     _child.on('error', (error) => this.fail(error))
-    _child.on('exit', (code, signal) => {
-      this.fail(
-        new Error(`TypeScript agent exited (${signal ?? code}). ${sanitizeTerminalText(this._diagnostics).trim()}`)
-      )
-    })
-    _child.on('disconnect', () => this.fail(new Error('TypeScript agent disconnected.')))
+    const ended = (how: string): void => {
+      this.fail(new Error(`TypeScript agent ${how}. ${lastOutput(this._diagnostics)}`))
+    }
+    _child.on('close', (code, signal) => ended(`exited (${signal ?? code})`))
+    // The exit code and the last output come after this, unless a process that the agent started keeps its output open.
+    _child.on('disconnect', () => setTimeout(() => ended('disconnected'), 1_000).unref())
   }
 
   static async open(
@@ -283,12 +312,22 @@ class TypescriptConnection {
     }
   }
 
+  get stopped(): boolean {
+    return this._failure !== undefined
+  }
+
+  captureConversation(): Promise<Snapshot> {
+    if (this.stopped) return Promise.resolve(withMedia(this._conversation, (id) => this._media.get(id)))
+    return this.call('captureConversation', undefined)
+  }
+
   call<Operation extends keyof TypescriptCalls>(
     operation: Operation,
     input: TypescriptCalls[Operation]['input']
   ): Promise<TypescriptCalls[Operation]['result']> {
     if (this._failure) return Promise.reject(this._failure)
     if (this._disposal) return Promise.reject(new Error('TypeScript agent is closing.'))
+    if (operation === 'start') this._diagnostics = ''
     const id = ++this._sequence
     return new Promise((resolve, reject) => {
       this._pending.set(id, {
@@ -309,9 +348,8 @@ class TypescriptConnection {
 
   private _send(message: TypescriptParentMessage): void {
     try {
-      this._child.send(message, (error) => {
-        if (error) this.fail(error)
-      })
+      // An error here means that the process is gone, which 'disconnect' and 'close' tell too.
+      this._child.send(message, () => {})
     } catch (error) {
       this.fail(new Error(errorMessage(error)))
     }
@@ -324,10 +362,12 @@ class TypescriptConnection {
       if (!pending) return
       this._pending.delete(message.id)
       if (message.type === 'error') {
-        pending.reject(new Error(sanitizeTerminalText(message.message)))
+        const text = sanitizeTerminalText(message.message)
+        pending.reject(message.inputKept ? new InputKeptError([], text) : new Error(text))
       } else {
         if (pending.operation === 'next') {
           const result = message.result as TypescriptCalls['next']['result']
+          if (result.done) this._diagnostics = ''
           if (result.done && result.value.usageId !== undefined) {
             const id = result.value.usageId
             const receipt: UsageReceipt = { settled: false, value: undefined, listeners: new Set() }
@@ -362,6 +402,11 @@ class TypescriptConnection {
       return
     }
     if (message.type === 'metadata') this.metadata = message.value
+    if (message.type === 'media') this._media.set(message.id, message.value)
+    if (message.type === 'conversation') {
+      this._conversation = message.value
+      for (const id of this._media.keys()) if (!message.media.includes(id)) this._media.delete(id)
+    }
     if (message.type === 'tasks') this.tasks = message.value
     if (message.type === 'permission') this.permission = message.value
     if (message.type === 'peers') this._updatePeers(message.value)
@@ -394,6 +439,7 @@ class TypescriptConnection {
       if (!this._extension) throw new Error(`This agent has no host tool named ${call.name}.`)
       return this._extension.call(call.name, call.input)
     }
+    if (call.operation === 'changeAppearance') return this.onAppearance(call.input)
     const sender = call.senderId === this._endpointId ? this._endpointId : this._peers.get(call.senderId)?.id
     if (!sender) throw new Error('This agent is not registered for peer messaging.')
     if (call.operation === 'listPeers') return this._messaging.list(sender)
@@ -430,6 +476,7 @@ class TypescriptConnection {
   fail(error: Error): void {
     if (this._failure) return
     this._failure = error
+    if (!this._disposal) this.onStop?.(error)
     for (const request of this._pending.values()) request.reject(error)
     this._pending.clear()
     for (const receipt of this._usage.values()) {
@@ -486,13 +533,17 @@ export class TypescriptBackend implements ChatBackend {
   readonly protocol = 'strands'
   readonly mcp: Omit<LoadedMcp, 'clients'>
   readonly skills: ChatSkillsRuntime
+  /** Changes the look of the chat for the agent; the chat that shows this backend sets it. */
+  onAppearance: AppearanceHandler = appearanceUnavailable
+  onStop: ChatBackend['onStop']
   private readonly _taskListeners = new Set<(tasks: readonly ChatTask[]) => void>()
   private readonly _permissionListeners = new Set<(request: ChatPermissionRequest | undefined) => void>()
   private readonly _metadataListeners = new Set<() => void>()
   private readonly _configurationListeners = new Set<() => void>()
   private readonly _disposeListeners = new Set<() => void>()
   private readonly _activityListeners = new Map<string, Set<(activity: BackgroundAgentActivity | undefined) => void>>()
-  private readonly _steering = new Map<number, { prompt: string; consumed: () => void }>()
+  private readonly _steering = new Map<number, { input: SteeringInput; consumed: () => void }>()
+  private readonly _quickAnswers = new Map<number, (text: string) => void>()
   private readonly _options: Omit<TypescriptInit, 'config'>
   private _sequence = 0
   private _invocation: StreamInvocation | undefined
@@ -595,6 +646,9 @@ export class TypescriptBackend implements ChatBackend {
   get privatePaths(): readonly string[] | null {
     return this.state.privatePaths
   }
+  get stopped(): boolean {
+    return this._connection.stopped
+  }
   reconstructable(): boolean {
     return true
   }
@@ -621,7 +675,13 @@ export class TypescriptBackend implements ChatBackend {
     return this._connection.call('listModels', undefined)
   }
   modelChangeMode(modelId: string): 'live' | 'restart' {
-    return modelChangeMode(this.state.currentModel, this.state.provider, modelId)
+    const { currentModel, provider, keptEfforts } = this.state
+    // The worker hears of a new effort only with the next message.
+    const efforts = this._thinking === undefined ? keptEfforts : [...keptEfforts, this._thinking]
+    return modelChangeMode(currentModel, provider, modelId, efforts)
+  }
+  contextWindowInfo(): Promise<TypescriptCalls['contextWindowInfo']['result']> {
+    return this._connection.call('contextWindowInfo', undefined)
   }
   switchModel(modelId: string): Promise<string | void> {
     return this._connection.call('switchModel', modelId)
@@ -631,15 +691,21 @@ export class TypescriptBackend implements ChatBackend {
     return this.state.currentModel
   }
   listEfforts(): ReturnType<NonNullable<ChatBackend['listEfforts']>> {
-    return effortOptions(this.state.selection.model, this.modelSelection().thinking)
+    const { model = this.state.currentModel, thinking } = this.modelSelection()
+    return effortOptions(model, thinking)
+  }
+  private _sameEffort(effort: EffortInput): boolean {
+    const { currentModel, selection } = this.state
+    return effortValue(effort, currentModel) === effortValue(selection.thinking, currentModel)
   }
   async setEffort(effort: string): Promise<string> {
     validateEffortSelection(effort, this.listEfforts())
-    if (effortValue(effort) === effortValue(this.state.selection.thinking)) {
+    if (this._sameEffort(effort)) {
       await this._connection.call('setEffort', effort)
       this._thinking = undefined
       return effort
     }
+    if (!this.state.selection.model) throw new ModelControlError(OWN_MODEL_EFFORT)
     this._thinking = effort
     return effort
   }
@@ -650,7 +716,7 @@ export class TypescriptBackend implements ChatBackend {
     return this._connection.call('compact', undefined)
   }
   captureConversation(): Promise<Snapshot> {
-    return this._connection.call('captureConversation', undefined)
+    return this._connection.captureConversation()
   }
   flush(): Promise<void> {
     return this._connection.call('flush', undefined)
@@ -671,7 +737,13 @@ export class TypescriptBackend implements ChatBackend {
 
   private async _replace(rotation: TypescriptRotation, signal: AbortSignal): Promise<void> {
     const previous = this._connection
-    const { selection, seed } = await previous.call('prepareRotation', rotation)
+    if (previous.stopped && rotation.kind === 'clear' && previous.metadata.managedSession) {
+      throw new Error('The custom session manager owns this session. Save the source of the agent to reload it.')
+    }
+    const { selection, seed }: TypescriptCalls['prepareRotation']['result'] =
+      previous.stopped && rotation.kind === 'clear'
+        ? { selection: { ...previous.metadata.selection, thinking: rotation.thinking } }
+        : await previous.call('prepareRotation', rotation)
     signal.throwIfAborted()
     const options: Omit<TypescriptInit, 'config'> = {
       ...this._options,
@@ -713,8 +785,8 @@ export class TypescriptBackend implements ChatBackend {
   stream(prompt: string | ContentBlockData[]): AsyncGenerator<ChatEvent, ChatRunResult, undefined> {
     return this._stream({ kind: 'model', prompt })
   }
-  streamPeer(message: PeerMessage): AsyncGenerator<ChatEvent, ChatRunResult, undefined> {
-    return this._stream({ kind: 'peer', message })
+  streamPeer(...messages: readonly PeerMessage[]): AsyncGenerator<ChatEvent, ChatRunResult, undefined> {
+    return this._stream({ kind: 'peer', messages })
   }
   streamShell(command: string): AsyncGenerator<ChatEvent, ChatRunResult, undefined> {
     return this._stream({ kind: 'shell', command })
@@ -731,10 +803,7 @@ export class TypescriptBackend implements ChatBackend {
     let streamId: number | undefined
     let completed = false
     try {
-      if (
-        input.kind !== 'shell' &&
-        effortValue(this.modelSelection().thinking) !== effortValue(this.state.selection.thinking)
-      ) {
+      if (input.kind !== 'shell' && !this._sameEffort(this.modelSelection().thinking)) {
         await this._rotate({ kind: 'effort', thinking: this.modelSelection().thinking })
         connection = this._connection
       }
@@ -770,27 +839,28 @@ export class TypescriptBackend implements ChatBackend {
     if (!invocation || invocation.cancelTimeout) return
     const connection = this._connection
     invocation.cancelTimeout = setTimeout(() => {
-      connection.fail(new Error('The TypeScript agent did not stop after cancellation. Reload it to continue.'))
+      connection.fail(new Error('The TypeScript agent did not stop after cancellation.'))
       void connection.dispose()
     }, 3_000)
   }
 
-  queueSteering(prompt: string, onConsumed: () => void): boolean {
+  queueSteering(input: SteeringInput, onConsumed: () => void): boolean {
     const connection = this._invocation?.connection
-    if (!connection || this._draining || this._disposal || !prompt.trim()) return false
+    if (!connection || this._draining || this._disposal) return false
+    if (typeof input === 'string' && !input.trim()) return false
     const id = ++this._sequence
-    this._steering.set(id, { prompt, consumed: onConsumed })
-    void connection.call('steer', { id, prompt }).catch((error: unknown) => {
+    this._steering.set(id, { input, consumed: onConsumed })
+    void connection.call('steer', { id, content: input }).catch((error: unknown) => {
       connection.fail(new Error(errorMessage(error)))
     })
     return true
   }
 
-  async drainSteering(): Promise<string[]> {
+  async drainSteering(): Promise<SteeringInput[]> {
     this._draining = true
     try {
       await this._connection.call('drainSteering', undefined)
-      const pending = [...this._steering.values()].map((item) => item.prompt)
+      const pending = [...this._steering.values()].map((item) => item.input)
       this._steering.clear()
       return pending
     } catch (error) {
@@ -801,14 +871,33 @@ export class TypescriptBackend implements ChatBackend {
     }
   }
 
-  async generateSessionName(signal: AbortSignal): Promise<string> {
+  generateSessionName(signal: AbortSignal): Promise<string> {
+    return this._sideCall(signal, (connection, id) => connection.call('nameSession', id))
+  }
+
+  answerQuickQuestion(prompt: string, signal: AbortSignal, onText: (text: string) => void): Promise<string> {
+    return this._sideCall(signal, async (connection, id) => {
+      this._quickAnswers.set(id, onText)
+      try {
+        return await connection.call('quickQuestion', { id, prompt })
+      } finally {
+        this._quickAnswers.delete(id)
+      }
+    })
+  }
+
+  /** A model call beside the turn, which the signal cancels in the process of the agent. */
+  private async _sideCall(
+    signal: AbortSignal,
+    call: (connection: TypescriptConnection, id: number) => Promise<string>
+  ): Promise<string> {
     signal.throwIfAborted()
     const id = ++this._sequence
     const connection = this._connection
-    const cancel = (): void => connection.notify('cancelNaming', id)
+    const cancel = (): void => connection.notify('cancelSideCall', id)
     signal.addEventListener('abort', cancel, { once: true })
     try {
-      return await connection.call('nameSession', id)
+      return await call(connection, id)
     } finally {
       signal.removeEventListener('abort', cancel)
     }
@@ -902,6 +991,8 @@ export class TypescriptBackend implements ChatBackend {
   }
 
   private _observe(connection: TypescriptConnection): void {
+    connection.onAppearance = (input): Promise<string> => this.onAppearance(input)
+    connection.onStop = (error): void => this.onStop?.(error)
     connection.onMessage = (message): void => {
       if (this._connection !== connection || this._disposal) return
       if (message.type === 'tasks') for (const listener of this._taskListeners) listener(message.value)
@@ -914,6 +1005,7 @@ export class TypescriptBackend implements ChatBackend {
           for (const listener of listeners) listener(message.value)
         }
       }
+      if (message.type === 'quickAnswer') this._quickAnswers.get(message.id)?.(message.text)
       if (message.type === 'consumed') {
         const item = this._steering.get(message.id)
         this._steering.delete(message.id)

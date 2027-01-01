@@ -1,6 +1,5 @@
 import type { ChatDiffPreview } from '../../agent/types.js'
-import { sanitizeTerminalText, wrapWords } from '../../terminal/text.js'
-import { escapePermissionText } from '../chat/panel-state.js'
+import { escapePermissionText, sanitizeTerminalText, wrapWords } from '../../terminal/text.js'
 
 export type WizardAnswer = string | number | boolean | readonly string[]
 

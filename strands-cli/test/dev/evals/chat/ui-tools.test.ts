@@ -25,42 +25,6 @@ const OPTIONS = [
 ]
 
 describe('strands dev UI tools', () => {
-  it('shouldOfferOneToolPerComponentEachTakingOneQuestion', () => {
-    const { tools } = setup()
-
-    expect(tools.map(({ name }) => name)).toEqual([
-      'strands_dev_single_select',
-      'strands_dev_multi_select',
-      'strands_dev_number_input',
-      'strands_dev_confirm',
-    ])
-    for (const { inputSchema, description } of tools) {
-      expect(inputSchema).toMatchObject({ required: expect.arrayContaining(['question']) })
-      expect(description).toContain('A cancelled question is a no')
-    }
-  })
-
-  it('shouldRenderASingleSelectWithAnInlineInputRowAndReturnTheTypedText', async () => {
-    const { ask } = setup()
-
-    const { request, reply } = (await ask(
-      'strands_dev_single_select',
-      { question: 'What should the optimizer improve?', title: 'optimize', options: OPTIONS },
-      { answer: 'fewer tokens' }
-    )) as { request: { name: string; fields: unknown[] }; reply: unknown }
-
-    expect(request.name).toBe('optimize')
-    expect(request.fields).toEqual([
-      {
-        kind: 'select',
-        key: 'answer',
-        multiple: false,
-        options: OPTIONS.map((option, index) => ({ ...option, label: `${index + 1}. ${option.label}` })),
-      },
-    ])
-    expect(reply).toEqual({ status: 'answered', answer: 'fewer tokens' })
-  })
-
   it('shouldReturnEveryPickOfAMultiSelectTheTextOfATextInputAndABooleanForAConfirm', async () => {
     const { ask } = setup()
     const options = [

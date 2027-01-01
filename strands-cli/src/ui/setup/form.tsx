@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react'
-import type { DOMElement } from 'ink'
+import type { DOMElement } from '#ink'
 
 import type { ChatPanel, ChatPanelRow, SettingsCategory } from '../chat/types.js'
 import { SETTINGS_CATEGORIES } from '../../config/settings.js'
@@ -24,6 +24,7 @@ export function SetupSettingsPanel({
   onRowElement,
   onChoiceElement,
   onCategoriesElement,
+  onSliderElement,
 }: {
   rows: readonly WizardRow[]
   allRows?: readonly WizardRow[]
@@ -39,6 +40,7 @@ export function SetupSettingsPanel({
   onRowElement(index: number, element: DOMElement | null): void
   onChoiceElement(target: SetupSettingsChoiceTarget, element: DOMElement | null): void
   onCategoriesElement?: (element: DOMElement | null) => void
+  onSliderElement?: (element: DOMElement | null) => void
 }): ReactElement {
   const panelRows = rows.map(setupPanelRow)
   const panel: ChatPanel = {
@@ -67,6 +69,7 @@ export function SetupSettingsPanel({
       {...(hoveredTarget ? { hoveredControl: hoveredTarget } : {})}
       {...(hoveredControl?.startsWith('category:') ? { hoveredFilter: `settings:${hoveredControl.slice(9)}` } : {})}
       onRowElement={onRowElement}
+      onSliderElement={(_key, element) => onSliderElement?.(element)}
       onControlElement={(target, element) => {
         const parsed = parsePanelControlTarget(target)
         const rowIndex = parsed?.index
@@ -125,6 +128,7 @@ function setupPanelRow(row: WizardRow): ChatPanelRow {
             ? { kind: 'toggle' as const, checked: choices.some(({ value, active }) => value === true && active) }
             : {
                 kind: 'segmented' as const,
+                ...(row.slider ? { slider: true } : {}),
                 options: choices.map(({ label, value, active }) => ({
                   label,
                   value: String(value),

@@ -28,19 +28,14 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { createAcpApp, AcpService } from '../../src/cli/acp.js'
 import { initializeAgentDefinition, AGENT_DEFINITION_META_KEY } from '../../src/session/agent-definition.js'
-import {
-  harnessSystemPrompt,
-  SAVED_INSTRUCTIONS,
-  SAVED_SYSTEM_PROMPT,
-  SystemPromptRecordingModel,
-  writeSessionWithSavedSystemPrompt,
-} from '../fixtures/saved-system-prompt.js'
+import { SystemPromptRecordingModel } from '../fixtures/saved-system-prompt.js'
 
 import * as acpServer from '../../src/cli/acp.js'
 import type { ChatRunResult } from '../../src/agent/types.js'
 import { CliConfigStore } from '../../src/config/store.js'
 import { runPythonAcpServer } from '../../src/cli/acp-python.js'
 import { PythonBackend } from '../../src/project/python.js'
+import { fakeShutdown } from '../fixtures/chat-backend.js'
 import { startRemoteMcpServer } from '../fixtures/remote-mcp.js'
 
 function event(value: unknown): AgentStreamEvent {
@@ -85,9 +80,10 @@ describe('ACP server', () => {
     const fakeAgent = {
       addHook: vi.fn(),
       cancel,
-      shutdown: Agent.prototype.shutdown,
+      shutdown: fakeShutdown,
       initialize,
       messages: [],
+      takeSnapshot: () => ({ data: {} }),
       model: new BedrockModel({ contextWindowLimit: 1_000 }),
       async *stream(input: ContentBlockData[]) {
         received = input
@@ -195,14 +191,16 @@ describe('ACP server', () => {
         expect.objectContaining({
           session: expect.objectContaining({ id: session.sessionId }),
           printer: false,
-        })
+        }),
+        expect.any(Function)
       )
       expect(buildAgent).toHaveBeenNthCalledWith(
         2,
         expect.objectContaining({
           session: expect.objectContaining({ id: secondSession.sessionId }),
           printer: false,
-        })
+        }),
+        expect.any(Function)
       )
       expect(initialize).toHaveBeenCalledTimes(2)
       expect(received).toEqual([
@@ -244,8 +242,9 @@ describe('ACP server', () => {
     await writeSavedSession(sessionDirectory, sessionId)
     const initialize = vi.fn(async () => undefined)
     const fakeAgent = {
+      addHook: vi.fn(),
       cancel: vi.fn(),
-      shutdown: Agent.prototype.shutdown,
+      shutdown: fakeShutdown,
       initialize,
       sessionManager: { sessionId },
       messages: [
@@ -424,44 +423,6 @@ describe('ACP server', () => {
     }
   })
 
-  it('builds the system prompt from the profile when a loaded session saved its own', async () => {
-    const cwd = process.cwd()
-    const workspace = await mkdtemp(join(tmpdir(), 'strands-acp-system-prompt-'))
-    const sessionDirectory = join(workspace, '.agent', 'sessions')
-    await writeSessionWithSavedSystemPrompt(sessionDirectory, 'saved-session')
-    const model = new SystemPromptRecordingModel()
-    const service = new AcpService(
-      { session: { dir: sessionDirectory } },
-      {
-        buildAgent: (options) =>
-          createHarness({
-            ...options,
-            model,
-            builtinTools: [],
-            builtinPlugins: [],
-            memory: false,
-            skills: false,
-            contextManager: false,
-            printer: false,
-          }),
-      }
-    )
-    const client = { notify: vi.fn(async () => undefined) } as unknown as acp.AgentContext
-
-    try {
-      await service.loadSession({ sessionId: 'saved-session', cwd, mcpServers: [] }, client)
-      await service.prompt({ sessionId: 'saved-session', prompt: [{ type: 'text', text: 'continue' }] }, client)
-
-      expect(model.systemPrompts).toEqual([harnessSystemPrompt()])
-      expect(model.systemPrompts[0]).not.toContain(SAVED_SYSTEM_PROMPT)
-      expect(model.systemPrompts[0]).not.toContain(SAVED_INSTRUCTIONS)
-      expect(model.firstMessageTexts).toEqual(['earlier request'])
-    } finally {
-      await service.dispose()
-      await rm(workspace, { recursive: true, force: true })
-    }
-  })
-
   it('rejects missing and unsafe saved-session identifiers without constructing an agent', async () => {
     const sessionDirectory = await mkdtemp(join(tmpdir(), 'strands-acp-session-'))
     const buildAgent = vi.fn()
@@ -560,7 +521,7 @@ describe('ACP server', () => {
       expect(notify).not.toHaveBeenCalled()
       await expect(
         service.prompt({ sessionId, prompt: [] }, { notify } as unknown as acp.AgentContext)
-      ).rejects.toThrow('Unknown session')
+      ).rejects.toMatchObject({ code: -32002 })
     } finally {
       await service.dispose()
       await rm(sessionDirectory, { recursive: true, force: true })
@@ -582,8 +543,9 @@ describe('ACP server', () => {
       }
       return {
         sessionManager: { sessionId: id },
+        addHook: vi.fn(),
         cancel: vi.fn(),
-        shutdown: Agent.prototype.shutdown,
+        shutdown: fakeShutdown,
         initialize,
         messages: [],
       } as unknown as Agent
@@ -632,8 +594,9 @@ describe('ACP server', () => {
       const buildAgent = vi.fn(async () => {
         if (stage === 'construction') await wait()
         return {
+          addHook: vi.fn(),
           cancel,
-          shutdown: Agent.prototype.shutdown,
+          shutdown: fakeShutdown,
           initialize,
           messages: [],
           memoryManager: { flush },
@@ -687,10 +650,11 @@ describe('ACP server', () => {
     const fakeAgentValue = {
       addHook: vi.fn(),
       cancel,
-      shutdown: Agent.prototype.shutdown,
+      shutdown: fakeShutdown,
       initialize: vi.fn(async () => undefined),
       messages: [],
       appState: { get: () => [] },
+      takeSnapshot: () => ({ data: {} }),
       model: new BedrockModel({ modelId: 'test' }),
       memoryManager: { flush },
       async *stream() {
@@ -755,7 +719,9 @@ describe('ACP server', () => {
       errorOutput += chunk
     })
 
-    const [code, signal] = (await once(child, 'close')) as [number | null, NodeJS.Signals | null]
+    const closed = once(child, 'close') as Promise<[number | null, NodeJS.Signals | null]>
+    const limit = setTimeout(() => child.kill('SIGKILL'), 4_000)
+    const [code, signal] = await closed.finally(() => clearTimeout(limit))
 
     expect({ code, signal, errorOutput }).toMatchObject({ code: 0, signal: null, errorOutput: '' })
     expect(output).toContain('__DISPOSED__')

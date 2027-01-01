@@ -2,17 +2,17 @@ import { resolve } from 'node:path'
 import { containsPath } from '../../paths.js'
 import { type HarnessAgentConfig } from '@strands-agents/harness'
 
-import { configurationFromStore, createBuiltinToolsRuntime, type RequestSetup } from '../../agent/configuration.js'
+import { createBuiltinToolsRuntime, type RequestSetup } from '../../agent/configuration.js'
 import { configurationSource } from '../../config/source.js'
 import { agentPrivatePaths, exportAgentProject, exportSourceProject } from '../../project/export.js'
 import { type ChatConfigurationSource, type ChatConversation, type ChatConversations } from '../../agent/types.js'
-import { type ChatSettings } from '../../config/settings.js'
+import { appearanceUnavailable, type ChatSettings } from '../../config/settings.js'
 import { ChatController, type ChatControllerOptions } from './controller.js'
-import type { ChatRuntimeInfo, FailedTurnRecord } from './types.js'
+import type { ChatContextWindowControl, ChatRuntimeInfo, FailedTurnRecord } from './types.js'
 import { isUnresolvedBackgroundTask } from './state.js'
 import { ConversationManager, type InitialConversations } from './conversations.js'
 import type { ConversationManagerOptions } from './conversations.js'
-import { CliConfigStore } from '../../config/store.js'
+import { CliConfigStore, type ProviderEnvironment } from '../../config/store.js'
 import { AgentMessaging } from '../../agent/messaging.js'
 import { AgentModelRuntime } from '../../model/runtime.js'
 import { discoverAwsConfiguration } from '../../model/aws-config.js'
@@ -20,6 +20,7 @@ import {
   sessionSettings,
   DEFAULT_SESSION_DIR,
   FileSessionRuntime,
+  lastUsedSession,
   SessionRootCatalog,
   type SessionTarget,
 } from '../../session/sessions.js'
@@ -31,6 +32,7 @@ import { PythonVoiceSession } from '../../agent/voice.js'
 import { importAgentProject, type ImportedAgentProject } from '../../project/import.js'
 import { PythonBackend, type PythonOptions } from '../../project/python.js'
 import { TypescriptBackend, type TypescriptInit } from '../../project/typescript-backend.js'
+import type { ProjectWatch } from '../../project/watch.js'
 import type { AgentExtensionHost } from '../../agent/extension.js'
 import type { profileBaseCliChat } from '../../dev/base-cli.js'
 import type { EvalsAgentFacts } from '../../dev/evals/host.js'
@@ -134,7 +136,7 @@ const loadDevChat = async (
       }
     },
     manager: {
-      reloadProjectFiles: (conversationId, paths): void =>
+      reloadProject: (conversationId, paths): void =>
         requestSetup({ agentProject: project.entrypoint, conversationId, reloadedFiles: paths }),
       ...(baseCli
         ? {
@@ -169,7 +171,8 @@ export async function createTypescriptChat(
   signal: AbortSignal,
   requestSetup: RequestSetup,
   conversations?: ChatConversations,
-  conversationId = conversations?.activeId
+  conversationId = conversations?.activeId,
+  projectWatch?: ProjectWatch
 ): Promise<ConversationManager> {
   const project = importAgentProject(path)
   let devAgent = (): EvalsAgentFacts => ({})
@@ -226,6 +229,7 @@ export async function createTypescriptChat(
         settings: { ...config.snapshot().settings, ...settings },
         initialMessages: messages,
         ...(conversation ? { initialTurns: conversation.completedTurns } : {}),
+        ...(conversation?.peerMessages ? { initialPeerMessages: conversation.peerMessages } : {}),
         ...failedTurns,
         ...(conversation?.configurationBaseline
           ? { initialConfigurationBaseline: conversation.configurationBaseline }
@@ -240,7 +244,7 @@ export async function createTypescriptChat(
         },
         requestSetup,
         ...dev?.controller(() => backend.info?.() ?? {}, backend.state.turnedOffState),
-        awsProfile: awsProfileSelection(config, requestSetup, peerEndpointId, project.entrypoint),
+        ...providerAccess(config, requestSetup, () => ({ agentProject: project.entrypoint }), peerEndpointId),
         project,
         exportAgentProject: (language, destination, output): Promise<string | undefined> =>
           exportSourceProject(
@@ -262,6 +266,7 @@ export async function createTypescriptChat(
         useExportedProject: (agentProject): void => requestSetup({ agentProject, conversationId: peerEndpointId }),
         peerEndpointId,
       })
+      backend.onAppearance = (input): Promise<string> => controller.changeAppearance(input)
       const stopController = controller.subscribe(() => {
         if (controller.busy) return
         const snapshot = controller.getSnapshot()
@@ -291,7 +296,7 @@ export async function createTypescriptChat(
         id: peerEndpointId,
         name: peerEndpointId,
         status: () => (controller.busy ? 'working' : 'idle'),
-        enqueue: (message) => controller.enqueuePeerMessage(message),
+        enqueue: (message) => controller.enqueuePeerMessage(message, true),
       })
       return controller
     } catch (error) {
@@ -380,6 +385,7 @@ export async function createTypescriptChat(
                 ...nestedWorkspace(project, devWorkspace),
               ].map((path) => resolve(backend.cwd, path))
             }),
+        ...(projectWatch ? { projectWatch } : {}),
         reloadProject: (conversationId): void => requestSetup({ agentProject: project.entrypoint, conversationId }),
         ...dev?.manager,
       }
@@ -398,7 +404,8 @@ export async function createPythonChat(
   signal: AbortSignal,
   requestSetup: RequestSetup,
   conversations?: ChatConversations,
-  conversationId = conversations?.activeId
+  conversationId = conversations?.activeId,
+  projectWatch?: ProjectWatch
 ): Promise<ConversationManager> {
   const project = importAgentProject(path)
   let devAgent = (): EvalsAgentFacts => ({})
@@ -417,7 +424,7 @@ export async function createPythonChat(
     })
     const { name: sessionName, agentName } = await restoreSessionNames(sessions, conversation)
     const failedTurns = await devFailedTurnsOption(dev, backend)
-    return new ChatController(backend, {
+    const controller: ChatController = new ChatController(backend, {
       runtime: {
         cwd: backend.cwd,
         version: HARNESS_VERSION,
@@ -439,7 +446,7 @@ export async function createPythonChat(
       setSettings: (settings) => (baseCli ? baseCli.saveSettings(config, settings) : config.setSettings(settings)),
       requestSetup,
       ...dev?.controller(() => backend.info?.() ?? {}, backend.turnedOffState),
-      awsProfile: awsProfileSelection(config, requestSetup, undefined, project.entrypoint),
+      ...providerAccess(config, requestSetup, () => ({ agentProject: project.entrypoint })),
       project,
       exportAgentProject: (language, destination, output): Promise<string | undefined> => {
         const privatePaths = backend.privatePaths
@@ -454,6 +461,13 @@ export async function createPythonChat(
       },
       configurationSource: () => configurationSource(config.snapshot().profile, project),
     })
+    backend.onAppearance = (input): Promise<string> => controller.changeAppearance(input)
+    for (const text of backend.missingServers) controller.notify('error', text)
+    controller.subscribe(() => {
+      const change = controller.busy ? undefined : backend.takeReloadRequest()
+      if (change) requestSetup(change)
+    })
+    return controller
   }
   const openController = async (
     initialOptions: PythonOptions,
@@ -530,6 +544,7 @@ export async function createPythonChat(
         project,
         projectPrivatePaths:
           privatePaths === null ? null : [...privatePaths, ...nestedWorkspace(project, devWorkspace)],
+        ...(projectWatch ? { projectWatch } : {}),
         reloadProject: (conversationId): void => requestSetup({ agentProject: project.entrypoint, conversationId }),
         ...dev?.manager,
       }
@@ -545,6 +560,9 @@ interface CreateInteractiveChatOptions extends Omit<
   'config' | 'agentMessaging' | 'peerMessageRouter' | 'configurationEnabled' | 'allowRebuild' | 'onModelChange'
 > {
   persistModelChanges?: boolean
+  persistContextWindowLimit?: boolean
+  /** Opens the conversation of the workspace that was used last. */
+  continueSession?: boolean
   configPath?: string
   config?: CliConfigStore
   requestSetup?: RequestSetup
@@ -573,12 +591,24 @@ export async function createInteractiveChat(
     config,
     agentMessaging,
     configurationEnabled: options.requestSetup !== undefined,
+    ultrafast: {
+      enabled: config.snapshot().settings.ultrafast === true,
+      save: async (ultrafast): Promise<void> => {
+        if (options.persistModelChanges !== false) await config.setSettings({ ultrafast })
+      },
+    },
     onModelChange: async (change): Promise<void> => {
       if (options.persistModelChanges !== false) await config.setProfileModel(change.model, change.effort)
     },
   })
   const controllerContexts = new WeakMap<ChatController, { workspace: string; sessionDirectory: string }>()
   const runtimes = new Set<AgentModelRuntime>()
+  const controllers = new Set<ChatController>()
+  const saveContextWindowLimit = async (limit: number | null): Promise<void> => {
+    owner.setContextWindowLimit(limit)
+    for (const controller of controllers) controller.refreshContextWindow()
+    if (options.persistContextWindowLimit !== false) await config.setProfileContextWindowLimit(limit)
+  }
   let nextPeerEndpoint = 1
   for (const entry of conversations?.entries ?? []) {
     nextPeerEndpoint = Math.max(nextPeerEndpoint, Number(entry.id.slice('agent-'.length)) + 1)
@@ -593,6 +623,7 @@ export async function createInteractiveChat(
     const sessionDirectory = resolve(request.sessionDirectory)
     const configSnapshot = config.snapshot()
     let resetConfigurationPreview: (() => void) | undefined
+    let changeAppearance = appearanceUnavailable
     let stopConfigurationWatch: (() => void) | undefined
     const {
       runtime,
@@ -607,6 +638,7 @@ export async function createInteractiveChat(
         ...request,
         peerEndpointId,
         onConfigurationDiscard: (): void => resetConfigurationPreview?.(),
+        changeAppearance: (input): Promise<string> => changeAppearance(input),
         onDispose: (): void => stopConfigurationWatch?.(),
       },
       conversation
@@ -628,11 +660,23 @@ export async function createInteractiveChat(
         streamPresentation: DEFAULT_STREAM_PRESENTATION,
         initialMessages: runtime.agent.messages,
         ...(conversation ? { initialTurns: conversation.completedTurns } : {}),
+        ...(conversation?.peerMessages ? { initialPeerMessages: conversation.peerMessages } : {}),
         ...(conversation?.configurationBaseline
           ? { initialConfigurationBaseline: conversation.configurationBaseline }
           : {}),
         setSettings: (settings): Promise<void> => config.setSettings(settings),
-        ...(options.project ? { project: options.project } : {}),
+        ...(options.project
+          ? { project: options.project }
+          : {
+              contextWindow: {
+                read: (): ReturnType<ChatContextWindowControl['read']> =>
+                  runtime.contextWindowSetting() ?? {
+                    unavailable:
+                      currentProfile().contextManager === false ? 'Context strategy is off' : 'Set by the custom model',
+                  },
+                save: saveContextWindowLimit,
+              },
+            }),
         exportAgentProject: (language, destination, output): Promise<string | undefined> => {
           if (options.project) {
             const privatePaths = agentPrivatePaths(runtime.agent)
@@ -673,12 +717,11 @@ export async function createInteractiveChat(
         ...(options.requestSetup
           ? {
               requestSetup: options.requestSetup,
-              awsProfile: awsProfileSelection(
+              ...providerAccess(
                 config,
                 options.requestSetup,
-                peerEndpointId,
-                options.project?.entrypoint,
-                options.project ? undefined : currentProfile
+                () => (options.project ? { agentProject: options.project.entrypoint } : { profile: currentProfile() }),
+                peerEndpointId
               ),
               useExportedProject: (path: string): void =>
                 options.requestSetup?.({ agentProject: path, conversationId: peerEndpointId }),
@@ -692,6 +735,7 @@ export async function createInteractiveChat(
         peerEndpointId,
       })
       resetConfigurationPreview = (): void => controller.refreshConfiguration(true)
+      changeAppearance = (input): Promise<string> => controller.changeAppearance(input)
       if (configuration) {
         stopConfigurationWatch = controller.subscribe(() => {
           if (controller.busy) return
@@ -720,10 +764,11 @@ export async function createInteractiveChat(
         id: peerEndpointId,
         name: peerEndpointId,
         status: () => (controller.backend.streamPeer === undefined ? undefined : controller.busy ? 'working' : 'idle'),
-        enqueue: (message): boolean => controller.enqueuePeerMessage(message),
+        enqueue: (message): boolean => controller.enqueuePeerMessage(message, true),
       })
       controllerContexts.set(controller, { workspace, sessionDirectory })
       runtimes.add(runtime)
+      controllers.add(controller)
       return controller
     } catch (error) {
       await backend.dispose()
@@ -768,10 +813,14 @@ export async function createInteractiveChat(
         })
       }
     } else {
+      const continued = options.continueSession
+        ? await lastUsedSession(initialSessionDirectory, initialWorkspace)
+        : undefined
+      const sessionId = continued ?? configuredSessionId
       const primary = await createController({
         workspace: initialWorkspace,
         sessionDirectory: initialSessionDirectory,
-        ...(configuredSessionId ? { sessionId: configuredSessionId } : {}),
+        ...(sessionId ? { sessionId } : {}),
         ...(configuredSessionManager !== undefined ? { sessionManager: configuredSessionManager } : {}),
       })
       entries.push({
@@ -840,17 +889,31 @@ export async function createInteractiveChat(
   }
 }
 
-function awsProfileSelection(
+function providerAccess(
   config: CliConfigStore,
   requestSetup: RequestSetup,
-  conversationId?: string,
-  agentProject?: string,
-  currentProfile?: () => HarnessAgentConfig
-): NonNullable<ChatControllerOptions['awsProfile']> {
-  return {
+  /** What runs now, because the chat reloads it with the new values. */
+  agent: () => { profile: HarnessAgentConfig } | { agentProject: string },
+  conversationId?: string
+): Required<Pick<ChatControllerOptions, 'awsProfile' | 'credentials'>> {
+  const reload = (providerEnvironment: ProviderEnvironment, awsProfileChosen = false): void =>
+    requestSetup({ ...agent(), providerEnvironment, awsProfileChosen, ...(conversationId ? { conversationId } : {}) })
+  const credentials = {
+    awsFromShell: (): boolean => {
+      const { AWS_ACCESS_KEY_ID, AWS_BEARER_TOKEN_BEDROCK } = config.providerEnvironment()
+      return AWS_ACCESS_KEY_ID?.source === 'process' || AWS_BEARER_TOKEN_BEDROCK?.source === 'process'
+    },
+    reloadChanged: (): boolean => {
+      const changed = config.environmentChanged()
+      if (changed) reload(config.configuredProviderEnvironment())
+      return changed
+    },
+  }
+  const awsProfile: ReturnType<typeof providerAccess>['awsProfile'] = {
     get: (): ReturnType<NonNullable<ChatControllerOptions['awsProfile']>['get']> => {
       const environment = config.providerEnvironment()
-      const value = config.configuredProviderEnvironment().AWS_PROFILE ?? ''
+      const keysInUse = config.keepsAccessKeys() && environment.AWS_ACCESS_KEY_ID !== undefined
+      const value = keysInUse ? '' : (config.configuredProviderEnvironment().AWS_PROFILE ?? '')
       const aws = discoverAwsConfiguration({
         AWS_CONFIG_FILE: environment.AWS_CONFIG_FILE?.value,
         AWS_SHARED_CREDENTIALS_FILE: environment.AWS_SHARED_CREDENTIALS_FILE?.value,
@@ -869,15 +932,11 @@ function awsProfileSelection(
       }
     },
     select: (profile): void => {
-      const configuration = configurationFromStore(config)
-      if (profile) configuration.providerEnvironment.AWS_PROFILE = profile
-      else delete configuration.providerEnvironment.AWS_PROFILE
-      requestSetup({
-        configuration,
-        ...(currentProfile ? { profile: currentProfile() } : {}),
-        ...(conversationId ? { conversationId } : {}),
-        ...(agentProject ? { agentProject } : {}),
-      })
+      const providerEnvironment = config.configuredProviderEnvironment()
+      if (profile) providerEnvironment.AWS_PROFILE = profile
+      else delete providerEnvironment.AWS_PROFILE
+      reload(providerEnvironment, true)
     },
   }
+  return { awsProfile, credentials }
 }

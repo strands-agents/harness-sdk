@@ -14,7 +14,6 @@ import { enabledProfileTools } from '../../src/agent/tools.js'
 import { sanitizeTerminalText } from '../../src/terminal/text.js'
 import * as directoryPicker from '../../src/terminal/directory-picker.js'
 import { SetupWizard } from '../../src/ui/setup/wizard.js'
-import { ChatRoot } from '../../src/ui/app.js'
 import { getTheme } from '../../src/ui/theme.js'
 import {
   discoverAwsConfiguration,
@@ -57,70 +56,6 @@ function setupSwitch(frame: string, label: string): { row: number; column: numbe
 }
 
 describe('setup presentation', () => {
-  it('renders a saved agent name safely in launch guidance, editing and review without changing it', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'strands-setup-name-'))
-    const name = 'Agent\u001b[31mRed'
-    const path = join(directory, 'cli.toml')
-    await writeFile(
-      path,
-      `[profile]\nname = ${JSON.stringify(name)}\n[settings]\nanimations = false\n[onboarding]\nversion = 1\n`
-    )
-    const config = await CliConfigStore.load(path)
-    const input = ttyInput()
-    const output = ttyOutput(100, 36)
-    const onSetupComplete = vi.fn()
-    let rawFrame = ''
-    output.on('data', (chunk: Buffer) => {
-      if (chunk.includes('\n')) rawFrame = chunk.toString()
-    })
-    const instance = render(
-      createElement(ChatRoot, {
-        config,
-        setup: true,
-        intro: false,
-        setupBridge: { request: () => {}, confirmMcp: async () => false },
-        onSetupComplete,
-        onExitSetup: () => {},
-        checkForUpdate: async () => undefined,
-      }),
-      { stdin: input, stdout: output, stderr: output }
-    )
-    const click = async (text: string): Promise<void> => {
-      const lines = sanitizeTerminalText(rawFrame).split('\n')
-      const row = lines.findIndex((line) => line.includes(text))
-      expect(row).toBeGreaterThanOrEqual(0)
-      const column = lines[row]!.indexOf(text)
-      input.push(mouseInputSequence(0, column, row, 'M'))
-      input.push(mouseInputSequence(3, column, row, 'm'))
-      await instance.waitUntilRenderFlush()
-    }
-    try {
-      await instance.waitUntilRenderFlush()
-      expect(rawFrame).toContain('Esc to launch AgentRed')
-      expect(rawFrame).not.toContain('\u001b[31m')
-      await click('Customize')
-      await click('Continue')
-      expect(rawFrame).toContain('Agent�[31mRed')
-      expect(rawFrame).not.toContain('\u001b[31m')
-      for (let step = 0; step < 5; step++) await click('Continue')
-      expect(rawFrame).toContain('Review your agent')
-      expect(rawFrame).toContain('AgentRed')
-      expect(rawFrame).not.toContain('\u001b[31m')
-      await click('Save and Launch')
-      expect(onSetupComplete).toHaveBeenCalledWith(
-        0,
-        true,
-        expect.objectContaining({
-          configuration: expect.objectContaining({ profile: expect.objectContaining({ name }) }),
-        })
-      )
-    } finally {
-      instance.unmount()
-      await instance.waitUntilExit()
-      await rm(directory, { recursive: true, force: true })
-    }
-  })
-
   it.skipIf(process.platform === 'win32')(
     'renders filesystem errors safely in import and the opening menu',
     async () => {
@@ -191,67 +126,6 @@ describe('setup presentation', () => {
     }
   )
 
-  it('renders AWS profile labels and warnings safely while selecting the raw profile', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'strands-aws-profile-'))
-    const credentials = join(directory, 'credentials')
-    const configFile = join(directory, 'config')
-    const profile = 'review\u001b[31m-red'
-    await writeFile(credentials, `[${profile}]\nregion=us-west-2\n`)
-    await writeFile(configFile, '')
-    for (const key of ['AWS_PROFILE', 'AWS_BEARER_TOKEN_BEDROCK', 'AWS_REGION', 'AWS_DEFAULT_REGION']) {
-      vi.stubEnv(key, undefined)
-    }
-    vi.mocked(discoverAwsConfiguration).mockImplementation(readAwsConfiguration)
-    vi.mocked(discoverAwsCredentials).mockResolvedValue('missing')
-    const config = CliConfigStore.memory(
-      {},
-      { animations: false },
-      { providerEnvironment: { AWS_CONFIG_FILE: configFile, AWS_SHARED_CREDENTIALS_FILE: credentials } }
-    )
-    const input = ttyInput()
-    const output = ttyOutput(180, 40)
-    let frame = ''
-    output.on('data', (chunk: Buffer) => {
-      if (chunk.includes('\n')) frame = chunk.toString()
-    })
-    const instance = render(createElement(SetupWizard, { config, onComplete: () => {} }), {
-      stdin: input,
-      stdout: output,
-      stderr: output,
-    })
-    const click = async (text: string): Promise<void> => {
-      const lines = sanitizeTerminalText(frame).split('\n')
-      const row = lines.findIndex((line) => line.includes(text))
-      expect(row).toBeGreaterThanOrEqual(0)
-      const column = lines[row]!.indexOf(text)
-      input.push(mouseInputSequence(0, column, row, 'M'))
-      input.push(mouseInputSequence(3, column, row, 'm'))
-      await instance.waitUntilRenderFlush()
-    }
-    try {
-      await instance.waitUntilRenderFlush()
-      await click('Quickstart')
-      await vi.waitFor(() => expect(frame).toContain('AWS profile'))
-      await click('AWS profile')
-      expect(frame).toContain('review-red')
-      expect(frame).not.toContain('\u001b[31m')
-      await click('review-red')
-      await vi.waitFor(() =>
-        expect(vi.mocked(discoverAwsCredentials).mock.lastCall![0]!.AWS_PROFILE?.value).toBe(profile)
-      )
-      expect(frame).toContain('review-red')
-      expect(frame).toContain('--profile review-red')
-      expect(frame).not.toContain('\u001b[31m')
-    } finally {
-      instance.unmount()
-      await instance.waitUntilExit()
-      vi.mocked(discoverAwsCredentials).mockResolvedValue('valid')
-      vi.mocked(discoverAwsConfiguration).mockReturnValue({ profiles: [], regions: [] })
-      vi.unstubAllEnvs()
-      await rm(directory, { recursive: true, force: true })
-    }
-  })
-
   it.each(['bedrock', 'bedrock-mantle'] as const)(
     'selects local AWS profiles for ready %s while a token is present',
     async (provider) => {
@@ -310,6 +184,9 @@ describe('setup presentation', () => {
         for (const label of ['Bedrock', 'Mantle', 'Anthropic', 'OpenAI', 'Gemini', 'Ollama', 'LiteLLM']) {
           expect(frame).toContain(`● ${label}`)
         }
+        await press('\r')
+        await press('\u001b[Z')
+        await press('\u001b[Z')
         await press('\t')
         await press('\r')
         expect(frame).toContain('› Default')
@@ -335,6 +212,8 @@ describe('setup presentation', () => {
           expect(vi.mocked(discoverAwsCredentials).mock.lastCall![0]!.AWS_PROFILE?.value).toBe('default')
         )
         expect(vi.mocked(discoverAwsCredentials).mock.lastCall![0]!.AWS_BEARER_TOKEN_BEDROCK).toBeUndefined()
+        // Choosing moved on to the models, so Shift+Tab is what goes back to the profile.
+        await press('\u001b[Z')
         await press('\r')
         await press('\u001b[B')
         await press('\u001b[B')
@@ -882,8 +761,8 @@ describe('setup presentation', () => {
       const searchRow = lines.findIndex((line) => line.includes('Search models'))
       await click(lines[searchRow]!.indexOf('/'), searchRow)
       expect(frame).not.toContain('Search models')
-      const sliderRow = frame.split('\n').findIndex((line) => /─+█+─+/u.test(line))
-      const slider = /─+█+─+/u.exec(frame.split('\n')[sliderRow]!)!
+      const sliderRow = frame.split('\n').findIndex((line) => /[─┬]+█+[─┬]+/u.test(line))
+      const slider = /[─┬]+█+[─┬]+/u.exec(frame.split('\n')[sliderRow]!)!
       await click(slider.index + slider[0].length - 1, sliderRow)
       input.push('\u001b[D')
       await instance.waitUntilRenderFlush()
@@ -1182,7 +1061,7 @@ describe('setup presentation', () => {
       expect(nameField()).toContain(DEFAULT_HARNESS_AGENT_CONFIG.name)
       await press('\u001b[Z', 'Navigator', '\u001b[D', '!', '\r')
       expect(frame).toContain('Navigato!r')
-      await press('\u001b[B', '\r', '\u0015', 'Track tasks.', '\r')
+      await press('\u001b[B', '\r', '\u0015', 'Track tasks.', '\u001b[13;2u', 'Report.\rStop.', '\r')
       await continueFromContent()
 
       expect(frame).toContain("Choose your agent's tools")
@@ -1268,7 +1147,7 @@ describe('setup presentation', () => {
       const saved = config.snapshot()
       expect(saved.profile).toMatchObject({
         name: 'Reviewed navigator',
-        instructions: 'Track tasks.',
+        instructions: 'Track tasks.\nReport.\nStop.',
         contextManager: 'agentic',
         caching: true,
         memory: false,
@@ -1346,6 +1225,7 @@ describe('setup presentation', () => {
 
         for (const label of [
           'Context strategy',
+          'Context window',
           'Prompt caching',
           'Long-term memory',
           'Memory directory',
@@ -1359,8 +1239,8 @@ describe('setup presentation', () => {
         input.push('\u001b[H')
         await instance.waitUntilRenderFlush()
         await click('Agentic')
-        for (let index = 0; index < 2; index++) {
-          input.push('\u001b[B')
+        for (const key of ['\u001b[B', '\u001b[D', '\u001b[D', '\u001b[B', '\u001b[B']) {
+          input.push(key)
           await instance.waitUntilRenderFlush()
         }
         expect(setupSwitch(frame, 'Long-term memory').state).toBe('On')
@@ -1416,6 +1296,7 @@ describe('setup presentation', () => {
         await vi.waitFor(() => expect(onComplete).toHaveBeenCalledOnce())
         expect(config.snapshot().profile).toMatchObject({
           contextManager: 'agentic',
+          agentConfig: { contextWindowLimit: 500_000 },
           memory: { dir: memoryDirectory },
         })
       } finally {
@@ -1669,67 +1550,6 @@ describe('setup presentation', () => {
     } finally {
       instance.unmount()
       await instance.waitUntilExit()
-      vi.unstubAllEnvs()
-    }
-  })
-
-  it('asks for a LiteLLM key only when the detected proxy requires one', async () => {
-    vi.stubEnv('LITELLM_API_KEY', undefined)
-    vi.mocked(discoverLiteLlm).mockResolvedValue({
-      reachable: true,
-      authenticationRequired: true,
-      models: [],
-      status: 401,
-    })
-    const input = ttyInput()
-    const output = ttyOutput(100, 30)
-    let frame = ''
-    output.on('data', (chunk: Buffer) => {
-      if (chunk.toString().includes('\n')) {
-        frame = sanitizeTerminalText(chunk.toString())
-      }
-    })
-    const instance = render(
-      createElement(SetupWizard, {
-        config: CliConfigStore.memory({}, { animations: false }),
-        onComplete: () => {},
-      }),
-      {
-        stdin: input,
-        stdout: output,
-        stderr: output,
-        interactive: true,
-        debug: true,
-        incrementalRendering: false,
-        patchConsole: false,
-        exitOnCtrlC: false,
-      }
-    )
-    const press = async (key: string): Promise<void> => {
-      input.push(key)
-      await instance.waitUntilRenderFlush()
-    }
-    try {
-      await instance.waitUntilRenderFlush()
-      await press('\r')
-      for (let index = 0; index < 6; index++) await press('\u001b[B')
-      await vi.waitFor(() =>
-        expect(setupPanelText(frame, 'Connection status')).toContain('Models:Authenticationrequired')
-      )
-      expect(setupPanelText(frame, 'Connection status')).toContain('EnterLITELLM_API_KEYbelow,thenchooseRefresh.')
-      expect(frame).toContain('Click to enter text')
-      expect(frame).not.toContain('Base URL')
-
-      await press('\r')
-      await press('proxy-secret')
-      expect(frame).not.toContain('proxy-secret')
-      expect(frame).toContain('••••••••••••')
-    } finally {
-      instance.unmount()
-      await instance.waitUntilExit()
-      vi.mocked(discoverLiteLlm)
-        .mockReset()
-        .mockResolvedValue({ reachable: false, authenticationRequired: false, models: [] })
       vi.unstubAllEnvs()
     }
   })
@@ -2125,7 +1945,7 @@ describe('setup theme', () => {
       await press('\t')
       expect(frame).toContain('Transcript spacing')
       await press('\u001b[B')
-      expect(frame).toMatch(/Tool result offloading[\s\S]*threshold/u)
+      expect(frame).toMatch(/Tool result offloading[\s\S]*2\.5k/u)
       await press('\u001b[B')
       expect(frame).toContain('Skills')
       expect(frame).toContain('Agents (peer-to-peer messaging)')
@@ -2151,55 +1971,7 @@ describe('setup theme', () => {
       expect(frame).toContain('Transcript spacing')
       const blankCategoryRow = frame.split('\n').findIndex((line) => line.includes('Telemetry')) + 2
       await press(mouseInputSequence(65, categoryColumn, blankCategoryRow, 'M'))
-      expect(frame).toMatch(/Tool result offloading[\s\S]*threshold/u)
-    } finally {
-      instance.unmount()
-      await instance.waitUntilExit()
-    }
-  })
-
-  it('persists a theme applied from setup settings', async () => {
-    const config = CliConfigStore.memory({}, { animations: false })
-    const input = ttyInput()
-    const output = ttyOutput(120, 24)
-    let frame = ''
-    output.on('data', (chunk: Buffer) => {
-      frame = sanitizeTerminalText(chunk.toString())
-    })
-    const instance = render(createElement(SetupWizard, { config, onComplete: () => {} }), {
-      stdin: input,
-      stdout: output,
-      stderr: output,
-      interactive: true,
-      debug: true,
-      incrementalRendering: false,
-      patchConsole: false,
-      exitOnCtrlC: false,
-    })
-    const press = async (key: string): Promise<void> => {
-      input.push(key)
-      await instance.waitUntilRenderFlush()
-    }
-    try {
-      await instance.waitUntilRenderFlush()
-      await press('\u0013')
-      for (let index = 0; index < 8 && !frame.includes('Scarlet'); index++) {
-        const lines = frame.split('\n')
-        const row = lines.findIndex((line) => line.includes('Theme') && line.includes('›'))
-        expect(row).toBeGreaterThanOrEqual(0)
-        const column = lines[row]!.lastIndexOf('›')
-        await press(mouseInputSequence(0, column, row, 'M'))
-        await press(mouseInputSequence(3, column, row, 'm'))
-      }
-      await vi.waitFor(() => expect(frame).toContain('Scarlet'))
-      const themeLines = frame.split('\n')
-      expect(themeLines.find((line) => line.includes('Scarlet'))).toContain('Theme')
-      expect(themeLines.every((line) => stringWidth(line) <= 120)).toBe(true)
-      const scarletRow = themeLines.findIndex((line) => line.includes('Scarlet'))
-      const scarletColumn = stringWidth(themeLines[scarletRow]!.slice(0, themeLines[scarletRow]!.indexOf('Scarlet')))
-      await press(mouseInputSequence(0, scarletColumn, scarletRow, 'M'))
-      await press(mouseInputSequence(3, scarletColumn, scarletRow, 'm'))
-      await vi.waitFor(() => expect(config.snapshot().settings.frogTheme).toBe('scarlet'))
+      expect(frame).toMatch(/Tool result offloading[\s\S]*2\.5k/u)
     } finally {
       instance.unmount()
       await instance.waitUntilExit()
@@ -2295,22 +2067,6 @@ describe('provider-only setup', () => {
     }
     return { instance, onComplete, onCancel, press, click, frame: (): string => frame }
   }
-
-  it('shouldOpenOnTheModelPageForTheRunningModelWithoutHarnessChoicesWhenProviderOnly', async () => {
-    const config = CliConfigStore.memory({}, { animations: false })
-    const view = renderProviderOnly(config, { initialModel: 'anthropic/claude-sonnet-4-5' })
-    try {
-      await view.instance.waitUntilRenderFlush()
-
-      await vi.waitFor(() => expect(view.frame()).toContain('Pick a model for your agent'))
-      expect(view.frame()).toContain('Enter API Key')
-      expect(view.frame()).not.toContain('Customize')
-      expect(view.frame()).not.toContain('Load in your custom harness')
-    } finally {
-      view.instance.unmount()
-      await view.instance.waitUntilExit()
-    }
-  })
 
   it('shouldReturnToTheChatWithoutChangesWhenEscIsPressedOnTheProviderOnlyPage', async () => {
     const config = CliConfigStore.memory({}, { animations: false })

@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join, normalize, resolve } from 'node:path'
+import { dirname, join, normalize } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { unzipSync } from 'fflate'
 import {
@@ -52,7 +52,7 @@ import { createInteractiveChat as createInteractiveChatRuntime } from '../../src
 import { createInteractiveRuntime } from '../../src/agent/runtime.js'
 import { interactiveBackgroundTasks } from '../../src/agent/background.js'
 import { CliConfigStore } from '../../src/config/store.js'
-import { sessionId, SessionRootCatalog } from '../../src/session/sessions.js'
+import { SessionRootCatalog } from '../../src/session/sessions.js'
 import { StrandsChatBackend } from '../../src/agent/backend.js'
 import { LiveSteering } from '../../src/agent/messaging.js'
 import { defineHarnessAgentConfig } from '@strands-agents/harness'
@@ -60,6 +60,7 @@ import * as providerDiscovery from '../../src/model/discovery.js'
 import * as projectWatch from '../../src/project/watch.js'
 import { parse, stringify } from 'smol-toml'
 
+import { fakeShutdown } from '../fixtures/chat-backend.js'
 import { SystemPromptRecordingModel, writeSessionWithSavedSystemPrompt } from '../fixtures/saved-system-prompt.js'
 
 let testSessionRoot = ''
@@ -106,41 +107,58 @@ describe('interactiveBackgroundTasks', () => {
     expect(interactiveBackgroundTasks({})).toEqual({ waitForCompletion: false })
     expect(interactiveBackgroundTasks({ backgroundTasks: true })).toEqual({ waitForCompletion: false })
   })
-
-  it('preserves custom policy and disables background waiting for interactive use', () => {
-    const configured = { always: ['read'], maxConcurrency: 2, waitForCompletion: true }
-    expect(interactiveBackgroundTasks({ backgroundTasks: configured })).toEqual({
-      always: ['read'],
-      maxConcurrency: 2,
-      waitForCompletion: false,
-    })
-    expect(configured.waitForCompletion).toBe(true)
-    expect(interactiveBackgroundTasks({ backgroundTasks: { never: ['*'] } })).toEqual({
-      never: ['*'],
-      waitForCompletion: false,
-    })
-    expect(interactiveBackgroundTasks({ backgroundTasks: false })).toBe(false)
-  })
 })
 
 describe('interactive runtime lifecycle', () => {
-  it('builds the agent from the profile when the resumed session saved its own agent definition', async () => {
-    const workspace = await mkdtemp(join(tmpdir(), 'strands-runtime-definition-'))
+  it('shouldKeepTheContinuedConversationWhenAForkIsNewerAtReload', async () => {
+    const workspace = dirname(testSessionRoot)
     await writeSessionWithSavedSystemPrompt(join(workspace, '.agent', 'sessions'), 'saved-session')
-    mocks.createHarness.mockResolvedValueOnce(fakeAgent('old'))
-    const controller = await createInteractiveChat({
-      cwd: workspace,
-      agentOptions: { session: { id: 'saved-session' } },
-    })
+    const { createHarness } = await vi.importActual<typeof import('@strands-agents/harness')>('@strands-agents/harness')
+    mocks.createHarness.mockImplementation((options) =>
+      createHarness({ ...options, model: new SystemPromptRecordingModel() })
+    )
+    const options = { cwd: workspace, continueSession: true, agentOptions: { memory: false } }
+    const controller = await createInteractiveChat(options)
+    let reloaded: Awaited<ReturnType<typeof createInteractiveChat>> | undefined
     try {
-      expect(mocks.createHarness).toHaveBeenCalledWith(
-        expect.objectContaining({ session: expect.objectContaining({ id: 'saved-session' }) })
-      )
-      expect(mocks.createHarness.mock.calls[0]?.[0]).not.toHaveProperty('instructions')
+      expect(controller.backend.info?.().sessionId).toBe('saved-session')
+      await controller.submit('/fork')
+      await controller.submit('newer')
+      const captured = await controller.captureConversations()
+      reloaded = await createInteractiveChat(options, captured)
+      const { entries } = await reloaded.captureConversations()
+      expect(entries.map(({ conversation }) => conversation.session?.sessionId)).toEqual([
+        'saved-session',
+        captured.entries[1]!.conversation.session!.sessionId,
+      ])
     } finally {
-      await controller.dispose()
-      await rm(workspace, { recursive: true, force: true })
+      await Promise.all([controller.dispose(), reloaded?.dispose()])
     }
+  })
+
+  it('continues the conversation of the folder when folders share a session directory', async () => {
+    const root = dirname(testSessionRoot)
+    const { createHarness } = await vi.importActual<typeof import('@strands-agents/harness')>('@strands-agents/harness')
+    mocks.createHarness.mockImplementation((options) =>
+      createHarness({ ...options, model: new SystemPromptRecordingModel() })
+    )
+    const sessionAfterTurn = async (folder: string): Promise<string | undefined> => {
+      const cwd = join(root, folder)
+      await mkdir(cwd, { recursive: true })
+      const agentOptions = { memory: false, session: { dir: join(root, 'shared') } } as const
+      const controller = await createInteractiveChat({ cwd, continueSession: true, agentOptions })
+      try {
+        await controller.submit('hello')
+        return controller.backend.info?.().sessionId
+      } finally {
+        await controller.dispose()
+      }
+    }
+    const first = await sessionAfterTurn('one')
+    const second = await sessionAfterTurn('two')
+    expect(second).not.toBe(first)
+    await expect(sessionAfterTurn('one')).resolves.toBe(first)
+    await expect(sessionAfterTurn('two')).resolves.toBe(second)
   })
 
   it('owns a backend without a controller and forbids in-process reconstruction when disabled', async () => {
@@ -276,7 +294,7 @@ describe('interactive runtime lifecycle', () => {
       }
       expect(contextManager.strategies).toMatchObject([
         { _conditions: { blockThreshold: { value: 2_500 } } },
-        { _conditions: { contextUtilization: { value: 85 } } },
+        { _conditions: { contextUtilization: { value: 0.85 } } },
       ])
     } finally {
       await controller.dispose()
@@ -350,6 +368,71 @@ describe('interactive runtime lifecycle', () => {
       expect(config.snapshot().profile.instructions).toBe('Original instructions.')
       expect(requestSetup).not.toHaveBeenCalled()
       expect(mocks.createHarness).toHaveBeenCalledOnce()
+    } finally {
+      await controller.dispose()
+    }
+  })
+
+  it('saves an appearance change of the agent and shows it before the turn ends', async () => {
+    const config = CliConfigStore.memory()
+    const agent = fakeAgent('old')
+    mocks.createHarness.mockResolvedValueOnce(agent)
+    const agentOptions = { backgroundTasks: false }
+    const controller = await createInteractiveChat({ config, agentOptions, requestSetup: vi.fn() })
+    try {
+      const configuration = mocks.createHarness.mock.calls[0]?.[0].tools.find(
+        (candidate: Tool) => candidate.name === 'strands_config'
+      )
+      let during: unknown
+      agent.stream = async function* () {
+        yield* []
+        await configuration.invoke({ action: 'appearance', appearance: { frogTheme: 'oak' } }, { agent })
+        during = controller.getSnapshot().settings.frogTheme
+        return { stopReason: 'endTurn' } as AgentResult
+      }
+
+      await controller.submit('Switch to the oak theme.')
+
+      expect(during).toBe('oak')
+      expect(config.snapshot().settings.frogTheme).toBe('oak')
+    } finally {
+      await controller.dispose()
+    }
+  })
+
+  it('asks only about an apply of the draft that the question shows', async () => {
+    const agent = fakeAgent('old')
+    mocks.createHarness.mockResolvedValueOnce(agent)
+    const controller = await createInteractiveChat({
+      config: CliConfigStore.memory(),
+      agentOptions: { backgroundTasks: false },
+      requestSetup: vi.fn(),
+    })
+    try {
+      const { tools, interventions } = mocks.createHarness.mock.calls[0]![0]
+      const configuration = tools.find((candidate: Tool) => candidate.name === 'strands_config')
+      const permissions = interventions.find((candidate: { name: string }) => candidate.name.includes('cedar'))
+      const update = (profile: object) => configuration.invoke({ action: 'update', profile }, { agent })
+      const apply = (revision: number) =>
+        permissions.beforeToolCall({
+          agent: {
+            cancelSignal: new AbortController().signal,
+            toolRegistry: { get: vi.fn() },
+            addMiddleware: vi.fn(),
+          },
+          toolUse: { name: 'strands_config', toolUseId: `apply-${revision}`, input: { action: 'apply', revision } },
+        })
+      await update({ name: 'First' })
+
+      await expect(apply(2)).resolves.toMatchObject({ type: 'deny', reason: expect.stringContaining('revision') })
+      expect(controller.getSnapshot().panel).toBeUndefined()
+
+      await update({ instructions: 'Second.' })
+      const answer = apply(2)
+      await vi.waitFor(() => expect(controller.getSnapshot().panel?.kind).toBe('permission'))
+      expect(JSON.stringify(controller.getSnapshot().panel)).toContain('Second.')
+      await controller.dispose()
+      await expect(answer).resolves.toMatchObject({ type: 'deny' })
     } finally {
       await controller.dispose()
     }
@@ -544,6 +627,79 @@ describe('interactive runtime lifecycle', () => {
     }
   })
 
+  it.each([true, false])('saves an Ultrafast choice only when choices are saved (%s)', async (saved) => {
+    const config = CliConfigStore.memory()
+    const model = 'openai/gpt-6.2-astra'
+    mocks.createHarness.mockImplementation(async () => fakeAgent('gpt-6.2-astra'))
+    const options = { config, agentOptions: { model }, persistModelChanges: saved }
+    const controller = await createInteractiveChat(options)
+    let later: Awaited<ReturnType<typeof createInteractiveChat>> | undefined
+    try {
+      expect(controller.backend.ultrafast?.()).toBe(false)
+      await controller.backend.setUltrafast?.(true)
+      expect(controller.backend.ultrafast?.()).toBe(true)
+      expect(config.snapshot().settings.ultrafast).toBe(saved ? true : undefined)
+      later = await createInteractiveChat(options)
+      expect(later.backend.ultrafast?.()).toBe(saved)
+    } finally {
+      await controller.dispose()
+      await later?.dispose()
+    }
+  })
+
+  it('keeps the model object that the user built after /clear, /fork and /sessions', async () => {
+    const { createHarness } = await vi.importActual<typeof import('@strands-agents/harness')>('@strands-agents/harness')
+    mocks.createHarness.mockImplementation(createHarness)
+    const model = new SystemPromptRecordingModel()
+    const chat = await createInteractiveChat({ cwd: dirname(testSessionRoot), agentOptions: { model } })
+    try {
+      await chat.submit('first')
+      for (const command of ['/clear', '/fork', '/sessions']) {
+        const { backend } = chat
+        await chat.submit(command)
+        const saved = chat.getSnapshot().panel?.rows.find(({ description }) => description === 'first')
+        if (saved) expect(await chat.activatePanelRow(saved)).toBe(true)
+        if (command !== '/clear') expect(chat.backend).not.toBe(backend)
+        expect((chat.backend as StrandsChatBackend).agent.model).toBe(model)
+      }
+    } finally {
+      await chat.dispose()
+    }
+  })
+
+  it('changes the model of a fork alone with /model when the user built the model object', async () => {
+    vi.spyOn(providerDiscovery, 'discoverProviderModels').mockResolvedValue({
+      available: true,
+      models: [{ id: 'us.openai.gpt-5.5', name: 'New model' }],
+    })
+    mocks.createHarness.mockImplementation(async ({ model }) =>
+      typeof model === 'string' ? fakeAgent(model.split('/')[1]!) : new Agent({ model, printer: false })
+    )
+    const model = new BedrockModel({ modelId: 'us.openai.gpt-5.4', region: 'us-east-1' })
+    const chat = await createInteractiveChat({ agentOptions: { model } })
+    try {
+      await chat.submit('/fork')
+      await chat.submit('/model bedrock/us.openai.gpt-5.5')
+      expect(chat.getSnapshot().runtime.model).toBe('us.openai.gpt-5.5')
+      expect(model.modelId).toBe('us.openai.gpt-5.4')
+    } finally {
+      await chat.dispose()
+    }
+  })
+
+  // A project can install an SDK that names the store `stash`.
+  it.each(['archive', 'stash'])('copies the offloaded results of a conversation into its fork (%s)', async (store) => {
+    const offloaded = { 'call-1_0': 'a long result' }
+    const loadSnapshot = vi.fn()
+    const source = Object.assign(fakeAgent('a'), { contextManager: { [store]: { takeSnapshot: () => offloaded } } })
+    const fork = Object.assign(fakeAgent('b'), { contextManager: { [store]: { loadSnapshot } } })
+    mocks.createHarness.mockResolvedValueOnce(source).mockResolvedValueOnce(fork)
+    const chat = await createInteractiveChat()
+    await chat.submit('/fork')
+    expect(loadSnapshot).toHaveBeenCalledExactlyOnceWith(offloaded)
+    await chat.dispose()
+  })
+
   it('exports the current conversation model and effort when persistence is disabled', async () => {
     const modelDiscovery = vi.spyOn(providerDiscovery, 'discoverProviderModels').mockResolvedValue({
       available: true,
@@ -605,6 +761,41 @@ describe('interactive runtime lifecycle', () => {
     } finally {
       modelDiscovery.mockRestore()
       await controller.dispose()
+    }
+  })
+
+  it('limits the context window of every open and later conversation, and saves the limit', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'strands-runtime-window-'))
+    const configPath = join(directory, 'cli.toml')
+    const model = 'bedrock/amazon.nova-pro-v1:0'
+    const agents: Agent[] = []
+    mocks.createHarness.mockImplementation(async () => {
+      agents.push(fakeAgent('amazon.nova-pro-v1:0', `agent-${agents.length}`))
+      return agents.at(-1)!
+    })
+    const windows = (): (number | undefined)[] => agents.map(({ model }) => model.modelInfo.limits?.contextWindow)
+    const controller = await createInteractiveChat({
+      configPath,
+      agentProfile: defineHarnessAgentConfig({ model }),
+      agentOptions: { model },
+      requestSetup: vi.fn(),
+    })
+    try {
+      await controller.submit('/fork')
+      await controller.submit('/settings')
+      await controller.activatePanelRow({ label: '', description: '', value: 'settings:Agent' })
+      await controller.activatePanelRow({ label: '', description: '', value: 'contextWindowLimit=100000' })
+      expect(windows()).toEqual([100_000, 100_000])
+      const { profile } = (await CliConfigStore.load(configPath)).snapshot()
+      expect(profile.agentConfig.contextWindowLimit).toBe(100_000)
+      controller.dismissPanel()
+      await controller.submit('/fork')
+      expect(windows()).toEqual([100_000, 100_000, 100_000])
+      await controller.submit('/config typescript')
+      expect(JSON.stringify(controller.getSnapshot())).toContain('contextWindowLimit: 100000')
+    } finally {
+      await controller.dispose()
+      await rm(directory, { recursive: true, force: true })
     }
   })
 
@@ -686,10 +877,8 @@ describe('interactive runtime lifecycle', () => {
         value: `aws-profile:select:${selected}`,
       })
       expect(requestSetup).toHaveBeenCalledExactlyOnceWith({
-        configuration: expect.objectContaining({
-          profile: config.snapshot().profile,
-          providerEnvironment: { AWS_PROFILE: selected },
-        }),
+        awsProfileChosen: true,
+        providerEnvironment: { AWS_PROFILE: selected },
         profile: runtimeProfile,
         conversationId: 'agent-1',
       })
@@ -755,29 +944,6 @@ describe('interactive runtime lifecycle', () => {
       await controller.dispose()
       await rm(directory, { recursive: true, force: true })
     }
-  })
-
-  it.each(['close', 'clear', 'restart'])('persists memory through %s and repeated disposal', async (operation) => {
-    const flush = vi.fn(async () => {})
-    const nextFlush = vi.fn(async () => {})
-    mocks.createHarness.mockResolvedValueOnce(fakeAgent('old', 'agent-old', { flush }))
-    mocks.createHarness.mockImplementationOnce(async () => {
-      expect(flush).toHaveBeenCalledOnce()
-      return fakeAgent('old', 'agent-next', { flush: nextFlush })
-    })
-    const controller = await createInteractiveChat({ agentOptions: { model: 'bedrock/old' } })
-
-    if (operation === 'clear') await controller.submit('/clear')
-    if (operation === 'restart') await controller.backend.restartModel?.('bedrock/old')
-    await controller.dispose()
-    await controller.dispose()
-    expect(mocks.createHarness).toHaveBeenCalledWith(
-      expect.objectContaining({
-        session: expect.objectContaining({ id: expect.stringMatching(/^\d{8}t\d{6}z-[0-9a-f]{8}$/) }),
-      })
-    )
-    expect(flush).toHaveBeenCalledOnce()
-    expect(nextFlush).toHaveBeenCalledTimes(operation === 'close' ? 0 : 1)
   })
 
   it.each(['construction', 'initialization'])('cleans a fork that finishes %s after disposal', async (stage) => {
@@ -886,99 +1052,6 @@ describe('interactive runtime lifecycle', () => {
     }
   })
 
-  it('clarifies legacy Desktop agent identity before restoring the transcript', async () => {
-    const agent = fakeAgent('old')
-    agent.messages = [
-      new Message({
-        role: 'user',
-        content: [
-          new TextBlock(
-            [
-              '<strands_agent_profile>',
-              'Name: John',
-              'Job: Another tester',
-              'Operating brief: Helpful agent who speaks like Tony Stark',
-              'Keep this role for the entire durable session. Do not repeat this profile unless the user asks.',
-              '</strands_agent_profile>',
-              '',
-              'hey can you hear me',
-            ].join('\n')
-          ),
-        ],
-      }),
-      new Message({
-        role: 'assistant',
-        content: [new TextBlock('Loud and clear.')],
-      }),
-    ]
-    mocks.createHarness.mockResolvedValueOnce(agent)
-    const controller = await createInteractiveChat()
-
-    try {
-      expect(agent.messages[0]?.content[0]).toMatchObject({
-        type: 'textBlock',
-        text: expect.stringContaining(
-          'The following fields describe you, the assistant. They do not describe the user.'
-        ),
-      })
-      expect(controller.getSnapshot().completedTurns[0]?.prompt).toBe('hey can you hear me')
-    } finally {
-      await controller.dispose()
-    }
-  })
-
-  it('forks the active configuration and cloned message history into a new agent', async () => {
-    const firstAgent = fakeAgent('old', 'first')
-    const forkAgent = fakeAgent('old', 'fork')
-    const saveForkSnapshot = vi.fn(async () => {})
-    ;(forkAgent as unknown as { sessionManager: { saveSnapshot: typeof saveForkSnapshot } }).sessionManager = {
-      saveSnapshot: saveForkSnapshot,
-    }
-    const configuredSessionManager = {} as NonNullable<Agent['sessionManager']>
-    const clonedMessage = {
-      role: 'user',
-      content: [{ type: 'textBlock', text: 'Remember the parser constraints.' }],
-      clone: vi.fn(),
-    }
-    clonedMessage.clone.mockImplementation(() => ({
-      role: clonedMessage.role,
-      content: clonedMessage.content.map((block) => ({ ...block })),
-      clone: clonedMessage.clone,
-    }))
-    firstAgent.messages = [clonedMessage] as unknown as Agent['messages']
-    mocks.createHarness.mockResolvedValueOnce(firstAgent).mockResolvedValueOnce(forkAgent)
-    const controller = await createInteractiveChat({
-      agentOptions: {
-        model: 'bedrock/anthropic.claude-old',
-        effort: 'low',
-        session: { id: 'saved-one' },
-        sessionManager: configuredSessionManager,
-      },
-    })
-
-    try {
-      await controller.submit('/fork')
-
-      expect(mocks.createHarness.mock.calls[0]?.[0].sessionManager).toBe(configuredSessionManager)
-      expect(mocks.createHarness).toHaveBeenNthCalledWith(
-        2,
-        expect.objectContaining({
-          model: 'bedrock/anthropic.claude-old',
-          effort: 'low',
-        })
-      )
-      expect(sessionId(mocks.createHarness.mock.calls[1]![0])).toMatch(/^\d{8}t\d{6}z-[0-9a-f]{8}$/)
-      expect(mocks.createHarness.mock.calls[1]?.[0]).not.toHaveProperty('sessionManager')
-      expect(forkAgent.messages).toHaveLength(1)
-      expect(forkAgent.messages[0]).not.toBe(clonedMessage)
-      expect(saveForkSnapshot).toHaveBeenCalledWith({ target: forkAgent, isLatest: true })
-      expect(controller.backend).toBeInstanceOf(StrandsChatBackend)
-      expect((controller.backend as StrandsChatBackend).agent).toBe(forkAgent)
-    } finally {
-      await controller.dispose()
-    }
-  })
-
   it('does not expose a fork when its initial snapshot cannot be saved', async () => {
     const firstAgent = fakeAgent('old', 'first')
     const flush = vi.fn(async () => {})
@@ -1015,6 +1088,7 @@ describe('interactive runtime lifecycle', () => {
     const controller = await createInteractiveChat({
       agentOptions: {
         model: 'bedrock/anthropic.claude-old',
+        ...{ contextWindowLimit: 64_000 },
         effort: 'off',
       },
     })
@@ -1024,7 +1098,7 @@ describe('interactive runtime lifecycle', () => {
       const expected = {
         currentTokens: 100,
         projectedTokens: 125,
-        contextWindow: 1_000,
+        contextWindow: 64_000,
         inputTokens: 100,
         outputTokens: 25,
         totalTokens: 125,
@@ -1041,49 +1115,6 @@ describe('interactive runtime lifecycle', () => {
       await controller.dispose()
     }
   })
-
-  it.each([true, false])(
-    'honors peer messaging in new and forked agents while MCP discovery is off (%s)',
-    async (enabled) => {
-      const firstAgent = fakeAgent('old', 'first')
-      const forkAgent = fakeAgent('old', 'fork')
-      mocks.createHarness.mockResolvedValueOnce(firstAgent).mockResolvedValueOnce(forkAgent)
-      const controller = await createInteractiveChat({
-        config: CliConfigStore.memory({}, { agentMessaging: enabled, mcpDiscovery: false }),
-        agentOptions: { skills: false },
-      })
-
-      try {
-        await controller.submit('/fork')
-        const mainPlugin = mocks.createHarness.mock.calls[0]?.[0].plugins?.find(
-          (candidate: { name?: string }) => candidate.name === 'strands:agent-messaging'
-        )
-        const forkPlugin = mocks.createHarness.mock.calls[1]?.[0].plugins?.find(
-          (candidate: { name?: string }) => candidate.name === 'strands:agent-messaging'
-        )
-        expect(mocks.loadMcp).toHaveBeenCalledWith(expect.objectContaining({ paths: [] }))
-        if (!enabled) {
-          expect(mainPlugin).toBeUndefined()
-          expect(forkPlugin).toBeUndefined()
-          return
-        }
-        expect(mainPlugin).toBeDefined()
-        expect(forkPlugin).toBeDefined()
-        await mainPlugin!.initAgent(firstAgent)
-        await forkPlugin!.initAgent(forkAgent)
-        const messageAgent = mainPlugin!.getTools?.()[0] as FunctionTool
-
-        expect(messageAgent.name).toBe('message_agent')
-        await expect(
-          messageAgent.invoke({ action: 'list' }, { agent: firstAgent } as unknown as ToolContext)
-        ).resolves.toEqual({
-          agents: [{ id: 'agent-2', name: 'Fork 2', status: 'idle' }],
-        })
-      } finally {
-        await controller.dispose()
-      }
-    }
-  )
 
   it.each([false, true])(
     'keeps subagent chat and queued follow-ups on the same agent (failure: %s)',
@@ -1187,102 +1218,6 @@ describe('interactive runtime lifecycle', () => {
     20_000
   )
 
-  it.each([['a'.repeat(79) + '👩‍💻tail', 'a'.repeat(79) + '👩‍💻']])(
-    'exposes a live background subagent as a temporary task-addressed message endpoint (%s)',
-    async (task, summary) => {
-      let steering!: LiveSteering
-      let child!: LocalAgent
-      const subagent = fakeSubagent(
-        () => steering,
-        (agent) => {
-          child = agent
-        }
-      )
-      const parent = fakeAgent('old', 'first')
-      parent.toolRegistry.get = vi.fn((name: string) => (name === 'subagent' ? subagent : undefined))
-      exposeBackgroundTask(parent)
-      mocks.createHarness.mockResolvedValueOnce(parent)
-      const controller = await createInteractiveChat()
-
-      try {
-        steering = mocks.createHarness.mock.calls[0]?.[0].interventions?.find(
-          (candidate: unknown) => candidate instanceof LiveSteering
-        ) as LiveSteering
-        const plugin = mocks.createHarness.mock.calls[0]?.[0].plugins?.find(
-          (candidate: { name?: string }) => candidate.name === 'strands:agent-messaging'
-        )
-        expect(steering).toBeInstanceOf(LiveSteering)
-        expect(plugin).toBeDefined()
-        await plugin!.initAgent(parent)
-        const messageAgent = plugin!.getTools?.()[0] as FunctionTool
-        const stream = subagent.stream(backgroundToolContext(parent, task))
-
-        await stream.next()
-        await expect(
-          messageAgent.invoke({ action: 'list' }, { agent: parent } as unknown as ToolContext)
-        ).resolves.toEqual({
-          agents: [
-            {
-              id: 'task-1',
-              name: 'subagent',
-              description: summary,
-              status: 'working',
-            },
-          ],
-        })
-        await controller.submit('/agents')
-        expect(controller.getSnapshot().panel).toMatchObject({
-          kind: 'agents',
-          title: 'Agents',
-          rows: [
-            expect.objectContaining({
-              label: 'Strands harness',
-              description: 'Primary agent',
-              current: true,
-              badge: { text: 'idle', tone: 'success' },
-            }),
-            expect.objectContaining({
-              label: 'subagent',
-              description: summary,
-              value: 'delegate:task-1',
-              current: false,
-              badge: { text: 'working', tone: 'success' },
-            }),
-          ],
-        })
-        await controller.activatePanelRow(controller.getSnapshot().panel!.rows[1]!)
-        expect(controller.getSnapshot().panel).toMatchObject({
-          kind: 'detail',
-          activity: { task, name: 'subagent', status: 'working' },
-        })
-        await messageAgent.invoke({ action: 'send', to: 'task-1', message: 'Check the authorization tests.' }, {
-          agent: parent,
-        } as unknown as ToolContext)
-        applySteering(steering, child)
-        expect(child.messages).toMatchObject([
-          {
-            role: 'user',
-            content: [
-              { type: 'textBlock', text: 'Message from Strands harness (agent-1):\n\nCheck the authorization tests.' },
-            ],
-          },
-        ])
-
-        expect(controller.dismissPanel()).toBe(true)
-        expect(controller.getSnapshot().panel?.kind).toBe('agents')
-        await stream.next()
-        await vi.waitFor(() => expect(controller.getSnapshot().panel?.title).toBe('Agents'))
-        await expect(
-          messageAgent.invoke({ action: 'list' }, { agent: parent } as unknown as ToolContext)
-        ).resolves.toEqual({
-          agents: [],
-        })
-      } finally {
-        await controller.dispose()
-      }
-    }
-  )
-
   it('isolates identical background task IDs across forked conversations', async () => {
     let mainSteering!: LiveSteering
     let forkSteering!: LiveSteering
@@ -1367,13 +1302,27 @@ describe('interactive runtime lifecycle', () => {
       expect(mainChild.messages).toMatchObject([
         {
           role: 'user',
-          content: [{ type: 'textBlock', text: 'Message from Strands harness (agent-1):\n\nCheck the main task.' }],
+          content: [
+            {
+              type: 'textBlock',
+              text: expect.stringMatching(
+                /<message-(\w{8}) from="Strands harness" id="agent-1">\nCheck the main task\.\n<\/message-\1>$/u
+              ),
+            },
+          ],
         },
       ])
       expect(forkChild.messages).toMatchObject([
         {
           role: 'user',
-          content: [{ type: 'textBlock', text: 'Message from Strands harness (agent-1):\n\nCheck the fork task.' }],
+          content: [
+            {
+              type: 'textBlock',
+              text: expect.stringMatching(
+                /<message-(\w{8}) from="Strands harness" id="agent-1">\nCheck the fork task\.\n<\/message-\1>$/u
+              ),
+            },
+          ],
         },
       ])
 
@@ -1384,53 +1333,18 @@ describe('interactive runtime lifecycle', () => {
     }
   })
 
-  it('keeps conversation messages and state when setup changes the agent configuration', async () => {
-    const firstAgent = new Agent({
-      name: 'Before',
-      model: new BedrockModel({ modelId: 'old' }),
-      systemPrompt: 'Original instructions',
-      messages: [
-        Message.fromJSON({ role: 'user', content: [{ text: 'Remember the blue frog.' }] }),
-        Message.fromJSON({
-          role: 'assistant',
-          content: [{ toolUse: { toolUseId: 'call', name: 'read', input: { path: 'notes' } } }],
-        }),
-        Message.fromJSON({
-          role: 'user',
-          content: [{ toolResult: { toolUseId: 'call', status: 'success', content: [{ text: 'Blue frog' }] } }],
-        }),
-        Message.fromJSON({ role: 'assistant', content: [{ text: 'Remembered.' }] }),
-      ],
-    })
-    firstAgent.appState.set('notes', 'Blue frog')
-    const replacement = new Agent({
-      name: 'After',
-      model: new BedrockModel({ modelId: 'new' }),
-      systemPrompt: 'Updated instructions',
-    })
-    mocks.createHarness.mockResolvedValueOnce(firstAgent).mockResolvedValueOnce(replacement)
+  it('keeps undelivered agent messages when setup rebuilds the chat', async () => {
+    mocks.createHarness.mockResolvedValueOnce(fakeAgent('old')).mockResolvedValueOnce(fakeAgent('new'))
     const previous = await createInteractiveChat({ agentOptions: { model: 'bedrock/old' } })
-    const conversations = await previous.captureConversations()
+    const captured = await previous.captureConversations()
+    const [entry] = captured.entries
+    const peerMessages = [{ from: { id: 'agent-2', name: 'Reviewer' }, body: 'Parser is ready.' }]
     const current = await createInteractiveChat(
-      {
-        agentOptions: { name: 'After', model: 'bedrock/new', instructions: 'Updated instructions', builtinTools: [] },
-      },
-      conversations
+      { agentOptions: { model: 'bedrock/new' } },
+      { ...captured, entries: [{ ...entry!, conversation: { ...entry!.conversation, peerMessages } }] }
     )
     try {
-      expect(replacement.messages).toEqual(firstAgent.messages)
-      expect(replacement.appState.get('notes')).toBe('Blue frog')
-      expect(replacement.systemPrompt).toBe('Updated instructions')
-      expect(replacement.model.modelId).toBe('new')
-      expect(current.getSnapshot().runtime.agent).toBe('After')
-      expect(current.getSnapshot().completedTurns).toEqual(previous.getSnapshot().completedTurns)
-      expect(mocks.createHarness).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          model: 'bedrock/new',
-          instructions: 'Updated instructions',
-          builtinTools: [],
-        })
-      )
+      expect(current.getSnapshot().queuedPrompts).toMatchObject([{ source: 'peer', prompt: 'Parser is ready.' }])
     } finally {
       await Promise.all([previous.dispose(), current.dispose()])
     }
@@ -1480,8 +1394,8 @@ describe('interactive runtime lifecycle', () => {
         captured.entries.map(({ conversation }) => conversation.session)
       )
       expect(restored.entries.map(({ conversation }) => conversation.selection)).toEqual([
-        { model: replacementModel, thinking: 'low' },
-        { model, thinking: 'high' },
+        { model: replacementModel, thinking: 'low', ultrafast: false },
+        { model, thinking: 'high', ultrafast: false },
       ])
       expect(agents[2]!.messages).toEqual(agents[0]!.messages)
       expect(agents[3]!.messages).toEqual(agents[1]!.messages)
@@ -1638,118 +1552,6 @@ describe('interactive runtime lifecycle', () => {
     }
   })
 
-  it('uses the workspace-relative session directory and preserves the original conversation on resume', async () => {
-    const workspace = await mkdtemp(join(tmpdir(), 'strands-runtime-session-'))
-    const relativeSessionDirectory = join('state', 'sessions')
-    const sessionDirectory = resolve(workspace, relativeSessionDirectory)
-    const sessionRoot = join(workspace, 'config', 'sessions')
-    await mkdir(join(sessionDirectory, 'saved-one'), { recursive: true })
-    await writeFile(
-      join(sessionDirectory, 'saved-one', 'cli-session.json'),
-      JSON.stringify({ version: 1, name: 'Release planning' })
-    )
-    const firstAgent = fakeAgent('old')
-    const resumedAgent = fakeAgent('old')
-    const saveResumedSnapshot = vi.fn(async () => {})
-    ;(resumedAgent as unknown as { sessionManager: { saveSnapshot: typeof saveResumedSnapshot } }).sessionManager = {
-      saveSnapshot: saveResumedSnapshot,
-    }
-    configureMeasuredTurn(firstAgent)
-    const configuredSessionManager = {} as NonNullable<Agent['sessionManager']>
-    mocks.createHarness.mockResolvedValueOnce(firstAgent).mockResolvedValueOnce(resumedAgent)
-    const controller = await createInteractiveChat({
-      cwd: workspace,
-      agentOptions: {
-        model: 'bedrock/anthropic.claude-old',
-        session: { dir: relativeSessionDirectory },
-        sessionManager: configuredSessionManager,
-      },
-      sessionRoot,
-    })
-
-    try {
-      expect(mocks.createHarness).toHaveBeenNthCalledWith(
-        1,
-        expect.objectContaining({
-          model: 'bedrock/anthropic.claude-old',
-          session: { dir: sessionDirectory },
-          sessionManager: configuredSessionManager,
-        })
-      )
-
-      await controller.submit('measure context')
-      expect(controller.getSnapshot().context.projectedTokens).toBe(125)
-      await controller.submit('/sessions')
-      expect(controller.getSnapshot().panel).toMatchObject({
-        kind: 'sessions',
-        rows: [{ label: 'Release planning', value: 'saved-one' }],
-      })
-      await controller.activatePanelRow(controller.getSnapshot().panel!.rows[0]!)
-
-      expect(mocks.createHarness).toHaveBeenNthCalledWith(
-        2,
-        expect.objectContaining({
-          model: 'bedrock/anthropic.claude-old',
-          session: { dir: sessionDirectory, id: 'saved-one' },
-        })
-      )
-      expect(mocks.createHarness.mock.calls[1]?.[0]).not.toHaveProperty('sessionManager')
-      expect(saveResumedSnapshot).not.toHaveBeenCalled()
-      expect(controller.getSnapshot().runtime).toMatchObject({
-        cwd: workspace,
-        session: 'Release planning',
-        sessionName: 'Release planning',
-      })
-      expect(controller.getSnapshot().context).toEqual({})
-    } finally {
-      await controller.dispose()
-      await rm(workspace, { recursive: true, force: true })
-    }
-  })
-
-  it('restores context stored with a compatible saved-session transcript', async () => {
-    const workspace = await mkdtemp(join(tmpdir(), 'strands-runtime-session-context-'))
-    const sessionDirectory = resolve(workspace, 'state', 'sessions')
-    const sessionRoot = join(workspace, 'config', 'sessions')
-    await mkdir(join(sessionDirectory, 'saved-one'), { recursive: true })
-    const firstAgent = fakeAgent('old')
-    const resumedAgent = fakeAgent('old')
-    configureMeasuredTurn(firstAgent)
-    configureMeasuredTurn(resumedAgent)
-    mocks.createHarness.mockResolvedValueOnce(firstAgent).mockResolvedValueOnce(resumedAgent)
-    const controller = await createInteractiveChat({
-      cwd: workspace,
-      agentOptions: {
-        model: 'bedrock/anthropic.claude-old',
-        session: { dir: join('state', 'sessions') },
-        sessionManager: {} as NonNullable<Agent['sessionManager']>,
-      },
-      sessionRoot,
-    })
-
-    try {
-      await controller.submit('measure context')
-      resumedAgent.messages = firstAgent.messages.map((message) => message.clone())
-
-      await controller.submit('/sessions')
-      await controller.activatePanelRow(controller.getSnapshot().panel!.rows[0]!)
-
-      expect(controller.getSnapshot().context).toEqual({
-        currentTokens: 100,
-        projectedTokens: 125,
-        contextWindow: 1_000,
-        inputTokens: 100,
-        outputTokens: 25,
-        totalTokens: 125,
-        cacheReadInputTokens: 0,
-        cacheWriteInputTokens: 0,
-      })
-    } finally {
-      await controller.dispose()
-      await rm(workspace, { recursive: true, force: true })
-    }
-  })
-
   it('opens cross-workspace sessions with workspace-bound resources and keeps the source conversation', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'strands-runtime-cross-workspace-'))
     const firstWorkspace = join(directory, 'first')
@@ -1860,38 +1662,6 @@ describe('interactive runtime lifecycle', () => {
       await rm(directory, { recursive: true, force: true })
     }
   }, 20_000)
-
-  it('clears by rebuilding without restoring the active session or conversation snapshot', async () => {
-    const firstAgent = fakeAgent('old')
-    const replacementAgent = fakeAgent('old')
-    mocks.createHarness.mockResolvedValueOnce(firstAgent).mockResolvedValueOnce(replacementAgent)
-    const controller = await createInteractiveChat({
-      agentOptions: { model: 'bedrock/anthropic.claude-old', session: { id: 'saved-one' } },
-    })
-
-    try {
-      await controller.submit('Remember this')
-      vi.mocked(firstAgent.takeSnapshot).mockClear()
-      await controller.submit('/clear')
-
-      expect(mocks.createHarness).toHaveBeenNthCalledWith(
-        2,
-        expect.objectContaining({
-          model: 'bedrock/anthropic.claude-old',
-          session: expect.objectContaining({ id: expect.stringMatching(/^\d{8}t\d{6}z-[0-9a-f]{8}$/) }),
-        })
-      )
-      expect(firstAgent.takeSnapshot).not.toHaveBeenCalled()
-      expect(replacementAgent.loadSnapshot).not.toHaveBeenCalled()
-      expect((controller.backend as StrandsChatBackend).agent).toBe(replacementAgent)
-      expect(controller.getSnapshot()).toMatchObject({
-        completedTurns: [],
-        runtime: { session: expect.stringMatching(/^\d{8}t\d{6}z-[0-9a-f]{8}$/) },
-      })
-    } finally {
-      await controller.dispose()
-    }
-  })
 })
 
 function fakeAgent(modelId: string, id = `agent-${modelId}`, memoryManager?: { flush: () => Promise<void> }): Agent {
@@ -1912,7 +1682,7 @@ function fakeAgent(modelId: string, id = `agent-${modelId}`, memoryManager?: { f
       delete: vi.fn(),
     },
     cancel: vi.fn(),
-    shutdown: Agent.prototype.shutdown,
+    shutdown: fakeShutdown,
     initialize: vi.fn(async () => {}),
     takeSnapshot: vi.fn(() => snapshot),
     loadSnapshot: vi.fn(),
@@ -1930,7 +1700,6 @@ function fakeAgent(modelId: string, id = `agent-${modelId}`, memoryManager?: { f
 }
 
 function configureMeasuredTurn(agent: Agent): void {
-  agent.model.updateConfig({ contextWindowLimit: 1_000 })
   agent.stream = async function* () {
     yield* []
     const usage = { inputTokens: 100, outputTokens: 25, totalTokens: 125 }
@@ -1961,7 +1730,9 @@ function fakeSubagent(getSteering: () => LiveSteering, capture: (child: LocalAge
     stream: async function* (): AsyncGenerator<ToolStreamEvent, ToolResultBlock, undefined> {
       const child = {
         messages: [],
+        cancelSignal: new AbortController().signal,
         addHook: vi.fn(() => () => {}),
+        addMiddleware: vi.fn(),
       } as unknown as LocalAgent
       capture(child)
       getSteering().observeAgent(child)

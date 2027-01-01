@@ -1,7 +1,7 @@
-import { type ReactElement, useEffect, useRef, useState } from 'react'
-import { type DOMElement, useStdout } from 'ink'
+import { type ReactElement } from 'react'
+import { type DOMElement } from '#ink'
 import { Box, Text, useTheme } from '../theme.js'
-import { FadeIn } from '../animation.js'
+import { FadeIn, smoothStep, useTween } from '../animation.js'
 import { OPENING_CHOICES } from './steps.js'
 import stringWidth from 'string-width'
 
@@ -216,34 +216,9 @@ export function SetupProgress({
   width: number
   animate: boolean
 }): ReactElement {
-  const { stdout } = useStdout()
   const { accent } = useTheme()
   const target = Math.max(0, Math.min(1, current / Math.max(1, total)))
-  const progressRef = useRef(target)
-  const [progress, setProgress] = useState(target)
-  const enabled = animate && stdout.isTTY
-
-  useEffect(() => {
-    if (!enabled) {
-      progressRef.current = target
-      setProgress(target)
-      return
-    }
-    const start = progressRef.current
-    const startedAt = Date.now()
-    const timer = setInterval(() => {
-      const elapsed = Math.min(1, (Date.now() - startedAt) / PROGRESS_DURATION_MS)
-      const eased = elapsed * elapsed * (3 - 2 * elapsed)
-      const next = start + (target - start) * eased
-      progressRef.current = next
-      setProgress(next)
-      if (elapsed === 1) {
-        clearInterval(timer)
-      }
-    }, 24)
-    return (): void => clearInterval(timer)
-  }, [enabled, target])
-
+  const progress = useTween(target, animate, PROGRESS_DURATION_MS, smoothStep)
   const labelWidth = stringWidth(label)
   const barWidth = width > labelWidth + 1 ? Math.max(1, width - labelWidth - 2) : 0
   const eighths = Math.round(progress * barWidth * 8)

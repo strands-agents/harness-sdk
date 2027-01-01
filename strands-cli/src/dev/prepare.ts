@@ -8,6 +8,7 @@ import { isProfileBaseCli, promoteBaseCliLook, refreshBaseCliView } from './base
 import { containsPath, expandHome, strandsUserPath } from '../paths.js'
 import { importAgentProject, type ImportedAgentProject } from '../project/import.js'
 import { prepareWorkspaceDependencies } from '../project/archive.js'
+import { dependenciesInstalled } from '../project/preparation.js'
 import { planProjectPreparation } from '../project/preparation-plan.js'
 import { errorMessage, sanitizeTerminalText } from '../terminal/text.js'
 import {
@@ -64,7 +65,7 @@ export const baseHarnessSelection = async (
   const project = snapshot.agentProject
     ? importAgentProject(resolve(cwd, expandHome(snapshot.agentProject)))
     : undefined
-  const source = project?.entrypoint ?? snapshot.path
+  const source = project?.entrypoint ?? snapshot.harnessPath ?? snapshot.path
   const workspace = destination ? resolve(cwd, destination) : strandsUserPath(WORKSPACE_FOLDER)
   const sameFile = (left: string, right: string): boolean =>
     canonicalPath(resolve(cwd, expandHome(left))) === canonicalPath(resolve(cwd, expandHome(right)))
@@ -102,7 +103,8 @@ const canonicalPath = (path: string): string => {
 const withPreparationStatus = async (harness: DiscoveredHarness): Promise<DiscoveredHarness> => {
   try {
     const plan = await planProjectPreparation(harness)
-    return { ...harness, preparationStatus: plan.manager === 'manual' ? 'Manual setup' : 'Needs setup' }
+    if (plan.manager === 'manual') return { ...harness, preparationStatus: 'Manual setup' }
+    return (await dependenciesInstalled(plan)) ? harness : { ...harness, preparationStatus: 'Needs setup' }
   } catch {
     return { ...harness, preparationStatus: 'Check setup' }
   }

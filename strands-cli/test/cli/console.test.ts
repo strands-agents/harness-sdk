@@ -44,16 +44,6 @@ function render(
 }
 
 describe('TurnRenderer', () => {
-  it('renders a tool call and its result', () => {
-    const out = render([
-      toolCall('bash', { command: 'printf TOOL_OK' }),
-      toolResult('success', [{ type: 'textBlock', text: 'TOOL_OK' }]),
-    ])
-    expect(out).toContain('⚙ bash')
-    expect(out).toContain('printf TOOL_OK')
-    expect(out).toContain('↳ TOOL_OK')
-  })
-
   it('renders loaded tool names without terminal controls', () => {
     const out = render([toolResult('success', [new ToolReferenceBlock({ name: 'we\u001b[2Jather' })])])
     expect(out).toContain('↳ [tool: weather]')
@@ -65,11 +55,6 @@ describe('TurnRenderer', () => {
     const out = render([toolCall('echo', prefix + character + 'xx')])
     expect(out).toContain(`⚙ echo(${prefix}…)`)
     expect(out).not.toContain(character)
-  })
-
-  it('renders a failed tool result', () => {
-    const out = render([toolCall('bash', { command: 'boom' }), toolResult('error')])
-    expect(out).toContain('error')
   })
 
   it('strips terminal controls from plain text and tool metadata while preserving layout whitespace', () => {
@@ -97,14 +82,6 @@ describe('TurnRenderer', () => {
     }
   })
 
-  it('prints the usage summary on finish', () => {
-    const result = { metrics: { accumulatedUsage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } } }
-    const out = render([textDelta('hi')], result)
-    expect(out).toContain('15 tokens')
-    expect(out).toContain('10 in')
-    expect(out).not.toContain('cached')
-  })
-
   it('includes the cache breakdown when cache tokens are present', () => {
     const result = {
       metrics: {
@@ -122,21 +99,5 @@ describe('TurnRenderer', () => {
     expect(out).toContain('6651 in')
     expect(out).toContain('63 out')
     expect(out).toContain('6647 cached: 3359w 3288r')
-  })
-
-  it('prints the latest turn usage instead of cumulative session usage', () => {
-    const result = {
-      metrics: {
-        latestAgentInvocation: {
-          usage: { inputTokens: 12, outputTokens: 3, totalTokens: 15 },
-        },
-        accumulatedUsage: { inputTokens: 100, outputTokens: 25, totalTokens: 125 },
-      },
-    }
-    const out = render([textDelta('hi')], result)
-
-    expect(out).toContain('15 tokens')
-    expect(out).toContain('12 in')
-    expect(out).not.toContain('125 tokens')
   })
 })

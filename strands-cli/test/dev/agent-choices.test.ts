@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { saveAgentChoices } from '../../src/dev/agent-choices.js'
 import { AgentOptionConflict, AgentOptionsNotEditable } from '../../src/dev/agent-options.js'
+import { effectiveOptions } from '../fixtures/effective-options.js'
 import { pythonExecutable } from '../fixtures/python-runtime.js'
 import { temporaryDirectory } from '../fixtures/tempdir.js'
 
@@ -116,6 +117,11 @@ const model = new BedrockModel({
       'agent.ts: strands dev can set effort only on BedrockModel, AnthropicModel, OpenAIModel objects, not on OllamaModel. Set effort on that model yourself.',
     ],
     [
+      'a spread that may replace the model object',
+      `model: new BedrockModel({ modelId: '${SONNET}' }),\n  ...shared`,
+      'agent.ts builds its model in code that strands dev cannot read. Set effort on that model yourself.',
+    ],
+    [
       'reasoning fields set in code',
       `model: new BedrockModel({ modelId: '${SONNET}', additionalRequestFields: fields })`,
       'agent.ts sets the BedrockModel additionalRequestFields in code. Set effort on that model yourself.',
@@ -211,6 +217,14 @@ model = BedrockModel(
     expect(await readFile(workspace.entrypoint, 'utf8')).toBe(source)
   })
 
+  it('shouldRefuseEvenTheDefaultEffortWhenTheModelObjectTakesSettingsFromADictionary', async () => {
+    const workspace = await agent('python', pythonAgent(`model=BedrockModel(model_id="${SONNET}", **settings)`))
+
+    await expect(saveAgentChoices(workspace, { effort: 'off' })).rejects.toThrow(
+      'agent.py passes BedrockModel settings that strands dev cannot extend. Set effort on that model yourself.'
+    )
+  })
+
   it('shouldWriteTheEffortOptionWhenTheModelIsAnIdString', async () => {
     const workspace = await agent('python', pythonAgent(`model="bedrock/${SONNET}"`))
 
@@ -219,6 +233,78 @@ model = BedrockModel(
     expect(await readFile(workspace.entrypoint, 'utf8')).toBe(
       pythonAgent(`model="bedrock/${SONNET}",\n    effort="low"`)
     )
+  })
+})
+
+describe('saving effort when other code may choose the model', () => {
+  const SHARED = `const shared = { model: { prebuilt: true } }\n`
+
+  it.each([
+    ['only a spread may set it', `{ ...shared }`],
+    ['a later spread may replace its id', `{ model: 'bedrock/${SONNET}', ...shared }`],
+    ['a later computed key may replace its id', `{ model: 'bedrock/${SONNET}', ['model']: shared.model }`],
+  ])('shouldRefuseWhen %s', async (_case, options) => {
+    const source = `${SHARED}export const agent = await createHarness(${options})\n`
+    const workspace = await agent('typescript', source)
+
+    for (const effort of ['auto', 'low'] as const)
+      await expect(saveAgentChoices(workspace, { effort })).rejects.toThrow(
+        'agent.ts builds its model in code that strands dev cannot read. Set effort on that model yourself.'
+      )
+
+    expect(await readFile(workspace.entrypoint, 'utf8')).toBe(source)
+    expect(await effectiveOptions(workspace.entrypoint)).toEqual({ model: { prebuilt: true } })
+  })
+
+  it.each([
+    ['NothingElseSetsTheModel', `{}`, { effort: 'low' }, {}],
+    [
+      'TheIdComesAfterTheSpread',
+      `{ ...shared, model: 'bedrock/model' }`,
+      { effort: 'low' },
+      { model: 'bedrock/model' },
+    ],
+    ['TheModelIsSavedWithIt', `{ ...shared }`, { model: 'bedrock/model', effort: 'low' }, { model: 'bedrock/model' }],
+  ] as const)('shouldReachTheAgentWhen%s', async (_case, options, change, model) => {
+    const workspace = await agent('typescript', `${SHARED}export const agent = await createHarness(${options})\n`)
+
+    expect(await saveAgentChoices(workspace, change)).toBe(true)
+
+    expect(await effectiveOptions(workspace.entrypoint)).toEqual({ ...model, effort: 'low' })
+  })
+
+  it.skipIf(!existsSync(pythonExecutable))('shouldRefuseWhenAPythonDictionaryMaySetTheModel', async () => {
+    vi.stubEnv('PYTHON', pythonExecutable)
+    const source = `shared = {"model": build()}\nagent = create_harness(effort="high", **shared)\n`
+    const workspace = await agent('python', source)
+
+    await expect(saveAgentChoices(workspace, { effort: 'low' })).rejects.toThrow(
+      'agent.py builds its model in code that strands dev cannot read. Set effort on that model yourself.'
+    )
+
+    expect(await readFile(workspace.entrypoint, 'utf8')).toBe(source)
+  })
+})
+
+describe('saving effort when the harness call does not build the agent', () => {
+  it.each([
+    [
+      'agent.ts',
+      'typescript',
+      `import { build } from './actual.js'\nconst unused = () => createHarness({ model: new BedrockModel({ modelId: '${SONNET}' }) })\nexport const agent = await build()\n`,
+    ],
+    [
+      'agent.py',
+      'python',
+      `from actual import build\ndef unused():\n    return create_harness(model=BedrockModel(model_id="${SONNET}"))\nagent = build()\n`,
+    ],
+  ] as const)('shouldKeepTheModelObjectIn %s', async (_file, language, source) => {
+    vi.stubEnv('PYTHON', pythonExecutable)
+    const workspace = await agent(language, source)
+
+    await expect(saveAgentChoices(workspace, { effort: 'low' })).rejects.toThrow(AgentOptionsNotEditable)
+
+    expect(await readFile(workspace.entrypoint, 'utf8')).toBe(source)
   })
 })
 

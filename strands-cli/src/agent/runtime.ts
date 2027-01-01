@@ -9,14 +9,15 @@ import { AgentSkills } from '@strands-agents/sdk/vended-plugins/skills'
 import { randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 
-import { type ContextOffloadThreshold } from '../config/settings.js'
+import { appearanceUnavailable, type AppearanceHandler, type ContextOffloadThreshold } from '../config/settings.js'
 import { type ProfileEffort, type RuntimeConfig } from '../config/store.js'
 import { inspectWorkspaceMcp, isWorkspaceMcpTrusted } from '../config/trust.js'
-import { requireBedrockRegion } from '../model/aws-config.js'
+import { followAwsCredentialFiles, requireBedrockRegion } from '../model/aws-config.js'
+import { takeContextWindowLimit, withContextWindowLimit } from '../model/context-window.js'
 import { discoverContextWindow, discoverProviderModels } from '../model/discovery.js'
 import { rethrowWithProviderHint } from '../model/packages.js'
-import { AgentModelRuntime } from '../model/runtime.js'
-import { profileEffort } from '../model/selection.js'
+import { AgentModelRuntime, type AgentBuildRequest, type UltrafastPreference } from '../model/runtime.js'
+import { profileEffort, withDefaultEffort } from '../model/selection.js'
 import type { ImportedAgentProject } from '../project/import.js'
 import type { AgentFactory } from '../project/typescript.js'
 import { initializeAgentDefinition } from '../session/agent-definition.js'
@@ -25,12 +26,19 @@ import {
   DEFAULT_SESSION_DIR,
   FileSessionRuntime,
   SessionRootCatalog,
+  recordSessionFolder,
   sessionSettings,
   withSession,
 } from '../session/sessions.js'
 import { graphemes } from '../terminal/text.js'
+import { contextArchive } from './context.js'
 import { StrandsChatBackend } from './backend.js'
-import { BackgroundAgentActivityStore, interactiveBackgroundTasks, observeSubagentActivity } from './background.js'
+import {
+  BACKGROUND_TASK_INSTRUCTIONS,
+  BackgroundAgentActivityStore,
+  interactiveBackgroundTasks,
+  observeSubagentActivity,
+} from './background.js'
 import { CONFIGURATION_INSTRUCTIONS, createConfigurationTool } from './configuration.js'
 import {
   addExtensionSkills,
@@ -40,14 +48,9 @@ import {
   extensionTools,
   type AgentExtensionHost,
 } from './extension.js'
+import { answerPausedAgents, withApprovals } from './interventions.js'
 import { loadMcp, type LoadedMcp, type LoadMcpOptions } from './mcp.js'
-import {
-  AgentMessaging,
-  BackgroundAgentInbox,
-  LiveSteering,
-  peerMessagePrompt,
-  type PeerMessageRouter,
-} from './messaging.js'
+import { AgentMessaging, BackgroundAgentInbox, LiveSteering, type PeerMessageRouter } from './messaging.js'
 import { CedarPermissions, DEFAULT_CEDAR_POLICIES, ToolPermissionBroker } from './permissions.js'
 import { WorkspaceSandbox } from './sandbox.js'
 import { AgentSkillsRuntime, resolveSkillSources } from './skills.js'
@@ -71,6 +74,7 @@ export interface CreateInteractiveRuntimeOptions {
   configurationEnabled?: boolean
   extension?: AgentExtensionHost
   allowRebuild?: boolean
+  ultrafast?: UltrafastPreference
   onModelChange?: (change: { model: string; effort: ProfileEffort }) => Promise<void> | void
 }
 
@@ -85,6 +89,7 @@ export interface RuntimeBackendRequest {
   peerEndpointId: string
   selection?: ChatConversation['selection']
   onConfigurationDiscard?: () => void
+  changeAppearance?: AppearanceHandler
   onDispose?: () => void
 }
 
@@ -102,27 +107,31 @@ export interface InteractiveRuntimeBackend {
 /** @internal */
 export interface InteractiveRuntime {
   createBackend(request: RuntimeBackendRequest, conversation?: ChatConversation): Promise<InteractiveRuntimeBackend>
+  /** Limits the context window of every open and later conversation, or removes the limit with null. */
+  setContextWindowLimit(limit: number | null): void
   dispose(): Promise<void>
 }
 
 /** @internal */
 export async function createInteractiveRuntime(options: CreateInteractiveRuntimeOptions): Promise<InteractiveRuntime> {
+  followAwsCredentialFiles()
   const initialWorkspace = resolve(options.cwd ?? process.cwd())
   const configuredSessionSettings = sessionSettings(options.agentOptions?.session)
   const initialSessionDirectory = resolve(initialWorkspace, configuredSessionSettings.dir ?? DEFAULT_SESSION_DIR)
   const sessionCatalog = await loadSessionCatalog(options.sessionRoot)
   const config = options.config
   const launchSettings = config.snapshot().settings
-  const configuredInterventions = await resolveInterventions(options.agentOptions?.interventions)
   const configuredSessionId = configuredSessionSettings.id
+  const { options: harnessOptions, limit: configuredWindowLimit } = takeContextWindowLimit(options.agentOptions ?? {})
+  // An authored agent keeps the window set in its code unless this launch overrides it.
+  let contextWindowLimit = options.project ? (configuredWindowLimit ?? undefined) : configuredWindowLimit
   const {
-    interventions: _interventions,
     session: _session,
     sessionManager: _sessionManager,
     sandbox: configuredSandbox,
     mcpServers: configuredMcpServers,
     ...portableAgentOptions
-  } = options.agentOptions ?? {}
+  } = harnessOptions
   const sessionManagerCleared =
     options.agentOptions !== undefined &&
     Object.hasOwn(options.agentOptions, 'sessionManager') &&
@@ -141,6 +150,7 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
   const subagentToolsByAgent = new Map<Agent, Tool>()
   const stopObservingSubagents = new Map<Tool, () => void>()
   const agents = new Set<Agent>()
+  const runtimes = new Set<AgentModelRuntime>()
   const backends = new Set<StrandsChatBackend>()
   const skillsByAgent = new WeakMap<Agent, AgentSkills>()
   let nextBackgroundEndpoint = 1
@@ -170,7 +180,9 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
     peerEndpointId: string,
     backgroundActivity: BackgroundAgentActivityStore,
     overrides: Partial<HarnessAgentOptions>,
-    workspace: string
+    workspace: string,
+    steering: LiveSteering,
+    permissions: CedarPermissions
   ): Promise<Agent> => {
     if (disposed) {
       throw new Error('Runtime is disposed.')
@@ -182,7 +194,14 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
     requireBedrockRegion(resolvedAgentOptions.model)
     let skills: AgentSkills | undefined
     let skillsExtended = false
-    const prepareOptions = (configured: HarnessAgentOptions): HarnessAgentOptions => {
+    const prepareOptions = async (authored: HarnessAgentOptions): Promise<HarnessAgentOptions> => {
+      // An authored agent can have other interventions each time that it is built, so they are only known here.
+      const interventions = await resolveInterventions(authored.interventions)
+      const configured: HarnessAgentOptions = {
+        ...withDefaultEffort(authored),
+        // The chat's own gate is last, so that it judges, and shows the user, the call that runs.
+        interventions: [...withApprovals([steering, ...interventions], permissions), permissions],
+      }
       skills = configured.plugins?.find((plugin): plugin is AgentSkills => plugin instanceof AgentSkills)
       if (skills) return configured
       if (configured.skills instanceof AgentSkills) {
@@ -220,15 +239,21 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
       printer: false,
     }
     const agent = await (
-      options.buildAgent ? options.buildAgent(configured, prepareOptions) : createHarness(prepareOptions(configured))
+      options.buildAgent
+        ? options.buildAgent(configured, prepareOptions)
+        : prepareOptions(configured).then(createHarness)
     ).catch(rethrowWithProviderHint)
     try {
       if (disposed) throw new Error('Runtime was disposed while building an agent.')
       await initializeAgentDefinition(agent)
+      answerPausedAgents(agent, permissions)
       agent.messages = upgradeDesktopAgentProfileMessages(agent.messages)
       if (options.extension) {
         if (skills && !skillsExtended) await addExtensionSkills(skills, agent, options.extension.extension)
         appendInstructions(agent, options.extension.extension.instructions)
+      }
+      if (['manage_background_task', 'strands_manage_background_task'].some((name) => agent.toolRegistry.get(name))) {
+        appendInstructions(agent, BACKGROUND_TASK_INSTRUCTIONS)
       }
       if (disposed) throw new Error('Runtime was disposed while building an agent.')
       agents.add(agent)
@@ -276,7 +301,7 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
         ? sourceSelection.selected
         : request.selection
     const selectedAgentOptions = selection
-      ? { ...portableAgentOptions, model: selection.model, effort: profileEffort(selection.thinking) }
+      ? { ...portableAgentOptions, ...modelOptions(selection) }
       : portableAgentOptions
     const backgroundInbox = new BackgroundAgentInbox()
     const backgroundActivity = new BackgroundAgentActivityStore(backgroundInbox)
@@ -313,7 +338,7 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
         description: graphemes(summary).slice(0, 80).join(''),
         backgroundTask: { id: endpoint.taskId, ownerId: peerEndpointId },
         status: () => 'working',
-        enqueue: (message): boolean => backgroundInbox.send(endpoint.taskId, peerMessagePrompt(message)),
+        enqueue: (message): boolean => backgroundInbox.send(endpoint.taskId, message),
         ...(childBackend && endpoint.agent
           ? {
               chat: {
@@ -367,22 +392,22 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
         ? { policies: DEFAULT_CEDAR_POLICIES + extensionPolicies(options.extension.extension) }
         : {}),
       configurationPreview: (): ChatDiffPreview | undefined => configuration?.preview(),
+      configurationRevision: (): number | undefined => configuration?.revision(),
       configurationDenied: (revision): void => {
         if (configuration?.discard(revision)) request.onConfigurationDiscard?.()
       },
     })
     const liveSteering: LiveSteering = new LiveSteering((candidate) => {
       return backgroundInbox.observeAgent(
-        (prompt): boolean => liveSteering.enqueue(candidate, prompt),
+        (input): boolean => liveSteering.enqueue(candidate, input),
         candidate instanceof Agent ? candidate : undefined
       )
     })
     const controllerOptions: HarnessAgentOptions = {
       ...withSession(baseAgentOptions, { id: sessionId, dir: sessionDirectory }),
-      ...(request.seed ? { model: request.seed.model, effort: profileEffort(request.seed.thinking) } : {}),
+      ...(request.seed ? modelOptions(request.seed) : {}),
       ...(request.sessionManager !== undefined ? { sessionManager: request.sessionManager } : {}),
       sandbox,
-      interventions: [liveSteering, cedarPermissions, ...configuredInterventions],
     }
     // Exported source factories retain authored options unless the override contains the key.
     if (configuredMcpServers) Reflect.set(controllerOptions, 'mcpServers', undefined)
@@ -390,29 +415,50 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
       Reflect.set(controllerOptions, 'sessionManager', undefined)
     }
 
+    const ultrafastEnabled = conversation?.selection?.ultrafast ?? request.seed?.ultrafast
     const configSnapshot = config.snapshot()
-    let exportProfile = {
+    let exportProfile: HarnessAgentConfig = {
       ...(options.agentProfile ?? configSnapshot.profile),
       ...(typeof controllerOptions.model === 'string' ? { model: controllerOptions.model, modelModule: null } : {}),
       effort: controllerOptions.effort ?? 'auto',
+    }
+    // The limit can have changed since the launch profile was read.
+    const currentProfile = (): HarnessAgentConfig =>
+      contextWindowLimit === undefined
+        ? exportProfile
+        : { ...exportProfile, agentConfig: withContextWindowLimit(exportProfile.agentConfig, contextWindowLimit) }
+    const build = async (overrides: Partial<HarnessAgentOptions> = {}): Promise<Agent> => {
+      const built = await buildAgent(
+        controllerOptions,
+        configuredTools,
+        peerEndpointId,
+        backgroundActivity,
+        overrides,
+        workspace,
+        liveSteering,
+        cedarPermissions
+      )
+      recordSessionFolder(built, controllerOptions, workspace)
+      return built
     }
     let agent: Agent | undefined
     const configuration = options.configurationEnabled
       ? createConfigurationTool({
           config,
-          profile: (): HarnessAgentConfig => exportProfile,
+          profile: currentProfile,
           agent: (): Agent | undefined => agent,
+          changeAppearance: request.changeAppearance ?? appearanceUnavailable,
           ...(options.project ? { source: options.project.entrypoint } : {}),
         })
       : undefined
     if (configuration) configuredTools.push(configuration.tool)
     try {
-      agent = await buildAgent(controllerOptions, configuredTools, peerEndpointId, backgroundActivity, {}, workspace)
+      agent = await build()
       if (request.seed && request.restoreSeedMessages !== false) {
         agent.messages = [...request.seed.messages]
         // The fork has its own session id, so the `[ref: …]` in the copied messages resolve only against a
         // copy of the source's stash.
-        if (request.seed.stash) await agent.contextManager?.stash?.loadSnapshot(request.seed.stash)
+        if (request.seed.stash) await contextArchive(agent)?.loadSnapshot(request.seed.stash)
         await agent.sessionManager?.saveSnapshot({
           target: agent,
           isLatest: true,
@@ -426,12 +472,20 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
       if (disposed) throw new Error('Runtime was disposed while building an agent.')
 
       const runtime = new AgentModelRuntime(agent, {
-        ...(typeof controllerOptions.model === 'string' ? { initialModel: controllerOptions.model } : {}),
+        ...(typeof controllerOptions.model === 'object'
+          ? {}
+          : { initialModel: controllerOptions.model ?? agent.model.modelId }),
         providers: configSnapshot.providers.enabled,
         providerEnvironment: config.providerEnvironment(),
         discoverProviderModels,
         discoverContextWindow,
         thinking: controllerOptions.effort,
+        // Only the user's own model object: the harness builds one for each agent from a name.
+        modelShared: (): boolean =>
+          [...runtimes].some((other) => other !== runtime && other.agent.model === runtime.agent.model),
+        ...(options.ultrafast && !options.project ? { ultrafast: options.ultrafast } : {}),
+        ...(ultrafastEnabled === undefined ? {} : { ultrafastEnabled }),
+        ...(contextWindowLimit !== undefined ? { contextWindowLimit } : {}),
         ...(sessionId ? { sessionId: agent.sessionManager?.sessionId ?? sessionId } : {}),
         sessionDir: sessionDirectory,
         ...(options.allowRebuild !== false && sessionEnabled && request.sessionManager === undefined
@@ -459,8 +513,7 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
                 try {
                   await previousAgent.memoryManager?.flush()
                   const overrides: Partial<HarnessAgentOptions> = {
-                    model: restartRequest.model,
-                    effort: profileEffort(restartRequest.thinking),
+                    ...modelOptions(restartRequest),
                     ...(restartRequest.sessionId !== undefined || restartRequest.sessionDir
                       ? {
                           session: withSession(controllerOptions, {
@@ -472,14 +525,7 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
                         }
                       : {}),
                   }
-                  nextAgent = await buildAgent(
-                    controllerOptions,
-                    configuredTools,
-                    peerEndpointId,
-                    backgroundActivity,
-                    overrides,
-                    workspace
-                  )
+                  nextAgent = await build(overrides)
                   if (restartRequest.preserveConversation) {
                     nextAgent.messages = cloneConversation(
                       previousAgent.messages,
@@ -493,6 +539,8 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
                   throw error
                 }
                 releaseAgent(previousAgent)
+                // Only now: a tool provider can close when the last agent that uses it leaves.
+                await Promise.allSettled([previousAgent.shutdown()])
                 agent = nextAgent
                 return nextAgent
               },
@@ -530,6 +578,7 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
         () => runtime.agent,
         (agent) => skillsByAgent.get(agent)
       )
+      runtimes.add(runtime)
       const disposeBackend = backend.dispose.bind(backend)
       let backendDisposal: Promise<void> | undefined
       // The controller and owner may both dispose this backend.
@@ -542,6 +591,7 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
           ])
           releaseAgent(runtime.agent)
           backends.delete(backend)
+          runtimes.delete(runtime)
         })()
         return backendDisposal
       }
@@ -553,7 +603,7 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
         skills,
         sessions,
         ...(configuration ? { configuration } : {}),
-        profile: () => exportProfile,
+        profile: currentProfile,
       }
     } catch (error) {
       permissionBroker.dispose()
@@ -566,7 +616,21 @@ export async function createInteractiveRuntime(options: CreateInteractiveRuntime
     }
   }
 
-  return { createBackend, dispose }
+  const setContextWindowLimit = (limit: number | null): void => {
+    if (contextWindowLimit === undefined) return
+    contextWindowLimit = limit
+    for (const runtime of runtimes) runtime.setContextWindowLimit(limit)
+  }
+
+  return { createBackend, setContextWindowLimit, dispose }
+}
+
+/** Without a model, the authored one stays. Its key must be absent, as an exported agent takes any key as an override. */
+function modelOptions({
+  model,
+  thinking,
+}: Pick<AgentBuildRequest, 'model' | 'thinking'>): Pick<HarnessAgentOptions, 'model' | 'effort'> {
+  return { ...(model ? { model } : {}), effort: profileEffort(thinking) }
 }
 
 function withContextOffloadThreshold(
@@ -574,19 +638,16 @@ function withContextOffloadThreshold(
   threshold: ContextOffloadThreshold
 ): HarnessAgentOptions {
   const contextManager = options.contextManager
-  if (
-    threshold === 'default' ||
-    (contextManager !== undefined && contextManager !== 'auto' && contextManager !== 'agentic')
-  ) {
+  // 'agentic' passes through: the SDK installs its agentic context tools only for that literal preset.
+  if (threshold === 'default' || (contextManager !== undefined && contextManager !== 'auto')) {
     return options
   }
-  const summarizeUtilization = contextManager === 'agentic' ? '100%' : '85%'
   return {
     ...options,
     contextManager: {
       strategies: [
         Offload.truncate('toolResults', { previewTokens: 750 }).when({ blockThreshold: threshold }),
-        Offload.summarize('*').when({ contextUtilization: summarizeUtilization, preserveRecent: 4 }),
+        Offload.summarize('*').when({ contextUtilization: '85%', preserveRecent: 4 }),
       ],
     },
   }

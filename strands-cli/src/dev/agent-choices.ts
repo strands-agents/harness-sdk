@@ -16,16 +16,19 @@ import {
   AgentOptionConflict,
   AgentOptionsNotEditable,
   applyEdits,
+  buildsTheAgent,
   calleeName,
   entryOf,
   harnessCalls,
   indentOf,
+  mayBeReplaced,
   objectInsertion,
   pythonInsertion,
   projectPython,
   propertyKey,
   readPythonAgent,
   saveAgentOptions,
+  unwrapped,
   type AgentOptions,
   type AgentWorkspace,
   type Span,
@@ -99,14 +102,6 @@ const removal = (source: string, { start, end }: Span): TextEdit => {
   const before = source.slice(0, start).trimEnd()
   return before.endsWith(',') ? { start: before.length - 1, end, text: '' } : { start, end, text: '' }
 }
-
-const unwrapped = (node: Expression, ts: TypeScript): Expression =>
-  ts.isParenthesizedExpression(node) ||
-  ts.isAsExpression(node) ||
-  ts.isSatisfiesExpression(node) ||
-  ts.isNonNullExpression(node)
-    ? unwrapped(node.expression, ts)
-    : node
 
 const jsonValue = (node: Expression, ts: TypeScript): { value: unknown } | undefined => {
   const inner = unwrapped(node, ts)
@@ -248,17 +243,20 @@ const typescriptModelValue = (
 }
 
 const typescriptModel = async (source: string, entry: string): Promise<ModelReading> => {
-  const { ts, file, calls } = await harnessCalls(source, entry)
+  const { ts, file, calls: all } = await harnessCalls(source, entry)
+  const calls = all.filter(buildsTheAgent(file, ts))
   const [options, ...extra] = calls.length === 1 ? calls[0]!.arguments : []
   if (!options || extra.length > 0 || !ts.isObjectLiteralExpression(options)) return OPTION
-  const model = options.properties.find((property) => propertyKey(property.name, ts) === 'model')
+  const model = options.properties.filter((property) => propertyKey(property.name, ts) === 'model').at(-1)
   const value =
     model && ts.isPropertyAssignment(model)
       ? model.initializer
       : model && ts.isShorthandPropertyAssignment(model)
         ? model.name
         : undefined
-  if (model && !value) throw notEditable(entry, 'builds its model in code that strands dev cannot read.')
+  // The harness ignores the effort option when the model is an object, which the spread may hold.
+  if ((model && !value) || mayBeReplaced(options, model, ts))
+    throw notEditable(entry, 'builds its model in code that strands dev cannot read.')
   return value ? typescriptModelValue(value, { source, file, entry, ts }) : OPTION
 }
 
@@ -282,8 +280,10 @@ def describe(node, tree, seen):
     if isinstance(node, ast.Call):
         return {'kind': 'call', 'name': name_of(node.func), 'positional': len(node.args), 'open': span(node.func)['end'], 'close': span(node)['end'] - 1, 'keywords': [keyword(item) for item in node.keywords]}
     return {'kind': 'code'}
-model = next((item.value for item in harness_calls[0].keywords if item.arg == 'model'), None) if len(harness_calls) == 1 else None
-print(json.dumps(describe(model, tree, frozenset()) if len(harness_calls) == 1 else {'kind': 'option'}))
+def model_of(keywords):
+    named = {item.arg: item.value for item in keywords}
+    return {'kind': 'code'} if None in named and 'model' not in named else describe(named.get('model'), tree, frozenset())
+print(json.dumps(model_of(agent_calls[0].keywords) if len(agent_calls) == 1 else {'kind': 'option'}))
 `
 
 interface PythonKeyword {
@@ -313,6 +313,8 @@ const pythonConstructor = (source: string, entry: string, call: PythonModelReadi
   const close = call.close ?? source.length
   const last = keywords.map((item) => item.span ?? item.value_span).at(-1)
   const extensible = (call.positional ?? 0) === 0 && keywords.every((item) => item.name !== null)
+  if (!fieldsKeyword && !extensible)
+    throw notEditable(entry, `passes ${className} settings that strands dev cannot extend.`)
   const add = pythonInsertion(source, { open: call.open ?? close, close }, last)
   const layout = {
     python: true,
@@ -323,7 +325,6 @@ const pythonConstructor = (source: string, entry: string, call: PythonModelReadi
     if (fieldsKeyword && !fields && fieldsKeyword.span) return removal(source, fieldsKeyword.span)
     if (fieldsKeyword) return { ...fieldsKeyword.value_span, text: fieldsLiteral(fields ?? {}, layout) }
     if (!fields) return undefined
-    if (!extensible) throw notEditable(entry, `passes ${className} settings that strands dev cannot extend.`)
     return add([`${key}=${fieldsLiteral(fields, layout)}`])
   }
   return constructorReading(

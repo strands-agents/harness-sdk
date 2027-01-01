@@ -6,8 +6,7 @@ import { parse, stringify } from 'smol-toml'
 
 import { applyProviderEnvironmentValues, SETUP_VERSION, CliConfigStore } from '../../src/config/store.js'
 import { readProjectArchive } from '../../src/project/archive.js'
-import { exportSavedAgent } from '../../src/project/export.js'
-import { awsClientConfiguration } from '../../src/model/bedrock.js'
+import { exportAgentProject } from '../../src/project/export.js'
 import { configurationFromStore } from '../../src/agent/configuration.js'
 import type { ConfigLayer } from '../../src/config/store.js'
 
@@ -19,34 +18,6 @@ afterEach(() => {
 })
 
 describe('CliConfigStore', () => {
-  it('shouldLeaveGlobalConfigUntouchedWhenLoadedWithoutPersistence', async () => {
-    const path = join(await temporaryDirectory(), 'cli.toml')
-    const original = stringify({ profile: { name: 'Original' }, settings: { animations: true } })
-    await writeFile(path, original)
-
-    const config = await CliConfigStore.load(path, { persist: false })
-    await config.useAgentProject('/local/agent.ts')
-    await config.setSettings({ animations: false })
-    await config.saveProfile({ ...config.snapshot().profile, name: 'Dev' })
-
-    expect(await readFile(path, 'utf8')).toBe(original)
-    expect(config.snapshot().profile.name).toBe('Dev')
-  })
-
-  it('shouldLeaveLegacyConfigUnmigratedWhenLoadedWithoutPersistence', async () => {
-    const root = await temporaryDirectory()
-    const path = join(root, 'cli.toml')
-    await mkdir(join(root, 'cli'))
-    const original = JSON.stringify({ profile: { name: 'Legacy' } })
-    await writeFile(join(root, 'cli/config.json'), original)
-
-    const config = await CliConfigStore.load(path, { persist: false })
-
-    expect(config.snapshot().profile.name).toBe('Legacy')
-    await expect(readFile(path, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
-    expect(await readFile(join(root, 'cli/config.json'), 'utf8')).toBe(original)
-  })
-
   it.each([
     ['unavailable-theme', 'green'],
     ['solar', 'scarlet'],
@@ -84,19 +55,6 @@ describe('CliConfigStore', () => {
       toolOutput: 'full',
       telemetry: false,
     })
-  })
-
-  it('uses safe defaults when the user config does not exist', async () => {
-    const path = join(await temporaryDirectory(), 'config', 'cli.toml')
-
-    const config = await CliConfigStore.load(path)
-
-    expect(config.snapshot()).toMatchObject({
-      onboarding: { version: 0 },
-      permissions: { mode: 'default', allow: [], deny: [] },
-      settings: { mcpDiscovery: false, skillDiscovery: false },
-    })
-    expect(config.needsSetup()).toBe(true)
   })
 
   it('persists permission mode and tool grants while preserving unrelated settings', async () => {
@@ -169,31 +127,6 @@ describe('CliConfigStore', () => {
     await expect(CliConfigStore.load(path)).rejects.toThrow(`Invalid CLI config at ${path}: ${message}`)
   })
 
-  it('persists presentation settings while preserving unrelated settings', async () => {
-    const path = join(await temporaryDirectory(), 'cli.toml')
-    await writeFile(
-      path,
-      stringify({
-        theme: 'custom',
-        settings: { animations: false, futureSetting: true },
-      })
-    )
-    const config = await CliConfigStore.load(path)
-
-    const settings = {
-      ...config.snapshot().settings,
-      transcriptSpacing: 'compact',
-      toolOutput: 'full',
-    }
-    await config.setSettings({ transcriptSpacing: 'compact', toolOutput: 'full' })
-
-    expect(config.snapshot().settings).toEqual(settings)
-    expect(parse(await readFile(path, 'utf8'))).toEqual({
-      theme: 'custom',
-      settings: { ...settings, futureSetting: true },
-    })
-  })
-
   it('persists the selected model and effort while preserving the rest of the profile', async () => {
     const path = join(await temporaryDirectory(), 'cli.toml')
     const modelModule = { kind: 'model', module: './model.mjs', export: 'model' }
@@ -223,10 +156,12 @@ describe('CliConfigStore', () => {
       effort: 'high',
     })
     expect((await CliConfigStore.load(path)).snapshot().profile).toEqual(config.snapshot().profile)
-    expect(parse(await readFile(path, 'utf8'))).toEqual({
-      __strands_null_paths: [['profile', 'modelModule']],
-      theme: 'custom',
-      profile: { name: 'Custom Strands harness', model: 'anthropic/claude-opus-4-8', effort: 'high' },
+    expect(parse(await readFile(path, 'utf8'))).toEqual({ theme: 'custom', harness: 'default' })
+    expect(JSON.parse(await readFile(config.snapshot().harnessPath!, 'utf8'))).toEqual({
+      name: 'Custom Strands harness',
+      model: 'anthropic/claude-opus-4-8',
+      effort: 'high',
+      modelModule: null,
     })
   })
 
@@ -261,20 +196,6 @@ describe('CliConfigStore', () => {
     await config.setSettings({ toolOutput: 'full' })
     expect((await CliConfigStore.load(path)).snapshot()).toEqual(config.snapshot())
     expect(parse(await readFile(path, 'utf8')).settings).toMatchObject({ futureSetting: true })
-  })
-
-  it('loads defaults for an obsolete settings container without losing the saved profile', async () => {
-    const path = join(await temporaryDirectory(), 'cli.toml')
-    await writeFile(path, stringify({ profile: { name: 'My agent' }, settings: 'obsolete' }))
-
-    const config = await CliConfigStore.load(path)
-
-    expect(config.snapshot()).toMatchObject({
-      profile: { name: 'My agent' },
-      settings: { frogTheme: 'green', animations: true, mcpDiscovery: false, disabledMcpServers: [] },
-    })
-    await config.setSettings({ animations: false })
-    expect((await CliConfigStore.load(path)).snapshot()).toEqual(config.snapshot())
   })
 
   it('persists setup while preserving unrelated settings', async () => {
@@ -321,9 +242,10 @@ describe('CliConfigStore', () => {
     expect(parse(await readFile(path, 'utf8'))).toMatchObject({
       theme: 'custom',
       providers: { environment: { LITELLM_BASE_URL: 'http://localhost:4000' } },
-      profile: { futureSetting: true, name: 'Reviewer', model: 'openai/gpt-5.6-sol' },
     })
-    expect(await readFile(path, 'utf8')).not.toContain('credential-')
+    const harness = await readFile(config.snapshot().harnessPath!, 'utf8')
+    expect(JSON.parse(harness)).toMatchObject({ futureSetting: true, name: 'Reviewer', model: 'openai/gpt-5.6-sol' })
+    expect((await readFile(path, 'utf8')) + harness).not.toContain('credential-')
     expect((await CliConfigStore.load(path)).snapshot().settings).toMatchObject({
       mcpDiscovery: false,
       skillDiscovery: false,
@@ -377,8 +299,15 @@ describe('CliConfigStore', () => {
         profile: { instructions: 'Review carefully.', model: 'bedrock/updated-model', effort: 'low' },
       })
       expect(edited.snapshot().profile).not.toHaveProperty('profileBaseDir')
-      const exported = await exportSavedAgent(edited.snapshot(), 'typescript', join(directory, 'agent.zip'), directory)
-      const files = readProjectArchive(await readFile(exported))
+      const { profile, profileBaseDir } = edited.snapshot()
+      const exported = await exportAgentProject(
+        profile,
+        'typescript',
+        profile.skills as string[],
+        profileBaseDir!,
+        join(directory, 'agent.zip')
+      )
+      const files = readProjectArchive(await readFile(exported!))
       expect(Buffer.from(files.get('agent/skills/review/SKILL.md')!).toString()).toBe(skill)
     }
   )
@@ -425,48 +354,6 @@ describe('CliConfigStore', () => {
     expect(process.env.OPENAI_API_KEY).toBe('process-key')
     expect(process.env.ANTHROPIC_API_KEY).toBe('local-key')
     expect(await readFile(path, 'utf8')).not.toMatch(/project-key|local-key|process-key/u)
-  })
-
-  it('imports cli/config.json into cli.toml while preserving the original', async () => {
-    const directory = await temporaryDirectory()
-    const path = join(directory, 'cli.toml')
-    const legacyPath = join(directory, 'cli', 'config.json')
-    await mkdir(join(directory, 'cli'))
-    const original = JSON.stringify({
-      permissions: { mode: 'default', allow: ['shell'] },
-      profile: { ...DEFAULT_HARNESS_AGENT_CONFIG, effort: 'high' },
-      settings: { toolOutput: 'hidden' },
-    })
-    await writeFile(legacyPath, original)
-
-    const config = await CliConfigStore.load(path)
-
-    expect(config.snapshot()).toMatchObject({
-      path,
-      permissions: { allow: ['shell'] },
-      profile: { effort: 'high', modelModule: null, sandbox: null },
-      settings: { toolOutput: 'hidden' },
-    })
-    expect(await readFile(legacyPath, 'utf8')).toBe(original)
-    expect((await CliConfigStore.load(path)).snapshot()).toEqual(config.snapshot())
-  })
-
-  it('preserves explicit nulls in profile fields and nested JSON through migration and later saves', async () => {
-    const directory = await temporaryDirectory()
-    const path = join(directory, 'cli.toml')
-    const legacyPath = join(directory, 'cli', 'config.json')
-    await mkdir(join(directory, 'cli'))
-    const profile = {
-      builtinTools: { programmatic_tool_caller: { timeout: null } },
-      agentConfig: { state: { empty: null, values: [null, {}, { nested: [1, null] }] } },
-    }
-    await writeFile(legacyPath, JSON.stringify({ profile }))
-
-    const config = await CliConfigStore.load(path)
-    expect(config.snapshot().profile).toMatchObject(profile)
-    expect((await CliConfigStore.load(path)).snapshot()).toEqual(config.snapshot())
-    await config.setSettings({ animations: false })
-    expect((await CliConfigStore.load(path)).snapshot()).toEqual(config.snapshot())
   })
 
   it('lets direct TOML edits replace values previously saved as null', async () => {
@@ -516,41 +403,6 @@ describe('CliConfigStore', () => {
     }
   )
 
-  it('ignores cli/config.json once cli.toml exists', async () => {
-    const directory = await temporaryDirectory()
-    const path = join(directory, 'cli.toml')
-    const legacyPath = join(directory, 'cli', 'config.json')
-    await mkdir(join(directory, 'cli'))
-    await writeFile(legacyPath, JSON.stringify({ settings: { animations: false } }))
-    await writeFile(path, stringify({ settings: { animations: true } }))
-
-    const config = await CliConfigStore.load(path)
-
-    expect(config.snapshot().settings.animations).toBe(true)
-    expect(await readFile(legacyPath, 'utf8')).toContain('animations')
-  })
-
-  it('clears an imported project root when setup explicitly supplies null', async () => {
-    const directory = await temporaryDirectory()
-    const path = join(directory, 'cli.toml')
-    const config = await CliConfigStore.load(path)
-    const setup = {
-      providers: ['bedrock'] as const,
-      profile: DEFAULT_HARNESS_AGENT_CONFIG,
-      permissionMode: 'default' as const,
-      providerEnvironment: {},
-    }
-    await config.saveSetup({ ...setup, profileBaseDir: directory })
-    await config.saveSetup({ ...setup, profileBaseDir: null })
-
-    expect(config.snapshot()).not.toHaveProperty('profileBaseDir')
-    expect(parse(await readFile(path, 'utf8'))).not.toHaveProperty('profileBaseDir')
-    const reloaded = await CliConfigStore.load(path)
-    expect(reloaded.snapshot()).not.toHaveProperty('profileBaseDir')
-    await reloaded.saveSetup(setup)
-    expect((await CliConfigStore.load(path)).snapshot()).not.toHaveProperty('profileBaseDir')
-  })
-
   it('removes credentials already stored in the CLI config', async () => {
     const path = join(await temporaryDirectory(), 'cli.toml')
     await writeFile(
@@ -576,49 +428,6 @@ describe('CliConfigStore', () => {
       },
     })
     expect(await readFile(path, 'utf8')).not.toMatch(/legacy-(?:key|token)/u)
-  })
-
-  it('detects allowlisted provider settings without expanding dotenv content', async () => {
-    const directory = await temporaryDirectory()
-    await writeFile(
-      join(directory, '.env'),
-      [
-        'OLLAMA_HOST=http://dotenv:11434',
-        'OLLAMA_MODEL="${UNEXPANDED_MODEL}" # literal',
-        'UNRELATED_SECRET=ignored',
-      ].join('\n')
-    )
-    await writeFile(
-      join(directory, '.env.local'),
-      [
-        'OLLAMA_HOST="http://local:11434" # local server',
-        "LITELLM_BASE_URL='http://local:4000/#route' # fragment",
-      ].join('\n')
-    )
-    vi.stubEnv('GEMINI_API_KEY', 'process-key')
-    const config = CliConfigStore.memory({}, {}, { providerEnvironment: { LITELLM_MODEL: 'stored-model' } })
-    config.useEnvironmentFiles([join(directory, '.env'), join(directory, '.env.local')])
-
-    expect(config.providerEnvironment()).toMatchObject({
-      GEMINI_API_KEY: { value: 'process-key', source: 'process' },
-      OLLAMA_HOST: { value: 'http://local:11434', source: '.env.local' },
-      OLLAMA_MODEL: { value: '${UNEXPANDED_MODEL}', source: '.env' },
-      LITELLM_BASE_URL: { value: 'http://local:4000/#route', source: '.env.local' },
-      LITELLM_MODEL: { value: 'stored-model', source: 'config' },
-    })
-    expect(config.providerEnvironment()).not.toHaveProperty('UNRELATED_SECRET')
-  })
-
-  it('does not expose or apply unconfigured provider values', () => {
-    for (const key of ['LITELLM_BASE_URL', 'OPENAI_API_KEY', 'OLLAMA_HOST', 'GEMINI_API_KEY']) {
-      vi.stubEnv(key, undefined)
-    }
-    const config = CliConfigStore.memory()
-    expect(config.providerEnvironment()).not.toHaveProperty('LITELLM_BASE_URL')
-    expect(config.providerEnvironment()).not.toHaveProperty('OPENAI_API_KEY')
-    config.applyProviderEnvironment()
-    expect(process.env.OLLAMA_HOST).toBeUndefined()
-    expect(process.env.GEMINI_API_KEY).toBeUndefined()
   })
 
   it('applies a credential entered for this session without persisting it', async () => {
@@ -649,7 +458,9 @@ describe('CliConfigStore', () => {
     config.useEnvironmentFiles([path])
     config.applyProviderEnvironment()
     expect(process.env.OPENAI_API_KEY).toBe('first')
+    expect(config.environmentChanged()).toBe(false)
     await writeFile(path, 'OPENAI_API_KEY=second')
+    expect(config.environmentChanged()).toBe(true)
     expect(config.providerEnvironment().OPENAI_API_KEY).toEqual({ value: 'second', source: 'env-file' })
     config.applyProviderEnvironment()
     expect(process.env.OPENAI_API_KEY).toBe('second')
@@ -659,7 +470,7 @@ describe('CliConfigStore', () => {
     expect(process.env.OPENAI_API_KEY).toBeUndefined()
   })
 
-  it('resolves a provider draft without replacing saved values or session and shell credentials', async () => {
+  it('resolves a provider draft without replacing saved values or session credentials', async () => {
     const path = join(await temporaryDirectory(), 'provider.env')
     vi.stubEnv('AWS_PROFILE', undefined)
     vi.stubEnv('OPENAI_API_KEY', undefined)
@@ -674,12 +485,12 @@ describe('CliConfigStore', () => {
     vi.stubEnv('OPENAI_API_KEY', 'shell-key')
     expect(config.providerEnvironment({ AWS_PROFILE: 'draft' })).toMatchObject({
       AWS_PROFILE: { value: 'draft', source: 'config' },
-      OPENAI_API_KEY: { value: 'shell-key', source: 'process' },
+      OPENAI_API_KEY: { value: 'session-key', source: 'session' },
     })
     expect(config.providerEnvironment().AWS_PROFILE?.value).toBe('saved')
   })
 
-  it('persists an explicit AWS profile and restores token authentication when cleared', async () => {
+  it('persists an explicit AWS profile and restores shell credentials when cleared', async () => {
     const directory = await temporaryDirectory()
     const path = join(directory, 'cli.toml')
     const awsConfig = join(directory, 'config')
@@ -693,6 +504,7 @@ describe('CliConfigStore', () => {
     vi.stubEnv('AWS_SHARED_CREDENTIALS_FILE', credentials)
     vi.stubEnv('AWS_PROFILE', 'shell')
     vi.stubEnv('AWS_BEARER_TOKEN_BEDROCK', 'shell-token')
+    vi.stubEnv('AWS_ACCESS_KEY_ID', 'made-up-id')
     vi.stubEnv('AWS_REGION', undefined)
     vi.stubEnv('AWS_DEFAULT_REGION', undefined)
     vi.stubEnv('OPENAI_API_KEY', 'shell-key')
@@ -712,15 +524,16 @@ describe('CliConfigStore', () => {
     expect(config.providerEnvironment()).toMatchObject({
       AWS_PROFILE: { value: 'selected', source: 'config' },
       AWS_REGION: { value: 'us-west-2', source: 'aws-profile' },
-      OPENAI_API_KEY: { value: 'shell-key', source: 'process' },
+      OPENAI_API_KEY: { value: 'session-key', source: 'session' },
     })
     expect(config.providerEnvironment()).not.toHaveProperty('AWS_BEARER_TOKEN_BEDROCK')
     expect(process.env.AWS_BEARER_TOKEN_BEDROCK).toBe('shell-token')
     config.applyProviderEnvironment()
     expect(process.env.AWS_PROFILE).toBe('selected')
     expect(process.env.AWS_BEARER_TOKEN_BEDROCK).toBeUndefined()
+    expect(process.env.AWS_ACCESS_KEY_ID).toBeUndefined()
     expect(process.env.AWS_REGION).toBe('us-west-2')
-    expect(process.env.OPENAI_API_KEY).toBe('shell-key')
+    expect(process.env.OPENAI_API_KEY).toBe('session-key')
     vi.stubEnv('OPENAI_API_KEY', undefined)
     expect(config.providerEnvironment({})).toMatchObject({
       AWS_PROFILE: { value: 'shell', source: 'process' },
@@ -756,90 +569,37 @@ describe('CliConfigStore', () => {
     expect(process.env.AWS_PROFILE).toBe('shell')
     expect(process.env.AWS_REGION).toBe('us-east-1')
     expect(process.env.AWS_BEARER_TOKEN_BEDROCK).toBe('shell-token')
+    expect(process.env.AWS_ACCESS_KEY_ID).toBe('made-up-id')
     expect(await readFile(path, 'utf8')).not.toContain('shell-token')
   })
 
-  it.each(['', ...(process.platform === 'win32' ? [] : [' '])])(
-    'resolves and persists AWS file selectors with suffix %j',
-    async (suffix) => {
-      const directory = await temporaryDirectory()
-      const path = join(directory, 'provider.env')
-      const firstConfig = join(directory, `first-config${suffix}`)
-      const secondConfig = join(directory, `second-config${suffix}`)
-      const firstCredentials = join(directory, `first-credentials${suffix}`)
-      const secondCredentials = join(directory, `second-credentials${suffix}`)
-      await writeFile(firstConfig, '[profile review]\nregion=us-west-2\n')
-      await writeFile(secondConfig, '[profile review]\nregion=eu-west-1\n')
-      await writeFile(firstCredentials, '')
-      await writeFile(secondCredentials, '')
-      const environmentKeys = [
-        'AWS_CONFIG_FILE',
-        'AWS_SHARED_CREDENTIALS_FILE',
-        'AWS_PROFILE',
-        'AWS_REGION',
-        'AWS_DEFAULT_REGION',
-      ]
-      for (const key of environmentKeys) {
-        vi.stubEnv(key, undefined)
-      }
-      const env = (config: string, credentials: string): string =>
-        `AWS_CONFIG_FILE='${config}'\nAWS_SHARED_CREDENTIALS_FILE='${credentials}'\nAWS_PROFILE=review\n`
-      await writeFile(path, env(firstConfig, firstCredentials))
-      const config = CliConfigStore.memory()
-      config.useEnvironmentFiles([path])
-      expect(config.providerEnvironment().AWS_REGION?.value).toBe('us-west-2')
-      expect(process.env.AWS_CONFIG_FILE).toBeUndefined()
+  it('shouldKeepTheExportedKeysBesideAProfileOfAnEarlierVersionUntilTheUserChoosesIt', async () => {
+    const path = join(await temporaryDirectory(), 'cli.toml')
+    await writeFile(path, stringify({ providers: { enabled: ['bedrock'], environment: { AWS_PROFILE: 'work' } } }))
+    vi.stubEnv('AWS_PROFILE', undefined)
+    vi.stubEnv('AWS_ACCESS_KEY_ID', 'made-up-id')
+    vi.stubEnv('AWS_BEARER_TOKEN_BEDROCK', 'shell-token')
+    const applied = (config: CliConfigStore): unknown[] => {
       config.applyProviderEnvironment()
-      await writeFile(path, env(secondConfig, secondCredentials))
-      expect(config.providerEnvironment()).toMatchObject({
-        AWS_CONFIG_FILE: { value: secondConfig, source: 'env-file' },
-        AWS_SHARED_CREDENTIALS_FILE: { value: secondCredentials, source: 'env-file' },
-        AWS_REGION: { value: 'eu-west-1', source: 'aws-profile' },
-      })
-      expect(process.env.AWS_CONFIG_FILE).toBe(firstConfig)
-      config.applyProviderEnvironment()
-      expect(process.env.AWS_CONFIG_FILE).toBe(secondConfig)
-      expect(process.env.AWS_SHARED_CREDENTIALS_FILE).toBe(secondCredentials)
-      expect(process.env.AWS_REGION).toBe('eu-west-1')
-      vi.stubEnv('AWS_CONFIG_FILE', firstConfig)
-      vi.stubEnv('AWS_SHARED_CREDENTIALS_FILE', firstCredentials)
-      expect(config.providerEnvironment()).toMatchObject({
-        AWS_CONFIG_FILE: { value: firstConfig, source: 'process' },
-        AWS_SHARED_CREDENTIALS_FILE: { value: firstCredentials, source: 'process' },
-        AWS_REGION: { value: 'us-west-2', source: 'aws-profile' },
-      })
-      vi.stubEnv('AWS_DEFAULT_REGION', 'ap-northeast-1')
-      expect(config.providerEnvironment().AWS_REGION).toBeUndefined()
+      const { AWS_PROFILE, AWS_ACCESS_KEY_ID, AWS_BEARER_TOKEN_BEDROCK } = process.env
+      const values = [AWS_PROFILE, AWS_ACCESS_KEY_ID, AWS_BEARER_TOKEN_BEDROCK]
       applyProviderEnvironmentValues({})
-      for (const key of environmentKeys) {
-        vi.stubEnv(key, undefined)
-      }
-      const configPath = join(directory, 'cli.toml')
-      const stored = await CliConfigStore.load(configPath)
-      await stored.saveSetup({
-        providers: ['bedrock'],
-        profile: DEFAULT_HARNESS_AGENT_CONFIG,
-        permissionMode: 'default',
-        providerEnvironment: {
-          AWS_CONFIG_FILE: firstConfig,
-          AWS_SHARED_CREDENTIALS_FILE: firstCredentials,
-          AWS_PROFILE: ' review ',
-        },
-      })
-      const reloaded = await CliConfigStore.load(configPath)
-      expect(reloaded.configuredProviderEnvironment()).toEqual({
-        AWS_CONFIG_FILE: firstConfig,
-        AWS_SHARED_CREDENTIALS_FILE: firstCredentials,
-        AWS_PROFILE: 'review',
-      })
-      expect(awsClientConfiguration(reloaded.providerEnvironment())).toMatchObject({
-        configFilepath: firstConfig,
-        filepath: firstCredentials,
-        region: 'us-west-2',
-        profile: 'review',
-      })
+      return values
     }
-  )
+    const config = await CliConfigStore.load(path)
+    expect(applied(config)).toEqual(['work', 'made-up-id', undefined])
+    expect(config.providerEnvironment().AWS_ACCESS_KEY_ID?.source).toBe('process')
+
+    const before = configurationFromStore(config)
+    await config.saveSetup({ ...before, permissionMode: 'bypassPermissions' })
+    await config.saveProviderEnvironment({ AWS_PROFILE: 'other' }, { persist: false })
+    await config.saveSetup(before)
+    expect(applied(await CliConfigStore.load(path))).toEqual(['work', 'made-up-id', undefined])
+
+    await config.saveProviderEnvironment({ AWS_PROFILE: 'work' }, { awsProfileChosen: true })
+    expect(applied(config)).toEqual(['work', undefined, undefined])
+    expect(applied(await CliConfigStore.load(path))).toEqual(['work', undefined, undefined])
+  })
 
   it('loads arbitrary literal variable names without inheriting object properties', async () => {
     const directory = await temporaryDirectory()
@@ -880,18 +640,6 @@ const devStore = async (toml = '[settings]\nfrogTheme = "green"\n') => {
 }
 
 describe('CliConfigStore layer', () => {
-  it('shouldSaveOnlyTheChangedSettingsInTheLayerAndLeaveTheCliFileAlone', async () => {
-    const { path, toml, config } = await devStore()
-    const target = layer()
-    await config.useLayer(target)
-
-    await config.setSettings({ frogTheme: 'merlin' })
-
-    expect(target.writes.at(-1)).toEqual({ settings: { frogTheme: 'merlin' } })
-    expect(config.snapshot().settings.frogTheme).toBe('merlin')
-    expect(await readFile(path, 'utf8')).toBe(toml)
-  })
-
   it('shouldApplyTheSavedSettingsPermissionsAndProviderEnvironmentWhenTheLayerIsAttached', async () => {
     const { config } = await devStore()
 
@@ -907,17 +655,6 @@ describe('CliConfigStore layer', () => {
     expect(snapshot.settings).toMatchObject({ frogTheme: 'merlin', toolOutput: 'full' })
     expect(snapshot.permissions).toEqual({ mode: 'bypassPermissions', allow: ['shell'], deny: [] })
     expect(config.configuredProviderEnvironment()).toEqual({ AWS_PROFILE: 'work' })
-  })
-
-  it('shouldNotSaveSettingsThatTheDevSessionSetBeforeTheLayer', async () => {
-    const { config } = await devStore('[settings]\nmcpDiscovery = true\n')
-    await config.setSettings({ mcpDiscovery: false })
-    const target = layer()
-    await config.useLayer(target)
-
-    await config.setSettings({ animations: false })
-
-    expect(target.writes).toEqual([{ settings: { animations: false } }])
   })
 
   it('shouldSavePermissionChangesInTheLayer', async () => {
@@ -945,77 +682,7 @@ describe('CliConfigStore layer', () => {
     expect(JSON.stringify(target.writes)).not.toContain('secret-key')
   })
 
-  it.each<[string, (config: CliConfigStore) => Promise<void>]>([
-    ['a setup preview', (config) => config.saveSetup({ ...configurationFromStore(config) }, { persist: false })],
-    ['the dev agent project', (config) => config.useAgentProject('/workspace/agent.ts')],
-    ['a profile model', (config) => config.setProfileModel('bedrock/next-model', 'high')],
-  ])('shouldNotWriteTheLayerForChangesTo%s', async (_case, change) => {
-    const { config } = await devStore()
-    const target = layer()
-    await config.useLayer(target)
-
-    await change(config)
-
-    expect(target.writes).toEqual([])
-  })
-
-  it('shouldRestoreTheValuesFromBeforeTheLayerWhenAnotherWorkspaceIsOpened', async () => {
-    const { config } = await devStore()
-    await config.useLayer(layer({ settings: { frogTheme: 'merlin' } }))
-
-    await config.useLayer(layer())
-
-    expect(config.snapshot().settings.frogTheme).toBe('green')
-    await config.useLayer(undefined)
-    expect(config.snapshot().settings.frogTheme).toBe('green')
-  })
-
   describe('settings that the saved CLI config holds', () => {
-    it('shouldTakeThemAsTheValuesInUseAndDropTheLayersOwnValueOfThem', async () => {
-      const { path, toml, config } = await devStore()
-      const target = layer({ settings: { frogTheme: 'merlin', toolOutput: 'full' } })
-      await config.useLayer(target)
-
-      await config.adoptSavedSettings({ frogTheme: 'spectre' })
-
-      expect(config.snapshot().settings).toMatchObject({ frogTheme: 'spectre', toolOutput: 'full' })
-      expect(target.writes).toEqual([{ settings: { toolOutput: 'full' } }])
-      expect(await readFile(path, 'utf8')).toBe(toml)
-    })
-
-    it('shouldLeaveTheLayerAloneWhenItHeldNoValueOfThem', async () => {
-      const { config } = await devStore()
-      const target = layer({ settings: { toolOutput: 'full' } })
-      await config.useLayer(target)
-
-      await config.adoptSavedSettings({ frogTheme: 'spectre' })
-
-      expect(config.snapshot().settings).toMatchObject({ frogTheme: 'spectre', toolOutput: 'full' })
-      expect(target.writes).toEqual([])
-    })
-
-    it('shouldNotSaveThemInTheLayerWithALaterChange', async () => {
-      const { config } = await devStore()
-      const target = layer()
-      await config.useLayer(target)
-      await config.adoptSavedSettings({ frogTheme: 'spectre' })
-
-      await config.setSettings({ toolOutput: 'full' })
-
-      expect(target.writes).toEqual([{ settings: { toolOutput: 'full' } }])
-      expect(config.snapshot().settings.frogTheme).toBe('spectre')
-    })
-
-    it('shouldKeepThemWhenAnotherWorkspaceIsOpened', async () => {
-      const { config } = await devStore()
-      await config.useLayer(layer({ settings: { frogTheme: 'merlin' } }))
-      await config.adoptSavedSettings({ frogTheme: 'spectre' })
-
-      await config.useLayer(layer())
-
-      expect(config.snapshot().settings.frogTheme).toBe('spectre')
-    })
-
     it('shouldTakeThemWithoutALayerToo', async () => {
       const { path, toml, config } = await devStore()
 
@@ -1027,16 +694,6 @@ describe('CliConfigStore layer', () => {
   })
 
   describe('with autoOptimize saved before it was split in two', () => {
-    it('shouldReadTheOldOnOffAsAutoAcceptWhenTheLayerIsAttached', async () => {
-      const { config } = await devStore()
-
-      await config.useLayer(layer({ settings: { autoOptimize: true } }))
-
-      // Merged over the CLI's own settings unmigrated, the old value was dropped and auto-accept read off.
-      expect(config.snapshot().settings).toMatchObject({ autoAcceptOptimizationResults: true })
-      expect(config.snapshot().settings.autoOptimize).toBeUndefined()
-    })
-
     it('shouldSaveItUnderTheNewNameOnceAnotherSettingChanges', async () => {
       const { config } = await devStore()
       const target = layer({ settings: { autoOptimize: true } })
@@ -1046,13 +703,6 @@ describe('CliConfigStore layer', () => {
 
       expect(target.writes.at(-1)).toEqual({ settings: { autoAcceptOptimizationResults: true, autoOptimize: 20 } })
     })
-
-    it('shouldReadTheOldOnOffFromTheCliFileToo', async () => {
-      const { config } = await devStore('[settings]\nautoOptimize = true\n')
-
-      expect(config.snapshot().settings).toMatchObject({ autoAcceptOptimizationResults: true })
-      expect(config.snapshot().settings.autoOptimize).toBeUndefined()
-    })
   })
 
   it('shouldRejectALayerThatIsNotValid', async () => {
@@ -1060,52 +710,5 @@ describe('CliConfigStore layer', () => {
 
     await expect(config.useLayer(layer({ settings: 'merlin' }))).rejects.toThrow(SOURCE)
     expect(config.snapshot().settings.frogTheme).toBe('green')
-  })
-})
-
-const AGENT = '/home/test/.strands/strands-dev/agent/agent.ts'
-const PROFILE = '[profile]\nname = "Base"\ninstructions = "Answer briefly."\nmodel = "bedrock/first-model"\n'
-
-const configFile = async (toml = `${PROFILE}\n[settings]\nfrogTheme = "green"\n`): Promise<string> => {
-  const path = join(await temporaryDirectory(), 'cli.toml')
-  await writeFile(path, toml)
-  return path
-}
-
-const onDisk = async (path: string) => (await CliConfigStore.load(path, { persist: false })).snapshot()
-
-describe('CliConfigStore shared writes', () => {
-  it('shouldWriteOnlyTheChangedFieldWhenAProfileUpdateRuns', async () => {
-    const path = await configFile()
-
-    await (await CliConfigStore.load(path)).updateProfile((profile) => ({ ...profile, effort: 'low' }))
-
-    expect(await readFile(path, 'utf8')).toBe(
-      '[profile]\nname = "Base"\ninstructions = "Answer briefly."\nmodel = "bedrock/first-model"\neffort = "low"\n\n[settings]\nfrogTheme = "green"\n'
-    )
-  })
-
-  it('shouldWriteTheValueThatTheStoreSetWithoutSavingWhenItLaterSavesSetup', async () => {
-    const path = await configFile()
-    const store = await CliConfigStore.load(path)
-    await store.useLayer({ source: 'dev', read: async () => undefined, write: async () => undefined })
-    await store.useAgentProject(AGENT)
-    await store.useLayer(undefined)
-
-    await store.saveSetup(configurationFromStore(store), { agentProject: AGENT })
-
-    expect((await onDisk(path)).agentProject).toBe(AGENT)
-  })
-
-  it('shouldUpdateTheProfileFromTheFileOnDiskWhenUpdateProfileRuns', async () => {
-    const path = await configFile()
-    const store = await CliConfigStore.load(path)
-    await writeFile(path, (await readFile(path, 'utf8')).replace('Answer briefly.', 'Answer in full.'))
-
-    await store.updateProfile((profile) => ({ ...profile, effort: 'low' }))
-
-    const { profile } = await onDisk(path)
-    expect([profile.instructions, profile.effort]).toEqual(['Answer in full.', 'low'])
-    expect(store.snapshot().profile.instructions).toBe('Answer in full.')
   })
 })

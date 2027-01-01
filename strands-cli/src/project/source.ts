@@ -1,8 +1,33 @@
 import { DEFAULT_HARNESS_AGENT_CONFIG, type HarnessAgentConfig } from '@strands-agents/harness'
-
 import { webFetchModelModule } from '../agent/tools.js'
+import { modelContextWindow, profileContextWindowLimit, withContextWindowLimit } from '../model/context-window.js'
+import { resolveModelTarget, withDefaultEffort } from '../model/selection.js'
 import { isRecord } from '../values.js'
 import type { AgentProjectLanguage } from './import.js'
+
+const SERVER_KEYS: Readonly<Record<string, string>> = {
+  autoReconnect: 'auto_reconnect',
+  continueOnError: 'continue_on_error',
+  toolFilters: 'tool_filters',
+  startupTimeout: 'startup_timeout',
+}
+const AUTH_KEYS: Readonly<Record<string, string>> = { clientId: 'client_id', clientSecret: 'client_secret' }
+
+const renameKeys = (value: object, names: Readonly<Record<string, string>>): Record<string, unknown> =>
+  Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [Object.hasOwn(names, key) ? names[key]! : key, item as unknown])
+  )
+
+/** An MCP server definition in the form that the Python SDK reads, which ignores the TypeScript names. */
+export function pythonMcpServer(server: object): Record<string, unknown> {
+  const renamed = renameKeys(server, SERVER_KEYS)
+  return {
+    ...renamed,
+    ...(isRecord(renamed.auth) ? { auth: renameKeys(renamed.auth, AUTH_KEYS) } : {}),
+    // Milliseconds in TypeScript, seconds in Python.
+    ...(typeof renamed.startup_timeout === 'number' ? { startup_timeout: renamed.startup_timeout / 1000 } : {}),
+  }
+}
 
 export type AgentEntrypointPlacement = 'agent-folder' | 'project-root'
 
@@ -31,7 +56,7 @@ export function agentProjectSource(
     waitForCompletion: 'wait_for_completion',
     maxConcurrency: 'max_concurrency',
   }
-  for (const [key, value] of Object.entries(config.agentConfig)) {
+  for (const [key, value] of Object.entries(withContextWindowLimit(config.agentConfig, null))) {
     if (python && key === 'printer' && typeof value === 'boolean') {
       if (!value) {
         options.set('callback_handler', 'None')
@@ -100,8 +125,9 @@ export function agentProjectSource(
   if (config.instructions) {
     set('instructions', config.instructions)
   }
-  if (config.effort !== DEFAULT_HARNESS_AGENT_CONFIG.effort) {
-    set('effort', config.effort)
+  const { effort } = config.modelModule ? config : withDefaultEffort(config)
+  if (effort !== DEFAULT_HARNESS_AGENT_CONFIG.effort) {
+    set('effort', effort)
   } else {
     options.delete(optionName('effort'))
   }
@@ -237,8 +263,25 @@ export function agentProjectSource(
     const assignment = python ? `${key}=${value},` : `${/^[a-z_$][\w$]*$/iu.test(key) ? key : literal(key)}: ${value},`
     lines.push(...assignment.split('\n').map((line) => `${python ? '    ' : '  '}${line}`))
   }
-  lines.push(python ? ')' : '})', '')
+  lines.push(python ? ')' : '})')
+  const windowLimit = exportedContextWindowLimit(config)
+  if (windowLimit !== undefined) {
+    lines.push(
+      python
+        ? `agent.model.update_config(context_window_limit=${windowLimit})`
+        : `agent.model.updateConfig({ contextWindowLimit: ${windowLimit} })`
+    )
+  }
+  lines.push('')
   return lines.join('\n')
+}
+
+/** The limit to set on the exported agent's model, which `createHarness` has no option for. */
+function exportedContextWindowLimit(config: HarnessAgentConfig): number | undefined {
+  const limit = profileContextWindowLimit(config)
+  if (limit === null || config.modelModule || config.contextManager === false) return undefined
+  const window = modelContextWindow(resolveModelTarget(config.model).modelId)
+  return window === undefined || limit < window ? limit : undefined
 }
 
 function sameJson(left: unknown, right: unknown): boolean {
@@ -354,26 +397,7 @@ function mcpServersForSource(
         typeof server.command === 'string' &&
         /^(?:node|python(?:\d+(?:\.\d+)*)?|(?:ba|da|z)?sh)(?:\.exe)?$/iu.test(server.command)
       const configured = localRunner && server.cwd === undefined ? { ...server, cwd: '.' } : server
-      if (!python) return [name, configured]
-      return [
-        name,
-        Object.fromEntries(
-          Object.entries(configured).map(([key, value]) => {
-            if (key === 'continueOnError') return ['continue_on_error', value]
-            if (key === 'toolFilters') return ['tool_filters', value]
-            if (key !== 'auth' || !isRecord(value)) return [key, value]
-            return [
-              key,
-              Object.fromEntries(
-                Object.entries(value).map(([key, value]) => [
-                  key === 'clientId' ? 'client_id' : key === 'clientSecret' ? 'client_secret' : key,
-                  value,
-                ])
-              ),
-            ]
-          })
-        ),
-      ]
+      return [name, python ? pythonMcpServer(configured) : configured]
     })
   )
 }

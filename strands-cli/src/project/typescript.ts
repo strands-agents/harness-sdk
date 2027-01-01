@@ -16,7 +16,7 @@ import type { ImportedAgentProject } from './import.js'
 /** @internal */
 export type AgentFactory = (
   options: HarnessAgentOptions,
-  prepareOptions?: (options: HarnessAgentOptions) => HarnessAgentOptions
+  prepareOptions?: (options: HarnessAgentOptions) => HarnessAgentOptions | Promise<HarnessAgentOptions>
 ) => Promise<Agent>
 
 const registeredProjects = new Set<string>()
@@ -28,7 +28,10 @@ export async function loadTypescriptProject(
   { devWorkspace = false }: { devWorkspace?: boolean } = {}
 ): Promise<{
   options: HarnessAgentOptions
-  createAgent: AgentFactory
+  /** `flagsFor` gives the options that the user set outside the file, which win over each version of the file. */
+  createAgent: (
+    ...args: [...Parameters<AgentFactory>, flagsFor?: (authored: HarnessAgentOptions) => Promise<HarnessAgentOptions>]
+  ) => Promise<Agent>
 }> {
   await prepareArchiveDependencies(project.root, project.language)
   configureEnvironment?.()
@@ -88,13 +91,17 @@ export async function loadTypescriptProject(
   let used = false
   return {
     options: initial.options,
-    createAgent: async (options, prepareOptions): Promise<Agent> => {
+    createAgent: async (options, prepareOptions, flagsFor): Promise<Agent> => {
       const definition = used ? await loadDefinition() : initial
       used = true
+      const flags: Record<string, unknown> = { ...(await flagsFor?.(definition.options)) }
       const overrides: Record<string, unknown> = {}
       for (const [key, value] of Object.entries(options)) {
         const previous: unknown = initial.options[key as keyof HarnessAgentOptions]
-        if (value === previous) continue
+        if (value === previous) {
+          if (Object.hasOwn(flags, key)) overrides[key] = flags[key]
+          continue
+        }
         const replacement: unknown = definition.options[key as keyof HarnessAgentOptions]
         overrides[key] =
           Array.isArray(value) && Array.isArray(previous) && Array.isArray(replacement)
@@ -107,7 +114,7 @@ export async function loadTypescriptProject(
       const candidates = new Set<Agent>()
       try {
         const configured = { ...definition.options, ...overrides }
-        const built = await definition.factory(prepareOptions ? prepareOptions(configured) : configured)
+        const built = await definition.factory(prepareOptions ? await prepareOptions(configured) : configured)
         candidates.add(built)
         definition.resume(built)
         const namespace = await definition.evaluation

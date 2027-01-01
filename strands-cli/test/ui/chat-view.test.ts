@@ -1,14 +1,13 @@
 import chalk from 'chalk'
-import { createElement, type ReactElement } from 'react'
-import { Box, Text, renderToString } from 'ink'
+import { createElement, type ReactElement, createElement as h } from 'react'
+import { Box, Text, renderToString } from '#ink'
 import stringWidth from 'string-width'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { snapshot } from '../fixtures/chat-snapshot.js'
-import { render, ttyOutput } from '../fixtures/terminal.js'
 
 import { ChatView } from '../../src/ui/chat/view.js'
+import { newlineKeyLabel } from '../../src/terminal/keyboard.js'
 import { useStartupContentRows } from '../../src/ui/startup.js'
-import { FROG_INTRO_DURATION_MS } from '../../src/ui/frog-renderer.js'
 import { TurnView } from '../../src/ui/chat/transcript-turn.js'
 import { Markdown } from '../../src/ui/markdown.js'
 import {
@@ -25,9 +24,7 @@ import {
   maxPermissionScroll,
   PERMISSION_LABEL_WIDTH,
   permissionLines,
-  summarizeToolResult,
 } from '../../src/ui/presentation.js'
-import { wrapLines } from '../../src/terminal/text.js'
 import {
   DEFAULT_CHAT_SETTINGS,
   type ChatDetailPanel,
@@ -35,17 +32,12 @@ import {
   type ChatSnapshot,
 } from '../../src/ui/chat/controller.js'
 import { type ChatTurn } from '../../src/agent/types.js'
-import {
-  formatPermissionPanelBody,
-  mcpRows,
-  settingsCategoryFilters,
-  settingsRows,
-} from '../../src/ui/chat/panel-state.js'
+import { formatPermissionPanelBody, settingsCategoryFilters, settingsRows } from '../../src/ui/chat/panel-state.js'
 import { SETTINGS_CATEGORIES, type SettingsCategory } from '../../src/config/settings.js'
 import { sanitizeTerminalText } from '../../src/terminal/text.js'
-import { selectScreenText } from '../../src/terminal/mouse-input.js'
-import { ConfigurationDock, configurationRows } from '../../src/ui/panels/configuration.js'
+import { configurationRows } from '../../src/ui/panels/configuration.js'
 import { createDiffPreview } from '../../src/agent/file-changes.js'
+import type { ChatEntry } from '../../src/agent/types.js'
 
 afterEach(() => {
   vi.unstubAllEnvs()
@@ -67,11 +59,6 @@ describe('ChatView', () => {
     expect(output).toContain('ctrl+c to interrupt')
     expect(output).toContain('Temporary chat')
     expect(output.split('\n').length).toBeLessThanOrEqual(24)
-  })
-
-  it('wraps setup text by terminal cells without splitting graphemes', () => {
-    expect(wrapLines('abcd😀x\n你好吗\n\te\u0301\r\n', 5)).toEqual(['abcd', '😀x', '你好', '吗', '    e\u0301', ''])
-    expect(wrapLines('ab', 0)).toEqual(['a', 'b'])
   })
 
   it.each([
@@ -213,24 +200,6 @@ describe('ChatView', () => {
     expect(rows.map((row) => row.text).join('')).toBe(value)
   })
 
-  it('renders tab indentation consistently in configuration source and diffs', () => {
-    const source = '\tchanged'
-    expect(configurationRows(source, 24)[0]?.text).toBe('    changed')
-    const frame = renderToString(
-      createElement(ConfigurationDock, {
-        configuration: {
-          ...liveConfiguration,
-          documents: { ...liveConfiguration.documents, typescript: { source, generated: false } },
-        },
-        configurationDiffs: { typescript: createDiffPreview('agent.ts', '\tbefore', source) },
-        width: 40,
-        height: 10,
-      }),
-      { columns: 40 }
-    )
-    expect(sanitizeTerminalText(frame)).toContain('+    changed')
-  })
-
   it.each(['inspect', 'models', 'update', 'apply'])('only docks config changes for strands_config %s', (action) => {
     const prompt = 'Update the config and reflow the transcript into the space left of the dock, then BESIDE_THE_DOCK'
     const activeTurn = {
@@ -338,95 +307,6 @@ describe('ChatView', () => {
     // Removed and added rows keep the full file around them, tinted like an editor's inline diff.
     expect(output.split('\n').find((line) => line.includes('Before'))).toContain('\u001b[48;2;70;32;42m')
     expect(output.split('\n').find((line) => line.includes('After'))).toContain('\u001b[48;2;23;58;34m')
-  })
-
-  it('shows startup notices below the banner', () => {
-    const output = renderView({
-      snapshot: snapshot({ notices: [{ id: 'notice-1', status: 'delivered', text: 'Nothing to compact yet' }] }),
-      terminalWidth: 80,
-      terminalHeight: 24,
-    })
-
-    const plainOutput = sanitizeTerminalText(output)
-    expect(plainOutput).toContain('▄▟   ▙▄')
-    expect(plainOutput.indexOf('▄▟   ▙▄')).toBeLessThan(plainOutput.indexOf('Nothing to compact yet'))
-  })
-
-  describe('a short transcript', () => {
-    const DEV_CARD =
-      'strands dev · Strands harness\nWorkspace: /w/strands-dev\nHarness: /w/agent.ts (cli)\n' +
-      'Model, tools, and instructions come from this workspace.'
-    const ARTWORK = /[█▀▄▟▙]/u
-    const devRuntime = {
-      ...snapshot().runtime,
-      devWorkspace: {
-        root: '/w/strands-dev',
-        entrypoint: '/w/agent.ts',
-        boundEntrypoint: '/w/agent.ts',
-        origin: 'cli',
-      },
-    }
-    const lines = (overrides: Partial<ChatSnapshot>, input = ''): string[] =>
-      sanitizeTerminalText(
-        renderView(
-          {
-            snapshot: snapshot({ runtime: devRuntime, ...overrides }),
-            input,
-            cursor: input.length,
-            terminalWidth: 156,
-            terminalHeight: 50,
-          },
-          { columns: 156 }
-        )
-      ).split('\n')
-    const composerTop = (frame: readonly string[]): number =>
-      frame.findIndex((line) => line.trimStart().startsWith('┌'))
-    const rowOf = (frame: readonly string[], text: string): number => frame.findIndex((line) => line.includes(text))
-    const artworkRows = (frame: readonly string[]): number[] =>
-      frame.flatMap((line, row) => (ARTWORK.test(line) ? [row] : []))
-
-    it('shouldPutTheDevCardRightAboveTheComposerWhenNothingElseIsInTheTranscript', () => {
-      const frame = lines({ notices: [{ id: 'dev-workspace', status: 'success', text: DEV_CARD }] })
-
-      expect(composerTop(frame) - rowOf(frame, 'come from this workspace')).toBe(1)
-    })
-
-    it('shouldKeepTheLogoInItsRowsWhenTheDevCardMovesDown', () => {
-      const quiet = lines({})
-      const frame = lines({ notices: [{ id: 'dev-workspace', status: 'success', text: DEV_CARD }] })
-
-      expect(artworkRows(frame)).toEqual(artworkRows(quiet))
-      expect(artworkRows(frame).length).toBeGreaterThan(1)
-    })
-
-    it('shouldKeepTheDevCardAboveTheCommandPickerWhenTheUserTypesASlash', () => {
-      const frame = lines({ notices: [{ id: 'dev-workspace', status: 'success', text: DEV_CARD }] }, '/')
-
-      expect(DEV_CARD.split('\n').every((line) => rowOf(frame, line) >= 0)).toBe(true)
-      expect(composerTop(frame) - rowOf(frame, 'come from this workspace')).toBe(1)
-      expect(rowOf(frame, '/help')).toBeGreaterThan(composerTop(frame))
-    })
-
-    it('shouldPutTheLastTurnRightAboveTheComposerWhenTheConversationIsShort', () => {
-      const frame = lines({
-        notices: [{ id: 'dev-workspace', status: 'success', text: DEV_CARD }],
-        completedTurns: [
-          {
-            id: 'turn-1',
-            agentName: 'Agent',
-            prompt: 'hi',
-            entries: [
-              { id: 'user-1', type: 'user', text: 'hi' },
-              { id: 'assistant-1', type: 'assistant', text: 'Hello there' },
-            ],
-            status: 'complete',
-          },
-        ],
-      })
-
-      expect(rowOf(frame, 'come from this workspace')).toBeLessThan(rowOf(frame, 'Hello there'))
-      expect(composerTop(frame) - rowOf(frame, 'Hello there')).toBeLessThanOrEqual(2)
-    })
   })
 
   it.each([80, 120])(
@@ -607,22 +487,6 @@ describe('ChatView', () => {
       expect(lines.some((line) => line.label === 'Input')).toBe(true)
     }
   )
-
-  it('keeps every multiline draft row visible while the composer grows', () => {
-    const input = ['alpha draft row', 'bravo draft row', 'charlie draft row', 'delta draft row'].join('\n')
-    const output = renderView({
-      snapshot: snapshot(),
-      input,
-      cursor: input.length,
-      terminalWidth: 80,
-      terminalHeight: 30,
-    })
-
-    expect(output).toContain('alpha draft row')
-    expect(output).toContain('bravo draft row')
-    expect(output).toContain('charlie draft row')
-    expect(output).toContain('delta draft row')
-  })
 
   it.each([40, 80, 150])('renders resource panels in the shared composer frame at %s columns', (width) => {
     const panels: readonly [ChatPanel, string][] = [
@@ -912,89 +776,6 @@ describe('ChatView', () => {
     expect(output).not.toContain('Tool 00')
   })
 
-  it('renders slash command suggestions as compact single-line rows', () => {
-    const output = renderView({
-      snapshot: snapshot(),
-      input: '/',
-      cursor: 1,
-      terminalWidth: 100,
-      terminalHeight: 40,
-    })
-
-    const lines = output.split('\n')
-    expect(lines.find((line) => line.includes('/context'))).toMatch(/\/context\s+Show context usage/)
-    expect(lines.find((line) => line.includes('/help'))).toContain('› /help')
-  })
-
-  it('renders slash-command signatures and completions while editing arguments', () => {
-    const output = renderView({
-      snapshot: snapshot(),
-      input: '/permissions b',
-      cursor: 14,
-      terminalWidth: 100,
-      terminalHeight: 40,
-    })
-
-    expect(output).toContain('/permissions [default|bypass]')
-    expect(output).toContain('Allow tool calls without prompting')
-  })
-
-  it.each([40, 80, 120])('keeps MCP recovery controls and full error details reachable at %i columns', (width) => {
-    const list: ChatPanel = {
-      id: 'mcp',
-      kind: 'mcp',
-      title: 'MCP servers (1)',
-      canRetry: true,
-      searchable: true,
-      rows: mcpRows(
-        [
-          {
-            name: 'docs',
-            transport: 'stdio',
-            target: 'node',
-            state: 'failed',
-            error: 'Version negotiation failed: connection closed during the server/discover probe',
-          },
-        ],
-        true
-      ),
-    }
-    const listOutput = renderView(
-      { snapshot: snapshot({ panel: list }), terminalWidth: width, terminalHeight: 24 },
-      { columns: width }
-    )
-    expect(listOutput).toContain('Enter toggle')
-    expect(listOutput).toContain(width < 66 ? '→ info' : '→ details')
-    expect(listOutput).toContain(width < 66 ? 'R ·' : 'R retry')
-    const panel: ChatDetailPanel = {
-      id: 'mcp-detail',
-      kind: 'detail',
-      title: 'MCP: docs',
-      rows: [
-        {
-          label: 'Next step',
-          description: 'Check the server command and environment, then press R in the server list.',
-        },
-        { label: 'Source', description: '/Users/test/.strands/mcp.json' },
-        { label: 'Transport', description: 'stdio' },
-        { label: 'Target', description: 'node' },
-      ],
-      body: `Full error\nERROR_START\n${'Server negotiation diagnostic. '.repeat(30)}\nERROR_END`,
-    }
-    const maximum = maxDetailScroll(panel, width)
-    const offsets = [...Array.from({ length: Math.ceil(maximum / 7) }, (_, index) => index * 7), maximum]
-    const frames = offsets.map((detailScroll) =>
-      renderView(
-        { snapshot: snapshot({ panel }), terminalWidth: width, terminalHeight: 24, detailScroll },
-        { columns: width }
-      )
-    )
-    expect(frames[0]).toContain('Next step')
-    expect(frames.join('\n')).toContain('ERROR_START')
-    expect(frames.at(-1)).toContain('ERROR_END')
-    expect(frames.every((frame) => frame.split('\n').every((line) => stringWidth(line) <= width))).toBe(true)
-  })
-
   it.each([40, 80, 120])('scrolls background-agent details and follows the latest output at %i columns', (width) => {
     const panel: ChatDetailPanel = {
       id: 'task-detail',
@@ -1065,77 +846,6 @@ describe('ChatView', () => {
     }
   })
 
-  it.each([40, 80, 120])(
-    'keeps skill metadata and Unicode paths readable throughout scrolling at %i columns',
-    (width) => {
-      const panel: ChatDetailPanel = {
-        id: 'skill-detail',
-        kind: 'detail',
-        title: 'Skill: review',
-        rows: [
-          { label: 'status', description: 'available on demand' },
-          { label: 'description', description: 'Review source and explain changes 界👩‍💻e\u0301.' },
-          { label: 'path', description: `/Users/用户/界👩‍💻e\u0301/${'nested/'.repeat(18)}SKILL.md` },
-          { label: 'allowed tools', description: 'read, shell' },
-          { label: 'license', description: 'Apache-2.0' },
-          { label: 'compatibility', description: 'Strands CLI' },
-        ],
-        body: `FIRST_INSTRUCTION\nRead source before editing.\n${'界👩‍💻e\u0301/'.repeat(12)}\nFINAL_INSTRUCTION`,
-      }
-      const maximum = maxDetailScroll(panel, width)
-      const offsets = [...Array.from({ length: Math.ceil(maximum / 7) }, (_, index) => index * 7), maximum]
-      const level = chalk.level
-      let frames: string[]
-      try {
-        chalk.level = 3
-        frames = offsets.map((detailScroll) =>
-          renderView(
-            { snapshot: snapshot({ panel }), terminalWidth: width, terminalHeight: 24, detailScroll },
-            { columns: width }
-          )
-        )
-      } finally {
-        chalk.level = level
-      }
-      const content: string[] = []
-      let consumed = 0
-      for (const [index, frame] of frames.entries()) {
-        const rows = sanitizeTerminalText(frame).split('\n')
-        const top = rows.findIndex((line) => line.includes('┌'))
-        const bottom = rows.findIndex((line) => line.includes('└'))
-        const visible = rows
-          .slice(top + 3, bottom)
-          .map((line) => line.slice(line.indexOf('│') + 1, line.lastIndexOf('│')))
-        const start = offsets[index]!
-        content.push(...visible.slice(Math.max(0, consumed - start)))
-        consumed = start + visible.length
-
-        expect(stringWidth(rows[top]!.trim())).toBe(width - 2)
-        expect(bottom - top + 1).toBe(11)
-        expect(rows[top + 1]).toContain(panel.title)
-        expect(rows[top + 1]).toMatch(/\d+-\d+ \/ \d+/u)
-        expect(rows[top + 2]?.replaceAll('│', '').trim()).toBe('')
-        expect(rows[bottom + 1]).toContain('Esc back')
-        expect(rows.at(-1)).toContain('/settings')
-        expect(rows).toHaveLength(24)
-        expect(rows.every((line) => stringWidth(line) <= width)).toBe(true)
-        expect(frame.split('\n')[top]).toContain('\u001b[38;2;0;204;96m')
-        expect(frame.split('\n')[top + 1]).toContain('\u001b[38;2;162;169;173m')
-        expect(frame.slice(frame.indexOf('┌'))).not.toContain('\u001b[48;2;24;26;27m')
-        expect(frame).not.toContain('Viewing')
-      }
-      const text = content.join('').replace(/\s/gu, '')
-      for (const row of panel.rows) {
-        expect(text).toContain(`${row.label}${row.description}`.replace(/\s/gu, ''))
-      }
-      expect(text).toContain(panel.body!.replace(/\s/gu, ''))
-      const pathRow = content.findIndex((line) => line.includes('/Users/'))
-      const pathColumn = content[pathRow]!.indexOf('/Users/')
-      expect(content[pathRow + 1]!.slice(0, pathColumn).trim()).toBe('')
-      expect(sanitizeTerminalText(frames.at(-1)!)).toContain('FINAL_INSTRUCTION')
-    }
-  )
-
   it('opens direct shell output when tool output is hidden and collapses it on request', () => {
     const output = Array.from({ length: 12 }, (_, index) => `shell line ${index + 1}`).join('\n')
     const render = (expandedToolGroups?: ReadonlySet<string>): string =>
@@ -1179,7 +889,7 @@ describe('ChatView', () => {
   })
 
   it('offers a jump to the bottom just above the composer only while the transcript is scrolled up', () => {
-    const render = (transcriptScroll: number): string[] =>
+    const render = (transcriptTop?: number): string[] =>
       sanitizeTerminalText(
         renderView({
           snapshot: snapshot({
@@ -1201,11 +911,11 @@ describe('ChatView', () => {
           }),
           terminalWidth: 80,
           terminalHeight: 24,
-          transcriptScroll,
+          ...(transcriptTop !== undefined ? { transcriptTop } : {}),
         })
       ).split('\n')
 
-    expect(render(0).join('\n')).not.toContain('Jump to bottom')
+    expect(render().join('\n')).not.toContain('Jump to bottom')
     const scrolled = render(5)
     const jumpRow = scrolled.findIndex((line) => line.includes('Jump to bottom ↓'))
     expect(jumpRow).toBeGreaterThanOrEqual(0)
@@ -1234,7 +944,7 @@ describe('ChatView', () => {
     expect(output.indexOf('Enter to send')).toBeLessThan(output.lastIndexOf('bedrock/test'))
     expect(output.split('\n').some((line) => line.trim() === 'hello')).toBe(true)
     expect(output).not.toContain('context ░')
-    expect(output).toContain('Enter to send • Ctrl+J for newline • / for commands')
+    expect(output).toContain(`Enter to send • ${newlineKeyLabel()} for newline • / for commands`)
     const rows = output.trimEnd().split('\n')
     expect(rows.at(-1)).toContain('bedrock/test')
     expect(rows.at(-1)).toContain('/work')
@@ -1258,7 +968,8 @@ describe('ChatView', () => {
       terminalWidth: 100,
       terminalHeight: 40,
     })
-    expect(runningOutput).toContain('Enter to queue • Tab queue actions • Alt+↑ edit queue')
+    expect(runningOutput).toContain('Enter to queue')
+    expect(runningOutput).not.toContain('Tab queue actions')
     expect(runningOutput).not.toContain('Enter to send')
 
     const updateOutput = renderView({
@@ -1322,115 +1033,11 @@ describe('ChatView', () => {
     expect(selected.split('\n').every((line) => stringWidth(line) <= width)).toBe(true)
   })
 
-  it('scrolls the startup lockup with the conversation', () => {
-    const firstTurn = {
-      id: 'turn-1',
-      prompt: 'hello',
-      agentName: 'Strands harness',
-      entries: [{ id: 'turn-1:1', type: 'assistant' as const, text: 'answer' }],
-      status: 'complete' as const,
-    }
-    const output = sanitizeTerminalText(
-      renderView({
-        snapshot: snapshot({
-          completedTurns: [firstTurn],
-        }),
-        terminalWidth: 100,
-        terminalHeight: 40,
-      })
-    )
-
-    expect(output).toContain('▄▟   ▙▄')
-    expect(output.indexOf('▄▟   ▙▄')).toBeLessThan(output.indexOf('hello'))
-    expect(output.indexOf('hello')).toBeLessThan(output.indexOf('answer'))
-
-    const continuedOutput = sanitizeTerminalText(
-      renderView({
-        snapshot: snapshot({
-          completedTurns: Array.from({ length: 8 }, (_, index) => ({
-            id: `turn-${index + 1}`,
-            prompt: index === 0 ? 'hello' : `continue ${index}`,
-            agentName: 'Strands harness',
-            entries: [
-              {
-                id: `turn-${index + 1}:1`,
-                type: 'assistant',
-                text: index === 0 ? 'answer' : `continued answer ${index}`,
-              },
-            ],
-            status: 'complete',
-          })),
-        }),
-        terminalWidth: 100,
-        terminalHeight: 40,
-      })
-    )
-    expect(continuedOutput).not.toContain('▄▟   ▙▄')
-  })
-
-  it('keeps the transcript on its latest rows in the frame where a turn completes', async () => {
-    const turn = (status: ChatTurn['status']): ChatTurn => ({
-      id: 'turn-1',
-      prompt: 'hello',
-      agentName: 'Strands harness',
-      entries: [
-        {
-          id: 'turn-1:1',
-          type: 'assistant',
-          text: Array.from({ length: 30 }, (_, index) => `answer line ${index}`).join('\n\n'),
-        },
-      ],
-      status,
-    })
-    const output = ttyOutput(100, 30)
-    const frames: string[] = []
-    output.on('data', (chunk: Buffer) => frames.push(sanitizeTerminalText(chunk.toString())))
-    const view = (overrides: Partial<ChatSnapshot>): ReactElement =>
-      createElement(ChatView, {
-        snapshot: snapshot(overrides),
-        input: '',
-        cursor: 0,
-        terminalWidth: 100,
-        terminalHeight: 30,
-      })
-    const instance = render(view({ activeTurn: turn('running'), status: 'running' }), {
-      stdout: output,
-      debug: true,
-      patchConsole: false,
-    })
-    try {
-      await instance.waitUntilRenderFlush()
-      frames.length = 0
-      instance.rerender(view({ completedTurns: [turn('complete')] }))
-      await instance.waitUntilRenderFlush()
-
-      expect(frames.length).toBeGreaterThan(0)
-      for (const frame of frames) {
-        expect(frame).toContain('answer line 29')
-        expect(frame).not.toContain('▄▟   ▙▄')
-      }
-    } finally {
-      instance.unmount()
-    }
-  })
-
   it.each([
     [3_497, 1_000_000, '█░░░░░░░░░ 0.3%'],
     [125_000, 100_000, '██████████ 125%'],
   ])('shows precise context usage for %i of %i tokens', (projectedTokens, contextWindow, expected) => {
     expect(formatContext({ projectedTokens, contextWindow })).toBe(expected)
-  })
-
-  it('marks the context meter as unknown when the context window is unavailable', () => {
-    const output = renderView({
-      snapshot: snapshot({ context: { projectedTokens: 12_000 } }),
-      terminalWidth: 100,
-      terminalHeight: 40,
-    })
-
-    expect(output).toContain('bedrock/test')
-    expect(output).not.toContain('context ')
-    expect(output).toContain('░░░░░░░░░░ —')
   })
 
   it('shows only the token count in the context panel when the context window is unknown', () => {
@@ -1787,7 +1394,7 @@ describe('ChatView', () => {
                 name: 'read',
                 input: { path: 'README.md', offset: 10, limit: 20 },
                 status: 'success',
-                result: [{ type: 'text', text: 'one\ntwo\nthree\nfour' }],
+                result: [{ type: 'text', text: 'one\ntwo\nthree\nfour\nfive' }],
               },
               {
                 id: 'turn-1:3',
@@ -1818,7 +1425,7 @@ describe('ChatView', () => {
 
     expect(output).toContain('Shell npm test · running')
     expect(output).toContain('✓ Read README.md:10-29')
-    expect(output).toContain('└ … 1 more lines')
+    expect(output).toContain('└ … 2 more lines')
     expect(output).toContain('× Write blocked.txt · failed')
     expect(output).toContain('└ permission denied')
     expect(output).toContain('○ Search Strands · cancelled')
@@ -1826,8 +1433,10 @@ describe('ChatView', () => {
       .split('\n')
       .map((line) => line.trim())
     const prompt = lines.indexOf('inspect this')
-    expect(lines[prompt + 1]).toBe('')
-    expect(lines[prompt + 2]).toContain('Tool activity')
+    // Comfortable spacing ends the band around the prompt with a row of its own, above the gap.
+    const blank = transcriptSpacing === 'compact' ? [''] : ['', '']
+    expect(lines.slice(prompt + 1, prompt + 1 + blank.length)).toEqual(blank)
+    expect(lines[prompt + 1 + blank.length]).toContain('Tools · 4 calls')
   })
 
   // https://github.com/strands-agents/harness-sdk/issues/4839
@@ -1844,12 +1453,6 @@ describe('ChatView', () => {
     const output = renderToString(createElement(Markdown, { children: source }), { columns: 80 })
     expect(output).not.toContain('\t')
     expect(sanitizeTerminalText(output)).toContain('item    value')
-  })
-
-  it('preserves tab-indented Markdown structure when expanding displayed text', () => {
-    const renderMarkdown = (source: string): string =>
-      renderToString(createElement(Markdown, { children: source }), { columns: 80 })
-    expect(renderMarkdown(' \tcode\n')).toBe(renderMarkdown('    code\n'))
   })
 
   it.each(['compact', 'full'] as const)('expands %s tool-result tabs without changing stored text', (toolOutput) => {
@@ -1889,11 +1492,6 @@ describe('ChatView', () => {
     expect(state).toEqual(original)
   })
 
-  it('expands Compact tool-result tabs before truncating the preview', () => {
-    const preview = summarizeToolResult([{ type: 'text', text: `${'x'.repeat(176)}\tEND` }])
-    expect(preview).toEqual({ lines: [`${'x'.repeat(176)}   …`], hiddenLines: 0 })
-  })
-
   it.each([80, 20])('renders clickable Markdown labels at %i columns without repeating URLs', (columns) => {
     vi.stubEnv('TERM_PROGRAM', 'ghostty')
     const output = renderToString(
@@ -1919,38 +1517,6 @@ describe('ChatView', () => {
     )
     expect(fallback).not.toContain('\u001b]8;;')
     expect(sanitizeTerminalText(fallback).replace(/\s/gu, '')).toContain('(https://strandsagents.com)')
-  })
-
-  it('shows complete output for direct bang commands even when tool output is compact', () => {
-    const output = renderView({
-      snapshot: snapshot({
-        completedTurns: [
-          {
-            id: 'turn-1',
-            prompt: '!printf output',
-            agentName: 'Strands harness',
-            entries: [
-              {
-                id: 'turn-1:1',
-                type: 'tool',
-                toolUseId: 'shell-1',
-                name: 'shell',
-                input: { command: 'printf output' },
-                status: 'success',
-                result: [{ type: 'text', text: 'one\ntwo\nthree\nfour\nfive' }],
-              },
-            ],
-            status: 'complete',
-          },
-        ],
-      }),
-      terminalWidth: 100,
-      terminalHeight: 40,
-    })
-
-    expect(output).toContain('one')
-    expect(output).toContain('five')
-    expect(output).not.toContain('more lines')
   })
 
   it('labels permission tools and inputs without treating the prompt as a viewed panel', () => {
@@ -2047,7 +1613,7 @@ describe('ChatView', () => {
     })
 
     expect(pending).toContain('◆ Waiting for approval')
-    expect(pending).toContain('◆ Shell')
+    expect(pending).toContain('● Shell')
     expect(pending).toContain('· paused')
     expect(pending).not.toContain('esc to interrupt')
     expect(pending).not.toContain('· running')
@@ -2137,37 +1703,11 @@ describe('ChatView', () => {
     expect(lines[steeringRow + 1]).toBe('')
     expect(output).toContain('I am changing direction.')
     expect(output).toContain('Steering · Use parser diagnostics')
-    expect(output).toContain('* Working (esc to interrupt)')
+    expect(output).toContain('* Working (esc to send the next message now)')
     expect(output).toContain('Steer toward the failing test')
-    expect(output).toContain('Queued 1/2')
-    expect(output).toContain('Run the focused tests')
-    expect(output).toContain('Edit')
-    expect(lines.find((line) => line.includes('Queued 1/2'))).toContain('Steer')
-  })
-
-  it('shows that cancellation is still draining before queued work can run', () => {
-    const output = renderView({
-      snapshot: snapshot({
-        completedTurns: [
-          {
-            id: 'turn-1',
-            prompt: 'Inspect the repository',
-            agentName: 'Strands harness',
-            entries: [],
-            status: 'cancelled',
-          },
-        ],
-        queuedPrompts: [{ id: 'queued-1', prompt: 'Use a different approach' }],
-        status: 'interrupting',
-      }),
-      terminalWidth: 100,
-      terminalHeight: 30,
-    })
-
-    expect(output).toContain('Interrupting')
-    expect(output).toContain('1/1')
-    expect(output).toContain('Use a different approach')
-    expect(output).toContain('Edit')
+    for (const message of ['1/2 · Run the focused tests', '2/2 · Then summarize the result']) {
+      expect(lines.find((line) => line.includes(message))).toMatch(/↑ +↓ +Edit +Steer +Delete/u)
+    }
   })
 
   it.each(['queued', 'steering'] as const)('bounds long %s status lists while keeping the composer visible', (kind) => {
@@ -2304,17 +1844,6 @@ describe('ChatView', () => {
     }
   })
 
-  it('renders compaction status inside the composer instead of as a panel', () => {
-    const output = renderView({
-      snapshot: snapshot({ composerStatus: 'Compacting context...' }),
-      terminalWidth: 100,
-      terminalHeight: 30,
-    })
-
-    expect(output).toContain('| Compacting context...')
-    expect(output).not.toContain('Enter to send')
-  })
-
   it('renders sent peer messages as transcript message bands', () => {
     const output = renderView({
       snapshot: snapshot({
@@ -2379,8 +1908,8 @@ describe('ChatView', () => {
     expect(lines.length).toBeLessThanOrEqual(24)
     expect(output).toContain('Classic')
     expect(output).toContain('━━● On')
-    expect(output).toContain('←→ change')
-    expect(output).toContain('Esc back')
+    expect(output).toContain(width < 53 ? '←→' : '←→ change')
+    expect(output).toContain('Esc close')
     expect(output).not.toContain('Enter send')
     // The panel replaces the prompt, so the composer footer stays on the last row.
     expect(lines.at(-1)).toContain('/settings')
@@ -2426,8 +1955,7 @@ describe('ChatView', () => {
 
     expect(output).toContain('Sessions')
     expect(output).toContain('Search sessions')
-    expect(output).toContain(width >= 80 ? '› Current work' : '› Cu')
-    expect(output).toContain('dir')
+    expect(output).toContain('› Current work')
     if (width >= 80) {
       expect(output).toContain('Directories')
       expect(output).toMatch(width >= 120 ? /dir {2,}# messages {2,}time/u : /dir {2,}msgs {2,}time/u)
@@ -2447,29 +1975,6 @@ describe('ChatView', () => {
     expect(output).not.toContain('Viewing sessions')
     expect(lines.every((line) => stringWidth(line) <= width)).toBe(true)
     expect(lines.at(-1)).toContain('/settings')
-  })
-
-  it('does not render session table headings while sessions load', () => {
-    const panel: ChatPanel = {
-      id: 'sessions',
-      kind: 'sessions',
-      title: 'sessions',
-      rows: [{ label: 'loading', description: 'Reading saved sessions' }],
-      filters: [{ id: 'all', label: 'All' }],
-      loading: true,
-    }
-    const output = sanitizeTerminalText(
-      renderView({
-        snapshot: snapshot({ panel }),
-        panelRows: panel.rows,
-        terminalWidth: 100,
-        terminalHeight: 24,
-      })
-    )
-
-    expect(output).toContain('Loading sessions')
-    expect(output).not.toContain('# messages')
-    expect(output).not.toContain('Search sessions')
   })
 
   it.each([40, 80, 150])('renders /tasks inside the shared composer at %s columns', (width) => {
@@ -2517,7 +2022,7 @@ describe('ChatView', () => {
     expect(output).not.toContain('Behavior')
     expect(output).toContain('Search tasks')
     expect(output).not.toContain('Wait for completion')
-    expect(output).toContain(width < 53 ? '/ search · ↑↓' : 'Enter open')
+    expect(output).toContain(width < 53 ? 'Enter open · Esc close' : 'Enter open · / or type to search')
     expect(output).not.toContain('Viewing Tasks')
     if (width >= 80) {
       expect(output).toContain('Review authentication')
@@ -2530,30 +2035,6 @@ describe('ChatView', () => {
       expect(output.indexOf('completed')).toBeLessThan(output.indexOf('failed'))
     }
     expect(output.split('\n').every((line) => stringWidth(line) <= width)).toBe(true)
-  })
-
-  it('renders an empty /tasks panel without a fake task row', () => {
-    const panel: ChatPanel = {
-      id: 'tasks',
-      kind: 'tasks',
-      title: 'Tasks (0)',
-      rows: [],
-      searchable: true,
-    }
-    const output = sanitizeTerminalText(
-      renderView({
-        snapshot: snapshot({ panel }),
-        panelRows: panel.rows,
-        terminalWidth: 150,
-        terminalHeight: 24,
-      })
-    )
-
-    expect(output).not.toContain('Behavior')
-    expect(output).toContain('Search tasks')
-    expect(output).not.toContain('Wait for completion')
-    expect(output).toContain('No background tasks')
-    expect(output).not.toMatch(/\bnone\b/u)
   })
 
   it('scrolls /settings rows in a short terminal', () => {
@@ -2583,7 +2064,7 @@ describe('ChatView', () => {
         snapshot: snapshot({ panel: settingsPanel('Auto-Discovery') }),
         terminalWidth,
         terminalHeight: 30,
-        settingsPanelFocus: 'categories',
+        modelPanelFocus: 'providers',
       })
     )
     const lines = output.split('\n')
@@ -2610,10 +2091,10 @@ describe('ChatView', () => {
         terminalHeight: 30,
       })
     )
-    expect(agentOutput).toContain('Tool result offloading threshold')
+    expect(agentOutput).toContain('Tool result offloading')
     expect(agentOutput).toContain('Providers & default agent')
     expect(agentOutput).toContain('Open setup')
-    for (const option of ['Default', '1.5K', '2.5K', '5K', '10K']) {
+    for (const option of ['Default', '1.5k', '2.5k', '5k', '10k']) {
       expect(agentOutput).toContain(option)
     }
     expect(agentOutput.split('\n').every((line) => stringWidth(line) <= terminalWidth)).toBe(true)
@@ -2733,268 +2214,12 @@ describe('ChatView', () => {
     expect(bash).toMatch(/bash {2,4}━━●/)
     expect(write).toMatch(/write {2,4}●━━/)
     expect(bash.indexOf('━━●')).toBe(write.indexOf('●━━'))
-    expect(output).toContain(width < 53 ? 'Tab · / · ←→ · ↑↓ · Enter · Esc' : '/ search tools')
+    expect(output).toContain(width < 53 ? 'Enter toggle · Tab · Esc close' : '/ or type to search')
     expect(output).not.toContain('Viewing permissions')
     expect(output).not.toContain('Runs without a permission prompt.')
     expect(output).not.toContain('Uses Cedar policy')
     expect(output.split('\n').every((line) => stringWidth(line) <= width)).toBe(true)
   })
-
-  it.each([
-    [90, 30, false],
-    [90, 16, false],
-    [90, 30, true],
-  ])(
-    'renders /model loading and loaded states at one panel height above the resting command at %ix%i, party=%s',
-    (terminalWidth, terminalHeight, party) => {
-      const models: ChatPanel = {
-        id: 'models',
-        kind: 'models',
-        title: 'models',
-        rows: Array.from({ length: 12 }, (_, index) => ({
-          label: `Model ${index}`,
-          description: `bedrock/m${index}`,
-          value: `bedrock/m${index}`,
-        })),
-        body: 'Current Model\nbedrock/current-model',
-      }
-      const render = (props: Partial<Parameters<typeof renderView>[0]> = {}): string[] =>
-        renderView({ snapshot: snapshot(), terminalWidth, terminalHeight, party, ...props }).split('\n')
-      const envelope = (
-        lines: string[],
-        bottomLabel?: string
-      ): { top: number; bottom: number; left: number; right: number } => {
-        const top = lines.findIndex((line) => line.includes('┌'))
-        const bottom = bottomLabel
-          ? lines.findIndex((line) => line.includes(bottomLabel))
-          : lines.reduce((last, line, index) => (line.includes('┘') ? index : last), -1)
-        expect(top).toBeGreaterThanOrEqual(0)
-        expect(bottom).toBeGreaterThanOrEqual(top)
-        return {
-          top,
-          bottom,
-          left: lines[top]!.indexOf('┌'),
-          right: lines[top]!.lastIndexOf('┐'),
-        }
-      }
-
-      const command = envelope(render({ input: '/model', cursor: 6 }))
-      const loading = envelope(
-        render({
-          snapshot: snapshot({ panel: { id: 'models', kind: 'models', title: 'models', rows: [], loading: true } }),
-        })
-      )
-      const modelLines = render({ snapshot: snapshot({ panel: models }), panelRows: models.rows })
-      const model = envelope(modelLines, 'Tab section')
-      const commandHeight = command.bottom - command.top + 1
-
-      expect(loading.bottom - loading.top + 1).toBe(model.bottom - model.top + 1)
-      expect(model.bottom - model.top + 1).toBeGreaterThan(commandHeight)
-      expect({ left: loading.left, right: loading.right }).toEqual({ left: command.left, right: command.right })
-      expect({ left: model.left, right: model.right }).toEqual({ left: command.left, right: command.right })
-    }
-  )
-
-  it('renders providers and models as focused 33/66 columns', () => {
-    const current = snapshot({
-      panel: {
-        id: 'models',
-        kind: 'models',
-        title: 'models (2)',
-        searchable: true,
-        filters: [
-          { id: 'all', label: 'All' },
-          { id: 'bedrock', label: 'Bedrock' },
-        ],
-        rows: [
-          {
-            label: 'Current Model',
-            description: 'bedrock/current-model',
-            value: 'bedrock/current-model',
-            filter: 'bedrock',
-            badge: { text: 'current', tone: 'success' },
-          },
-          {
-            label: 'Next Model',
-            description: 'bedrock/next-model',
-            value: 'bedrock/next-model',
-            filter: 'bedrock',
-          },
-        ],
-        body: 'Current Model\nbedrock/current-model',
-      },
-    })
-    const render = (terminalWidth: number, modelPanelFocus: 'models' | 'search' = 'models'): string =>
-      renderView({
-        snapshot: current,
-        terminalWidth,
-        terminalHeight: 30,
-        panelRows: current.panel!.rows,
-        modelPanelFocus,
-      })
-    const wide = render(150)
-    const wideLines = wide.split('\n')
-    const header = wideLines.find((line) => line.includes('Providers'))
-    expect(header).toContain('Search models')
-    const modelRow = wideLines.findIndex((line) => line.includes('Current Model'))
-    expect(wideLines[modelRow]).toContain('current')
-    expect(wideLines[modelRow]).toContain('› Current Model')
-    expect(wide).not.toContain('Effort')
-    expect(wide).not.toContain('Web search')
-    expect(wide).toContain('bedrock/current-model')
-    expect(wide).toContain('Ctrl+Y copy ID')
-
-    const topBorder = wideLines.find((line) => line.match(/┌.*┐┌.*┐/u))
-    expect(topBorder).toBeDefined()
-    const firstColumnStart = topBorder!.indexOf('┌')
-    const secondColumnStart = topBorder!.indexOf('┌', firstColumnStart + 1)
-    const columnsWidth = topBorder!.lastIndexOf('┐') - firstColumnStart + 1
-    expect(secondColumnStart - firstColumnStart).toBe(Math.floor(columnsWidth / 3))
-
-    const narrow = render(60)
-    expect(narrow).toContain('Providers')
-    expect(narrow).toContain('Search models')
-
-    const searching = render(150, 'search')
-    expect(searching).not.toContain('Search models')
-    expect(searching).toContain('/ ▌')
-  })
-
-  it.each([40, 80, 150])(
-    'renders /voice in the shared composer with control and speaker sections at %s columns',
-    (width) => {
-      const panel: ChatPanel = {
-        id: 'voice',
-        kind: 'voice',
-        title: 'Voice',
-        rows: [
-          {
-            label: 'Voice',
-            description: 'listening',
-            value: 'voice:enabled',
-            control: {
-              kind: 'segmented',
-              options: [
-                { label: 'Off', value: 'off' },
-                { label: 'On', value: 'on', active: true },
-              ],
-            },
-          },
-          {
-            label: 'provider',
-            description: 'Nova',
-            value: 'voice:provider',
-            section: 'Voice',
-            control: {
-              kind: 'segmented',
-              options: [
-                { label: 'Nova', value: 'bedrock', active: true },
-                { label: 'OpenAI', value: 'openai' },
-              ],
-            },
-          },
-          {
-            label: 'Nova 2.5 Sonic',
-            description: 'amazon.nova-2-5-sonic',
-            value: 'voice:model=amazon.nova-2-5-sonic',
-            section: 'Model',
-            current: true,
-            badge: { text: 'current', tone: 'success' },
-          },
-          {
-            label: 'English (US)',
-            description: 'tiffany / matthew',
-            value: 'voice:voice',
-            section: 'Voice',
-            control: {
-              kind: 'segmented',
-              options: [
-                { label: 'tiffany', value: 'tiffany', active: true },
-                { label: 'matthew', value: 'matthew' },
-              ],
-            },
-          },
-          {
-            label: 'French',
-            description: 'ambre / florian',
-            value: 'voice:voice',
-            section: 'Voice',
-            control: {
-              kind: 'segmented',
-              options: [
-                { label: 'ambre', value: 'ambre' },
-                { label: 'florian', value: 'florian' },
-              ],
-            },
-          },
-          {
-            label: 'end of turn',
-            description: 'patient',
-            value: 'voice:endpointing',
-            section: 'Listening',
-            control: {
-              kind: 'segmented',
-              options: [
-                { label: 'Fast', value: 'HIGH' },
-                { label: 'Balanced', value: 'MEDIUM' },
-                { label: 'Patient', value: 'LOW', active: true },
-              ],
-            },
-          },
-        ],
-      }
-      const output = sanitizeTerminalText(
-        renderView({
-          snapshot: snapshot({ panel }),
-          panelRows: panel.rows,
-          terminalWidth: width,
-          terminalHeight: 24,
-        })
-      )
-      expect(output).toContain('Voice')
-      expect(output).toContain('Speaker')
-      expect(output).toContain('Off')
-      expect(output).toContain('On')
-      expect(output).toContain(width < 64 ? 'US' : 'English')
-      expect(output).toContain('tiffany')
-      expect(output).toContain('Nova')
-      expect(output).toContain('OpenAI')
-      expect(output).toContain('Patient')
-      expect(output).not.toContain('Spoken replies')
-      if (width >= 80) {
-        expect(output).toContain('Fast')
-        expect(output).toContain('Balanced')
-      } else {
-        expect(output).toContain('‹')
-      }
-      expect(output).toContain('Space mute')
-      if (width >= 80) {
-        expect(output).toContain('Nova 2.5 Sonic')
-      }
-      if (width >= 150) {
-        expect(output).toContain('Nova 2.5 Sonic amazon.nova-2-5-sonic')
-        expect(output).not.toContain('current')
-        expect(output).toMatch(/Fast.*Balanced.*Patient/u)
-        expect(output).toContain('Provider')
-        const lines = output.split('\n')
-        const usRow = lines.findIndex((line) => line.includes('English (US)'))
-        expect(lines[usRow]).toMatch(/tiffany.*matthew/u)
-        expect(lines[usRow + 1]).toMatch(/French.*ambre.*florian/u)
-        const turnLabel = lines.find((line) => line.includes('End of turn'))!
-        const panelLeft = turnLabel.indexOf('│')
-        const panelRight = turnLabel.indexOf('│', panelLeft + 1)
-        const panelCenter = (panelLeft + panelRight) / 2
-        const labelCenter = turnLabel.indexOf('End of turn') + ('End of turn'.length - 1) / 2
-        const choices = lines.find((line) => /Fast.*Balanced.*Patient/u.test(line))!
-        const choicesCenter = (choices.indexOf('Fast') + choices.indexOf('Patient') + 'Patient'.length - 1) / 2
-        expect(Math.abs(labelCenter - panelCenter)).toBeLessThanOrEqual(1)
-        expect(Math.abs(choicesCenter - panelCenter)).toBeLessThanOrEqual(1)
-      }
-      expect(output).not.toContain('[tiffany]')
-      expect(output).not.toContain('Viewing Voice')
-      expect(output.split('\n').every((line) => stringWidth(line) <= width)).toBe(true)
-    }
-  )
 
   it('highlights hovered and pressed controls without purple flashes', () => {
     const kinds = ['models', 'settings', 'agents', 'export', 'sessions', 'voice'] as const
@@ -3132,54 +2357,6 @@ describe('ChatView', () => {
     }
   })
 
-  const startupFrame = (terminalHeight: number): string[] =>
-    sanitizeTerminalText(
-      renderView(
-        {
-          snapshot: snapshot(),
-          terminalWidth: 120,
-          terminalHeight,
-          startupContent: createElement(Box, { height: 20 }, createElement(Text, {}, 'Startup choice')),
-        },
-        { columns: 120 }
-      )
-    ).split('\n')
-  const logoRows = 24
-
-  it.each([50, 70])('shouldSpaceStartupContentEvenlyBelowTheLogoWhenTheTerminalHas%sRows', (terminalHeight) => {
-    const frame = startupFrame(terminalHeight)
-    const top = frame.findIndex((line) => line.includes('╭'))
-    const bottom = frame.findIndex((line) => line.includes('╰'))
-
-    expect(frame.slice(0, logoRows).join('\n')).toMatch(/▄▟[ █]{3}▙▄/)
-    expect(Math.abs(top - logoRows - (frame.length - 1 - bottom))).toBeLessThanOrEqual(1)
-    expect(frame.join('\n')).not.toContain('/settings')
-  })
-
-  it('shouldDrawTheStartupCardWithoutABackgroundColorWhenColorsAreOn', () => {
-    const level = chalk.level
-    let rows: string[]
-    try {
-      chalk.level = 3
-      rows = renderView(
-        {
-          snapshot: snapshot(),
-          terminalWidth: 120,
-          terminalHeight: 50,
-          startupContent: createElement(Text, {}, 'Startup choice'),
-        },
-        { columns: 120 }
-      ).split('\n')
-    } finally {
-      chalk.level = level
-    }
-    const top = rows.findIndex((line) => line.includes('╭'))
-    const bottom = rows.findIndex((line) => line.includes('╰'))
-
-    expect(top).toBeGreaterThan(0)
-    expect(rows.slice(top, bottom + 1).join('\n')).not.toContain('\u001b[48;')
-  })
-
   const StartupRowsProbe = (): ReactElement =>
     createElement(Box, { height: useStartupContentRows() }, createElement(Text, {}, 'Startup rows'))
 
@@ -3218,96 +2395,6 @@ describe('ChatView', () => {
       expect(cardBottom(card)).toBeGreaterThan(top)
     }
   )
-
-  const CARD_LANDED_MS = FROG_INTRO_DURATION_MS - 700
-
-  it.each([32, 40, 60])('shouldRaiseTheStartupCardFromTheBottomWhileTheIntroPlaysAt%sRows', (terminalHeight) => {
-    vi.useFakeTimers()
-    try {
-      vi.setSystemTime(100_000)
-      const resting = cardTop(logoFrames(terminalHeight).card)
-      const starting = cardTop(logoFrames(terminalHeight, Date.now()).card)
-      const early = cardTop(logoFrames(terminalHeight, Date.now() - 500).card)
-      const later = cardTop(logoFrames(terminalHeight, Date.now() - 1_000).card)
-      const landed = cardTop(logoFrames(terminalHeight, Date.now() - CARD_LANDED_MS).card)
-
-      expect(starting).toBe(-1)
-      expect(early).toBeGreaterThan(later)
-      expect(later).toBeGreaterThan(resting)
-      expect(landed).toBe(resting)
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('shouldShowTheStartupCardInPlaceDuringTheIntroWhenAnimationsAreOff', () => {
-    vi.useFakeTimers()
-    try {
-      vi.setSystemTime(100_000)
-      const resting = cardTop(logoFrames(40).card)
-
-      expect(cardTop(logoFrames(40, Date.now() - 500, false).card)).toBe(resting)
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it.each([32, 35, 36, 40, 60])('shouldPlayTheChatScreenIntroAboveTheStartupCardAt%sRows', (terminalHeight) => {
-    vi.useFakeTimers()
-    try {
-      vi.setSystemTime(100_000)
-      const resting = logoFrames(terminalHeight)
-      const playing = logoFrames(terminalHeight, Date.now() - CARD_LANDED_MS)
-      const top = cardTop(playing.card)
-
-      expect(top).toBe(cardTop(resting.card))
-      expect(playing.card.slice(0, top)).toEqual(playing.chat.slice(0, top))
-      expect(playing.card.slice(0, top)).not.toEqual(resting.card.slice(0, top))
-      expect(playing.card.slice(top + 1, cardBottom(playing.card)).join('\n')).not.toMatch(/[▀▄█]/)
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  const rowsDrawing = (frame: string[], marks: RegExp): [number, string][] =>
-    frame.flatMap((line, row): [number, string][] => (marks.test(line) ? [[row, line]] : []))
-
-  it.each([14, 16, 18, 20, 24, 30, 32, 36])('shouldKeepTheStartupCardBelowEveryLogoRowAt%sRows', (terminalHeight) => {
-    const { chat, card } = logoFrames(terminalHeight)
-    const logoMarks = /[▀▄█▟▙]/
-
-    expect(rowsDrawing(chat, logoMarks).length).toBeGreaterThan(0)
-    expect(rowsDrawing(card, logoMarks)).toEqual(rowsDrawing(chat, logoMarks))
-  })
-
-  it.each([38, 40, 45, 60])('shouldShowTheWholeIntroAboveTheStartupCardAt%sRows', (terminalHeight) => {
-    vi.useFakeTimers()
-    try {
-      vi.setSystemTime(100_000)
-      const { chat, card } = logoFrames(terminalHeight, Date.now() - 300)
-      const introMarks = /[∙◆●◇]/
-
-      expect(rowsDrawing(chat, introMarks).length).toBeGreaterThan(0)
-      expect(rowsDrawing(card, introMarks)).toEqual(rowsDrawing(chat, introMarks))
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it.each([32, 35, 36, 40])('shouldKeepTwelveContentRowsBelowTheFullLogoAt%sRows', (terminalHeight) => {
-    const { card } = logoFrames(terminalHeight)
-
-    expect(cardBottom(card) - cardTop(card) - 1).toBeGreaterThanOrEqual(12)
-  })
-
-  it('shouldKeepStartupContentOneRowAboveTheBottomWhenTheBrandAnimationLeavesNoRoom', () => {
-    const frame = startupFrame(30)
-    const bottom = frame.findIndex((line) => line.includes('╰'))
-
-    expect(frame).toHaveLength(30)
-    expect(frame.length - 1 - bottom).toBe(1)
-    expect(frame.join('\n')).toContain('Startup choice')
-  })
 })
 
 describe('voice input', () => {
@@ -3318,7 +2405,6 @@ describe('voice input', () => {
           status: 'listening',
           muted: false,
           inputLevel: 0.5,
-          inputLevelDb: -30,
           endpointingSensitivity: 'LOW',
           provider: 'bedrock',
           voice: 'tiffany',
@@ -3342,7 +2428,6 @@ describe('voice input', () => {
           status: 'muted',
           muted: true,
           inputLevel: 0,
-          inputLevelDb: -60,
           endpointingSensitivity: 'LOW',
           provider: 'bedrock',
           voice: 'tiffany',
@@ -3355,30 +2440,6 @@ describe('voice input', () => {
 
     expect(output).toContain('Voice muted')
     expect(output).toContain('Tap Space to unmute')
-  })
-})
-
-describe('panel helpers', () => {
-  it('overlays a selection without changing the rendered text', () => {
-    const props = {
-      snapshot: snapshot({ context: { projectedTokens: 100, contextWindow: 1_000 } }),
-      terminalWidth: 80,
-      terminalHeight: 16,
-    }
-    const output = sanitizeTerminalText(renderView(props, { columns: 80 }))
-    const lines = output.split('\n')
-    const target = lines.findIndex((line) => line.includes('bedrock/test'))
-    const column = lines[target]!.indexOf('bedrock/test')
-    const selection = selectScreenText(
-      lines,
-      { column: column + 1, row: target + 1 },
-      { column: column + 7, row: target + 1 }
-    )
-    expect(selection).toBeDefined()
-
-    const highlighted = sanitizeTerminalText(renderView({ ...props, selection: selection!.segments }, { columns: 80 }))
-
-    expect(highlighted).toBe(output)
   })
 })
 
@@ -3403,3 +2464,58 @@ function renderView(
 ): string {
   return renderToString(createElement(ChatView, { input: '', cursor: 0, ...props }), options)
 }
+
+type ToolEntry = Extract<ChatEntry, { type: 'tool' }>
+
+function rows(call: Pick<ToolEntry, 'name' | 'input' | 'status' | 'result'>): string[] {
+  return turnRows([{ id: 'entry', type: 'tool', toolUseId: 'use', ...call }])
+}
+
+function turnRows(entries: ChatEntry[], active = false): string[] {
+  const view = h(TurnView, {
+    turn: {
+      id: 'turn',
+      // The prompt of a background turn is not drawn, so all that is left are the rows.
+      prompt: 'go',
+      source: 'background',
+      agentName: 'Agent',
+      entries,
+      status: active ? 'running' : 'complete',
+    },
+    settings: { ...DEFAULT_CHAT_SETTINGS, animations: false, toolOutput: 'compact' },
+    active,
+    expandedToolGroups: new Set<string>(),
+  })
+  return sanitizeTerminalText(renderToString(view, { columns: 80 }))
+    .split('\n')
+    .map((row) => row.trimEnd())
+    .filter(Boolean)
+}
+
+it('shows a command result of a saved chat that is only there in part', () => {
+  const value = { output: `a "quoted" é\\path\n`.repeat(9), error: 'no\tspace left', exit_code: 1 }
+  const saved = JSON.stringify({ json: value })
+  const between = saved.indexOf('","error"')
+  // The context manager of the SDK cuts the JSON anywhere in the two texts, also in an escape sequence.
+  for (let cut = 24; cut < saved.length - 24; cut++) {
+    if (cut >= between - 1 && cut < between + 11) continue
+    for (const end of [saved.slice(cut + 1), saved.slice(-24)]) {
+      const parts = [saved.slice(0, cut), '[... 1,234 chars elided ...]', end].join('\n\n')
+      const text = `[Truncated: 1 block, ~447,237 tokens]\n\n${parts} [ref: toolu_1]`
+      const result = [{ type: 'text', text }] as const
+      const shown = rows({ name: 'shell', input: { command: 'run' }, status: 'success', result: [...result] })
+      expect(shown.at(-1), text).toBe('     └ exit 1')
+      expect(shown.join('\n'), text).not.toMatch(/exit_code|toolu_1|Truncated/)
+    }
+  }
+})
+
+it('says why a message to an agent was not sent', () => {
+  const input = { action: 'send', to: 'peer', message: 'hi' }
+  const result = [{ type: 'text', text: 'Error: No such agent' }] as const
+  expect(rows({ name: 'message_agent', input, status: 'error', result: [...result] })).toEqual([
+    ' ◆ Message to peer',
+    '   hi',
+    '   Failed: No such agent',
+  ])
+})

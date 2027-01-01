@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
 import { createServer, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -10,15 +11,17 @@ import { ImageBlock, Message } from '@strands-agents/sdk'
 import { strToU8, unzipSync, zipSync } from 'fflate'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { ChatConversations } from '../../src/agent/types.js'
 import { parseArgs } from '../../src/cli/arguments.js'
 import { CliConfigStore } from '../../src/config/store.js'
-import { AgentMessaging } from '../../src/agent/messaging.js'
+import { AgentMessaging, InputKeptError, readPeerMessageMetadata } from '../../src/agent/messaging.js'
 import { importAgentProject } from '../../src/project/import.js'
 import { TypescriptBackend, type TypescriptInit } from '../../src/project/typescript-backend.js'
 import { createTypescriptChat } from '../../src/ui/chat/runtime.js'
 import { bindExistingAgent } from '../../src/dev/create.js'
 
 import { projectOptions } from '../../src/project/typescript.js'
+import { attachedCopies, attachedImage } from '../fixtures/attached-image.js'
 
 const run = promisify(execFile)
 const loaderUrl = new URL('../../src/project/typescript.ts', import.meta.url).href
@@ -91,6 +94,8 @@ console.log(JSON.stringify({options: loaded.options, agents}))
 }
 
 // Each test starts a tsx subprocess that takes 2-5 s on a busy runner, so the 5 s default is too tight.
+const SCRIPTED_MODEL = JSON.stringify(new URL('../fixtures/scripted-tool-model.ts', import.meta.url).href)
+
 describe('TypeScript source loading', { timeout: 30_000 }, () => {
   it.each([
     {
@@ -621,6 +626,124 @@ const timer = setInterval(() => {
     }
   }, 30000)
 
+  it('shows and saves an appearance change of an authored agent', async () => {
+    await writeFile(
+      project().entrypoint,
+      `import { createHarness } from '@strands-agents/harness'
+import { ScriptedToolModel } from ${SCRIPTED_MODEL}
+export const agent = await createHarness(${JSON.stringify({ ...defaults, name: 'Configuring' })})
+agent.model = new ScriptedToolModel()
+`
+    )
+    const config = CliConfigStore.memory({}, { mcpDiscovery: false, skillDiscovery: false, agentMessaging: false })
+    const chat = await createTypescriptChat(
+      project().entrypoint,
+      config,
+      { args: parseArgs([]), cwd: root, initialWorkspace: root, mcpPaths: [], mcpStrictPaths: [] },
+      AbortSignal.timeout(30000),
+      vi.fn()
+    )
+    const input = { action: 'appearance', appearance: { frogTheme: 'oak' } }
+    try {
+      await chat.submit(JSON.stringify([{ tool: 'strands_config', input }]))
+      expect(chat.getSnapshot().settings.frogTheme).toBe('oak')
+      expect(config.snapshot().settings.frogTheme).toBe('oak')
+    } finally {
+      await chat.dispose()
+    }
+  }, 60_000)
+
+  it('reloads and clears an agent whose process has stopped', async () => {
+    await writeFile(join(root, 'value.ts'), "export const value = 'ready'\n")
+    await writeFile(project().entrypoint, source(undefined, true))
+    const config = CliConfigStore.memory({}, { mcpDiscovery: false, skillDiscovery: false, agentMessaging: false })
+    const options = { args: parseArgs([]), cwd: root, initialWorkspace: root, mcpPaths: [], mcpStrictPaths: [] }
+    const openChat = (conversations?: ChatConversations): ReturnType<typeof createTypescriptChat> =>
+      createTypescriptChat(project().entrypoint, config, options, AbortSignal.timeout(30_000), vi.fn(), conversations)
+    const stopAgent = async (chat: Awaited<ReturnType<typeof openChat>>): Promise<void> => {
+      const pid = (await pids()).at(-1)!
+      process.kill(pid, 'SIGKILL')
+      await stopped(pid)
+      await vi.waitFor(() => expect(chat.getSnapshot().notices.at(-1)?.text).toContain('TypeScript agent'))
+    }
+    const lastTurn = (chat: Awaited<ReturnType<typeof openChat>>): string =>
+      JSON.stringify(chat.getSnapshot().completedTurns.at(-1)?.entries)
+    const chat = await openChat()
+    let reloaded: typeof chat | undefined
+    try {
+      const attachments = [attachedImage(), ...attachedCopies()]
+      await chat.submit({ text: attachments.map(({ marker }) => marker).join(''), attachments })
+      await chat.submit('first')
+      const conversation = await chat.captureConversations()
+      await stopAgent(chat)
+
+      const kept = await chat.captureConversations()
+      expect(kept.entries[0]!.conversation.snapshot.data).toEqual(conversation.entries[0]!.conversation.snapshot.data)
+      reloaded = await openChat(kept)
+      await reloaded.submit('second')
+      expect(lastTurn(reloaded)).toContain('first|second')
+
+      await stopAgent(reloaded)
+      await reloaded.submit('/clear')
+      expect(reloaded.getSnapshot().completedTurns).toEqual([])
+      await reloaded.submit('third')
+      expect(lastTurn(reloaded)).toContain(';ready;third')
+    } finally {
+      await chat.dispose()
+      await reloaded?.dispose()
+    }
+  }, 60_000)
+
+  it('refuses to clear the session of a custom manager after the process has stopped', async () => {
+    await writeFile(
+      project().entrypoint,
+      `import { createHarness } from '@strands-agents/harness'
+import { FileStorage, SessionManager } from '@strands-agents/sdk'
+import { appendFileSync } from 'node:fs'
+appendFileSync(${JSON.stringify(join(root, 'pids'))}, process.pid + '\\n')
+const sessionManager = new SessionManager({ sessionId: 'own', storage: { snapshot: new FileStorage(${JSON.stringify(join(root, 'own'))}) } })
+export const agent = await createHarness({ ...${JSON.stringify(defaults)}, sessionManager })
+`
+    )
+    const backend = await open()
+    const pid = (await pids()).at(-1)!
+    process.kill(pid, 'SIGKILL')
+    await stopped(pid)
+
+    await vi.waitFor(() => expect(backend.clear()).rejects.toThrow('The custom session manager owns this session.'))
+  })
+
+  it.each([
+    ['restarts for a model without the chosen effort', "'bedrock/us.openai.gpt-6.1-sol'", 'high', 'max', 'restart'],
+    ['keeps an own model object', "new BedrockModel({ modelId: 'us.openai.gpt-6.3-astra' })", 'off', undefined, 'live'],
+  ])('%s', async (_, model, effort, chosen, mode) => {
+    await writeFile(
+      project().entrypoint,
+      `import { createHarness } from '@strands-agents/harness'
+import { BedrockModel } from '@strands-agents/sdk'
+export const agent = await createHarness({ ...${JSON.stringify(defaults)}, model: ${model}, effort: '${effort}' })
+`
+    )
+    const backend = await open()
+    if (chosen) await backend.setEffort(chosen)
+    expect(backend.modelChangeMode('bedrock/us.openai.gpt-5.5')).toBe(mode)
+  })
+
+  it('keeps an own model object after /clear, in a fork and in an opened session', async () => {
+    await writeFile(
+      project().entrypoint,
+      `import { createHarness } from '@strands-agents/harness'
+import { ScriptedToolModel } from ${SCRIPTED_MODEL}
+export const agent = await createHarness({ ...${JSON.stringify(defaults)}, effort: 'high', model: new ScriptedToolModel() })
+`
+    )
+    const cleared = await open()
+    await cleared.clear()
+    const forked = await open({ freshSession: true, seed: await cleared.captureFork() })
+    const opened = await open({ selection: cleared.modelSelection(), restoreSeedMessages: false })
+    for (const backend of [cleared, forked, opened]) expect(await answer(backend, 'hello')).toContain('hello')
+  }, 30_000)
+
   it('replaces complete source generations and preserves binary messages without loading them in the parent', async () => {
     await writeFile(join(root, 'value.ts'), "export const value = 'v0'\n")
     const authored = source()
@@ -644,6 +767,58 @@ const timer = setInterval(() => {
     await backend.dispose()
     await stopped(previous)
   }, 60_000)
+
+  it('answers a quick question while a turn runs', async () => {
+    await writeFile(join(root, 'value.ts'), "export const value = 'v0'\n")
+    const waiting: ServerResponse[] = []
+    const server = createServer((_request, response) => waiting.push(response))
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const { port } = server.address() as AddressInfo
+      await writeFile(project().entrypoint, source(`http://127.0.0.1:${port}`))
+      const backend = await open()
+      const turn = answer(backend, 'blocked')
+      await vi.waitFor(() => expect(waiting).toHaveLength(1))
+      const seen: string[] = []
+
+      const reply = await backend.answerQuickQuestion('redirect?', new AbortController().signal, (text) =>
+        seen.push(text)
+      )
+
+      expect(reply).toMatch(/;v0;blocked[^]*\|redirect\?$/)
+      expect(seen.at(-1)).toBe(reply)
+      const stopped = new AbortController()
+      const asked = backend.answerQuickQuestion('wait', stopped.signal, () => {})
+      await vi.waitFor(() => expect(waiting).toHaveLength(2))
+      stopped.abort()
+      await expect(asked).rejects.toThrow()
+      waiting[0]!.end()
+      const answered = await turn
+      expect(answered).toContain(';v0;blocked')
+      expect(answered).not.toContain('redirect?')
+      expect((await backend.captureConversation()).data.messages).toHaveLength(2)
+    } finally {
+      server.closeAllConnections()
+      server.close()
+    }
+  }, 30_000)
+
+  it('says why the agent stopped', async () => {
+    await writeFile(
+      project().entrypoint,
+      `import { createHarness } from '@strands-agents/harness'
+import { ScriptedToolModel } from ${SCRIPTED_MODEL}
+console.error('loaded 3 frogs')
+const model = new ScriptedToolModel(() => {
+  console.error('missing DATABASE_URL')
+  process.exit(3)
+})
+export const agent = await createHarness({ ...${JSON.stringify(defaults)}, effort: 'auto', model })
+`
+    )
+    const backend = await open()
+    await expect(answer(backend, 'hello')).rejects.toThrow('TypeScript agent exited (3). missing DATABASE_URL')
+  })
 
   it('shouldLeaveTheDevWorkspaceOutOfExportsWhenItIsInsideTheProject', async () => {
     await writeFile(join(root, 'value.ts'), "export const value = 'exported'\n")
@@ -735,7 +910,7 @@ const timer = setInterval(() => {
       expect(listed('/')).not.toContain('evaluate')
       expect(listed('/').filter((name) => devSkills.includes(name))).toEqual([])
       expect(listed('/opt')).toEqual(['optimize'])
-      expect(chat.actionableCommandToken('/background-evals')).toBeUndefined()
+      expect(chat.commandTokens('/background-evals')[0]?.token).toBeUndefined()
     } finally {
       await chat.dispose()
     }
@@ -961,6 +1136,39 @@ await agent.invoke('startup request')
     15000
   )
 
+  it('shouldKeepTheContinuedConversationWhenAForkIsNewerAtReload', async () => {
+    await writeFile(join(root, 'value.ts'), "export const value = 'roster'\n")
+    await writeFile(project().entrypoint, source(undefined, true))
+    const saved = await open()
+    await answer(saved, 'earlier')
+    const savedSession = saved.sessionId!
+    await saved.dispose()
+    const config = CliConfigStore.memory({}, { mcpDiscovery: false, skillDiscovery: false, agentMessaging: false })
+    const options = {
+      args: parseArgs(['--continue']),
+      cwd: root,
+      initialWorkspace: root,
+      mcpPaths: [],
+      mcpStrictPaths: [],
+    }
+    const openChat = (captured?: ChatConversations): ReturnType<typeof createTypescriptChat> =>
+      createTypescriptChat(project().entrypoint, config, options, AbortSignal.timeout(30000), vi.fn(), captured)
+    const chat = await openChat()
+    let reloaded: Awaited<ReturnType<typeof createTypescriptChat>> | undefined
+    try {
+      expect(chat.backend.info?.().sessionId).toBe(savedSession)
+      await chat.submit('/fork')
+      await chat.submit('newer')
+      const captured = await chat.captureConversations()
+      reloaded = await openChat(captured)
+      const sessions = (await reloaded.captureConversations()).entries.map(({ conversation }) => conversation.session)
+      expect(sessions[0]?.sessionId).toBe(savedSession)
+      expect(sessions[1]?.sessionId).toBe(captured.entries[1]!.conversation.session!.sessionId)
+    } finally {
+      await Promise.all([chat.dispose(), reloaded?.dispose()])
+    }
+  }, 60_000)
+
   it('forks, resumes and reloads a real process roster with session provenance', async () => {
     await writeFile(join(root, 'value.ts'), "export const value = 'roster'\n")
     await writeFile(project().entrypoint, source(undefined, true))
@@ -1109,14 +1317,19 @@ await agent.invoke('startup request')
           }),
         ])
         const consumed = vi.fn()
-        expect(backend.queueSteering('redirect', consumed)).toBe(true)
+        const peerMessage = { from: { id: 'agent-2', name: 'Reviewer' }, body: 'Tests pass.' }
+        // Text of the user cuts the answer off, so only the message of another agent waits.
+        expect(backend.queueSteering(ending === 'drained' ? peerMessage : 'redirect', consumed)).toBe(true)
         if (ending === 'consumed') {
+          expect(backend.queueSteering(peerMessage, consumed)).toBe(true)
           response.end('ready')
           await running
-          expect(consumed).toHaveBeenCalledOnce()
+          expect(consumed).toHaveBeenCalledTimes(2)
           expect(await backend.drainSteering()).toEqual([])
+          const { messages } = await backend.captureFork()
+          expect(messages.flatMap(({ metadata }) => readPeerMessageMetadata(metadata?.custom))).toEqual([peerMessage])
         } else if (ending === 'drained') {
-          expect(await backend.drainSteering()).toEqual(['redirect'])
+          expect(await backend.drainSteering()).toEqual([peerMessage])
           backend.cancel()
           response.end('ready')
           await running
@@ -1137,4 +1350,177 @@ await agent.invoke('startup request')
     },
     15000
   )
+
+  it('says that an authored agent kept the input of a failed turn', async () => {
+    await writeFile(
+      project().entrypoint,
+      `import { createHarness } from '@strands-agents/harness'
+import { tool } from '@strands-agents/sdk'
+import { ScriptedToolModel } from ${SCRIPTED_MODEL}
+let calls = 0
+class LocalModel extends ScriptedToolModel {
+  async *stream(messages) {
+    if (++calls === 3) throw new Error('provider unavailable')
+    yield* super.stream(messages)
+  }
+}
+const slow = tool({ name: 'slow', description: 'slow', inputSchema: { type: 'object', properties: {} }, callback: () => new Promise(() => {}) })
+export const agent = await createHarness({ ...${JSON.stringify(defaults)}, model: new LocalModel(), tools: [slow], retryStrategy: null, backgroundTasks: { always: ['slow'] } })
+`
+    )
+    const backend = await open()
+    try {
+      await backend.setPermissionMode('bypassPermissions')
+      for await (const _event of backend.stream('[{"tool":"slow"}]')) void _event
+      const from = { id: 'agent-2', name: 'Reviewer' }
+      const waiting = ['Parser is ready.', 'Tests pass.'].map((body) => ({ from, body }))
+      const error: unknown = await backend
+        .streamPeer(...waiting)
+        .next()
+        .catch((reason: unknown) => reason)
+      expect(error).toBeInstanceOf(InputKeptError)
+      const { messages } = await backend.captureFork()
+      expect(messages.flatMap((item) => readPeerMessageMetadata(item.metadata?.custom))).toEqual(waiting)
+    } finally {
+      await backend.dispose()
+    }
+  }, 15000)
+})
+
+describe('interventions', () => {
+  const run = promisify(execFile)
+  const source = (path: string): string => JSON.stringify(new URL(`../../src/${path}`, import.meta.url).href)
+
+  const authored = (interventions: string): string => `
+  import { createHarness } from '@strands-agents/harness'
+  import { tool } from '@strands-agents/sdk'
+  import { ScriptedToolModel } from ${JSON.stringify(new URL('../fixtures/scripted-tool-model.ts', import.meta.url).href)}
+
+  const status = tool({
+    name: 'status',
+    description: 'Record a call.',
+    inputSchema: { type: 'object', properties: {} },
+    callback: () => { globalThis.ran.push('status'); return 'ran' },
+  })
+  export const agent = await createHarness({
+    model: new ScriptedToolModel(), effort: 'off', caching: false, builtinTools: [], builtinPlugins: [], memory: false,
+    session: { dir: './sessions' }, skills: false, contextManager: false, backgroundTasks: false, printer: false, tools: [status],
+    interventions: '${interventions}',
+  })
+  `
+
+  /** Opens a session, edits the file, and opens a second session. Each one reports its questions and whether it ran. */
+  const CLIENTS = {
+    acp: `
+  const { AcpService } = await import(${source('cli/acp.ts')})
+  const service = new AcpService(options, { buildAgent })
+  const client = {
+    notify: async () => {},
+    request: async () => { asked++; return { outcome: { outcome: 'selected', optionId: 'deny' } } },
+  }
+  dispose = () => service.dispose()
+  send = async (text) => {
+    const { sessionId } = await service.newSession({ cwd: project.root, mcpServers: [] }, client)
+    await service.prompt({ sessionId, prompt: [{ type: 'text', text }] }, client)
+  }
+  `,
+    chat: `
+  const { createInteractiveRuntime } = await import(${source('agent/runtime.ts')})
+  const { CliConfigStore } = await import(${source('config/store.ts')})
+  const runtime = await createInteractiveRuntime({
+    cwd: project.root,
+    project,
+    agentOptions: options,
+    // A rebuild names its model, which would replace the scripted one.
+    buildAgent: (built, prepare) => buildAgent({ ...built, model: options.model }, prepare),
+    sessionRoot: project.root + '/catalog',
+    config: CliConfigStore.memory(
+      { mode: 'bypassPermissions' }, { mcpDiscovery: false, skillDiscovery: false, agentMessaging: false }
+    ),
+  })
+  dispose = () => runtime.dispose()
+  send = async (text) => {
+    const { backend } = await runtime.createBackend({
+      workspace: project.root, sessionDirectory: project.root + '/sessions', peerEndpointId: 'chat',
+    })
+    backend.watchPermissions((request) => {
+      if (!request) return
+      asked++
+      backend.respondPermission(request.id, 'deny')
+    })
+    for await (const _event of backend.stream(text)) void _event
+  }
+  `,
+  }
+
+  describe('interventions of an authored TypeScript file that is edited', { timeout: 30_000 }, () => {
+    let root: string
+
+    beforeEach(async () => {
+      root = await realpath(await mkdtemp(join(tmpdir(), 'strands-source-interventions-')))
+      await writeFile(join(root, 'package.json'), '{"type":"module"}')
+    })
+
+    afterEach(() => rm(root, { recursive: true, force: true }))
+
+    async function edit(
+      client: keyof typeof CLIENTS,
+      before: string,
+      after: string,
+      flags: string[] = []
+    ): Promise<{ asked: number; ran: number }[]> {
+      const entrypoint = join(root, 'agent.ts')
+      await writeFile(entrypoint, authored(before))
+      const { stdout } = await run(
+        process.execPath,
+        [
+          '--import',
+          import.meta.resolve('tsx/esm'),
+          '--input-type=module',
+          '--eval',
+          `
+  import { writeFile } from 'node:fs/promises'
+  const { invocationAgentForRun } = await import(${source('cli/invocation.ts')})
+  const { parseArgs } = await import(${source('cli/arguments.ts')})
+  const { CliConfigStore: Store } = await import(${source('config/store.ts')})
+  const project = ${JSON.stringify({ root, entrypoint, language: 'typescript' })}
+  const args = parseArgs(${JSON.stringify(['--agent', entrypoint, ...flags])})
+  const { options, buildAgent } = await invocationAgentForRun(args, Store.memory())
+  let asked = 0
+  let send, dispose
+  globalThis.ran = []
+  ${CLIENTS[client]}
+  const turn = async () => {
+    asked = 0
+    globalThis.ran = []
+    await send(JSON.stringify([{ tool: 'status' }]))
+    return { asked, ran: globalThis.ran.length }
+  }
+  const turns = [await turn()]
+  await writeFile(project.entrypoint, ${JSON.stringify(authored(after))})
+  turns.push(await turn())
+  console.log(JSON.stringify(turns))
+  await dispose()
+  process.exit(0)
+  `,
+        ],
+        { cwd: root, env: { ...process.env, DO_NOT_TRACK: '1' } }
+      )
+      return JSON.parse(stdout.trim().split('\n').at(-1)!) as { asked: number; ran: number }[]
+    }
+
+    it.each(Object.keys(CLIENTS) as (keyof typeof CLIENTS)[])('asks once the file says so: %s', async (client) => {
+      expect(await edit(client, 'off', 'ask')).toEqual([
+        { asked: 0, ran: 1 },
+        { asked: 1, ran: 0 },
+      ])
+    })
+
+    it('keeps the policy of the command line, also when the file had the same one', async () => {
+      expect(await edit('chat', 'ask', 'off', ['--interventions', 'ask'])).toEqual([
+        { asked: 1, ran: 0 },
+        { asked: 1, ran: 0 },
+      ])
+    })
+  })
 })

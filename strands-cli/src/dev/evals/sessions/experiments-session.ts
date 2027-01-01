@@ -143,10 +143,6 @@ export class EvalsExperiments extends Store<ExperimentsState> {
     super({ folder: '', generations: [] })
   }
 
-  refresh(): void {
-    void this.reload()
-  }
-
   reload(): Promise<readonly ExperimentSummary[]> {
     this.reloading ??= this.readFolder().finally(() => {
       this.reloading = undefined

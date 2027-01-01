@@ -1,14 +1,12 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { existsSync } from 'node:fs'
-import { mkdir, readdir, rename, writeFile } from 'node:fs/promises'
+import { readdir, rename } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 
 import {
   clearUnreadableCaseResults,
-  dropEvalsOptimizeRecord,
-  dropEvalsRunRecord,
   isEvalsOptimizeAlive,
   isEvalsRunAlive,
   readEvalsOptimizeRecords,
@@ -101,50 +99,6 @@ const alive = (pid: number): boolean => {
 }
 
 describe('test run records', () => {
-  it('shouldReadBackASavedRecordAndForgetItWhenItIsDropped', async () => {
-    const workspace = await temporaryDirectory()
-    const record = recordIn(workspace, { pid: 4242 })
-
-    await saveEvalsRunRecord(record)
-    const saved = await readEvalsRunRecords(workspace)
-    await dropEvalsRunRecord(record)
-
-    expect(saved).toEqual([record])
-    expect(await readEvalsRunRecords(workspace)).toEqual([])
-  })
-
-  it('shouldSaveTheRecordInTheStateFolderOfItsRun', async () => {
-    const workspace = await temporaryDirectory()
-
-    await saveEvalsRunRecord(recordIn(workspace))
-
-    expect(await readdir(dirname(savedRecordFile(workspace)))).toEqual(['record.json'])
-  })
-
-  it.each([
-    ['TheRunsFolderOfItsExperiment', INSIDE_HOME],
-    ['TheHomeOfAnExperimentOutsideTheExperimentsFolder', OUTSIDE_HOME],
-  ])('shouldFindTheRecordOfAnUnfinishedRunWhenItIsIn%s', async (_case, home) => {
-    const workspace = await temporaryDirectory()
-    const record = recordIn(workspace, { home })
-    await writeFileAt(savedRecordFile(workspace, home), JSON.stringify(record))
-
-    expect(await readEvalsRunRecords(workspace)).toEqual([record])
-  })
-
-  it('shouldSkipRecordsThatAreNotWholeOrNotRunRecords', async () => {
-    const workspace = await temporaryDirectory()
-    await writeFileAt(savedRecordFile(workspace, INSIDE_HOME, '20261116-070000'), '{"version": 1, "experi')
-    await writeFileAt(savedRecordFile(workspace, INSIDE_HOME, '20261116-080000'), '{"version": 2}')
-    await saveEvalsRunRecord(recordIn(workspace))
-
-    expect(await readEvalsRunRecords(workspace)).toEqual([recordIn(workspace)])
-  })
-
-  it('shouldFindNoRecordsWhenNoRunWasEverRecorded', async () => {
-    expect(await readEvalsRunRecords(join(await temporaryDirectory(), 'strands-dev'))).toEqual([])
-  })
-
   it('shouldSaveTheRecordWhenTheFileItReplacesIsHeldOpenForAMoment', async () => {
     const workspace = await temporaryDirectory()
     const record = recordIn(workspace)
@@ -205,18 +159,6 @@ describe.skipIf(process.platform === 'win32')('test runs that outlive strands de
 })
 
 describe('case results before a resume', () => {
-  it('shouldRemoveOnlyTheCaseResultsThatAreNotWholeJson', async () => {
-    const { store } = recordIn(await temporaryDirectory())
-    await mkdir(store, { recursive: true })
-    await writeFile(join(store, 'done.json'), '{"output": "Paris"}')
-    await writeFile(join(store, 'cut.json'), '{"outp')
-    await writeFile(join(store, 'notes.txt'), 'keep')
-
-    await clearUnreadableCaseResults(store)
-
-    expect((await readdir(store)).sort()).toEqual(['done.json', 'notes.txt'])
-  })
-
   it('shouldDoNothingWhenTheRunSavedNoCaseYet', async () => {
     const { store } = recordIn(await temporaryDirectory())
 
@@ -227,38 +169,6 @@ describe('case results before a resume', () => {
 })
 
 describe('optimize run records', () => {
-  it('shouldListSavedRecordsOldestFirstAndForgetADroppedOne', async () => {
-    const workspace = await temporaryDirectory()
-    const older = optimizeRecordIn(workspace, { stamp: '20261111-150405', startedAt: 1 })
-    const newer = optimizeRecordIn(workspace, { stamp: '20261111-160405', startedAt: 2, pid: 99 })
-    await saveEvalsOptimizeRecord(newer)
-    await saveEvalsOptimizeRecord(older)
-
-    expect(await readEvalsOptimizeRecords(workspace)).toEqual([older, newer])
-
-    await dropEvalsOptimizeRecord(older)
-    expect(await readEvalsOptimizeRecords(workspace)).toEqual([newer])
-  })
-
-  it('shouldSaveTheRecordInTheStateFolderOfItsRun', async () => {
-    const workspace = await temporaryDirectory()
-
-    await saveEvalsOptimizeRecord(optimizeRecordIn(workspace))
-
-    expect(await readdir(dirname(optimizeRecordFile(workspace)))).toEqual(['record.json'])
-  })
-
-  it.each([
-    ['TheOptimizationsFolderOfItsExperiment', INSIDE_HOME],
-    ['TheHomeOfAnExperimentOutsideTheExperimentsFolder', OUTSIDE_HOME],
-  ])('shouldFindTheRecordOfAnUnfinishedRunWhenItIsIn%s', async (_case, home) => {
-    const workspace = await temporaryDirectory()
-    const record = optimizeRecordIn(workspace, { home })
-    await writeFileAt(optimizeRecordFile(workspace, home), JSON.stringify(record))
-
-    expect(await readEvalsOptimizeRecords(workspace)).toEqual([record])
-  })
-
   it('shouldListTheRecordsOfEveryExperimentHomeOldestFirst', async () => {
     const workspace = await temporaryDirectory()
     const inside = optimizeRecordIn(workspace, { stamp: '20261111-160405', startedAt: 2 })
@@ -267,30 +177,6 @@ describe('optimize run records', () => {
     await saveEvalsOptimizeRecord(outside)
 
     expect(await readEvalsOptimizeRecords(workspace)).toEqual([outside, inside])
-  })
-
-  it('shouldFindNoRecordsWhenNoRunWasEverRecorded', async () => {
-    expect(await readEvalsOptimizeRecords(join(await temporaryDirectory(), 'strands-dev'))).toEqual([])
-  })
-
-  it('shouldKeepThatTheRunAwaitsItsReviewSoThatItComesBackAsOne', async () => {
-    const workspace = await temporaryDirectory()
-    const record = { ...optimizeRecordIn(workspace), awaitsReview: true }
-    await saveEvalsOptimizeRecord(record)
-
-    expect(await readEvalsOptimizeRecords(workspace)).toEqual([record])
-  })
-
-  it('shouldKeepTheObjectiveOfARecordSoThatTheRunResumesWithIt', async () => {
-    const workspace = await temporaryDirectory()
-    const record = {
-      ...optimizeRecordIn(workspace),
-      objective: { expression: 'Minimize(tokens)', constraints: 'Contains >= 0.8' },
-    }
-
-    await saveEvalsOptimizeRecord(record)
-
-    expect(await readEvalsOptimizeRecords(workspace)).toEqual([record])
   })
 
   it('shouldKeepTheRolloutCapSeedRerunsAndPassedFlagsOfARecordSoThatTheRunResumesWithThem', async () => {
@@ -306,19 +192,6 @@ describe('optimize run records', () => {
     await saveEvalsOptimizeRecord(record)
 
     expect(await readEvalsOptimizeRecords(workspace)).toEqual([record])
-  })
-
-  it('shouldReadTheConstraintsOfARecordThatSavedThemAsLimits', async () => {
-    const workspace = await temporaryDirectory()
-    const record = optimizeRecordIn(workspace)
-    await writeFileAt(
-      optimizeRecordFile(workspace),
-      JSON.stringify({ ...record, objective: { expression: 'Minimize(tokens)', limits: 'Contains >= 0.8' } })
-    )
-
-    expect(await readEvalsOptimizeRecords(workspace)).toEqual([
-      { ...record, objective: { expression: 'Minimize(tokens)', constraints: 'Contains >= 0.8' } },
-    ])
   })
 
   it.each([

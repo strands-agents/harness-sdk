@@ -49,9 +49,12 @@ class SourceReloadModel(Model):
             if "text" in block and block["text"].lstrip().startswith("{")
         )
         request = json.loads(prompt)
-        completed = any("toolResult" in block for block in messages[-1]["content"])
+        completed = any("toolResult" in block for block in messages[-1]["content"]) or "describe" in request
         yield {"messageStart": {"role": "assistant"}}
-        if completed:
+        if "describe" in request:
+            spec = next(spec for spec in tool_specs if spec["name"] == request["describe"])
+            yield {"contentBlockDelta": {"contentBlockIndex": 0, "delta": {"text": json.dumps(spec["inputSchema"])}}}
+        elif completed:
             yield {"contentBlockDelta": {"contentBlockIndex": 0, "delta": {"text": "Turn complete."}}}
         else:
             yield {

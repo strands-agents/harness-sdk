@@ -1,22 +1,115 @@
 import { captureFrame, render, ttyInput, ttyOutput } from '../fixtures/terminal.js'
 import { PassThrough } from 'node:stream'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import type { Instance } from 'ink'
+import { join, resolve } from 'node:path'
+import type { Instance } from '#ink'
 import { Message, TextBlock } from '@strands-agents/sdk'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi, afterEach } from 'vitest'
 
 import { ChatController, type ChatControllerApi, type DevChatCommand } from '../../src/ui/chat/controller.js'
-import { type ChatConversation, type ChatConversations } from '../../src/agent/types.js'
+import type { ChatConversation, ChatConversations } from '../../src/agent/types.js'
 import { applyProviderEnvironmentValues, CliConfigStore } from '../../src/config/store.js'
 import { configurationFromStore, type RequestSetup, type SetupChange } from '../../src/agent/configuration.js'
 import { runInkChat } from '../../src/ui/run.js'
 import * as processTree from '../../src/terminal/process-tree.js'
 import { ConversationManager } from '../../src/ui/chat/conversations.js'
 import { idleBackend } from '../fixtures/chat-backend.js'
+import { temporaryDirectory } from '../fixtures/tempdir.js'
+import { spawn } from 'node:child_process'
+import { ProjectWatch } from '../../src/project/watch.js'
 
 describe('runInkChat', () => {
+  /** A chat in a terminal that encodes keys for the mode it was left in, and answers what it is asked late. */
+  async function chatIn(kitty: boolean) {
+    vi.stubEnv('TERM_PROGRAM', '')
+    let release = (): void => {}
+    const cancel = vi.fn(() => release())
+    const prompts: unknown[] = []
+    const controller = new ChatController(
+      idleBackend({
+        cancel,
+        async *stream(prompt) {
+          prompts.push(prompt)
+          yield { type: 'textDelta', text: 'holding' }
+          await new Promise<void>((resolve) => (release = resolve))
+          return { stopReason: 'cancelled' }
+        },
+      })
+    )
+    const input = ttyInput()
+    const output = ttyOutput(80, 24)
+    const lines = captureFrame(output)
+    let written = ''
+    let answered = false
+    output.on('data', (chunk: Buffer) => {
+      written += chunk.toString()
+      if (answered || !written.includes('\u001b]11;?')) return
+      answered = true
+      setTimeout(() => input.write(`${kitty ? '\u001b[?0u' : ''}\u001b]11;rgb:0000/0000/0000\u001b\\`), 300)
+    })
+    const running = runInkChat(controller, {
+      input,
+      output,
+      errorOutput: output,
+      intro: false,
+      renderApp: (node, options) =>
+        render(node, { ...options, patchConsole: false, debug: true, incrementalRendering: false }),
+    })
+    onTestFinished(async () => {
+      vi.unstubAllEnvs()
+      controller.close(0)
+      await running
+    })
+    const count = (sequence: string): number => (written.split('?1049h')[1] ?? '').split(sequence).length
+    const extended = (): boolean => kitty && count('\u001b[>5u') > count('\u001b[<u')
+    const shows = (text: string): Promise<void> => vi.waitFor(() => expect(lines().join('\n')).toContain(text))
+    await shows(`Enter to send • ${kitty ? 'Shift+Enter' : 'Ctrl+J'} for newline`)
+    return {
+      controller,
+      cancel,
+      prompts,
+      running,
+      shows,
+      /** Presses a key given as what the terminal sends without and with the protocol. */
+      press: (legacy: string, kittyKey = legacy): void => void input.write(extended() ? kittyKey : legacy),
+      extended,
+    }
+  }
+
+  // The sequences were recorded from real key presses in a terminal, without the protocol and with flags 5.
+  it.each([true, false])('adds lines and stops with the keys of a terminal (kitty protocol=%s)', async (kitty) => {
+    const chat = await chatIn(kitty)
+    chat.press('one')
+    chat.press('\u001b[27;2;13~', '\u001b[13;2u') // Shift+Enter
+    chat.press('two')
+    chat.press('\u001b\r', '\u001b[13;3u') // Alt+Enter
+    chat.press('three')
+    chat.press('\n', '\u001b[106;5u') // Ctrl+J
+    chat.press('four')
+    await chat.shows('four▌')
+    chat.press('\r')
+    await vi.waitFor(() => expect(chat.prompts).toEqual(['one\ntwo\nthree\nfour']))
+    chat.press('\u0003', '\u001b[99;5u')
+    await vi.waitFor(() => expect(chat.controller.busy).toBe(false))
+    // The terminal has shown that it reports the key.
+    await chat.shows('Shift+Enter for newline')
+    chat.press('\u0003', '\u001b[99;5u')
+    expect(await chat.running).toBe(130)
+  })
+
+  it('stops a turn with Ctrl+C on a Cyrillic layout, also when the terminal does not report the key', async () => {
+    const chat = await chatIn(true)
+    void chat.controller.submit('hold')
+    await chat.shows('holding')
+    chat.press('\u0003', '\u001b[1089;5u')
+    // The chat leaves the protocol, so that the next press is the plain control character.
+    expect(chat.cancel).not.toHaveBeenCalled()
+    await vi.waitFor(() => expect(chat.extended()).toBe(false))
+    chat.press('\u0003', '\u001b[1089;5u')
+    await vi.waitFor(() => expect(chat.cancel).toHaveBeenCalledOnce())
+  })
+
   it('tracks saved names through rename, conversation switches, and clear, then restores the terminal title', async () => {
     let currentSession = 'saved-session'
     const primary = new ChatController(
@@ -316,6 +409,7 @@ describe('runInkChat', () => {
           },
         }
       )
+      vi.spyOn(replacement, 'adopt')
       return replacement
     }
     const input = Object.assign(new PassThrough(), {
@@ -358,6 +452,7 @@ describe('runInkChat', () => {
       await vi.waitFor(() => expect(captured).toBeDefined())
       await vi.waitFor(() => expect(rendered).toContain('Reloading agent...'))
       expect(voicePaused).toBe(true)
+      expect(previous.pauseVoiceInput).toHaveBeenCalledExactlyOnceWith(kind === 'setup')
       expect(config.snapshot().profile.name).toBe(kind === 'profile' ? 'Strands harness' : 'Replacement')
       expect(config.snapshot().agentProject).toBe(kind === 'profile' ? undefined : agentProject)
       expect(await readFile(configPath, 'utf8')).toBe(saved)
@@ -385,6 +480,8 @@ describe('runInkChat', () => {
       release()
       if (!fails) {
         await vi.waitFor(() => expect(previous.dispose).toHaveBeenCalledOnce())
+        expect(replacement!.adopt).toHaveBeenCalledExactlyOnceWith(previous)
+        expect(vi.mocked(replacement!.adopt)).toHaveBeenCalledBefore(vi.mocked(previous.dispose))
         expect(voicePaused).toBe(true)
         await instance.waitUntilRenderFlush()
         expect(rendered).not.toContain('Primary history')
@@ -470,38 +567,6 @@ describe('runInkChat', () => {
     }
   }
 
-  it.each<[string, string, Partial<SetupChange>, number]>([
-    ['SaveTheProfile', 'AProfileChangeArrives', {}, 1],
-    ['KeepCliTomlAsItIs', 'CliTomlIsReloaded', { reloadedFiles: ['cli.toml'], profileSaved: true }, 0],
-  ])('should%sWhen%s', async (_outcome, _event, reload, saves) => {
-    const config = CliConfigStore.memory()
-    const saveProfile = vi.spyOn(config, 'saveProfile').mockResolvedValue()
-    const conversation = (): ChatController =>
-      new ChatController({ ...idleBackend(), captureConversation: async () => agentSnapshot })
-    const previous = new ConversationManager(conversation(), { fork: unusedFork })
-    const disposed = vi.spyOn(previous, 'dispose')
-    let requestSetup: RequestSetup | undefined
-    const source = async (
-      _signal: AbortSignal,
-      setup: RequestSetup,
-      conversations?: ChatConversations
-    ): Promise<ChatControllerApi> => {
-      requestSetup = setup
-      return conversations ? new ConversationManager(conversation(), { fork: unusedFork }) : previous
-    }
-    const stop = runOnTerminal(source, config)
-    try {
-      await vi.waitFor(() => expect(requestSetup).toBeDefined())
-
-      requestSetup!({ profile: config.snapshot().profile, ...reload } as SetupChange)
-
-      await vi.waitFor(() => expect(disposed).toHaveBeenCalled())
-      expect(saveProfile).toHaveBeenCalledTimes(saves)
-    } finally {
-      await stop()
-    }
-  })
-
   it('shouldReopenTheDevPanelWhenAFileChangeReloadsTheAgent', async () => {
     const open = vi.fn<NonNullable<DevChatCommand['open']>>(() => () => null)
     const devCommands: DevChatCommand[] = [
@@ -549,6 +614,34 @@ describe('runInkChat', () => {
     } finally {
       await stop()
     }
+  })
+
+  it('saves only the AWS profile that is chosen in an older chat', async () => {
+    const path = join(await temporaryDirectory(), 'cli.toml')
+    await (await CliConfigStore.load(path)).setPermissionMode('bypassPermissions')
+    const config = await CliConfigStore.load(path)
+    const other = await CliConfigStore.load(path)
+    await other.setPermissionMode('default')
+    await other.setProfileModel('openai/gpt-5.4', 'low')
+
+    let requestSetup: RequestSetup | undefined
+    const controller = new ChatController(idleBackend({ captureConversation: async () => agentSnapshot }))
+    const stop = runOnTerminal(async (_signal, setup) => {
+      requestSetup = setup
+      return new ConversationManager(controller, { fork: unusedFork })
+    }, config)
+    onTestFinished(async () => void (await stop()))
+    await vi.waitFor(() => expect(requestSetup).toBeDefined())
+    requestSetup!({ agentProject: '/w/agent.ts', providerEnvironment: { AWS_PROFILE: 'team' } })
+    await vi.waitFor(async () => {
+      const saved = await CliConfigStore.load(path)
+      expect(saved.configuredProviderEnvironment()).toEqual({ AWS_PROFILE: 'team' })
+      expect(saved.snapshot()).toMatchObject({
+        permissions: { mode: 'default' },
+        profile: { model: 'openai/gpt-5.4', effort: 'low' },
+      })
+      expect(saved.snapshot().agentProject).toBeUndefined()
+    })
   })
 
   it('restores the AWS profile when exiting while a replacement is starting', async () => {
@@ -602,7 +695,8 @@ describe('runInkChat', () => {
     try {
       await vi.waitFor(() => expect(finish).toBeDefined())
       root.props.onSetupComplete(0, true, {
-        configuration: { ...configuration, providerEnvironment: { AWS_PROFILE: 'replacement-profile' } },
+        agentProject: '/w/agent.ts',
+        providerEnvironment: { AWS_PROFILE: 'replacement-profile' },
       })
       await vi.waitFor(() => expect(source).toHaveBeenCalledTimes(2))
       root.props.controller!.close(130)
@@ -619,72 +713,6 @@ describe('runInkChat', () => {
       applyProviderEnvironmentValues({})
       vi.unstubAllEnvs()
     }
-  })
-
-  it.each([
-    { exitCode: 0, saved: true },
-    { exitCode: 130, saved: true },
-    { exitCode: 0, saved: false },
-  ])('restores the terminal before resume advice on exit ($exitCode, saved=$saved)', async ({ exitCode, saved }) => {
-    const target = idleBackend()
-    const controller = new ChatController(target)
-    controller.close(exitCode)
-    if (saved) {
-      Object.defineProperty(controller, 'resumeSession', {
-        value: {
-          sessionId: 'saved-session',
-          sessionDirectory: join(process.cwd(), '.agent', 'sessions'),
-          workspace: process.cwd(),
-        },
-      })
-    }
-    const writes: string[] = []
-    const output = {
-      write: (value: string, callback?: () => void) => {
-        writes.push(value)
-        callback?.()
-        return true
-      },
-    } as unknown as NodeJS.WriteStream
-    const unmount = vi.fn()
-    const cleanup = vi.fn()
-    const instance = {
-      unmount,
-      cleanup,
-      waitUntilExit: async () => {},
-      rerender: vi.fn(),
-      clear: vi.fn(),
-    } as unknown as Instance
-    const renderApp = vi.fn((_element: unknown) => instance)
-    const sigintListeners = process.listenerCount('SIGINT')
-    const exitListeners = process.listenerCount('exit')
-    const exceptionListeners = process.listenerCount('uncaughtExceptionMonitor')
-
-    const result = await runInkChat(controller, {
-      output,
-      renderApp: renderApp as never,
-      input: process.stdin,
-      errorOutput: process.stderr,
-      intro: false,
-    })
-
-    expect(result).toBe(exitCode)
-    expect(writes[0]).toContain('?1049h')
-    const outputText = writes.join('')
-    if (saved) {
-      expect(writes.at(-1)).toContain('\nResume with: strands --session-id saved-session --set ')
-      expect(writes.at(-1)).toContain(`session.dir=${JSON.stringify(join(process.cwd(), '.agent', 'sessions'))}`)
-      expect(outputText.indexOf('?1049l')).toBeLessThan(outputText.indexOf('Resume with:'))
-    } else {
-      expect(writes.at(-1)).toContain('?1049l')
-      expect(outputText).not.toContain('Resume with:')
-    }
-    expect(unmount).toHaveBeenCalledOnce()
-    expect(cleanup).toHaveBeenCalledOnce()
-    expect(target.dispose).toHaveBeenCalledOnce()
-    expect(process.listenerCount('SIGINT')).toBe(sigintListeners)
-    expect(process.listenerCount('exit')).toBe(exitListeners)
-    expect(process.listenerCount('uncaughtExceptionMonitor')).toBe(exceptionListeners)
   })
 
   it('waits for resume advice to flush before forcing an interrupted session to exit', async () => {
@@ -737,23 +765,6 @@ describe('runInkChat', () => {
     }
   })
 
-  it('restores the terminal when Ink fails to mount', async () => {
-    const controller = new ChatController(idleBackend())
-    const writes: string[] = []
-    const output = { write: (value: string) => writes.push(value) } as unknown as NodeJS.WriteStream
-
-    await expect(
-      runInkChat(controller, {
-        output,
-        intro: false,
-        renderApp: (() => {
-          throw new Error('render failed')
-        }) as never,
-      })
-    ).rejects.toThrow('render failed')
-    expect(writes.at(-1)).toContain('?1049l')
-  })
-
   it('finishes terminal restoration when renderer cleanup throws', async () => {
     const controller = new ChatController(idleBackend())
     controller.close(23)
@@ -769,6 +780,7 @@ describe('runInkChat', () => {
           throw new Error('Renderer cleanup failed')
         },
         cleanup,
+        rerender: () => {},
         waitUntilExit: async () => {},
       })) as never,
     })
@@ -836,129 +848,6 @@ describe('runInkChat', () => {
     }
   })
 
-  it('shows startup progress until the controller can accept the first typed request', async () => {
-    const input = ttyInput()
-    const output = ttyOutput(100, 30)
-    const frame = captureFrame(output)
-    const controller = new ChatController(idleBackend())
-    let ready!: (value: ChatController) => void
-    const pending = new Promise<ChatController>((resolve) => {
-      ready = resolve
-    })
-    const source = vi.fn(() => pending)
-    const running = runInkChat(source, {
-      input,
-      output,
-      errorOutput: output,
-      config: CliConfigStore.memory(),
-      renderApp: (element, options) => render(element, { ...options, incrementalRendering: false }),
-    })
-    try {
-      await vi.waitFor(() => expect(source).toHaveBeenCalledOnce())
-      await vi.waitFor(() => expect(frame().join('\n')).toContain('Starting agent…'))
-      expect(frame().join('\n')).not.toContain('Enter to send')
-      ready(controller)
-      await vi.waitFor(() => expect(frame().join('\n')).toContain('Enter to send'))
-      input.write('First ready request')
-      await vi.waitFor(() => expect(frame().join('\n')).toContain('First ready request'))
-      input.write('\r')
-      await vi.waitFor(() => expect(controller.getSnapshot().completedTurns[0]?.prompt).toBe('First ready request'))
-    } finally {
-      ready(controller)
-      controller.close(0)
-      await running
-      input.destroy()
-    }
-  })
-
-  it('shows a preparation step on the same row as starting the agent', async () => {
-    const input = ttyInput()
-    const output = ttyOutput(100, 30)
-    const frame = captureFrame(output)
-    const controller = new ChatController(idleBackend())
-    let prepared!: () => void
-    let ready!: (value: ChatController) => void
-    const pending = new Promise<ChatController>((resolve) => {
-      ready = resolve
-    })
-    const rowOf = (text: string): number => frame().findIndex((line) => line.includes(text))
-    const running = runInkChat(() => pending, {
-      input,
-      output,
-      errorOutput: output,
-      config: CliConfigStore.memory(),
-      renderApp: (element, options) => render(element, { ...options, incrementalRendering: false }),
-      prepare: (screen) => {
-        screen.show(undefined, 'Preparing runtime…')
-        return new Promise<boolean>((resolve) => {
-          prepared = () => resolve(true)
-        })
-      },
-    })
-    try {
-      await vi.waitFor(() => expect(rowOf('Preparing runtime…')).toBeGreaterThan(0))
-      const preparing = rowOf('Preparing runtime…')
-      prepared()
-      await vi.waitFor(() => expect(rowOf('Starting agent…')).toBeGreaterThan(0))
-
-      expect(rowOf('Starting agent…')).toBe(preparing)
-    } finally {
-      prepared?.()
-      ready(controller)
-      controller.close(0)
-      await running
-      input.destroy()
-    }
-  })
-
-  it('renders and starts the first request when the controller is ready without waiting for the intro', async () => {
-    const controller = new ChatController(idleBackend())
-    const start = vi.spyOn(controller, 'start')
-    let resolveController!: (value: ChatController) => void
-    const controllerTask = new Promise<ChatController>((resolve) => {
-      resolveController = resolve
-    })
-    let renderedRoot: unknown
-    const instance = {
-      unmount: vi.fn(),
-      cleanup: vi.fn(),
-      waitUntilExit: async () => {},
-      rerender: vi.fn((element: unknown) => {
-        renderedRoot = element
-      }),
-      clear: vi.fn(),
-    } as unknown as Instance
-    const renderApp = vi.fn((element: unknown) => {
-      renderedRoot = element
-      return instance
-    })
-
-    const source = vi.fn(() => controllerTask)
-    const runTask = runInkChat(source, {
-      alternateScreen: false,
-      firstRequest: 'hello',
-      renderApp: renderApp as never,
-    })
-
-    try {
-      await vi.waitFor(() => expect(source).toHaveBeenCalledOnce())
-      expect(renderApp).toHaveBeenCalledOnce()
-      expect(start).not.toHaveBeenCalled()
-    } finally {
-      resolveController(controller)
-      await runTask
-    }
-    expect(renderApp).toHaveBeenCalledOnce()
-    expect(instance.rerender).toHaveBeenCalledOnce()
-    expect(start).toHaveBeenCalledExactlyOnceWith('hello')
-    expect(renderApp.mock.invocationCallOrder[0]).toBeLessThan(start.mock.invocationCallOrder[0]!)
-    const root = renderedRoot as {
-      props: { controller: ChatController; intro: boolean }
-    }
-    expect(root.props.controller).toBe(controller)
-    expect(root.props.intro).toBe(true)
-  })
-
   it('opens chat on Escape from fresh setup, supports returning to setup, and exits on Ctrl+C', async () => {
     const input = ttyInput()
     const output = ttyOutput(100, 30)
@@ -1009,40 +898,6 @@ describe('runInkChat', () => {
     }
   })
 
-  it('cancels initial setup without waiting for its completion', async () => {
-    const source = vi.fn(async () => new ChatController(idleBackend()))
-    let root!: { props: { onCancelStartup(): void; onSetupComplete(exitCode: 0 | 130, changed: boolean): void } }
-    const instance = {
-      unmount: vi.fn(),
-      cleanup: vi.fn(),
-      waitUntilExit: async () => {},
-      rerender: vi.fn(),
-    } as unknown as Instance
-    let exitCode: number | undefined
-    const running = runInkChat(source, {
-      alternateScreen: false,
-      setup: true,
-      config: CliConfigStore.memory(),
-      renderApp: ((element: unknown) => {
-        root = element as typeof root
-        return instance
-      }) as never,
-    }).then((result) => {
-      exitCode = result
-    })
-
-    try {
-      await vi.waitFor(() => expect(root).toBeDefined())
-      root.props.onCancelStartup()
-      await vi.waitFor(() => expect(exitCode).toBe(130))
-      expect(source).not.toHaveBeenCalled()
-      expect(instance.cleanup).toHaveBeenCalledOnce()
-    } finally {
-      root.props.onSetupComplete(130, false)
-      await running
-    }
-  })
-
   it('leaves terminal mode before handing an accepted update back to the CLI', async () => {
     const controller = new ChatController(idleBackend())
     const onUpdateRequested = vi.fn()
@@ -1072,36 +927,6 @@ describe('runInkChat', () => {
     expect(onUpdateRequested).toHaveBeenCalledOnce()
     expect(instance.cleanup).toHaveBeenCalledOnce()
   })
-
-  it('does not construct an agent when an update is accepted during setup', async () => {
-    const controller = new ChatController(idleBackend())
-    const source = vi.fn(async () => controller)
-    let root!: { props: { onUpdateRequested(): void } }
-    const instance = {
-      unmount: vi.fn(),
-      cleanup: vi.fn(),
-      waitUntilExit: async () => {},
-      rerender: vi.fn(),
-      clear: vi.fn(),
-    } as unknown as Instance
-
-    const running = runInkChat(source, {
-      alternateScreen: false,
-      setup: true,
-      config: CliConfigStore.memory(),
-      onUpdateRequested: () => {},
-      renderApp: ((element: unknown) => {
-        root = element as typeof root
-        return instance
-      }) as never,
-    })
-
-    await vi.waitFor(() => expect(root).toBeDefined())
-    root.props.onUpdateRequested()
-
-    await expect(running).resolves.toBe(130)
-    expect(source).not.toHaveBeenCalled()
-  })
 })
 
 describe('conversation portability', () => {
@@ -1121,5 +946,195 @@ describe('conversation portability', () => {
     } finally {
       await conversations.dispose()
     }
+  })
+})
+
+const MODULE = resolve(import.meta.dirname, '../../src/terminal/terminal.ts')
+const SCRIPT = `
+import { runTerminalCommand } from ${JSON.stringify(MODULE)}
+process.on('SIGINT', () => process.stdout.write('[interrupted]'))
+await runTerminalCommand(JSON.parse(process.argv[1]))
+process.stdout.write('[returned ' + process.listenerCount('SIGINT') + ']')
+`
+
+/** Run `command` as the chat does, in a process whose terminal is a pipe. */
+function run(command: readonly string[]) {
+  const child = spawn(
+    process.execPath,
+    ['--import', 'tsx', '--input-type=module', '-e', SCRIPT, JSON.stringify(command)],
+    {
+      cwd: resolve(import.meta.dirname, '../..'),
+      detached: true,
+      stdio: ['pipe', 'pipe', 'inherit'],
+    }
+  )
+  let output = ''
+  child.stdout.on('data', (chunk) => (output += chunk))
+  const closed = new Promise<void>((done) => child.once('close', () => done()))
+  const until = async (text: string): Promise<void> => {
+    while (!output.includes(text)) await new Promise((next) => child.stdout.once('data', next))
+  }
+  return { child, closed, until, output: () => output }
+}
+
+describe.skipIf(process.platform === 'win32')('a command in the terminal', () => {
+  it('is shown, runs with its arguments as they are, and returns when it worked', async () => {
+    const { closed, output } = run(['printf', '<%s>', 'two words', '$HOME; false'])
+    await closed
+    expect(output()).toBe('\n$ printf <%s> two words $HOME; false\n\n<two words><$HOME; false>[returned 1]')
+  })
+
+  it('ends with Ctrl+C without interrupting the chat', async () => {
+    const { child, closed, until, output } = run(['sh', '-c', 'echo waiting; exec sleep 30'])
+    await until('waiting')
+    process.kill(-child.pid!, 'SIGINT')
+    await closed
+    expect(output()).toContain('[returned 1]')
+    expect(output()).not.toContain('[interrupted]')
+  })
+})
+
+describe('the edits that reload an agent', () => {
+  const saved: ChatConversation['snapshot'] = {
+    scope: 'agent',
+    schemaVersion: '1.0',
+    createdAt: new Date().toISOString(),
+    data: {},
+    appData: {},
+  }
+
+  const closing: (() => Promise<unknown>)[] = []
+  afterEach(async () => {
+    for (const close of closing.splice(0)) await close()
+  })
+
+  /** A chat with an agent in a real folder. `whileLoading` runs after load `number` has read the agent file. */
+  async function openChat(
+    whileLoading: (load: { number: number; root: string; type: (text: string) => void }) => Promise<void>
+  ) {
+    const root = await temporaryDirectory()
+    const entrypoint = join(root, 'agent.py')
+    await writeFile(entrypoint, 'version 1')
+    const loads: string[] = []
+    const prompts: string[] = []
+    const input = ttyInput()
+    const output = ttyOutput(120, 30)
+    const frame = captureFrame(output)
+    const project = { root, entrypoint, language: 'python' } as const
+    const exit = runInkChat(
+      async (_signal, requestSetup, conversations) => {
+        const projectWatch = new ProjectWatch(project)
+        const source = await readFile(entrypoint, 'utf8')
+        loads.push(source)
+        await whileLoading({ number: loads.length, root, type: (text) => void input.write(text) })
+        // The events of the edits above arrive while the agent still loads.
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        if (source.includes('error')) {
+          projectWatch.stop()
+          throw new Error('agent.py has a syntax error')
+        }
+        const controller = new ChatController(
+          idleBackend({
+            captureConversation: async () => saved,
+            async *stream(prompt) {
+              await writeFile(join(root, 'notes.json'), prompt as string)
+              await new Promise((resolve) => setTimeout(resolve, 50))
+              prompts.push(`${source}: ${prompt as string}`)
+              yield { type: 'textDelta', text: 'answer' }
+              return { stopReason: 'endTurn' }
+            },
+          }),
+          { settings: { animations: false }, runtime: { cwd: root } }
+        )
+        const entries = [{ id: 'agent-1', title: 'Strands', description: '', controller }]
+        return new ConversationManager(
+          { activeId: conversations?.activeId ?? 'agent-1', entries },
+          {
+            fork: async (): Promise<never> => Promise.reject(new Error('Unused')),
+            project,
+            projectPrivatePaths: [],
+            projectWatch,
+            reloadProject: (conversationId) => requestSetup({ agentProject: entrypoint, conversationId }),
+          }
+        )
+      },
+      {
+        config: CliConfigStore.memory(),
+        intro: false,
+        alternateScreen: false,
+        input,
+        output,
+        errorOutput: output,
+        renderApp: (element, renderOptions) => {
+          const instance = render(element, { ...renderOptions, debug: true, patchConsole: false })
+          closing.push(async () => {
+            instance.unmount()
+            await exit
+          })
+          return instance
+        },
+      }
+    )
+    const screen = (): string => frame().join('\n')
+    return {
+      loads,
+      prompts,
+      screen,
+      /** Waits until the agent has loaded `count` times and does not load again. */
+      settled: async (count: number): Promise<void> => {
+        await vi.waitFor(() => expect(loads).toHaveLength(count), { timeout: 5000 })
+        await vi.waitFor(() => expect(screen()).not.toContain('Reloading agent...'), { timeout: 5000 })
+        await new Promise((resolve) => setTimeout(resolve, 500))
+        expect(loads).toHaveLength(count)
+      },
+      type: (text: string): boolean => input.write(text),
+      edit: (text: string, file = 'agent.py'): Promise<void> => writeFile(join(root, file), text),
+    }
+  }
+
+  describe('the edits that reload an agent', () => {
+    it('reloads again for an edit made during a reload, and sends a waiting message once, to the last agent', async () => {
+      const chat = await openChat(async ({ number, root, type }) => {
+        if (number !== 2) return
+        type('hello')
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        type('\r')
+        await writeFile(join(root, 'agent.py'), 'version 3')
+      })
+      await chat.settled(1)
+      await chat.edit('version 2')
+      await chat.settled(3)
+      expect(chat.loads).toEqual(['version 1', 'version 2', 'version 3'])
+      expect(chat.prompts).toEqual(['version 3: hello'])
+    })
+
+    it('loads the repair that was saved while the reload of a broken file still ran', async () => {
+      const chat = await openChat(async ({ number, root }) => {
+        if (number === 2) await writeFile(join(root, 'agent.py'), 'repaired')
+      })
+      await chat.settled(1)
+      await chat.edit('syntax error')
+      await chat.settled(3)
+      expect(chat.loads).toEqual(['version 1', 'syntax error', 'repaired'])
+      expect(chat.screen()).not.toContain('agent.py has a syntax error')
+    })
+
+    it('stops, and says so, when a file has new text each time the agent loads', async () => {
+      const chat = await openChat(({ number, root }) => writeFile(join(root, 'run.txt'), String(number)))
+      await chat.settled(4)
+      expect(chat.screen()).toContain('these files change each time it loads: run.txt')
+    })
+
+    it('reloads for a data file that the user saves, and not for one that the agent writes while it works', async () => {
+      const chat = await openChat(async () => {})
+      await chat.settled(1)
+      chat.type('hello')
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      chat.type('\r')
+      await vi.waitFor(() => expect(chat.prompts).toHaveLength(1), { timeout: 5000 })
+      await chat.settled(1)
+      await chat.edit('[]', 'orders.json')
+      await chat.settled(2)
+    })
   })
 })

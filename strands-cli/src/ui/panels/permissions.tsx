@@ -1,7 +1,8 @@
 import { type ReactElement } from 'react'
-import { type DOMElement } from 'ink'
+import { type DOMElement } from '#ink'
 import { type ChatPanelRow, type ChatPermissionPanel, type ChatPermissionsPanel } from '../chat/controller.js'
 import { type ChatPermissionPreset } from '../../agent/types.js'
+import { PERMISSION_PRESET_VALUE } from '../chat/panel-state.js'
 import {
   permissionPanelLayout,
   permissionPreviewCapacity,
@@ -26,6 +27,7 @@ export function PermissionPanel({
   selected,
   viewportStart,
   scroll,
+  notice,
   width,
   height,
   pressedRow,
@@ -38,6 +40,7 @@ export function PermissionPanel({
   selected: number
   viewportStart: number
   scroll: number
+  notice?: string
   width: number
   height: number
   pressedRow?: number
@@ -56,7 +59,11 @@ export function PermissionPanel({
       Math.ceil(rows.length / columns)
     ) * columns
   const visibleRows = rows.slice(start, start + layout.optionCapacity)
-  const description = rows[selected]?.description ?? ''
+  const description = (
+    <Text {...(notice ? { color: warning } : { dimColor: true })} wrap="truncate-end">
+      {notice ?? rows[selected]?.description.split('\n')[0]}
+    </Text>
+  )
   const title = (
     <Text color={warning} bold wrap="truncate-end">
       {panel.title}
@@ -104,9 +111,7 @@ export function PermissionPanel({
                   flexShrink={0}
                   overflow="hidden"
                 >
-                  <Text dimColor wrap="truncate-end">
-                    {description.split('\n')[0]}
-                  </Text>
+                  {description}
                 </Box>
               ) : null}
             </Box>
@@ -121,9 +126,7 @@ export function PermissionPanel({
           {choices}
           {layout.descriptionHeight > 0 ? (
             <Box paddingX={1} flexShrink={0} overflow="hidden">
-              <Text dimColor wrap="truncate-end">
-                {description.split('\n')[0]}
-              </Text>
+              {description}
             </Box>
           ) : null}
         </PanelSection>
@@ -307,13 +310,13 @@ export function PermissionsPanel({
   onRowElement?: (index: number, element: DOMElement | null) => void
   onControlElement?: (key: string, element: DOMElement | null) => void
   onSearchElement?: (element: DOMElement | null) => void
-  onSliderElement?: (element: DOMElement | null) => void
+  onSliderElement?: (key: string, element: DOMElement | null) => void
 }): ReactElement {
   const { accent, error, selection, warning } = useTheme()
   const sidebarWidth = sectionedPanelSidebarWidth(width)
   const availableSliderWidth = Math.max(5, sidebarWidth - 4)
   // Keep all three stop labels readable when space allows.
-  const sliderWidth = Math.min(availableSliderWidth, Math.max(21, Math.round((availableSliderWidth * 2) / 3)))
+  const sliderWidth = Math.min(availableSliderWidth, Math.max(25, Math.round((availableSliderWidth * 2) / 3)))
   const rowWidth = Math.max(1, width - sidebarWidth - 4)
   // Reserve the three-column switch and its two-column gap.
   const labelWidth = Math.min(
@@ -358,8 +361,7 @@ export function PermissionsPanel({
             slider={panel.slider}
             width={sliderWidth}
             compact
-            showStops
-            {...(onSliderElement ? { onElement: onSliderElement } : {})}
+            onElement={(element) => onSliderElement?.(PERMISSION_PRESET_VALUE, element)}
           />
         </Box>
       </PanelSection>
@@ -382,7 +384,7 @@ export function PermissionsPanel({
         ) : (
           rows.map((row, visibleIndex) => {
             const index = start + visibleIndex
-            const active = custom && focus === 'models' && index === selected
+            const active = focus === 'models' && index === selected
             const pressed = index === pressedRow
             return (
               <Box
@@ -398,7 +400,7 @@ export function PermissionsPanel({
                   <Text
                     {...(pressed || active ? { color: accent } : row.tone === 'danger' ? { color: error } : {})}
                     bold={active}
-                    dimColor={!custom}
+                    dimColor={!custom && !active}
                     wrap="truncate-end"
                   >
                     {active ? '› ' : '  '}

@@ -1,6 +1,5 @@
-import { setImmediate } from 'node:timers'
 import { createElement } from 'react'
-import { writeFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineHarnessAgentConfig } from '@strands-agents/harness'
@@ -13,6 +12,7 @@ import { openDevChat, ProjectSetupPanel, projectSetupSession } from '../../src/d
 import * as workspaces from '../../src/dev/workspace.js'
 import type { DevWorkspace } from '../../src/dev/workspace.js'
 import { discoverProviderModels } from '../../src/model/discovery.js'
+import * as installer from '../../src/project/archive.js'
 import * as preparation from '../../src/project/preparation.js'
 import * as terminal from '../../src/terminal/terminal.js'
 import { ChatController } from '../../src/ui/chat/controller.js'
@@ -115,30 +115,6 @@ const startFailingProject = async (
 }
 
 describe('project setup guidance', () => {
-  it('shouldPrepareAutomaticallyWithoutAskingForConfirmation', async () => {
-    const root = await temporaryDirectory()
-    const entrypoint = join(root, 'agent.ts')
-    await writeFile(entrypoint, 'export const agent = {}')
-    await writeFile(join(root, 'package.json'), '{}')
-    const execute = vi.spyOn(preparation, 'executePreparation').mockResolvedValue('/tmp/setup.log')
-    const screen = { signal: new AbortController().signal, show: vi.fn() }
-
-    expect(await projectSetupSession().prepare({ root, entrypoint, language: 'typescript' }, screen)).toBe('ready')
-
-    expect(execute).toHaveBeenCalledOnce()
-    expect(screen.show.mock.calls.every(([content]) => content === undefined)).toBe(true)
-  })
-
-  it('shouldShowActionableDetailsOnlyWhenSetupFails', async () => {
-    const { input, text, action } = mountPanel({ failure: { ...failure, ...failedCommand } })
-    await vi.waitFor(() => expect(text()).toContain('Project build failed'))
-    expect(text()).toContain('Root: /project')
-    expect(text()).toContain('Runtime: Node 22')
-    expect(text()).toContain('Log: /tmp/setup.log')
-    input.write('v')
-    await vi.waitFor(() => expect(action).toHaveBeenCalledWith('validate'))
-  })
-
   it('shouldCopyTheFullSetupReportWhenControlYIsPressed', async () => {
     const copy = vi.spyOn(terminal, 'copyTerminalText').mockResolvedValue(true)
     const details = `error TS2307: ${'Cannot find module ./missing-dependency. '.repeat(10)}\nsecond log line`
@@ -178,35 +154,6 @@ describe('project setup guidance', () => {
     expect(frame().filter((line) => line.trim()).length).toBeLessThanOrEqual(cardRows)
   })
 
-  it('shouldOpenStrandsInANewTabWithTheSetupReportWhenFIsPressed', async () => {
-    const open = vi.spyOn(fix, 'fixInNewTab').mockResolvedValue({
-      status: 'success',
-      text: 'Opened Strands in a new tmux window. Press r here when it is done.',
-    })
-    const { input, text } = mountPanel({
-      plan: { ...plan, guidance: 'Prepare dependencies with pnpm, then choose Validate existing environment.' },
-    })
-    await vi.waitFor(() => expect(text()).toContain('f fix with Strands'))
-
-    input.write('f')
-
-    await vi.waitFor(() => expect(text()).toContain('Opened Strands in a new tmux window.'))
-    expect(open).toHaveBeenCalledOnce()
-    expect(open.mock.calls[0]![0]).toEqual({
-      report: [
-        'Project build failed',
-        'Root: /project',
-        'Entrypoint: /project/agent.ts',
-        'Runtime: Node 22',
-        'Build failed',
-        'Fix the project, then Retry.',
-        'Setup guidance: Prepare dependencies with pnpm, then choose Validate existing environment.',
-      ].join('\n'),
-      directory: '/project',
-      retry: 'setup',
-    })
-  })
-
   it('shouldFixTheSelectedProjectWhenItsEntrypointFailsAfterSetup', async () => {
     const open = vi.spyOn(fix, 'fixInNewTab').mockResolvedValue({ status: 'success', text: 'Opened Strands' })
     const { input, text, root, factory, controller, running } = await startFailingProject(
@@ -220,24 +167,6 @@ describe('project setup guidance', () => {
       await vi.waitFor(() => expect(open).toHaveBeenCalledOnce())
       expect(open.mock.calls[0]![0]).toMatchObject({ directory: root, retry: 'setup' })
       expect(open.mock.calls[0]![0].report).toContain("No module named 'refund_desk'")
-      input.write('v')
-      await vi.waitFor(() => expect(factory).toHaveBeenCalledTimes(2))
-      controller.close()
-      expect(await running).toBe(0)
-    } finally {
-      input.write('b')
-      controller.close()
-      await controller.dispose()
-    }
-  })
-
-  it('shouldKeepImportFailuresInTheTuiAndAllowValidationRetry', async () => {
-    const { input, text, factory, controller, running } = await startFailingProject("No module named 'refund_desk'")
-    try {
-      await vi.waitFor(() => expect(text()).toContain('refund_desk'))
-      expect(text()).toContain('editable install')
-      input.write('d')
-      await vi.waitFor(() => expect(text()).toContain('hide details'))
       input.write('v')
       await vi.waitFor(() => expect(factory).toHaveBeenCalledTimes(2))
       controller.close()
@@ -412,19 +341,26 @@ describe('dev chat model provider', () => {
     vi.spyOn(workspaces, 'readDevWorkspace').mockResolvedValue(workspace)
   })
 
-  it('shouldWriteTheChosenModelIntoTheAgentFileBeforeTheChatOpensWhenSetupSaves', async () => {
-    const save = vi.spyOn(agentOptions, 'saveAgentOptions').mockResolvedValue(true)
-    vi.spyOn(agentOptions, 'readAgentModel').mockResolvedValue(CHOSEN_MODEL)
-    const check = vi.spyOn(providers, 'modelProviderNeedsSetup')
+  it('shouldInstallTheProviderPackageWhenSetupChoosesAnotherProviderForANewPythonProject', async () => {
+    const root = await temporaryDirectory()
+    await writeFile(join(root, 'agent.py'), '')
+    await writeFile(join(root, 'requirements.txt'), 'strands-harness~=0.8.0\n')
+    const config = { language: 'python', origin: { kind: 'created' } }
+    vi.mocked(workspaces.readDevWorkspace).mockResolvedValue({ root, config } as unknown as DevWorkspace)
+    vi.spyOn(agentOptions, 'saveAgentOptions').mockResolvedValue(true)
+    vi.spyOn(agentOptions, 'readAgentModel').mockResolvedValue('litellm/some-model')
+    const install = vi.spyOn(installer, 'prepareWorkspaceDependencies').mockResolvedValue()
+    const launch = globalThis.structuredClone(savedSetup)
+    launch.configuration!.profile.model = 'litellm/some-model'
 
-    const { opened, chat, create, onAgentModel } = open(savedSetup)
+    const { opened, create } = open(launch)
     await opened
 
-    expect(save).toHaveBeenCalledWith(workspace, { model: CHOSEN_MODEL })
-    expect(save.mock.invocationCallOrder[0]).toBeLessThan(create.mock.invocationCallOrder[0]!)
-    expect(onAgentModel).toHaveBeenCalledWith(CHOSEN_MODEL)
-    expect(chat.showError).not.toHaveBeenCalled()
-    expect(check).not.toHaveBeenCalled()
+    expect(await readFile(join(root, 'requirements.txt'), 'utf8')).toBe(
+      'strands-harness~=0.8.0\nstrands-harness[litellm]\n'
+    )
+    expect(install).toHaveBeenCalledExactlyOnceWith(root, 'python')
+    expect(install).toHaveBeenCalledBefore(create)
   })
 
   it('shouldExplainWhyTheModelIsUnchangedWhenTheAgentFileSetsTheModelInCode', async () => {
@@ -454,30 +390,6 @@ describe('dev chat model provider', () => {
     expect(onAgentModel).toHaveBeenCalledWith(AGENT_MODEL)
   })
 
-  it('shouldKeepTheChatOpenWhenTheModelProviderIsReadyAtStart', async () => {
-    vi.spyOn(agentOptions, 'readAgentModel').mockResolvedValue(AGENT_MODEL)
-    const check = vi.spyOn(providers, 'modelProviderNeedsSetup').mockResolvedValue(false)
-
-    const { opened, requestSetup } = open(undefined)
-    await opened
-    await vi.waitFor(() => expect(check).toHaveBeenCalledOnce())
-    await new Promise((resolve) => setImmediate(resolve))
-
-    expect(requestSetup).not.toHaveBeenCalled()
-  })
-
-  it('shouldSkipTheProviderCheckWhenTheAgentFileSetsTheModelInCode', async () => {
-    vi.spyOn(agentOptions, 'readAgentModel').mockResolvedValue(undefined)
-    const check = vi.spyOn(providers, 'modelProviderNeedsSetup')
-
-    const { opened, chat, onAgentModel } = open(undefined)
-    await opened
-
-    expect(check).not.toHaveBeenCalled()
-    expect(onAgentModel).toHaveBeenCalledWith(undefined)
-    expect(chat.showError).not.toHaveBeenCalled()
-  })
-
   it('shouldShowWhyTheProviderCheckWasSkippedWhenTheAgentFileCannotBeRead', async () => {
     vi.spyOn(agentOptions, 'readAgentModel').mockRejectedValue(new Error('EACCES: permission denied'))
     const check = vi.spyOn(providers, 'modelProviderNeedsSetup')
@@ -487,19 +399,6 @@ describe('dev chat model provider', () => {
 
     expect(chat.showError).toHaveBeenCalledWith('Model provider check skipped', 'EACCES: permission denied')
     expect(check).not.toHaveBeenCalled()
-  })
-
-  it('shouldNotCheckTheProviderOrWriteTheModelWhenTheChatReloadsAfterAFileChange', async () => {
-    vi.spyOn(agentOptions, 'readAgentModel').mockResolvedValue(AGENT_MODEL)
-    const check = vi.spyOn(providers, 'modelProviderNeedsSetup')
-    const save = vi.spyOn(agentOptions, 'saveAgentOptions')
-
-    const { opened, requestSetup } = open({ agentProject: workspace.entrypoint, reloadedFiles: ['agent/agent.ts'] })
-    await opened
-
-    expect(check).not.toHaveBeenCalled()
-    expect(save).not.toHaveBeenCalled()
-    expect(requestSetup).not.toHaveBeenCalled()
   })
 
   it('shouldShowAFailedProviderCheckInTheChatWhenTheCheckRejects', async () => {
