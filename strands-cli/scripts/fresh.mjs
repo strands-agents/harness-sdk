@@ -50,20 +50,18 @@ function onCompilerLine(line) {
   }
   if (!built) {
     built = true
-    copyPythonRuntime()
+    runBuildStep('scripts/patch-ink.mjs')
+    runBuildStep('scripts/copy-python-runtime.js')
     start()
     return
   }
   void restart()
 }
 
-function copyPythonRuntime() {
-  const copy = spawnSync(process.execPath, ['scripts/copy-python-runtime.js'], {
-    cwd: packageRoot,
-    stdio: 'inherit',
-  })
-  if (copy.error || copy.status !== 0) {
-    process.stderr.write('fresh: copying the Python runtime failed.\n')
+function runBuildStep(script) {
+  const step = spawnSync(process.execPath, [script], { cwd: packageRoot, stdio: 'inherit' })
+  if (step.error || step.status !== 0) {
+    process.stderr.write(`fresh: ${script} failed.\n`)
     shutdown(1)
   }
 }
