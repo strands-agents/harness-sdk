@@ -1391,6 +1391,7 @@ export class ChatController implements ChatControllerApi {
     }
     this._closed = true
     this._sessionNaming?.abort()
+    this._cancelQuickQuestion()
     this._stopDevJobs()
     this._stopWatchingUsage()
     this._backgroundContinuationPending = false
@@ -1411,6 +1412,7 @@ export class ChatController implements ChatControllerApi {
   async dispose(): Promise<void> {
     this._closed = true
     this._sessionNaming?.abort()
+    this._cancelQuickQuestion()
     this._stopDevJobs()
     this._stopWatchingUsage()
     if (this._execution) {
@@ -1975,10 +1977,7 @@ export class ChatController implements ChatControllerApi {
   }
 
   private _emit(): void {
-    if (this._quickQuestion && (this._closed || !this._openPanelWithId(this._quickQuestion.panel))) {
-      this._quickQuestion.request.abort()
-      this._quickQuestion = undefined
-    }
+    if (this._quickQuestion && !this._openPanelWithId(this._quickQuestion.panel)) this._cancelQuickQuestion()
     this._snapshot = this._createSnapshot()
     for (const listener of this._listeners) {
       listener()
@@ -2548,6 +2547,11 @@ export class ChatController implements ChatControllerApi {
     return [this._panel, ...this._panelStack].find((panel) => panel?.id === id)
   }
 
+  private _cancelQuickQuestion(): void {
+    this._quickQuestion?.request.abort()
+    this._quickQuestion = undefined
+  }
+
   private async _askQuickQuestion(question: string): Promise<void> {
     if (!question) {
       this._openError(
@@ -2566,7 +2570,7 @@ export class ChatController implements ChatControllerApi {
     this._quickQuestion = { panel: id, request }
     const show = (answer: NonNullable<ChatDetailPanel['answer']>, text: string): void => {
       const panel = this._openPanelWithId(id)
-      if (panel?.kind !== 'question') return
+      if (request.signal.aborted || panel?.kind !== 'question') return
       Object.assign(panel, { answer, body: sanitizeTerminalText(text) })
       this._emit()
     }

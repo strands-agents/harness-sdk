@@ -3723,6 +3723,19 @@ describe('ChatController', () => {
       expect(controller.getSnapshot().panel).toBeUndefined()
     })
 
+    it.each(['dispose', 'close'] as const)('stops the question on %s and ignores a late answer', async (end) => {
+      const { controller, calls } = asking()
+      await controller.submit('/qq first?')
+
+      await controller[end]()
+
+      expect(calls[0]!.signal.aborted).toBe(true)
+      const last = controller.getSnapshot()
+      calls[0]!.say('Too late')
+      await new Promise(setImmediate)
+      expect(controller.getSnapshot()).toBe(last)
+    })
+
     it('goes on behind a permission request', async () => {
       const { controller, calls } = asking()
       await controller.submit('/qq first?')
