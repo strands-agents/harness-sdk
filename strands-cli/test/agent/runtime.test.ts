@@ -178,6 +178,66 @@ describe('interactive runtime lifecycle', () => {
     }
   )
 
+  it.each([
+    {
+      name: 'to a litellm/ model',
+      agentOptions: { model: 'bedrock/anthropic.claude-old', session: false as const },
+      next: 'litellm/test-model',
+    },
+    {
+      name: 'with a litellm/ web_fetch model',
+      agentOptions: {
+        model: 'bedrock/anthropic.claude-old',
+        session: false as const,
+        builtinTools: { web_fetch: { model: 'litellm/small' } },
+      },
+      next: 'bedrock/anthropic.claude-new',
+    },
+  ])(
+    'stops a model change $name before the agent is rebuilt when LITELLM_API_KEY has no LITELLM_BASE_URL',
+    async ({ agentOptions, next }) => {
+      vi.stubEnv('LITELLM_API_KEY', 'fake-litellm-key-0001')
+      const [, modelId] = next.split('/')
+      const fetch = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async () => new globalThis.Response(JSON.stringify({ data: [{ id: modelId }] })))
+      const discovery = vi
+        .spyOn(providerDiscovery, 'discoverProviderModels')
+        .mockResolvedValue({ available: true, models: [{ id: modelId!, name: modelId! }] })
+      mocks.loadMcp.mockResolvedValue({ clients: [], warnings: [], dispose: async () => {} })
+      mocks.createHarness.mockResolvedValue(fakeAgent('anthropic.claude-old'))
+      const owner = await createInteractiveRuntime({
+        config: CliConfigStore.memory(),
+        sessionRoot: testSessionRoot,
+        agentOptions,
+      })
+      const request = {
+        workspace: dirname(testSessionRoot),
+        sessionDirectory: testSessionRoot,
+        peerEndpointId: 'agent-1',
+      }
+      try {
+        // The first build runs with an address set, so only the model change is under test.
+        vi.stubEnv('LITELLM_BASE_URL', 'http://127.0.0.1:4000')
+        const owned = await owner.createBackend(request)
+        vi.stubEnv('LITELLM_BASE_URL', undefined)
+        expect(mocks.createHarness).toHaveBeenCalledOnce()
+
+        await expect(owned.backend.restartModel(next)).rejects.toThrow(
+          'LITELLM_API_KEY is set, but LITELLM_BASE_URL is not. Set LITELLM_BASE_URL to your proxy address, ' +
+            'or run strands --setup and confirm the address.'
+        )
+        expect(mocks.createHarness).toHaveBeenCalledOnce()
+        expect(fetch).not.toHaveBeenCalled()
+        await owned.dispose?.()
+      } finally {
+        fetch.mockRestore()
+        discovery.mockRestore()
+        vi.unstubAllEnvs()
+      }
+    }
+  )
+
   it('owns a backend without a controller and forbids in-process reconstruction when disabled', async () => {
     const flush = vi.fn(async () => {})
     const agent = fakeAgent('anthropic.claude-old', 'single-generation', { flush })
