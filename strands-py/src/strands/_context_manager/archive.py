@@ -237,6 +237,13 @@ class Archive:
         for key, data in entries.items():
             await self._storage.write(key, _encode(data))
 
+        # Only an agent-scoped, ephemeral archive is fully described by the checkpoint.
+        if self.is_durable or self._storage is self._base_storage:
+            return
+        for key in await self.list():
+            if key not in entries:
+                await self.delete(key)
+
     async def clear(self) -> None:
         """Delete all entries in this agent's archive namespace."""
         keys = await self.list()

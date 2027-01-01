@@ -1533,6 +1533,44 @@ class TestSnapshotArchiveIntegration:
         assert "archive" not in snapshot_data["data"]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("empty", [False, True])
+    async def test_restore_rewinds_inline_archive_on_same_agent(self, storage, empty):
+        """Restoring a checkpoint excludes later turns from the live archive and the next save.
+
+        Regression for https://github.com/strands-agents/harness-sdk/issues/7579.
+        """
+        context_manager = ContextManager(archive={"storage": InMemoryStorage()})
+        manager = SnapshotSessionManager("s1", storage=storage, save_latest_on="trigger")
+        agent = Agent(model=_model("first", "second"), session_manager=manager, context_manager=context_manager)
+        if not empty:
+            agent("turn 1")
+        checkpoint = await manager.save_snapshot(agent, is_latest=False)
+        expected = await context_manager.archive.take_snapshot()
+
+        agent("later turn")
+        assert await context_manager.archive.take_snapshot() != expected
+        for _ in range(2):
+            assert await manager.restore_snapshot(agent, snapshot_id=checkpoint)
+            assert await context_manager.archive.take_snapshot() == expected
+
+        await manager.save_snapshot(agent, is_latest=True)
+        saved = json.loads(await storage.read(_on_disk_key("s1", agent.agent_id)))
+        assert saved["data"].get("archive", {}).get("entries", {}) == expected
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("shared", [False, True], ids=["durable", "shared"])
+    async def test_inline_restore_preserves_unrelated_archive_entries(self, storage, shared):
+        """Durable storage and caller-scoped archives can hold entries outside the checkpoint."""
+        archive_storage = InMemoryStorage().namespace("team") if shared else storage
+        archive = Archive(archive_storage, "s1", "a1", custom_archive_namespace=True)
+        await archive.store("other", 0, b'{"text": "keep"}')
+
+        await archive.load_snapshot({"saved_0": {"text": "restored"}})
+
+        assert await archive.retrieve("other_0") == {"text": "keep"}
+        assert await archive.retrieve("saved_0") == {"text": "restored"}
+
+    @pytest.mark.asyncio
     async def test_restore_reads_inline_entries_from_the_pre_rename_key(self, storage):
         """A snapshot written under ``stash`` holds the only copy of its offloaded originals."""
         snapshot = Snapshot(
