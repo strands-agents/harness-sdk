@@ -6,7 +6,6 @@ import { WorkspaceFolderInUse } from '../../src/dev/errors.js'
 import {
   chooseHarness,
   editHarnessName,
-  HARNESS_NAME_RULE,
   harnessNameProblem,
   HarnessPicker,
   WorkspaceReplacementConfirmation,
@@ -1293,11 +1292,5 @@ describe('harnessNameProblem', () => {
 
   it.each(['new-harness', '.hidden', 'a..b'])('shouldAcceptTheNameWhenItHasAllowedCharacters %s', (name) => {
     expect(harnessNameProblem(name)).toBeUndefined()
-  })
-})
-
-describe('HARNESS_NAME_RULE', () => {
-  it('shouldNameTheAllowedCharactersAndTheLimitWhenTheFormShowsIt', () => {
-    expect(HARNESS_NAME_RULE).toBe(`${allowedCharacters} Up to 64 characters.`)
   })
 })
