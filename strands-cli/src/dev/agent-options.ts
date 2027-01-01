@@ -468,7 +468,10 @@ const typescriptReturned = (
 }
 
 /** Whether a call is the value of the module's `agent`, or what the factory of this file behind it returns. */
-const buildsTheAgent = (file: SourceFile, ts: typeof import('typescript')): ((call: CallExpression) => boolean) => {
+export const buildsTheAgent = (
+  file: SourceFile,
+  ts: typeof import('typescript')
+): ((call: CallExpression) => boolean) => {
   const bound = typescriptAgent(file, ts)
   const named = bound && awaited(bound, ts)
   const defined = named && ts.isIdentifier(named) ? typescriptDefinition(named.text, file, ts) : named
@@ -536,7 +539,43 @@ except SyntaxError as error:
     sys.exit(0)
 def name_of(node):
     return node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else None
-harness_calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call) and name_of(node.func) == 'create_harness']`
+harness_calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call) and name_of(node.func) == 'create_harness']
+def names_bound(node):
+    if isinstance(node, ast.Name):
+        return [] if isinstance(node.ctx, ast.Load) else [node.id]
+    return [] if isinstance(node, ast.keyword) else [getattr(node, field, None) for field in ('name', 'asname', 'arg', 'rest')]
+bound = [name for node in ast.walk(tree) for name in names_bound(node)]
+def assigned(nodes):
+    for node in nodes:
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(node, ast.AnnAssign) else []
+        for target in targets:
+            if isinstance(target, ast.Name):
+                yield target.id, node.value
+constants = {name: value for name, value in assigned(ast.walk(tree)) if value is not None and bound.count(name) == 1}
+functions = (ast.FunctionDef, ast.AsyncFunctionDef)
+factories = {node.name: node for node in ast.walk(tree) if isinstance(node, functions) and bound.count(node.name) == 1}
+def awaited(node):
+    return node.value if isinstance(node, ast.Await) else node
+def own_nodes(node):
+    for child in ast.iter_child_nodes(node):
+        yield child
+        if not isinstance(child, functions + (ast.Lambda, ast.ClassDef)):
+            yield from own_nodes(child)
+def returned(call):
+    name = call.func if isinstance(call, ast.Call) else None
+    factory = factories.get(name.id) if isinstance(name, ast.Name) else None
+    own = list(own_nodes(factory)) if factory else []
+    returns = [awaited(node.value) for node in own if isinstance(node, ast.Return)]
+    names = {value.id if isinstance(value, ast.Name) else None for value in returns}
+    if names == {None} or len(names) != 1:
+        return returns[0] if len(returns) == 1 else None
+    values = [value for name, value in assigned(own) if name in names]
+    once = sum(name in names for node in own for name in names_bound(node) if name) == 1
+    return awaited(values[0]) if once and values else None
+agents = [value for name, value in assigned(tree.body) if name == 'agent']
+agent = awaited(agents[-1]) if agents else None
+agent = awaited(constants.get(agent.id)) if isinstance(agent, ast.Name) else agent
+agent_calls = [node for node in harness_calls if node in (agent, returned(agent))]`
 
 const PYTHON_LOCATOR = `
 def text(node):
@@ -568,18 +607,6 @@ def literal_text(node):
 def has_comment(node):
     lines = io.StringIO('(' + ast.get_source_segment(source, node) + '\\n)').readline
     return any(token.type == tokenize.COMMENT for token in tokenize.generate_tokens(lines))
-def names_bound(node):
-    if isinstance(node, ast.Name):
-        return [] if isinstance(node.ctx, ast.Load) else [node.id]
-    return [] if isinstance(node, ast.keyword) else [getattr(node, field, None) for field in ('name', 'asname', 'arg', 'rest')]
-bound = [name for node in ast.walk(tree) for name in names_bound(node)]
-def assigned(nodes):
-    for node in nodes:
-        targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(node, ast.AnnAssign) else []
-        for target in targets:
-            if isinstance(target, ast.Name):
-                yield target.id, node.value
-constants = {name: value for name, value in assigned(ast.walk(tree)) if value is not None and bound.count(name) == 1}
 def string_of(node, seen=()):
     if isinstance(node, ast.Name) and node.id in constants and node.id not in seen:
         return string_of(constants[node.id], seen + (node.id,))
@@ -595,36 +622,12 @@ def file_of(node):
         return file_of(opened)
     reads = method in ('read', 'read_text') and isinstance(opened, ast.Call) and name_of(opened.func) in ('open', 'Path')
     return text(opened.args[0]) if reads and len(opened.args) > 0 else None
-functions = (ast.FunctionDef, ast.AsyncFunctionDef)
-factories = {node.name: node for node in ast.walk(tree) if isinstance(node, functions) and bound.count(node.name) == 1}
-def awaited(node):
-    return node.value if isinstance(node, ast.Await) else node
-def own_nodes(node):
-    for child in ast.iter_child_nodes(node):
-        yield child
-        if not isinstance(child, functions + (ast.Lambda, ast.ClassDef)):
-            yield from own_nodes(child)
-def returned(call):
-    name = call.func if isinstance(call, ast.Call) else None
-    factory = factories.get(name.id) if isinstance(name, ast.Name) else None
-    own = list(own_nodes(factory)) if factory else []
-    returns = [awaited(node.value) for node in own if isinstance(node, ast.Return)]
-    names = {value.id if isinstance(value, ast.Name) else None for value in returns}
-    if names == {None} or len(names) != 1:
-        return returns[0] if len(returns) == 1 else None
-    values = [value for name, value in assigned(own) if name in names]
-    once = sum(name in names for node in own for name in names_bound(node) if name) == 1
-    return awaited(values[0]) if once and values else None
-agents = [value for name, value in assigned(tree.body) if name == 'agent']
-agent = awaited(agents[-1]) if agents else None
-agent = awaited(constants.get(agent.id)) if isinstance(agent, ast.Name) else agent
-built = [agent, returned(agent)]
 calls = []
 for node in harness_calls:
     keywords = []
     for keyword in node.keywords:
         keywords.append(dict(span(keyword.value), name=keyword.arg, literal=text(keyword.value), value=describe(keyword.value), text=string_of(keyword.value), file=file_of(keyword.value)))
-    calls.append({'agent': node in built, 'open': span(node.func)['end'], 'end': span(node)['end'], 'arguments': [span(argument) for argument in node.args], 'keywords': keywords})
+    calls.append({'agent': node in agent_calls, 'open': span(node.func)['end'], 'end': span(node)['end'], 'arguments': [span(argument) for argument in node.args], 'keywords': keywords})
 print(json.dumps({'calls': calls}))
 `
 
@@ -763,8 +766,8 @@ const setOptions = async (
   return applyEdits(source, edits)
 }
 
-// With `ofAgent`, only a call that the file shows to build its `agent` counts.
-const optionCall = (workspace: AgentWorkspace, source: string, ofAgent = false): Promise<OptionCall> =>
+// Only a call that the file shows to build its `agent` counts. Without `ofAgent`, which is for reading, any single call does.
+const optionCall = (workspace: AgentWorkspace, source: string, ofAgent = true): Promise<OptionCall> =>
   workspace.config.language === 'python'
     ? pythonCall(source, entryOf(workspace), projectPython(workspace.root), ofAgent)
     : typescriptCall(source, entryOf(workspace), workspace.entrypoint, ofAgent)
@@ -775,7 +778,7 @@ export const findInstructions = async (
   source: string
 ): Promise<Pick<OptionValue, 'text' | 'file'>> => {
   try {
-    return (await optionCall(workspace, source, true)).values.get('instructions') ?? {}
+    return (await optionCall(workspace, source)).values.get('instructions') ?? {}
   } catch (error) {
     if (error instanceof AgentOptionsNotEditable) return {}
     throw error
@@ -809,7 +812,7 @@ export const readAgentOptions = async (
 ): Promise<ReadonlyMap<string, AgentOptionValue> | undefined> => {
   const source = await readFile(workspace.entrypoint, 'utf8')
   try {
-    const call = await optionCall(workspace, source)
+    const call = await optionCall(workspace, source, false)
     const python = workspace.config.language === 'python'
     // An option that only the spread may set is in code as well, not at its default.
     const inherited = call.complete ? [] : Object.keys(UNSET_OPTIONS).map((key) => (python ? snakeCase(key) : key))
@@ -953,11 +956,7 @@ const editedSource = async (
 ): Promise<string> => {
   const entry = entryOf(workspace)
   const python = workspace.config.language === 'python'
-  const call = await optionCall(
-    workspace,
-    source,
-    edits.some(({ option }) => option === 'instructions')
-  )
+  const call = await optionCall(workspace, source)
   const replacements: TextEdit[] = []
   const insertions: string[] = []
   for (const edit of edits) {

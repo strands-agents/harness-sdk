@@ -138,12 +138,67 @@ export const agent = await createHarness({
   })
 })
 
+describe('a harness call that does not build the agent', () => {
+  afterEach(() => vi.unstubAllEnvs())
+
+  const UNCONNECTED = [
+    [
+      'typescript',
+      `import { agent } from './actual.js'\nconst unused = () => createHarness({ model: 'bedrock/old', effort: 'low', builtinTools: ['shell', 'read'] })\nexport { agent }\n`,
+    ],
+    [
+      'typescript',
+      `import { build } from './actual.js'\nconst unused = () => createHarness({ model: 'bedrock/old', effort: 'low', builtinTools: ['shell', 'read'] })\nexport const agent = await build()\n`,
+    ],
+    [
+      'python',
+      `from actual import build\ndef unused():\n    return create_harness(model="bedrock/old", effort="low", builtin_tools=["shell", "read"])\nagent = build()\n`,
+    ],
+  ] as const
+
+  const WRITES: readonly [string, (workspace: Awaited<ReturnType<typeof agent>>) => Promise<boolean>][] = [
+    ['the model is saved', (workspace) => saveAgentOptions(workspace, { model: 'bedrock/new' })],
+    ['the effort is saved', (workspace) => saveAgentOptions(workspace, { effort: 'high' })],
+    ['the model is edited', (workspace) => editAgentOptions(workspace, [{ option: 'model', value: 'bedrock/new' }])],
+    ['the effort is edited', (workspace) => editAgentOptions(workspace, [{ option: 'effort', value: 'high' }])],
+    [
+      'a tool is removed',
+      (workspace) =>
+        editAgentOptions(workspace, [
+          {
+            option: workspace.config.language === 'python' ? 'builtin_tools' : 'builtinTools',
+            removeItems: [0],
+            expectedItems: workspace.config.language === 'python' ? ['"shell"', '"read"'] : [`'shell'`, `'read'`],
+          },
+        ]),
+    ],
+  ]
+
+  const readable = UNCONNECTED.filter(([language]) => language !== 'python' || existsSync(pythonExecutable))
+
+  it.each(WRITES.flatMap(([name, write]) => readable.map(([language, source]) => ({ name, write, language, source }))))(
+    'shouldKeepThe $language source when $name',
+    async ({ write, language, source }) => {
+      vi.stubEnv('PYTHON', pythonExecutable)
+      const workspace = await agent(language, source)
+
+      await expect(write(workspace)).rejects.toThrow('builds the agent')
+
+      expect(await readFile(workspace.entrypoint, 'utf8')).toBe(source)
+    }
+  )
+})
+
 describe('options that a spread or a computed key may set', () => {
   const SHARED = `const shared = { model: 'bedrock/shared', effort: 'low', caching: false }\nconst key = 'model'\n`
 
   it.each([
-    ['a spread', `createHarness({ model: 'bedrock/old', ...shared })\n`, 'bedrock/shared'],
-    ['a computed key', `createHarness({ model: 'bedrock/old', [key]: 'bedrock/computed' })\n`, 'bedrock/computed'],
+    ['a spread', `export const agent = await createHarness({ model: 'bedrock/old', ...shared })\n`, 'bedrock/shared'],
+    [
+      'a computed key',
+      `export const agent = await createHarness({ model: 'bedrock/old', [key]: 'bedrock/computed' })\n`,
+      'bedrock/computed',
+    ],
   ])('shouldRefuseToEditAnOptionWhen %s comes after it', async (_case, call, model) => {
     const source = SHARED + call
     const workspace = await agent('typescript', source)
@@ -161,7 +216,10 @@ describe('options that a spread or a computed key may set', () => {
   })
 
   it('shouldEditAnOptionWhenTheSpreadComesBeforeIt', async () => {
-    const workspace = await agent('typescript', `${SHARED}createHarness({ ...shared, model: 'bedrock/old' })\n`)
+    const workspace = await agent(
+      'typescript',
+      `${SHARED}export const agent = await createHarness({ ...shared, model: 'bedrock/old' })\n`
+    )
 
     expect(await readAgentModel(workspace)).toBe('bedrock/old')
     await saveAgentOptions(workspace, { model: 'bedrock/new' }, { model: 'bedrock/old' })
@@ -170,8 +228,8 @@ describe('options that a spread or a computed key may set', () => {
   })
 
   it.each([
-    ['ASpread', `createHarness({ ...shared })\n`],
-    ['AComputedKey', `createHarness({ ['effort']: 'low', ['caching']: false })\n`],
+    ['ASpread', `export const agent = await createHarness({ ...shared })\n`],
+    ['AComputedKey', `export const agent = await createHarness({ ['effort']: 'low', ['caching']: false })\n`],
   ])('shouldWriteTheDefaultWhen%sMaySetAnotherValue', async (_case, call) => {
     const workspace = await agent('typescript', SHARED + call)
 
@@ -182,7 +240,10 @@ describe('options that a spread or a computed key may set', () => {
   })
 
   it('shouldReadTheOptionsThatTheCallDoesNotNameAsSetInCodeWhenItSpreadsOthers', async () => {
-    const workspace = await agent('typescript', `${SHARED}createHarness({ ...shared, effort: 'high' })\n`)
+    const workspace = await agent(
+      'typescript',
+      `${SHARED}export const agent = await createHarness({ ...shared, effort: 'high' })\n`
+    )
 
     const options = await readAgentOptions(workspace)
 

@@ -286,6 +286,28 @@ describe('saving effort when other code may choose the model', () => {
   })
 })
 
+describe('saving effort when the harness call does not build the agent', () => {
+  it.each([
+    [
+      'agent.ts',
+      'typescript',
+      `import { build } from './actual.js'\nconst unused = () => createHarness({ model: new BedrockModel({ modelId: '${SONNET}' }) })\nexport const agent = await build()\n`,
+    ],
+    [
+      'agent.py',
+      'python',
+      `from actual import build\ndef unused():\n    return create_harness(model=BedrockModel(model_id="${SONNET}"))\nagent = build()\n`,
+    ],
+  ] as const)('shouldKeepTheModelObjectIn %s', async (_file, language, source) => {
+    vi.stubEnv('PYTHON', pythonExecutable)
+    const workspace = await agent(language, source)
+
+    await expect(saveAgentChoices(workspace, { effort: 'low' })).rejects.toThrow(AgentOptionsNotEditable)
+
+    expect(await readFile(workspace.entrypoint, 'utf8')).toBe(source)
+  })
+})
+
 describe('replacing the effort that an agent sets as an option', () => {
   it.each([
     {

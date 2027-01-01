@@ -16,6 +16,7 @@ import {
   AgentOptionConflict,
   AgentOptionsNotEditable,
   applyEdits,
+  buildsTheAgent,
   calleeName,
   entryOf,
   harnessCalls,
@@ -242,7 +243,8 @@ const typescriptModelValue = (
 }
 
 const typescriptModel = async (source: string, entry: string): Promise<ModelReading> => {
-  const { ts, file, calls } = await harnessCalls(source, entry)
+  const { ts, file, calls: all } = await harnessCalls(source, entry)
+  const calls = all.filter(buildsTheAgent(file, ts))
   const [options, ...extra] = calls.length === 1 ? calls[0]!.arguments : []
   if (!options || extra.length > 0 || !ts.isObjectLiteralExpression(options)) return OPTION
   const model = options.properties.filter((property) => propertyKey(property.name, ts) === 'model').at(-1)
@@ -281,7 +283,7 @@ def describe(node, tree, seen):
 def model_of(keywords):
     named = {item.arg: item.value for item in keywords}
     return {'kind': 'code'} if None in named and 'model' not in named else describe(named.get('model'), tree, frozenset())
-print(json.dumps(model_of(harness_calls[0].keywords) if len(harness_calls) == 1 else {'kind': 'option'}))
+print(json.dumps(model_of(agent_calls[0].keywords) if len(agent_calls) == 1 else {'kind': 'option'}))
 `
 
 interface PythonKeyword {
