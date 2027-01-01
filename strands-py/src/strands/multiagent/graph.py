@@ -1686,6 +1686,9 @@ class Graph(MultiAgentBase):
 
     def _from_dict(self, payload: dict[str, Any]) -> None:
         self.state.status = Status(payload["status"])
+        self.state.total_nodes = len(self.nodes)
+        self.state.edges = [(edge.from_node, edge.to_node) for edge in self._sorted_edges]
+        self.state.entry_points = sorted(self.entry_points, key=self._node_position)
         # Hydrate completed nodes & results
         raw_results = payload.get("node_results") or {}
         results: dict[str, NodeResult] = {}
