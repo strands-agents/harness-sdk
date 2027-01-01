@@ -46,7 +46,7 @@ const CUSTOM_ENDPOINT_VARS: [(Provider, &str); 2] = [
     (Provider::OpenAI, "OPENAI_BASE_URL"),
 ];
 
-const BEDROCK_REGION_PREFIXES: [&str; 6] = ["global.", "apac.", "us.", "eu.", "au.", "jp."];
+const BEDROCK_REGION_PREFIXES: [&str; 7] = ["global.", "apac.", "us.", "eu.", "au.", "jp.", "in."];
 const BEDROCK_GPT_PREFIXES: [&str; 4] = [
     "openai.gpt-5.",
     "openai.gpt-daybreak-",

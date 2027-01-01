@@ -32,6 +32,47 @@ describe('AWS credential refresh', () => {
     })
   })
 
+  it('labels India inference profiles distinctly when disambiguating Bedrock models', async () => {
+    vi.spyOn(BedrockClient.prototype, 'send').mockImplementation(async function (this: BedrockClient, command) {
+      if (command.constructor.name === 'ListFoundationModelsCommand') {
+        return {
+          modelSummaries: [
+            {
+              modelId: 'anthropic.claude-sonnet-5-6',
+              modelName: 'Claude Sonnet 5.6',
+              modelLifecycle: { status: 'ACTIVE' },
+              outputModalities: ['TEXT'],
+              responseStreamingSupported: true,
+              inferenceTypesSupported: ['INFERENCE_PROFILE'],
+            },
+          ],
+        }
+      }
+      return {
+        inferenceProfileSummaries: [
+          {
+            inferenceProfileId: 'global.anthropic.claude-sonnet-5-6',
+            inferenceProfileName: 'Global Claude Sonnet 5.6',
+            status: 'ACTIVE',
+            models: [{ modelArn: 'arn:aws:bedrock:ap-south-1::foundation-model/anthropic.claude-sonnet-5-6' }],
+          },
+          {
+            inferenceProfileId: 'in.anthropic.claude-sonnet-5-6',
+            inferenceProfileName: 'India Claude Sonnet 5.6',
+            status: 'ACTIVE',
+            models: [{ modelArn: 'arn:aws:bedrock:ap-south-1::foundation-model/anthropic.claude-sonnet-5-6' }],
+          },
+        ],
+      }
+    })
+
+    const discovered = await discoverProviderModels('bedrock', {})
+    expect(discovered.models).toEqual([
+      { id: 'global.anthropic.claude-sonnet-5-6', name: 'Claude Sonnet 5.6 · Global' },
+      { id: 'in.anthropic.claude-sonnet-5-6', name: 'Claude Sonnet 5.6 · India' },
+    ])
+  })
+
   it('rereads changed profile credentials and updates the shared cache used by later clients', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'strands-aws-refresh-'))
     const clients: STSClient[] = []

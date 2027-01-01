@@ -85,6 +85,7 @@ def test_bedrock_no_caching_when_off():
     [
         ("bedrock/global.anthropic.claude-opus-5-5", AnthropicModel),
         ("bedrock/us.anthropic.claude-haiku-4-5-20251001-v1:0", AnthropicModel),
+        ("bedrock/in.anthropic.claude-sonnet-5-6", AnthropicModel),
         ("bedrock/amazon.nova-pro-v1:0", BedrockModel),
         ("bedrock/openai.gpt-oss-120b-1:0", BedrockModel),
     ],
@@ -995,11 +996,31 @@ def test_a_bedrock_family_without_thinking_reports_none(model_id):
         resolve(f"bedrock/{model_id}", effort="high")
 
 
-@pytest.mark.parametrize("prefix", ["", "global.", "apac.", "us.", "eu.", "au.", "jp."])
+@pytest.mark.parametrize("prefix", ["", "global.", "apac.", "us.", "eu.", "au.", "jp.", "in."])
 def test_every_cross_region_prefix_resolves_the_claude_family(prefix):
     model_id = f"bedrock/{prefix}anthropic.claude-opus-4-8"
     assert supports_thinking(model_id) is True
-    assert resolve(model_id, effort="max").config["params"]["output_config"] == {"effort": "max"}
+    model = resolve(model_id, effort="max")
+    assert isinstance(model, AnthropicModel)
+    assert model.config["params"]["output_config"] == {"effort": "max"}
+
+
+def test_india_prefix_resolves_claude_sonnet_5_6_with_effort():
+    from strands_harness.models import _bedrock_effort, _bedrock_family, _bedrock_levels
+
+    model_id = "in.anthropic.claude-sonnet-5-6"
+    assert _bedrock_family(model_id) == "anthropic.claude-sonnet-5-6"
+    assert _bedrock_levels(model_id) == ("low", "medium", "high", "xhigh", "max")
+    assert _bedrock_effort(model_id, "high", "high") == "high"
+    assert _bedrock_effort(model_id, "auto", "high") == "high"
+
+    model = resolve(f"bedrock/{model_id}", effort="high")
+    assert isinstance(model, AnthropicModel)
+    assert model.config["model_id"] == model_id
+    assert model.config["params"] == {
+        "thinking": {"type": "adaptive", "display": "summarized"},
+        "output_config": {"effort": "high"},
+    }
 
 
 def test_an_unsupported_level_on_anthropic_direct_names_the_model_not_the_provider():
@@ -1009,6 +1030,7 @@ def test_an_unsupported_level_on_anthropic_direct_names_the_model_not_the_provid
 
 def test_supports_media_is_false_for_openai_on_bedrock_converse():
     assert _supports_media("bedrock/us.openai.gpt-6-astra") is False
+    assert _supports_media("bedrock/in.openai.gpt-6-astra") is False
     assert _supports_media("bedrock/openai.gpt-5.6-sol") is False
     assert _supports_media("bedrock/global.anthropic.claude-opus-4-8") is True
     assert _supports_media("anthropic/claude-haiku-4-5-20251001") is True
@@ -1031,9 +1053,13 @@ def test_bedrock_web_fetch_summarizer_keeps_the_inference_profile_prefix():
     from strands_harness.models import _bedrock_web_fetch_model
 
     assert _bedrock_web_fetch_model("us.openai.gpt-6-astra") == "us.openai.gpt-5.6-luna"
+    assert _bedrock_web_fetch_model("in.openai.gpt-6-astra") == "in.openai.gpt-5.6-luna"
     assert _bedrock_web_fetch_model("global.openai.gpt-5.6-sol") == "global.openai.gpt-5.6-luna"
     assert _bedrock_web_fetch_model("openai.gpt-5.6-sol") == "openai.gpt-5.6-luna"
     assert _bedrock_web_fetch_model("us.anthropic.claude-opus-4-8") == (
+        "global.anthropic.claude-haiku-4-5-20251001-v1:0"
+    )
+    assert _bedrock_web_fetch_model("in.anthropic.claude-sonnet-5-6") == (
         "global.anthropic.claude-haiku-4-5-20251001-v1:0"
     )
     assert _bedrock_web_fetch_model("meta.llama3") is None

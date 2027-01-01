@@ -586,8 +586,10 @@ describe('separate Bedrock generator connection', () => {
       'arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-sonnet',
     ],
     ['global.anthropic.claude-sonnet-4-6', 'global.anthropic.claude-sonnet-4-6'],
+    ['in.anthropic.claude-sonnet-5-6', 'in.anthropic.claude-sonnet-5-6'],
     ['bedrock/amazon.nova-pro-v1:0', 'amazon.nova-pro-v1:0'],
     ['bedrock/openai.gpt-oss-120b-1:0', 'openai.gpt-oss-120b-1:0'],
+    ['bedrock/in.openai.gpt-oss-120b-1:0', 'in.openai.gpt-oss-120b-1:0'],
   ])('normalizes explicit Bedrock selection %s', (model, id) => {
     expect(generatorModelProblem(model)).toBeUndefined()
     expect(generatorModelId(model)).toBe(id)

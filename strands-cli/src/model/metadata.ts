@@ -20,7 +20,7 @@ export function modelDisplayName(model: string): string {
 
   const identifier = original
     .replace(/^bedrock\//, '')
-    .replace(/^(?:apac|au|eu|global|jp|us)\./, '')
+    .replace(/^(?:apac|au|eu|global|in|jp|us)\./, '')
     .replace(/^(?:amazon|anthropic|google|meta|mistral|openai|xai)\./, '')
     .replace(/-v\d+(?::\d+)?$/u, '')
     .replace(/-\d{8}$/u, '')

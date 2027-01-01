@@ -64,7 +64,7 @@ const CUSTOM_ENDPOINT_VARS: Record<string, string | undefined> = {
   openai: 'OPENAI_BASE_URL',
 }
 
-const BEDROCK_REGION_PREFIXES = ['global.', 'apac.', 'us.', 'eu.', 'au.', 'jp.'] as const
+const BEDROCK_REGION_PREFIXES = ['global.', 'apac.', 'us.', 'eu.', 'au.', 'jp.', 'in.'] as const
 const BEDROCK_GPT_NO_NONE_PREFIXES = [
   'openai.gpt-6-astra',
   'openai.gpt-6.1-sol',
