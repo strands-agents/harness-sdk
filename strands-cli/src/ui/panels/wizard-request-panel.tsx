@@ -287,8 +287,10 @@ const MARKS = {
 } as const
 
 // The typed text with a bar at the cursor, for a row that is edited in place.
-const withCursor = ({ input, cursor }: { input: string; cursor: number }): string =>
-  `${input.slice(0, cursor)}▏${input.slice(cursor)}`
+const withCursor = ({ input, cursor }: { input: string; cursor: number }): string => {
+  const typed = graphemes(input)
+  return [...typed.slice(0, cursor), '▏', ...typed.slice(cursor)].join('')
+}
 
 const chosen = (answer: WizardAnswer | undefined): readonly string[] => {
   if (Array.isArray(answer)) return answer

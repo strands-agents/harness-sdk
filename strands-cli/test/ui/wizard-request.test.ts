@@ -21,6 +21,7 @@ const ENTER = '\r'
 const UP = '\u001b[A'
 const DOWN = '\u001b[B'
 const RIGHT = '\u001b[C'
+const LEFT = '\u001b[D'
 const ESCAPE = '\u001b'
 const BACKSPACE = '\u007f'
 const CTRL_A = '\u0001'
@@ -189,6 +190,29 @@ describe('WizardRequestPanel', () => {
     await press(DOWN, ENTER)
 
     await expect(asked).resolves.toEqual({ objective: 'tokens <= 4000' })
+  })
+
+  it('shouldShowTheCursorBetweenWholeCharactersWhenTheInputRowHasEmojiAndCombiningMarks', async () => {
+    const { asked, lines, press } = await panel(question([objective]))
+    const typed = (): string | undefined =>
+      lines()
+        .find((line) => line.includes('▏'))
+        ?.split(/ {2,}/u)
+        .at(-1)
+
+    await press(DOWN, ENTER, '🐸', 'e\u0301')
+    expect(typed()).toBe('🐸e\u0301▏')
+    await press('\u001b[200~👩‍💻!\u001b[201~')
+    expect(typed()).toBe('🐸e\u0301👩‍💻!▏')
+    await press(LEFT, LEFT)
+    expect(typed()).toBe('🐸e\u0301▏👩‍💻!')
+    await press(LEFT, 'x')
+    expect(typed()).toBe('🐸x▏e\u0301👩‍💻!')
+    await press(RIGHT)
+    expect(typed()).toBe('🐸xe\u0301▏👩‍💻!')
+    await press(ENTER, DOWN, ENTER)
+
+    await expect(asked).resolves.toEqual({ objective: '🐸xe\u0301👩‍💻!' })
   })
 
   it('shouldJoinTheLinesOfAPasteThatBreaksThemWithCarriageReturns', async () => {
