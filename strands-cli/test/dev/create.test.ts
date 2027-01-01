@@ -1,5 +1,8 @@
-import { chmod, lstat, mkdir, readFile, readdir, rename, symlink, writeFile } from 'node:fs/promises'
-import { basename, join } from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { chmod, lstat, mkdir, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { basename, dirname, join, relative } from 'node:path'
+import { fileURLToPath, URL } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { defineHarnessAgentConfig } from '@strands-agents/harness'
 import { CliConfigStore } from '../../src/config/store.js'
@@ -14,6 +17,7 @@ import { readDevWorkspace } from '../../src/dev/workspace.js'
 import { devFailure } from '../../src/dev/errors.js'
 import { discoverHarnesses } from '../../src/dev/search.js'
 import * as installer from '../../src/project/archive.js'
+import { pythonExecutable } from '../fixtures/python-runtime.js'
 import { temporaryDirectory } from '../fixtures/tempdir.js'
 
 const snapshot = () =>
@@ -560,5 +564,105 @@ describe('withDevModuleFiles', () => {
     expect(result.dependencies.typescript['model-package']).toBe('2.3.4')
     expect(result.modelModule?.files).toEqual([join(root, 'model.mjs')])
     expect(await readFile(join(root, 'model.mjs'), 'utf8')).toContain('model-package')
+  })
+})
+
+describe('withDevModuleFiles for Python', () => {
+  const pythonFixture = async (sources: Record<string, string>) => {
+    const root = await temporaryDirectory()
+    for (const [path, source] of Object.entries(sources)) {
+      await mkdir(dirname(join(root, path)), { recursive: true })
+      await writeFile(join(root, path), source)
+    }
+    const profile = defineHarnessAgentConfig({ modelModule: { kind: 'model', module: './model.py', export: 'model' } })
+    return { root, profile }
+  }
+  const copied = async (sources: Record<string, string>): Promise<string[]> => {
+    const { root, profile } = await pythonFixture({ 'unrelated.py': '', ...sources })
+    const { modelModule } = await withDevModuleFiles(profile, root, 'python')
+    return modelModule!.files!.map((path) => relative(root, path).replaceAll('\\', '/')).sort()
+  }
+
+  it.each([
+    ['import os, helper as h', ['helper.py']],
+    ['def load():\n    import helper', ['helper.py']],
+    ['from helper import VALUE', ['helper.py']],
+    ['from . import (\n    helper,\n)', ['helper.py']],
+    ['import pkg.mod', ['pkg/__init__.py', 'pkg/mod.py', 'pkg/value.py']],
+    ['from pkg import mod', ['pkg/__init__.py', 'pkg/mod.py', 'pkg/value.py']],
+    ['from .pkg import NAME', ['pkg/__init__.py']],
+    ['from .pkg.mod import *', ['pkg/__init__.py', 'pkg/mod.py', 'pkg/value.py']],
+    ['from .plain import mod', ['plain/mod.py']],
+    ['from .pkg import shadowed', ['helper.py', 'pkg/__init__.py', 'pkg/shadowed.py']],
+    ['"""\nfrom helper import VALUE\n"""', []],
+    ['import missing, numpy.random\nfrom openai import OpenAI', []],
+  ])('shouldCopyOnlyTheLocalFilesWhenTheSourceSays %j', async (statement, files) => {
+    const sources = {
+      'model.py': `${statement}\nmodel = None\n`,
+      'helper.py': 'VALUE = 1\n',
+      helper: 'a program with the name of the module\n',
+      'pkg/__init__.py': 'NAME = 1\n',
+      'pkg/mod.py': 'from pkg.value import VALUE\n',
+      'pkg/value.py': 'VALUE = 1\n',
+      'pkg/helper.py': '',
+      'pkg/shadowed.py': 'import helper\n',
+      'plain/mod.py': '',
+    }
+
+    expect(await copied(sources)).toEqual([...files, 'model.py'].sort())
+  })
+
+  it.each(['from . import missing', 'from .missing import VALUE', 'from .pkg.missing import VALUE'])(
+    'shouldAskForTheFilesWhenItCannotFind %j',
+    async (statement) => {
+      const sources = { 'model.py': `${statement}\n`, 'pkg/__init__.py': '' }
+
+      await expect(copied(sources)).rejects.toThrow(`needs explicit files for ${statement}.`)
+    }
+  )
+
+  it.each([
+    ['from helper import VALUE', ['helper.py', 'model.py']],
+    ['from . import helper', ['model.py']],
+  ])('shouldStillCopyTheModuleWhenThereIsNoPythonToRead %j', async (statement, files) => {
+    vi.stubEnv('PYTHON', join(await temporaryDirectory(), 'no-python'))
+
+    expect(await copied({ 'model.py': `${statement}\n`, 'helper.py': 'VALUE = 1\n' })).toEqual(files)
+  })
+
+  it.skipIf(!existsSync(pythonExecutable))('shouldLoadTheCopiedModelWhenTheOriginalFolderIsGone', async () => {
+    vi.spyOn(installer, 'prepareWorkspaceDependencies').mockResolvedValue()
+    const model = await readFile(new URL('../fixtures/source-reload-model.py', import.meta.url), 'utf8')
+    const { root, profile } = await pythonFixture({
+      '__init__.py': '',
+      'model.py': `${model}
+from . import helper
+from .pkg import mod
+model = SourceReloadModel()
+model.total = helper.VALUE + mod.VALUE
+`,
+      'helper.py': 'VALUE = 1\n',
+      'pkg/__init__.py': '',
+      'pkg/mod.py': 'from ..helper import VALUE\n',
+    })
+    const saved = snapshot()
+    saved.profile.modelModule = { ...profile.modelModule!, module: join(root, 'model.py') }
+    const cwd = await temporaryDirectory()
+    const workspace = await createDevWorkspace({ cwd, destination: 'workspace', kind: 'python', snapshot: saved })
+    await rm(root, { recursive: true })
+    expect(await readFile(workspace.entrypoint, 'utf8')).toContain('harness_agent_kwargs_from_config(')
+
+    const load = 'import runpy, sys; print(runpy.run_path(sys.argv[1])["agent"].model.total)'
+    const output = execFileSync(pythonExecutable, ['-c', load, workspace.entrypoint], {
+      cwd: workspace.root,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        AWS_EC2_METADATA_DISABLED: 'true',
+        PYTHONDONTWRITEBYTECODE: '1',
+        PYTHONPATH: fileURLToPath(new URL('../../../harness-py/src', import.meta.url)),
+      },
+    })
+    expect(output.trim()).toBe('2')
   })
 })

@@ -99,6 +99,8 @@ export const pythonInstallEnvironment = (environment: NodeJS.ProcessEnv, pipConf
   PYTHONDONTWRITEBYTECODE: '1',
 })
 
+export const systemPython = (): string => process.env.PYTHON ?? (process.platform === 'win32' ? 'python' : 'python3')
+
 export interface PythonRuntimeCommand {
   command: string
   args: string[]
@@ -205,8 +207,7 @@ export const preparePythonRuntime = async (
       signal?.throwIfAborted()
       if (await ready()) return python
       if (!(await exists(python))) {
-        const interpreter =
-          options.interpreter ?? process.env.PYTHON ?? (process.platform === 'win32' ? 'python' : 'python3')
+        const interpreter = options.interpreter ?? systemPython()
         await run(request(interpreter, ['-c', VERSION_PROBE]))
         await run(request(interpreter, ['-I', '-m', 'venv', '.venv'], INSTALL_TIMEOUT_MS))
       }
