@@ -75,6 +75,8 @@ describe('strands CLI e2e', () => {
         startTimeoutMs: 120_000,
         stopTimeoutMs: 10_000,
       })
+      // The sidecar plays generated audio, so this computer needs no microphone or speaker.
+      vi.spyOn(voice, 'checkReadiness').mockResolvedValue({})
       voice.onSupervisorRequest((request) => requests.push(request))
       voice.subscribe(() => {
         const { status } = voice.getSnapshot()
