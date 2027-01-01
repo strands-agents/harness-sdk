@@ -3,7 +3,9 @@ import { bash, BashTimeoutError, BashSessionError, type BashOutput } from '../in
 import type { ToolContext } from '../../../index.js'
 import { StateStore } from '../../../state-store.js'
 import { createMockAgent } from '../../../__fixtures__/agent-helpers.js'
-import { realpathSync } from 'fs'
+import { realpathSync, existsSync, mkdtempSync } from 'fs'
+import os from 'os'
+import path from 'path'
 import * as childProcess from 'child_process'
 import { PassThrough } from 'stream'
 import { Buffer } from 'buffer'
@@ -242,6 +244,26 @@ describe.skipIf(process.platform === 'win32')('bash tool', () => {
       await expect(bash.invoke({ mode: 'execute', command: 'sleep 10', timeout: 0.1 }, context)).rejects.toThrow(
         BashTimeoutError
       )
+    })
+
+    it('kills the whole process tree on timeout', async () => {
+      const { context } = createFreshContext()
+      // A backgrounded child creates `marker` after 0.5s, unless the timeout kills the whole process group.
+      const marker = path.join(mkdtempSync(path.join(os.tmpdir(), 'bash-tool-')), 'ran')
+
+      await expect(
+        bash.invoke(
+          {
+            mode: 'execute',
+            command: `(sleep 0.5; touch ${marker}) & echo started; wait`,
+            timeout: 0.1,
+          },
+          context
+        )
+      ).rejects.toThrow(BashTimeoutError)
+
+      await new Promise((resolve) => setTimeout(resolve, 800))
+      expect(existsSync(marker)).toBe(false)
     })
 
     it('uses default timeout of 120 seconds', async () => {
