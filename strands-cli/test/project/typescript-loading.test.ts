@@ -21,7 +21,7 @@ import { createTypescriptChat } from '../../src/ui/chat/runtime.js'
 import { bindExistingAgent } from '../../src/dev/create.js'
 
 import { projectOptions } from '../../src/project/typescript.js'
-import { attachedImage } from '../fixtures/attached-image.js'
+import { attachedCopies, attachedImage } from '../fixtures/attached-image.js'
 
 const run = promisify(execFile)
 const loaderUrl = new URL('../../src/project/typescript.ts', import.meta.url).href
@@ -671,8 +671,8 @@ agent.model = new ScriptedToolModel()
     const chat = await openChat()
     let reloaded: typeof chat | undefined
     try {
-      const image = attachedImage()
-      await chat.submit({ text: image.marker, attachments: [image] })
+      const attachments = [attachedImage(), ...attachedCopies()]
+      await chat.submit({ text: attachments.map(({ marker }) => marker).join(''), attachments })
       await chat.submit('first')
       const conversation = await chat.captureConversations()
       await stopAgent(chat)

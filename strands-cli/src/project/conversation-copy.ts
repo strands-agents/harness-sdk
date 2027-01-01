@@ -17,7 +17,10 @@ export function withoutMedia(
   return mapBlocks(messages, (block) => {
     const [kind, value] = Object.entries(block)[0] ?? []
     if (!isRecord(value) || !isRecord(value.source) || typeof value.source.bytes !== 'string') return block
-    const mediaId = createHash('sha256').update(value.source.bytes).digest('hex')
+    const { bytes, ...source } = value.source
+    // The same bytes can have another name or format. JSON of the rest only, because the bytes can be megabytes.
+    const rest = JSON.stringify({ ...block, [kind!]: { ...value, source } })
+    const mediaId = createHash('sha256').update(rest).update(bytes).digest('hex')
     found(mediaId, block)
     return { text: `[${kind}]`, mediaId } satisfies MediaNote
   })

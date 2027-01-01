@@ -833,7 +833,13 @@ def without_media(content, found):
     for block in content:
         kind = next((kind for kind in ("image", "document", "video", "audio") if kind in block), None)
         if kind and "bytes" in block[kind].get("source", {}):
-            media_id = hashlib.sha256(block[kind]["source"]["bytes"]).hexdigest()
+            source = dict(block[kind]["source"])
+            data = source.pop("bytes")
+            # The same bytes can have another name or format. JSON of the rest only, because the bytes can be megabytes.
+            rest = json.dumps({**block, kind: {**block[kind], "source": source}}, default=encode)
+            digest = hashlib.sha256(rest.encode())
+            digest.update(data)
+            media_id = digest.hexdigest()
             found[media_id] = block
             block = {"text": f"[{kind}]", "mediaId": media_id}
         elif "toolResult" in block:
