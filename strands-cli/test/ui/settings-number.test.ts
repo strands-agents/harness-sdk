@@ -1,23 +1,17 @@
 import { createElement } from 'react'
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { ChatApp } from '../../src/ui/chat/screen.js'
 import { numberSettingEdit } from '../../src/ui/panels/panel-keys.js'
 import { ChatController } from '../../src/ui/chat/controller.js'
 import { settingArrowValue } from '../../src/ui/interaction.js'
+import { mountElement } from '../fixtures/chat-app.js'
 import { idleBackend } from '../fixtures/chat-backend.js'
-import { captureFrame, render, ttyInput, ttyOutput } from '../fixtures/terminal.js'
 
 const DOWN = '\u001b[B'
 const ESCAPE = '\u001b'
 const BACKSPACE = '\u007f'
-
-const rendered: (() => Promise<void>)[] = []
-
-afterEach(async () => {
-  for (const dispose of rendered.splice(0)) await dispose()
-})
 
 describe('numberSettingEdit', () => {
   it('shouldAppendDigitsAndDropLeadingZeros', () => {
@@ -67,30 +61,9 @@ describe('auto-optimize in the workspace settings', () => {
       workspaceAction: vi.fn(),
       setSettings,
     })
-    const input = ttyInput()
-    const output = ttyOutput(120, 30)
-    const frame = captureFrame(output)
-    const instance = render(createElement(ChatApp, { controller }), {
-      stdin: input,
-      stdout: output,
-      stderr: ttyOutput(120, 30),
-      exitOnCtrlC: false,
-      patchConsole: false,
-      interactive: true,
-    })
-    rendered.push(async () => {
-      instance.unmount()
-      await controller.dispose()
-    })
-    const press = async (...keys: string[]): Promise<void> => {
-      for (const key of keys) {
-        input.write(key)
-        await new Promise((resolve) => setTimeout(resolve, 20))
-        await instance.waitUntilRenderFlush()
-      }
-    }
-    const line = (): string => frame().find((text) => text.includes('Auto-optimize every N turns')) ?? ''
-    const footer = (): string => frame().join('\n')
+    onTestFinished(() => controller.dispose())
+    const { press, lines, screen } = await mountElement(createElement(ChatApp, { controller }), 120, 30)
+    const line = (): string => lines().find((text) => text.includes('Auto-optimize every N turns')) ?? ''
     await controller.submit('/settings')
     await controller.activatePanelRow({ label: '', description: '', value: 'settings:Workspace' })
     await vi.waitFor(() => expect(line()).toContain('Auto-optimize every N turns'))
@@ -98,7 +71,7 @@ describe('auto-optimize in the workspace settings', () => {
     for (let moves = 0; moves < 8 && !line().includes('› Auto-optimize'); moves += 1) await press(DOWN)
     expect(line()).toContain('› Auto-optimize')
     const row = () => controller.getSnapshot().panel?.rows.find(({ value }) => value === 'autoOptimize')
-    return { controller, setSettings, press, line, footer, row }
+    return { controller, setSettings, press, line, footer: screen, row }
   }
 
   it('shouldShowAFieldThatReadsOffAndNoPresetChoices', async () => {
