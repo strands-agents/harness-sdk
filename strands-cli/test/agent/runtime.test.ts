@@ -229,7 +229,7 @@ describe('interactive runtime lifecycle', () => {
         )
         expect(mocks.createHarness).toHaveBeenCalledOnce()
         expect(fetch).not.toHaveBeenCalled()
-        await owned.dispose?.()
+        await Promise.all([owner.dispose(), owned.backend.dispose(), owned.mcp.dispose()])
       } finally {
         fetch.mockRestore()
         discovery.mockRestore()
