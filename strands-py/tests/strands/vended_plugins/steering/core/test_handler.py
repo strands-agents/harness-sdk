@@ -145,43 +145,45 @@ async def test_guide_action_flow_for_an_override_that_takes_no_keyword_arguments
     assert event.cancel_tool == "Tool call cancelled. Test guidance You MUST follow this guidance immediately."
 
 
-@pytest.mark.asyncio
-async def test_interrupt_action_approved_flow():
-    """Test complete flow with Interrupt action when approved."""
-
+def _interrupt_tool_event(response):
     class InterruptHandler(SteeringHandler):
         async def steer_before_tool(self, *, agent, tool_use, **kwargs):
             return Interrupt(reason="Need approval")
 
-    handler = InterruptHandler()
-    tool_use = {"name": "test_tool"}
     event = Mock()
-    event.tool_use = tool_use
-    event.interrupt = Mock(return_value=True)  # Approved
-
-    await handler.provide_tool_steering_guidance(event)
-
-    event.interrupt.assert_called_once()
+    event.tool_use = {"name": "test_tool"}
+    event.interrupt = Mock(return_value=response)
+    event.cancel_tool = False
+    return InterruptHandler(), event
 
 
 @pytest.mark.asyncio
-async def test_interrupt_action_denied_flow():
-    """Test complete flow with Interrupt action when denied."""
-
-    class InterruptHandler(SteeringHandler):
-        async def steer_before_tool(self, *, agent, tool_use, **kwargs):
-            return Interrupt(reason="Need approval")
-
-    handler = InterruptHandler()
-    tool_use = {"name": "test_tool"}
-    event = Mock()
-    event.tool_use = tool_use
-    event.interrupt = Mock(return_value=False)  # Denied
+@pytest.mark.parametrize("response", [True, "y", "yes", "Y", "YES", " yes "])
+async def test_interrupt_action_approved_flow(response):
+    """Interrupt proceeds only for explicit approvals matching default_evaluate."""
+    handler, event = _interrupt_tool_event(response)
 
     await handler.provide_tool_steering_guidance(event)
 
     event.interrupt.assert_called_once()
-    assert event.cancel_tool.startswith("Manual approval denied:")
+    tru_cancel = event.cancel_tool
+    exp_cancel = False
+    assert tru_cancel == exp_cancel
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("response", ["n", "no", "deny", {"approved": False}, False, ""])
+async def test_interrupt_action_denied_flow(response):
+    """Interrupt cancels the tool unless the response is an explicit approval."""
+    # guards against treating typed denials as approval (#7458)
+    handler, event = _interrupt_tool_event(response)
+
+    await handler.provide_tool_steering_guidance(event)
+
+    event.interrupt.assert_called_once()
+    tru_cancel = event.cancel_tool
+    exp_cancel = "Manual approval denied: Need approval"
+    assert tru_cancel == exp_cancel
 
 
 @pytest.mark.asyncio

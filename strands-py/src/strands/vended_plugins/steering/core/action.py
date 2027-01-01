@@ -53,6 +53,9 @@ class Interrupt(BaseModel):
     Execution is paused and human input is requested through Strands'
     interrupt system. The human can approve or deny the operation, and their
     decision determines whether execution continues or is cancelled.
+
+    Approval is True, 'y', or 'yes' (case-insensitive, whitespace-trimmed).
+    Any other response cancels the tool.
     """
 
     type: Literal["interrupt"] = "interrupt"
