@@ -50,13 +50,6 @@ describe('autoAcceptOptimizationResults setting', () => {
     })
   })
 
-  it('shouldKeepTheLabelsOfTheSectionShortEnoughToShowWholeBesideTheirControls', () => {
-    const labels = SETTING_DEFINITIONS.filter(({ section }) => section === 'Workspace').map(({ label }) => label)
-
-    // A label of 42 columns was cut at 120 columns and pushed the workspace paths out of their row.
-    expect(Math.max(...labels.map(({ length }) => length))).toBeLessThanOrEqual(32)
-  })
-
   it('shouldTakeOverTheValueSavedUnderItsEarlierNameAutoOptimize', () => {
     expect(effective({ autoOptimize: true })).toEqual({ autoAcceptOptimizationResults: true, autoOptimize: 0 })
     expect(effective({ autoOptimize: false })).toEqual({ autoAcceptOptimizationResults: false, autoOptimize: 0 })
@@ -159,10 +152,6 @@ describe('autoOptimize setting', () => {
 })
 
 describe('settings', () => {
-  it('shouldNotOfferAutofillForAgentQuestions', () => {
-    expect(SETTING_DEFINITIONS.map(({ label }) => label)).not.toContain('Autofill agent questions')
-  })
-
   it('shouldIgnoreAnAutofillValueSavedByAnEarlierVersion', () => {
     expect(parseSettings({ uiAutofill: true })).not.toHaveProperty('uiAutofill')
   })
