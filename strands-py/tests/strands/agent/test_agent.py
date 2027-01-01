@@ -432,6 +432,7 @@ def test_agent__call__(
             [
                 {"contentBlockDelta": {"delta": {"text": "test text"}}},
                 {"contentBlockStop": {}},
+                {"messageStop": {"stopReason": "end_turn"}},
             ]
         ),
     ]
@@ -758,7 +759,7 @@ def test_agent__call__retry_with_overwritten_tool(mock_model, agent, tool, agene
         ContextWindowOverflowException(RuntimeError("Input is too long for requested model")),
         # Will reduce the context
         ContextWindowOverflowException(RuntimeError("Input is too long for requested model")),
-        agenerator([]),
+        agenerator([{"messageStop": {"stopReason": "end_turn"}}]),
     ]
 
     agent("test message")
@@ -1057,20 +1058,24 @@ def test_agent__call__invalid_tool_use_event_loop_exception(mock_model, agent, t
 
 
 def test_agent__call__callback(mock_model, agent, callback_handler, agenerator):
-    mock_model.mock_stream.return_value = agenerator(
-        [
-            {"contentBlockStart": {"start": {"toolUse": {"toolUseId": "123", "name": "test"}}}},
-            {"contentBlockDelta": {"delta": {"toolUse": {"input": '{"value"}'}}}},
-            {"contentBlockStop": {}},
-            {"contentBlockStart": {"start": {}}},
-            {"contentBlockDelta": {"delta": {"reasoningContent": {"text": "value"}}}},
-            {"contentBlockDelta": {"delta": {"reasoningContent": {"signature": "value"}}}},
-            {"contentBlockStop": {}},
-            {"contentBlockStart": {"start": {}}},
-            {"contentBlockDelta": {"delta": {"text": "value"}}},
-            {"contentBlockStop": {}},
-        ]
-    )
+    mock_model.mock_stream.side_effect = [
+        agenerator(
+            [
+                {"contentBlockStart": {"start": {"toolUse": {"toolUseId": "123", "name": "test"}}}},
+                {"contentBlockDelta": {"delta": {"toolUse": {"input": '{"value"}'}}}},
+                {"contentBlockStop": {}},
+                {"contentBlockStart": {"start": {}}},
+                {"contentBlockDelta": {"delta": {"reasoningContent": {"text": "value"}}}},
+                {"contentBlockDelta": {"delta": {"reasoningContent": {"signature": "value"}}}},
+                {"contentBlockStop": {}},
+                {"contentBlockStart": {"start": {}}},
+                {"contentBlockDelta": {"delta": {"text": "value"}}},
+                {"contentBlockStop": {}},
+                {"messageStop": {"stopReason": "tool_use"}},
+            ]
+        ),
+        agenerator([{"messageStop": {"stopReason": "end_turn"}}]),
+    ]
 
     agent("test")
     assert callback_handler.call_args_list == [
@@ -1095,23 +1100,23 @@ def test_agent__call__callback(mock_model, agent, callback_handler, agenerator):
         unittest.mock.call(
             agent=agent,
             delta={"reasoningContent": {"text": "value"}},
-            event_loop_cycle_id=unittest.mock.ANY,
-            event_loop_cycle_span=unittest.mock.ANY,
-            event_loop_cycle_trace=unittest.mock.ANY,
             reasoning=True,
             reasoningText="value",
+            event_loop_cycle_id=unittest.mock.ANY,
             request_state={},
+            event_loop_cycle_trace=unittest.mock.ANY,
+            event_loop_cycle_span=unittest.mock.ANY,
         ),
         unittest.mock.call(event={"contentBlockDelta": {"delta": {"reasoningContent": {"signature": "value"}}}}),
         unittest.mock.call(
             agent=agent,
             delta={"reasoningContent": {"signature": "value"}},
-            event_loop_cycle_id=unittest.mock.ANY,
-            event_loop_cycle_span=unittest.mock.ANY,
-            event_loop_cycle_trace=unittest.mock.ANY,
             reasoning=True,
             reasoning_signature="value",
+            event_loop_cycle_id=unittest.mock.ANY,
             request_state={},
+            event_loop_cycle_trace=unittest.mock.ANY,
+            event_loop_cycle_span=unittest.mock.ANY,
         ),
         unittest.mock.call(event={"contentBlockStop": {}}),
         unittest.mock.call(event={"contentBlockStart": {"start": {}}}),
@@ -1121,11 +1126,12 @@ def test_agent__call__callback(mock_model, agent, callback_handler, agenerator):
             data="value",
             delta={"text": "value"},
             event_loop_cycle_id=unittest.mock.ANY,
-            event_loop_cycle_span=unittest.mock.ANY,
-            event_loop_cycle_trace=unittest.mock.ANY,
             request_state={},
+            event_loop_cycle_trace=unittest.mock.ANY,
+            event_loop_cycle_span=unittest.mock.ANY,
         ),
         unittest.mock.call(event={"contentBlockStop": {}}),
+        unittest.mock.call(event={"messageStop": {"stopReason": "tool_use"}}),
         unittest.mock.call(
             message={
                 "role": "assistant",
@@ -1139,15 +1145,32 @@ def test_agent__call__callback(mock_model, agent, callback_handler, agenerator):
             },
         ),
         unittest.mock.call(
+            message={
+                "role": "user",
+                "content": [
+                    {"toolResult": {"toolUseId": "123", "status": "error", "content": [{"text": "Unknown tool: test"}]}}
+                ],
+                "tracking_id": unittest.mock.ANY,
+            },
+        ),
+        unittest.mock.call(start=True),
+        unittest.mock.call(start=True),
+        unittest.mock.call(start_event_loop=True),
+        unittest.mock.call(event={"messageStop": {"stopReason": "end_turn"}}),
+        unittest.mock.call(
+            message={
+                "role": "assistant",
+                "content": [],
+                "metadata": unittest.mock.ANY,
+                "tracking_id": unittest.mock.ANY,
+            },
+        ),
+        unittest.mock.call(
             result=AgentResult(
                 stop_reason="end_turn",
                 message={
                     "role": "assistant",
-                    "content": [
-                        {"toolUse": {"toolUseId": "123", "name": "test", "input": {}}},
-                        {"reasoningContent": {"reasoningText": {"text": "value", "signature": "value"}}},
-                        {"text": "value"},
-                    ],
+                    "content": [],
                     "metadata": unittest.mock.ANY,
                     "tracking_id": unittest.mock.ANY,
                 },
@@ -1837,6 +1860,7 @@ def test_agent_call_creates_and_ends_span_on_success(mock_get_tracer, mock_model
             [
                 {"contentBlockDelta": {"delta": {"text": "test response"}}},
                 {"contentBlockStop": {}},
+                {"messageStop": {"stopReason": "end_turn"}},
             ]
         ),
     ]
@@ -2549,6 +2573,7 @@ def test_agent__call__handles_none_invocation_state(mock_model, agent):
     mock_model.mock_stream.return_value = [
         {"contentBlockDelta": {"delta": {"text": "test response"}}},
         {"contentBlockStop": {}},
+        {"messageStop": {"stopReason": "end_turn"}},
     ]
 
     # This should not raise AttributeError: 'NoneType' object has no attribute 'get'
@@ -2643,6 +2668,7 @@ def test_agent__call__resume_interrupt(mock_model, tool_decorated, agenerator):
             {"contentBlockStart": {"start": {"text": ""}}},
             {"contentBlockDelta": {"delta": {"text": "resumed"}}},
             {"contentBlockStop": {}},
+            {"messageStop": {"stopReason": "end_turn"}},
         ]
     )
 
