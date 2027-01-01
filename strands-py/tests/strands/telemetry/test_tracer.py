@@ -13,6 +13,7 @@ from opentelemetry.trace import (
 )
 
 from strands._context_manager.placeholder import offload_placeholder
+from strands.interrupt import Interrupt
 from strands.memory.types import MemoryEntry
 from strands.telemetry.tracer import JSONEncoder, Tracer, get_tracer, serialize
 from strands.types.content import ContentBlock
@@ -958,6 +959,30 @@ def test_end_tool_call_span(mock_span):
     )
     mock_span.set_status.assert_called_once_with(StatusCode.OK)
     mock_span.end.assert_called_once()
+
+
+def test_trace_interrupt_resolution(mock_span):
+    """Test recording an interrupt resolution as an event on a tool call span."""
+    tracer = Tracer()
+    tool = {"name": "test-tool", "toolUseId": "123", "input": {"param": "value"}}
+    interrupt = Interrupt(
+        id="v1:before_tool_call:123:78714d6c-613c-5cf4-bf25-7037569941f9",
+        name="approval",
+        reason="test reason",
+        response="approved",
+    )
+
+    tracer.trace_interrupt_resolution(mock_span, tool, interrupt)
+
+    mock_span.add_event.assert_called_once_with(
+        "strands.interrupt.resolution",
+        attributes={
+            "strands.interrupt.outcome": "approved",
+            "gen_ai.tool.name": "test-tool",
+            "gen_ai.tool.call.id": "123",
+            "strands.interrupt.id": "v1:before_tool_call:123:78714d6c-613c-5cf4-bf25-7037569941f9",
+        },
+    )
 
 
 def test_end_tool_call_span_latest_conventions(mock_span, monkeypatch):

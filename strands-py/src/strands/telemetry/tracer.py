@@ -17,6 +17,7 @@ from opentelemetry.instrumentation.threading import ThreadingInstrumentor
 from opentelemetry.trace import Link, Span, SpanContext, StatusCode
 
 from ..agent.agent_result import AgentResult
+from ..interrupt import Interrupt
 from ..types.content import ContentBlock, Message, Messages
 from ..types.interrupt import InterruptResponseContent
 from ..types.multiagent import MultiAgentInput
@@ -682,6 +683,30 @@ class Tracer:
             self._end_span(span, attributes, error_message=error_message)
         else:
             self._end_span(span, attributes, error)
+
+    def trace_interrupt_resolution(self, span: Span, tool: ToolUse, interrupt: Interrupt) -> None:
+        """Record an interrupt resolution as an event on a tool call span.
+
+        The interrupt response is the decision the tool execution relied on. Recording it on the
+        execute_tool span ties that decision to the exact tool call it authorized; the event's
+        timestamp is when the resolution was observed.
+
+        Args:
+            span: The tool call span to record the event on.
+            tool: The tool use the interrupt decided on.
+            interrupt: The interrupt carrying the user's response.
+        """
+        response = interrupt.response
+        self._add_event(
+            span,
+            "strands.interrupt.resolution",
+            event_attributes={
+                "strands.interrupt.outcome": response if isinstance(response, str) else serialize(response),
+                "gen_ai.tool.name": tool["name"],
+                "gen_ai.tool.call.id": tool["toolUseId"],
+                "strands.interrupt.id": interrupt.id,
+            },
+        )
 
     def start_event_loop_cycle_span(
         self,
