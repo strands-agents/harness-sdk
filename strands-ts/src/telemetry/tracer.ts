@@ -71,6 +71,7 @@ import type {
 } from './types.js'
 import type { ContentBlock, Message, SystemPrompt } from '../types/messages.js'
 import type { JSONSerializable } from '../types/json.js'
+import type { ToolSpec } from '../tools/types.js'
 import { jsonReplacer } from './json.js'
 import { getServiceName, telemetryDisabled } from './utils.js'
 import { createEmptyUsage, totalPromptTokens } from '../models/streaming.js'
@@ -251,6 +252,10 @@ export class Tracer {
    * Whether to include full tool JSON schemas in span attributes.
    *
    * Enabled via `OTEL_SEMCONV_STABILITY_OPT_IN=gen_ai_tool_definitions`.
+   * When enabled, `gen_ai.tool.definitions` is set on the agent span and on
+   * each `chat` span that has tools, so the payload repeats once per model call.
+   * Both spans use the semconv shape with `gen_ai_latest_experimental`, and the
+   * Strands shape (`inputSchema`, `outputSchema`) without it.
    * Useful for debugging tool configuration issues. Disabled by default to
    * reduce span payload size and observability costs.
    *
@@ -381,13 +386,8 @@ export class Tracer {
       }
 
       if (this._includeToolDefinitions && toolsConfig) {
-        const toolDefinitions = Object.entries(toolsConfig).map(([name, spec]) => ({
-          name,
-          description: spec.description,
-          inputSchema: spec.inputSchema ?? null,
-          outputSchema: spec.outputSchema ?? null,
-        }))
-        attributes['gen_ai.tool.definitions'] = JSON.stringify(toolDefinitions, jsonReplacer)
+        const toolSpecs = Object.entries(toolsConfig).map(([name, spec]) => ({ ...spec, name }))
+        attributes['gen_ai.tool.definitions'] = this._serializeToolDefinitions(toolSpecs)
       }
 
       if (systemPrompt !== undefined) {
@@ -463,7 +463,7 @@ export class Tracer {
    * @param options - Options for starting the model invocation span
    */
   startModelInvokeSpan(options: StartModelInvokeSpanOptions): Span | null {
-    const { messages, modelId, systemPrompt } = options
+    const { messages, modelId, systemPrompt, toolSpecs } = options
 
     // Create local model trace as child of current cycle
     this._traceState.currentModel = new AgentTrace(
@@ -474,6 +474,10 @@ export class Tracer {
     try {
       const attributes = this._getCommonAttributes('chat')
       if (modelId) attributes['gen_ai.request.model'] = modelId
+
+      if (this._includeToolDefinitions && toolSpecs?.length) {
+        attributes['gen_ai.tool.definitions'] = this._serializeToolDefinitions(toolSpecs)
+      }
 
       const span = this._startSpan({
         name: 'chat',
@@ -1183,6 +1187,15 @@ export class Tracer {
     }
 
     return attributes
+  }
+
+  private _serializeToolDefinitions(toolSpecs: readonly ToolSpec[]): string {
+    const toolDefinitions = toolSpecs.map(({ name, description, inputSchema, outputSchema }) =>
+      this._useLatestConventions
+        ? { type: 'function', name, description, parameters: inputSchema, outputSchema }
+        : { name, description, inputSchema: inputSchema ?? null, outputSchema: outputSchema ?? null }
+    )
+    return JSON.stringify(toolDefinitions, jsonReplacer)
   }
 
   /**
