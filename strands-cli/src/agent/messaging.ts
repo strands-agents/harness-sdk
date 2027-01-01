@@ -599,21 +599,28 @@ export class LiveSteering extends InterventionHandler {
 /** A tool that ignores the cancel would hold the turn until it ends, so the turn goes on without it. */
 const stopWithTurn: MiddlewareHandlerOf<typeof ExecuteToolStage> = async function* (context, next) {
   const { cancelSignal, toolUse } = context
+  let timer: NodeJS.Timeout | undefined
+  let leave = (): void => {}
   const left = new Promise<undefined>((resolve) => {
-    const leave = (): void => void setTimeout(() => resolve(undefined), TOOL_STOP_MS)
-    if (cancelSignal.aborted) leave()
-    else cancelSignal.addEventListener('abort', leave, { once: true })
+    leave = (): void => void (timer = setTimeout(() => resolve(undefined), TOOL_STOP_MS))
   })
-  const run = next(context)
-  while (true) {
-    const step = await Promise.race([run.next(), left])
-    if (!step) {
-      const text = 'Cancelled by user. The tool did not stop, so it may still finish its work.'
-      const content = [new TextBlock(text)]
-      return { result: new ToolResultBlock({ toolUseId: toolUse.toolUseId, status: 'error', content }) }
+  if (cancelSignal.aborted) leave()
+  else cancelSignal.addEventListener('abort', leave, { once: true })
+  try {
+    const run = next(context)
+    while (true) {
+      const step = await Promise.race([run.next(), left])
+      if (!step) {
+        const text = 'Cancelled by user. The tool did not stop, so it may still finish its work.'
+        const content = [new TextBlock(text)]
+        return { result: new ToolResultBlock({ toolUseId: toolUse.toolUseId, status: 'error', content }) }
+      }
+      if (step.done) return step.value
+      yield step.value
     }
-    if (step.done) return step.value
-    yield step.value
+  } finally {
+    cancelSignal.removeEventListener('abort', leave)
+    clearTimeout(timer)
   }
 }
 

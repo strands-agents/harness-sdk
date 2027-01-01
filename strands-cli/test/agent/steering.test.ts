@@ -1,6 +1,7 @@
 import {
   Agent,
   BeforeInvocationEvent,
+  BeforeToolCallEvent,
   Model,
   tool,
   type BeforeModelCallEvent,
@@ -10,6 +11,7 @@ import {
   type StreamOptions,
   type Tool,
 } from '@strands-agents/sdk'
+import { getEventListeners } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
 
 import { readBackgroundTasks } from '../../src/agent/background.js'
@@ -214,6 +216,18 @@ describe('user text while the agent works', () => {
     expect(requests[1]!.filter((message) => messageText(message) === 'use the other file')).toHaveLength(1)
     if (work === 'answer') expect(messageText(requests[1]![1]!)).toBe('Half an answer\n\n[Cancelled by user]')
     else expect(requests[1]![2]!.content).toMatchObject([{ type: 'toolResultBlock', status: 'error' }])
+  })
+
+  it('stops listening for a cancel when a tool is done', async () => {
+    const model = new ScriptedModel(async (call) => (call <= 20 ? { tool: 'quick' } : { text: 'done' }))
+    const quick = tool({ name: 'quick', description: 'Ends at once.', inputSchema: {}, callback: () => 'ok' })
+    const agent = new Agent({ model, tools: [quick], interventions: [new LiveSteering()], printer: false })
+    let signal!: AbortSignal
+    agent.addHook(BeforeToolCallEvent, () => void (signal = agent.cancelSignal))
+
+    await agent.invoke('work')
+    expect(model.calls).toBe(21)
+    expect(getEventListeners(signal, 'abort')).toHaveLength(0)
   })
 
   it('lets the work go on when another agent sends a message', async () => {

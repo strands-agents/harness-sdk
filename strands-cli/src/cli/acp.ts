@@ -458,6 +458,7 @@ export async function requestApproval(
   reason: string | undefined,
   signal: AbortSignal
 ): Promise<string | undefined> {
+  if (signal.aborted) return undefined
   const text = reason && escapePermissionText(sanitizeTerminalText(reason))
   const answer = client.request(acp.methods.client.session.requestPermission, {
     ...request,
@@ -467,18 +468,19 @@ export async function requestApproval(
       ...(text ? { content: [{ type: 'content', content: { type: 'text', text } }] } : {}),
     },
   })
+  let stop = (): void => {}
+  const cancelled = new Promise<undefined>((resolve) => {
+    stop = (): void => resolve(undefined)
+  })
+  signal.addEventListener('abort', stop, { once: true })
   const response: Partial<acp.RequestPermissionResponse> | null | undefined = await Promise.race([
     answer.catch(() => undefined),
-    aborted(signal),
-  ])
+    cancelled,
+  ]).finally(() => signal.removeEventListener('abort', stop))
   // The connection can hand over an answer before it has handled a cancel that came first.
   await setImmediate()
   const outcome = response?.outcome
   return !signal.aborted && outcome?.outcome === 'selected' ? outcome.optionId : undefined
-}
-
-function aborted(signal: AbortSignal): Promise<undefined> {
-  return new Promise((resolve) => signal.addEventListener('abort', () => resolve(undefined), { once: true }))
 }
 
 async function disconnectMcpClients(clients: readonly McpClient[]): Promise<void> {

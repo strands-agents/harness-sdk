@@ -9,13 +9,14 @@ import {
   type JSONValue,
   type Plugin,
 } from '@strands-agents/sdk'
+import { getEventListeners } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { createInterface } from 'node:readline/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { buildWithApprovals } from '../../src/agent/interventions.js'
-import { AcpService, createAcpApp } from '../../src/cli/acp.js'
+import { AcpService, createAcpApp, requestApproval } from '../../src/cli/acp.js'
 import { ConsoleApprover, runPlainChat, runTurn } from '../../src/cli/console.js'
 import { main } from '../../src/cli/run.js'
 import { CliConfigStore } from '../../src/config/store.js'
@@ -333,5 +334,32 @@ describe('approvals over ACP', () => {
     allow()
     expect((await next).stopReason).toBe('end_turn')
     expect(session.ran).toEqual([{ command: 'ls' }])
+  })
+})
+
+describe('requestApproval', () => {
+  const request: acp.RequestPermissionRequest = {
+    sessionId: 'session',
+    toolCall: { toolCallId: 'call-1', title: 'shell' },
+    options: [],
+  }
+  const clientThat = (answer: () => Promise<unknown>) => {
+    const send = vi.fn(answer)
+    return { send, client: { request: send } as unknown as acp.AgentContext }
+  }
+
+  it('stops listening for a cancel when the client has answered', async () => {
+    const { signal } = new AbortController()
+    const { client } = clientThat(async () => ({ outcome: { outcome: 'selected', optionId: 'allow-once' } }))
+    for (let call = 0; call < 20; call++) {
+      expect(await requestApproval(client, request, undefined, signal)).toBe('allow-once')
+    }
+    expect(getEventListeners(signal, 'abort')).toHaveLength(0)
+  })
+
+  it('asks nothing when the turn is already cancelled', async () => {
+    const { client, send } = clientThat(() => new Promise(() => {}))
+    expect(await requestApproval(client, request, undefined, AbortSignal.abort())).toBeUndefined()
+    expect(send).not.toHaveBeenCalled()
   })
 })
