@@ -36,7 +36,10 @@ describe('source launcher', () => {
     expect(second).not.toBe(first)
     expect(sourceBuildFingerprint(repository)).toBe(second)
     await writeFile(join(cliProject, 'worker.py'), 'VERSION = 2\n')
-    expect(sourceBuildFingerprint(repository)).not.toBe(second)
+    const third = sourceBuildFingerprint(repository)
+    expect(third).not.toBe(second)
+    await writeFile(join(repository, 'strands-cli', 'package-lock.json'), '{"lockfileVersion":3}\n')
+    expect(sourceBuildFingerprint(repository)).not.toBe(third)
   })
 
   it('rebuilds for missing output, missing state, or a changed fingerprint', async () => {
@@ -62,6 +65,7 @@ async function temporaryRepository(): Promise<string> {
     writeFile(join(repository, 'package.json'), '{}\n'),
     writeFile(join(repository, 'package-lock.json'), '{}\n'),
     writeFile(join(repository, 'strands-cli', 'package.json'), '{}\n'),
+    writeFile(join(repository, 'strands-cli', 'package-lock.json'), '{}\n'),
     writeFile(join(repository, 'strands-cli', 'tsconfig.base.json'), '{}\n'),
     writeFile(join(repository, 'strands-cli', 'src', 'tsconfig.json'), '{}\n'),
     writeFile(join(repository, 'strands-cli', 'src', 'main.ts'), 'export const version = 1\n'),

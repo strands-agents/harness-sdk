@@ -26,6 +26,7 @@ const BUILD_INPUT_FILES = [
   'package.json',
   'package-lock.json',
   'strands-cli/package.json',
+  'strands-cli/package-lock.json',
   'strands-cli/scripts/copy-python-runtime.js',
   'strands-cli/scripts/patch-ink.mjs',
   'strands-cli/scripts/setup-source.js',
