@@ -1,0 +1,9 @@
+name: Wafer
+description: Run Strands agents on open-weight models such as GLM, Kimi, DeepSeek and Qwen through Wafer's OpenAI-compatible API.
+integrationType: model-provider
+languages:
+  python: {}
+  typescript: {}
+github: https://github.com/wafer-ai/wafer-cookbook
+docsUrl: https://github.com/wafer-ai/wafer-cookbook/blob/main/guides/strands-agents.md
+addedDate: 2027-01-02
