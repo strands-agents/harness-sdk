@@ -62,7 +62,7 @@ navbar:
   - label: Decider
     href: /decider/
     basePath:
-      - /docs/labs/strands-decider/
+      - /docs/user-guide/strands-decider/
   # Fallback: any /docs/user-guide/ page not matched by a product above still
   # resolves here (shortest match, so it never overrides a product) rather than
   # getting an empty sidebar.
@@ -212,22 +212,22 @@ products:
     name: Strands Decider
     slug: "/decider"
     href: /decider/
-    docsHref: /docs/labs/strands-decider/quickstart/
+    docsHref: /docs/user-guide/strands-decider/quickstart/
     description: Route, classify, and score with confidence.
-    repository: https://github.com/strands-labs/strands-decider
+    repository: https://github.com/strands-agents/strands-decider
     languages:
       - Python
     pages:
       - label: Quickstart
-        href: /docs/labs/strands-decider/quickstart/
+        href: /docs/user-guide/strands-decider/quickstart/
       - label: Introduction
-        href: /docs/labs/strands-decider/introduction/
+        href: /docs/user-guide/strands-decider/introduction/
       - label: Inference server
-        href: /docs/labs/strands-decider/inference/
+        href: /docs/user-guide/strands-decider/inference/
       - label: Models
-        href: /docs/labs/strands-decider/models/
+        href: /docs/user-guide/strands-decider/models/
       - label: Deployment
-        href: /docs/labs/strands-decider/deployment/local/
+        href: /docs/user-guide/strands-decider/deployment/local/
   - label: Stash
     accent: cyan
     name: Strands Stash
@@ -565,6 +565,7 @@ sidebar:
                   - label: "Overview"
                     slug: docs/user-guide/sdk/bidi/models
                   - docs/user-guide/sdk/bidi/models/bedrock
+                  - docs/user-guide/sdk/bidi/models/elevenlabs
                   - docs/user-guide/sdk/bidi/models/google
                   - docs/user-guide/sdk/bidi/models/openai/realtime
                   - docs/user-guide/sdk/bidi/models/openai/live

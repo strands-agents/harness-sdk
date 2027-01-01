@@ -235,8 +235,8 @@ source_error!(
 
 /// The combined input exceeded the model's context window (`ContextWindowOverflowError`).
 ///
-/// The cause is shared rather than owned so the error stays `Clone`: conversation managers
-/// receive a copy of the error that triggered the reduction.
+/// The cause is shared rather than owned so the error stays `Clone`: the context manager
+/// receives a copy of the error that triggered the reduction.
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("{message}")]
 #[non_exhaustive]
@@ -270,14 +270,17 @@ impl ContextWindowOverflowError {
 
 /// The model stopped because it reached its output token limit (`MaxTokensError`).
 ///
-/// Carries the partial assistant message generated before the limit.
+/// Carries the partial assistant message generated before the limit. When an agent returns it, a
+/// non-empty partial message (with every tool use replaced by explanatory text) has already been
+/// added to the conversation history, so the agent can be invoked again to continue.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 #[error("{message}")]
 #[non_exhaustive]
 pub struct MaxTokensError {
     /// The error message.
     pub message: String,
-    /// The partial assistant message generated before the token limit.
+    /// The partial assistant message generated before the token limit, as the model produced it.
+    /// Tool uses are not sanitized: one whose input could not be parsed carries an empty `input`.
     pub partial_message: Box<Message>,
 }
 

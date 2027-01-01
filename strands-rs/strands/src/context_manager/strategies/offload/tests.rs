@@ -1941,35 +1941,48 @@ async fn emergency_truncate_truncates_when_the_messages_alone_fill_the_window() 
     assert!(agent.messages().len() < 5);
 }
 
+/// A behavior whose message-level pass removes the message at `remove` and then fails, standing in
+/// for a multi-run pass interrupted after an earlier run was spliced out.
+struct FailsAfterRemoving {
+    remove: usize,
+}
+
+#[async_trait]
+impl OffloadBehavior for FailsAfterRemoving {
+    async fn replace_block(
+        &self,
+        _core: &OffloadCore,
+        _block: &ContentBlock,
+        _tokens: u64,
+        _message: &Message,
+        _agent: &LocalAgent,
+        _archive_ref: Option<&str>,
+        _tool_name: Option<&str>,
+        _invocation_context: Option<&InvocationContext>,
+    ) -> Result<Option<ContentBlock>> {
+        unreachable!("target All runs the message-level pass")
+    }
+
+    async fn apply_per_message(&self, _core: &OffloadCore, context: &mut ContextState<'_>) -> Result<bool> {
+        context.agent.messages_mut().remove(self.remove);
+        Err(Error::other("pass interrupted"))
+    }
+}
+
 #[tokio::test]
-async fn drop_all_repairs_alternation_when_a_pass_fails_after_removing_an_earlier_run() {
-    let (u0, a0, u1) = (user(&large()), assistant("short-0"), user(&large()));
-    let (a1, u2, a2, u3) = (
-        assistant("short-1"),
-        user(&large()),
-        assistant("short-2"),
-        user(&large()),
-    );
-    let target = u1.tracking_id().to_owned();
-    let counts = std::sync::atomic::AtomicUsize::new(0);
-    // The second count of u1: the first sizes it against the threshold, the second is the removal's.
-    let model = TestModel::new().with_count_failing_when(move |messages| {
-        matches!(messages, [message] if message.tracking_id() == target)
-            && counts.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 1
-    });
-    let mut agent = agent_with(Arc::new(model), vec![u0, a0, u1, a1, u2, a2, u3]);
-    let strategy = drop_strategy(OffloadTarget::All).when(threshold(2500)).unwrap();
+async fn repairs_alternation_when_a_pass_fails_after_removing_a_message() {
+    let messages = vec![user("u0"), assistant("a1"), user("u2"), assistant("a2"), user("u3")];
+    let mut agent = agent(messages);
+    let core = OffloadCore::new(OffloadMethod::Drop, OffloadTarget::All, None).unwrap();
+    let behavior = FailsAfterRemoving { remove: 2 };
 
     let mut context = ContextState::new(&mut agent, 0.5);
-    assert!(strategy.apply(&mut context).await.is_err());
+    assert!(core.apply(&behavior, &mut context).await.is_err());
 
-    // u2 was removed and its marker folded into a1 before u1's count failed, leaving a1 and a2
-    // adjacent; the repair merges them.
+    // u2 went out before the pass failed, leaving a1 and a2 adjacent; the repair merges them rather
+    // than handing the model consecutive assistant messages.
     let roles: Vec<Role> = agent.messages().iter().map(|message| message.role).collect();
-    assert_eq!(
-        roles,
-        [Role::User, Role::Assistant, Role::User, Role::Assistant, Role::User]
-    );
+    assert_eq!(roles, [Role::User, Role::Assistant, Role::User]);
 }
 
 #[tokio::test]

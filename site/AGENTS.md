@@ -116,11 +116,11 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 │   │       ├── examples/
 │   │       ├── integrations/
 │   │       ├── labs/
-│   │       │   └── strands-decider # Symlink to .build/external-docs/strands-decider/content
 │   │       ├── learning/         # Course lesson pages
 │   │       └── user-guide/
 │   │           ├── box           # Symlink to .build/external-docs/strands-box/content
-│   │           └── stash         # Symlink to .build/external-docs/strands-stash/content
+│   │           ├── stash         # Symlink to .build/external-docs/strands-stash/content
+│   │           └── strands-decider # Symlink to .build/external-docs/strands-decider/content
 │   ├── data/                     # Workflow-maintained catalog-stats.json (do not hand-edit)
 │   ├── layouts/                  # Custom layouts, including the shared standalone product shell
 │   ├── pages/                    # Astro pages, including generated /examples routes

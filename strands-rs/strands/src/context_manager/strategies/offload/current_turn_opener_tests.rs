@@ -314,9 +314,23 @@ async fn marks_the_prompt_a_later_hook_rebuilt() {
 }
 
 #[tokio::test]
-async fn leaves_prompts_unmarked_without_a_context_manager() {
+async fn leaves_prompts_unmarked_without_a_configured_context_manager() {
     let mut agent = Agent::builder()
         .model(MockModel::new().with_turn("Hi!"))
+        .printer(false)
+        .build()
+        .unwrap();
+
+    agent.invoke("hello").await.unwrap();
+
+    assert!(!agent.messages().iter().any(is_turn_opener));
+}
+
+#[tokio::test]
+async fn leaves_prompts_unmarked_with_the_context_manager_disabled() {
+    let mut agent = Agent::builder()
+        .model(MockModel::new().with_turn("Hi!"))
+        .context_manager(ContextManagerStrategy::Disabled)
         .printer(false)
         .build()
         .unwrap();

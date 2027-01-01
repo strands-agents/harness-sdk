@@ -759,6 +759,18 @@ The decisions that shape the public API, each with its reason and the main alter
 
 **Alternative considered.** Turning the printer off by default for Rust, which would give Rust a different first-run experience from Python and TS.
 
+**Superseded** for conversation management by [Decision: the context manager replaces conversation managers](#decision-the-context-manager-replaces-conversation-managers).
+
+#### Decision: the context manager replaces conversation managers
+
+**Decision.** Rust ships no conversation managers. `ConversationManager` and the null, sliding-window and summarizing managers are removed rather than deprecated, and an unset `context_manager` resolves a fallback manager: the emergency truncation alone, reached only on an overflow the model reports, with no archive, no retrieval tool and no model calls of its own.
+
+**Reason.** The strategy API supersedes conversation managers in every SDK; Python and TypeScript keep theirs only for a deprecation period they already owe their users, and Rust is pre-1.0 with one release out, so it can skip that period instead of shipping a surface it intends to delete. Deleting them leaves one way to manage context.
+
+**Consequence — a weaker default than the sliding window.** Rust's default no longer trims proactively: it reduces only when the model refuses a request, where the sliding window also trimmed above 40 messages after each invocation. Removing whole messages is all it does, so it does not recover two overflows the sliding window did. A single message over the window on its own survives — a large prompt, or the result of one tool call reading a big file — because every pass keeps message 0, the turn's opener and the last message, and a history of three or fewer messages is left alone entirely; the result of the call that overflowed is the last message, which is the common shape of it. And a history far enough over the window fails, because overflow recovery retries three times (the cap TS and Python share) at 20% of removable messages each, so a history more than about twice its window stops being reduced while still over; the sliding window had no retry cap. Raising or removing that cap is a cross-SDK change, not a Rust one. An agent whose prompts or tool results can be that large configures an `Offload` strategy.
+
+**Alternative considered.** `ContextManagerStrategy::Auto` as the default, which recovers more: it previews an oversized tool result as it arrives rather than having to remove it, and it summarizes as well as removes, so it gets under the window in cases three removal passes cannot. Rejected for what it costs every agent, not for its reach: a `retrieve_context` tool in the tool list, an archive, a token count before every model call, and auxiliary model calls for summarization at 85% utilization — a default no other SDK has, and one that needs the benchmark evidence [team/DEFAULTS.md](../DEFAULTS.md) asks for. It does not lift the retry cap either. Also considered: a tool-result truncation inside the fallback, which closes the oversized-result case with no archive and no model calls, but rewrites the content of messages an agent that configured nothing handed in; and porting the sliding window and deprecating it, which spends a deprecation period Rust's single release does not owe.
+
 ### Wire data and telemetry
 
 #### Decision: wire compatibility

@@ -32,7 +32,7 @@ class BidiAgentStopEvent(_HookEvent):
     Note: This event uses reverse callback ordering, meaning callbacks registered
     later will be invoked first during cleanup.
 
-    This event is triggered at the end of agent.stop().
+    This event is triggered at the end of agent.stop(), once per started session.
     """
 
     @property

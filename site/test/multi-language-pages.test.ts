@@ -40,7 +40,7 @@ describe('isMultiLanguagePage', () => {
     '/changelog/sdk/python/',
     '/docs/user-guide/box/reference/python/',
     '/docs/user-guide/stash/overview/',
-    '/docs/labs/strands-decider/overview/',
+    '/docs/user-guide/strands-decider/quickstart/',
     '/docs/labs/',
   ])('does not count %s as a multi-language page', (path) => {
     expect(isMultiLanguagePage(path)).toBe(false)

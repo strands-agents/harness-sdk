@@ -10,8 +10,10 @@ use crate::context_manager::test_support::{
     TestModel, agent_with, assistant, tool_result_message, tool_use_message, user,
 };
 use crate::error::ContextWindowOverflowError;
+use crate::logging::forget_warning;
 use crate::models::{CountTokensOptions, Model};
 use crate::plugins::PluginRegistry;
+use crate::test_support::record_logs;
 use crate::types::{ContentBlock, Message, Role, ToolResultBlock, ToolResultContent};
 
 struct Scripted {
@@ -341,6 +343,118 @@ async fn continues_when_the_recount_after_a_strategy_fails() {
     let mut agent = installed(&manager, failing, alternating(&["a", "b"])).await;
     fire_before_model_call(&mut agent, 100).await;
     assert!(second_called.load(Ordering::Relaxed));
+}
+
+/// Serializes the tests that emit or expect the one-time count-failure warning, since a warning
+/// one test emits is not emitted again in another.
+static COUNT_WARNING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn serial() -> tokio::sync::MutexGuard<'static, ()> {
+    COUNT_WARNING.lock().await
+}
+
+/// An agent of its own id, so a warning keyed on the id would be emitted once for each.
+fn agent_named(id: &str, model: Arc<dyn Model>) -> LocalAgent {
+    let mut agent = LocalAgent::new(id, model);
+    *agent.messages_mut() = alternating(&["a", "b"]);
+    agent
+}
+
+#[tokio::test]
+async fn runs_on_a_zero_count_when_the_count_fails_and_nothing_is_projected() {
+    let _serial = serial().await;
+    let strategy = Scripted::new(false);
+    let utilization = strategy.utilization.clone();
+    let manager = manager_with(strategy);
+    let failing = Arc::new(
+        TestModel::new()
+            .with_utilization(|tokens| if tokens == 0 { 0.0 } else { 0.9 })
+            .with_failing_count(),
+    );
+    let mut agent = installed(&manager, failing, alternating(&["a", "b"])).await;
+
+    fire_before_model_call_unprojected(&mut agent).await;
+
+    assert_eq!(*utilization.lock().unwrap(), Some(0.0));
+}
+
+/// Running unmeasured ahead of the limit means not reducing at all, which is worth saying — but a
+/// counting API stays down for more than one turn and a server builds an agent per request, so
+/// saying it per turn, or per agent, floods the logs
+/// (<https://github.com/strands-agents/harness-sdk/pull/7174>). Each turn still records which
+/// agent hit it and why, one level down.
+#[tokio::test]
+async fn warns_once_a_process_that_a_failing_count_stops_reduction_ahead_of_the_limit() {
+    let _serial = serial().await;
+    forget_warning(COUNT_FAILURE_WARNING);
+    let (logs, _guard) = record_logs();
+    let manager = manager_with(Scripted::new(false));
+    let failing = Arc::new(TestModel::new().with_utilization(|_| 0.9).with_failing_count());
+    let mut first = agent_named("first-count-agent", failing.clone());
+    let mut second = agent_named("second-count-agent", failing);
+    manager.init_agent(&mut first).await.unwrap();
+    manager.init_agent(&mut second).await.unwrap();
+
+    fire_before_model_call_unprojected(&mut first).await;
+    fire_before_model_call_unprojected(&mut first).await;
+    fire_before_model_call_unprojected(&mut second).await;
+
+    let text = logs.text();
+    assert_eq!(text.matches(COUNT_FAILURE_WARNING).count(), 1, "{text}");
+    assert_eq!(
+        text.matches("| token count failed").count(),
+        3,
+        "a turn went unrecorded: {text}"
+    );
+    assert!(text.contains("agent_id=<second-count-agent>, error=<"), "{text}");
+}
+
+/// An overflow pass skips the utilization check, so a count it could not get changed nothing and
+/// warning about it would be noise.
+#[tokio::test]
+async fn does_not_warn_about_a_failing_count_on_overflow() {
+    let (logs, _guard) = record_logs();
+    let manager = manager_with(Scripted::new(true));
+    let failing = Arc::new(TestModel::new().with_utilization(|_| 0.0).with_failing_count());
+    let mut agent = installed(&manager, failing, alternating(&["a", "b"])).await;
+
+    assert!(fire_overflow(&mut agent).await);
+
+    let warnings = logs.text();
+    let warnings: Vec<&str> = warnings
+        .lines()
+        .filter(|line| line.contains("WARN") && line.contains("token count failed"))
+        .collect();
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+#[tokio::test]
+async fn still_reduces_on_overflow_when_the_count_fails() {
+    let manager = manager_with(Scripted::new(true));
+    let failing = Arc::new(TestModel::new().with_utilization(|_| 0.0).with_failing_count());
+    let mut agent = installed(&manager, failing, alternating(&["a", "b"])).await;
+
+    assert!(fire_overflow(&mut agent).await);
+}
+
+/// The marker a removal leaves states the tokens it stands for, so a count the provider cannot
+/// give must not fail the reduction the overflow depends on.
+#[tokio::test]
+async fn emergency_truncate_marks_removed_tokens_when_the_count_fails() {
+    let messages = alternating(&["system", "r1", "m2", "r2", "m3", "r3", "m4", "r4"]);
+    let manager = manager_with(Scripted::new(false));
+    let failing = Arc::new(TestModel::new().with_utilization(|_| 1.5).with_failing_count());
+    let mut agent = installed(&manager, failing, messages).await;
+
+    assert!(fire_overflow(&mut agent).await);
+
+    assert!(agent.messages().len() < 8, "nothing was removed");
+    let marked = agent
+        .messages()
+        .iter()
+        .flat_map(|message| &message.content)
+        .any(|block| matches!(block, ContentBlock::Text(text) if text.offloaded.is_some()));
+    assert!(marked, "the removal left no marker");
 }
 
 #[tokio::test]

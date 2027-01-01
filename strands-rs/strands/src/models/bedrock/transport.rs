@@ -152,6 +152,9 @@ pub(crate) trait BedrockTransport: Send + Sync + 'static {
 
     /// Counts the input tokens of a Converse input (`messages`, `system`, `toolConfig`).
     async fn count_tokens(&self, model_id: String, input: JsonObject) -> Result<Option<u64>, BedrockError>;
+
+    /// The region the client sends to.
+    async fn region(&self) -> String;
 }
 
 /// How the AWS client is built.
@@ -337,5 +340,10 @@ impl BedrockTransport for SdkTransport {
             .send();
         let output = send.await.map_err(BedrockError::from_sdk)?;
         Ok(u64::try_from(output.input_tokens).ok())
+    }
+
+    async fn region(&self) -> String {
+        let client = self.client().await;
+        client.config().region().map(ToString::to_string).unwrap_or_default()
     }
 }

@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { writeLegacyRedirectPages } from '../src/plugins/legacy-redirect-pages'
+import { LEGACY_MARKDOWN_ROUTES, writeLegacyRedirectPages } from '../src/plugins/legacy-redirect-pages'
 
 function writePage(outputDir: string, relativePath: string, body: string): void {
   const filePath = path.join(outputDir, relativePath)
@@ -98,5 +98,15 @@ describe('writeLegacyRedirectPages', () => {
     await writeLegacyRedirectPages(outputDir, { '/docs/images': target }, '/', ['/docs/images'])
 
     expect(fs.readFileSync(path.join(outputDir, 'docs/images/index.md'), 'utf-8')).toContain(`<${target}>`)
+  })
+})
+
+describe('LEGACY_MARKDOWN_ROUTES', () => {
+  it('keeps every published Decider page Markdown export except the section root', () => {
+    expect(LEGACY_MARKDOWN_ROUTES).toContain('/docs/labs/strands-decider/quickstart')
+    expect(LEGACY_MARKDOWN_ROUTES).toContain('/docs/labs/strands-decider/models/e2b-gemma4')
+    expect(LEGACY_MARKDOWN_ROUTES).toContain('/docs/labs/strands-decider/overview')
+    expect(LEGACY_MARKDOWN_ROUTES).not.toContain('/docs/labs/strands-decider')
+    expect(LEGACY_MARKDOWN_ROUTES).toHaveLength(26)
   })
 })

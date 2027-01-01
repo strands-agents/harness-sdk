@@ -20,6 +20,7 @@ import { LocalFileStorage } from '@strands-agents/sdk/storage'
 import { FileMemoryStore } from '@strands-agents/sdk/vended-memory-stores/file-memory-store'
 
 import { DEFAULT_MEMORY_DIR } from './defaults.js'
+import { refuseLinkedFolder } from './folders.js'
 import { resolveWebFetchModel } from './models.js'
 import type { WebFetchConfig } from './types/agent.js'
 
@@ -81,6 +82,7 @@ async function buildDefaultStore(
   webFetchModel: Model | ModelRouter | string | undefined,
   writable: boolean
 ): Promise<FileMemoryStore> {
+  await refuseLinkedFolder('memory', dir)
   const storage = new LocalFileStorage(dir).namespace('')
   return new FileMemoryStore({
     name: MEMORY_STORE_NAME,

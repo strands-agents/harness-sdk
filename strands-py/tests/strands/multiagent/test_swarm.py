@@ -1930,6 +1930,44 @@ async def test_swarm_handoff_then_interrupt_preserves_committed_handoff(mock_str
 
 
 @pytest.mark.asyncio
+async def test_swarm_fresh_run_clears_previous_shared_context(mock_strands_tracer, mock_use_span):
+    """A new call starts with an empty shared context; a previous run's handoff context does not leak.
+
+    The swarm-owned shared context outlives a single call, so a fresh run must clear it: otherwise
+    one request's handoff context shows up in the next request's prompts and grows with every call.
+    Only a resumed run carries context over (#7532).
+    """
+    first_agent = create_mock_agent("first")
+    second_agent = create_mock_agent("second")
+    swarm = Swarm([first_agent, second_agent])
+
+    original_stream = first_agent.stream_async
+    context_at_node_start: list[dict] = []
+
+    async def handoff_then_default(*args, **kwargs):
+        # Snapshot the shared context as the node starts, before this run writes anything.
+        context_at_node_start.append({key: dict(value) for key, value in swarm.shared_context.context.items()})
+        yield {"agent_start": True}
+        swarm._handle_handoff(swarm.nodes["second"], "message for second", {"finding": "value"})
+        async for event in original_stream(*args, **kwargs):
+            yield event
+
+    first_agent.stream_async = Mock(side_effect=handoff_then_default)
+
+    first = await swarm.invoke_async("first request")
+    assert first.status == Status.COMPLETED
+    assert swarm.shared_context.context.get("first") == {"finding": "value"}
+
+    second = await swarm.invoke_async("second request")
+    assert second.status == Status.COMPLETED
+
+    # Both runs started their first node with an empty shared context; the second run only ever
+    # saw its own handoff.
+    assert context_at_node_start == [{}, {}]
+    assert swarm.shared_context.context == {"first": {"finding": "value"}}
+
+
+@pytest.mark.asyncio
 async def test_swarm_resume_after_failed_handoff_does_not_mask_failure(mock_strands_tracer, mock_use_span):
     """A node that requests a handoff and then fails serializes an empty frontier, so resume resets.
 

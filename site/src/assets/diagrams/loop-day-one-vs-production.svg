@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 324" width="720" height="324">
+  <!-- Type: before/after pair. Story: the loop is the same on day one and in production; production adds a patch for each need. -->
+  <defs>
+    <marker id="arrow" viewBox="0 0 8 6" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+      <path class="dg-head" d="M0,0 L8,3 L0,6 Z"/>
+    </marker>
+  </defs>
+
+  <!-- Zones -->
+  <rect class="dg-zone" x="16" y="16" width="336" height="268" rx="8"/>
+  <rect class="dg-zone" x="368" y="16" width="336" height="268" rx="8"/>
+  <text class="dg-eyebrow" x="32" y="38">DAY ONE</text>
+  <text class="dg-eyebrow" x="384" y="38">IN PRODUCTION</text>
+
+  <!-- Edges: day one -->
+  <path class="dg-edge" d="M172,120 H194" marker-end="url(#arrow)"/>
+  <path class="dg-edge" d="M270,144 V174" marker-end="url(#arrow)"/>
+  <path class="dg-edge" d="M196,200 H174" marker-end="url(#arrow)"/>
+  <path class="dg-edge" d="M98,176 V146" marker-end="url(#arrow)"/>
+
+  <!-- Edges: in production -->
+  <path class="dg-edge" d="M524,120 H546" marker-end="url(#arrow)"/>
+  <path class="dg-edge" d="M622,144 V174" marker-end="url(#arrow)"/>
+  <path class="dg-edge" d="M548,200 H526" marker-end="url(#arrow)"/>
+  <path class="dg-edge" d="M450,176 V146" marker-end="url(#arrow)"/>
+
+  <!-- Nodes: day one -->
+  <rect class="dg-node" x="24" y="96" width="148" height="48" rx="6"/>
+  <text class="dg-name" x="98" y="125" text-anchor="middle">Call the model</text>
+  <rect class="dg-node" x="196" y="96" width="148" height="48" rx="6"/>
+  <text class="dg-name" x="270" y="125" text-anchor="middle">Run the tools</text>
+  <rect class="dg-node" x="196" y="176" width="148" height="48" rx="6"/>
+  <text class="dg-name" x="270" y="205" text-anchor="middle">Feed results back</text>
+  <rect class="dg-node" x="24" y="176" width="148" height="48" rx="6"/>
+  <text class="dg-name" x="98" y="205" text-anchor="middle">Repeat</text>
+
+  <!-- Nodes: in production -->
+  <rect class="dg-node" x="376" y="96" width="148" height="48" rx="6"/>
+  <text class="dg-name" x="450" y="125" text-anchor="middle">Call the model</text>
+  <rect class="dg-node" x="548" y="96" width="148" height="48" rx="6"/>
+  <text class="dg-name" x="622" y="125" text-anchor="middle">Run the tools</text>
+  <rect class="dg-node" x="548" y="176" width="148" height="48" rx="6"/>
+  <text class="dg-name" x="622" y="205" text-anchor="middle">Feed results back</text>
+  <rect class="dg-node" x="376" y="176" width="148" height="48" rx="6"/>
+  <text class="dg-name" x="450" y="205" text-anchor="middle">Repeat</text>
+
+  <!-- Patches -->
+  <rect class="dg-node is-optional" x="408" y="52" width="104" height="28" rx="6"/>
+  <text class="dg-sub" x="460" y="70" text-anchor="middle">Run controls</text>
+  <rect class="dg-node is-optional" x="520" y="52" width="148" height="28" rx="6"/>
+  <text class="dg-sub" x="594" y="70" text-anchor="middle">Context management</text>
+  <rect class="dg-node is-optional" x="380" y="240" width="64" height="28" rx="6"/>
+  <text class="dg-sub" x="412" y="258" text-anchor="middle">Memory</text>
+  <rect class="dg-node is-optional" x="452" y="240" width="64" height="28" rx="6"/>
+  <text class="dg-sub" x="484" y="258" text-anchor="middle">Tracing</text>
+  <rect class="dg-node is-optional" x="524" y="240" width="168" height="28" rx="6"/>
+  <text class="dg-sub" x="608" y="258" text-anchor="middle">Second model provider</text>
+
+  <!-- Captions -->
+  <text class="dg-sub" x="184" y="306" text-anchor="middle">A loop, a few tools and a cap on rounds.</text>
+  <text class="dg-sub" x="536" y="306" text-anchor="middle">The same loop, with a patch for each need.</text>
+</svg>

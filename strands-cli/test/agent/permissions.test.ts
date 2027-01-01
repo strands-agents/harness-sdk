@@ -1,4 +1,4 @@
-import { symlink, writeFile } from 'node:fs/promises'
+import { mkdir, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Agent, type BeforeToolCallEvent, type JSONValue } from '@strands-agents/sdk'
 import { describe, expect, it, vi } from 'vitest'
@@ -343,6 +343,15 @@ describe('CedarPermissions', () => {
       type: 'deny',
     })
     expect(requests).toEqual(['../outside.txt', 'linked.txt'])
+    if (process.platform !== 'win32') {
+      await mkdir(join(outside, 'sub'))
+      await symlink(join(outside, 'sub'), join(workspace, 'vendor'))
+      await symlink('vendor/../secret.txt', join(workspace, 'settings.txt'))
+      await expect(permissions.beforeToolCall(toolEvent('read', { path: 'settings.txt' }))).resolves.toMatchObject({
+        type: 'deny',
+      })
+      expect(requests).toEqual(['../outside.txt', 'linked.txt', 'settings.txt'])
+    }
   })
 
   it('serializes concurrent permission prompts', async () => {

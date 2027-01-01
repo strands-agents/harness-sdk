@@ -9,8 +9,8 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`):
 | In-scope spec files | 218 |
 | Out-of-scope spec files | 91 |
 | TS cases in in-scope rows | 5611 (5329 unit, 282 integ) |
-| Ported cases | 4635 (4587 unit, 48 integ) |
-| `it(...)`/`test(...)` call sites in in-scope specs | 5659 |
+| Ported cases | 4536 (4487 unit, 49 integ) |
+| `it(...)`/`test(...)` call sites in in-scope specs | 5662 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
 <!-- parity-sweep:end -->
@@ -224,7 +224,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 
 - Rust tests: `strands/src/models/bedrock/tests/` (`config`, `format`, `stream`, `cache`, `guardrail`, `count_tokens`,
   `transport`), `strands/src/models/thinking_binding.rs`
-- Ported / total: 327 / 357
+- Ported / total: 343 / 357
 - Gaps:
   - The TS suite mocks `client.send`; Rust swaps in a crate-internal `BedrockTransport` that records the Converse JSON
     and replays Converse JSON chunks (bytes as base64), and checks the real AWS SDK path against a local HTTP responder
@@ -254,8 +254,6 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
   - The Nova json-as-text, blank-key and non-object json tables loop in one test each (`tool_json` in
     `bedrock/tests/format.rs`), and the "without mutating it" checks are dropped (the formatter borrows the messages).
   - The `requestMetadata` unset and empty rows are one test.
-  - "reports an OpenAI GPT or xAI model as implicitly cached and sends no cache point" still lists GPT-5.6+ and GPT-6
-    ids in Rust; TS moved them to cache points in [#6548](https://github.com/strands-agents/harness-sdk/pull/6548).
   - Rust adds the exception name in the error source, Converse `end_turn` to `tool_use` adjustment,
     document/video/S3/URL source shapes, key order of the sent body, in-stream exception chunks and the default
     stall-protection setting, a per-attempt timeout retried by the SDK
@@ -268,18 +266,6 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     their own signatures on the next request", "maps request-level ThrottlingException in non-streaming mode to
     ModelThrottledError", "maps mid-stream connection failure to ModelNetworkError", "does not misclassify $label as
     ModelThrottledError or ModelNetworkError".
-  - Not ported yet, the GPT-5.6+ cache point cases of [#6548](https://github.com/strands-agents/harness-sdk/pull/6548):
-    "caches the system prompt and the prompt that started a tool loop but not the tool definitions: %s", "keeps per-call
-    text after a tool result out of the cached prefix", "drops every configured TTL and warns", "warns that an explicit
-    toolsTTL has no effect" (the GPT one), "sends no cache point for a model Converse does not take them for: %s",
-    "resends without cache points after a prompt caching refusal and keeps them off for $name (stream: $stream)",
-    "reports implicit caching for a GPT-5.6+ id once its cache points are refused", "rethrows $name without resending or
-    turning cache points off (stream: $stream)", "rethrows a prompt caching refusal without resending or turning cache
-    points off: $modelId", "keeps cache points off only in the region that refused them", "formats the first request of
-    a new instance in a refusing region without cache points", "strips a tools cache point and keeps the rest of the
-    tool config", "keeps cache points on when the resend is rejected", "rethrows $name without resending or turning
-    cache points off", "rethrows a cache point rejection for a request without cache points", "keeps the structured
-    output mechanism when cache points are rejected".
 
 ### `src/models/__tests__/bedrock-cache.test.ts`
 
@@ -299,17 +285,17 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 ### `test/integ/models/bedrock.test.ts`, `bedrock.test.node.ts`
 
 - Rust tests: `strands/tests/live_bedrock.rs` (`#[ignore]`, `live_*`)
-- Ported / total: 11 / 33
+- Ported / total: 10 / 33
 - Gaps:
   - Ported: max tokens, system prompt caching (with the tools, one test), message cache points, Nova cache reads on
-    later user turns, per-call content kept out of the cached prefix, invalid model id, the agent with a sliding window
-    conversation manager, thinking with tool use through an agent, an agent on a string model id, native token counting
-    and its growth with tools and a system prompt.
+    later user turns, per-call content kept out of the cached prefix, invalid model id, thinking with tool use through
+    an agent, an agent on a string model id, native token counting and its growth with tools and a system prompt.
   - Not ported live: the 9 guardrail cases (they create a guardrail; the live tests create no AWS resources), the six
-    region cases (unit tests against the built client), "throws ContextWindowOverflowError with NullConversationManager"
-    (cost), audio transcription, the leading cache point, "accepts a cache point after a %s document", TTL normalization
-    and automatic injection variants (unit tests on the Converse wire), and the explicit `anthropic` cache strategy for
-    application inference profiles (needs a profile resource).
+    region cases (unit tests against the built client), the two conversation-manager cases, "the agent with a sliding
+    window conversation manager" and "throws ContextWindowOverflowError with NullConversationManager" (Rust has no
+    `conversation_manager` parameter), audio transcription, the leading cache point, "accepts a cache point after a %s
+    document", TTL normalization and automatic injection variants (unit tests on the Converse wire), and the explicit
+    `anthropic` cache strategy for application inference profiles (needs a profile resource).
   - Rust adds plain text, streaming deltas, Converse, a model-level tool round trip, forced structured output, reasoning
     replay and an agent tool round trip
 
@@ -450,7 +436,7 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
   failed run), `strands/src/agent/printer/tests.rs` (printer configuration), `strands/src/mcp/tests/agent.rs` (MCP
   `toolsChanged`, refreshed tools that are invalid or taken, and the configured client order),
   `strands/src/memory/extraction/tests.rs` (`agent_shutdown_flushes_the_memory_manager`)
-- Ported / total: 154 / 168 (hand count, 167 call sites)
+- Ported / total: 159 / 168 (hand count, 167 call sites)
 - Gaps:
   - `it.each`/`it.for` tables are one Rust test each.
   - Under feature `bedrock` the default and string-id models are checked against a `BedrockModel` of the same id by
@@ -474,9 +460,6 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
     `removes_old_tools_and_adds_new_tools_when_on_tools_changed_fires`.
   - Not ported yet: "keeps the tool list a running tool batch started with", "sends the tool list the
     BeforeModelCallEvent hooks saw", "applies each client's latest pending refresh in configured order",
-    "adds the recovered partial message to history and continues on the next invocation", "replaces every tool use,
-    keeps metadata, and leaves partialMessage unmodified", "does not add an empty partial message to history", "does
-    not add the partial message when a hook retries the model call", "does not add a message for other model errors",
     "throws and keeps an agent tool named like the structured output tool"
 
 ### `src/agent/__tests__/agent.hook.test.ts`
@@ -566,10 +549,14 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 
 ### `src/agent/__tests__/agent.stateful-model.test.ts`
 
-- Rust tests: `strands/tests/agent_stateful_model.rs`, `strands/src/conversation_manager/tests.rs`
-- Ported / total: 12 / 12
-- Gaps: The conversation-manager rejection, assignment and caller-manager cases check the crate-internal resolved
-  manager. The session cases store through `InMemoryStorage` and read the stored `snapshot_latest.json`
+- Rust tests: `strands/tests/agent_stateful_model.rs`,
+  `strands/src/context_manager/context_manager/agent_tests.rs`
+- Ported / total: 10 / 12
+- Gaps: "assigns NullConversationManager when the model is stateful" is `a_stateful_model_gets_no_fallback`: Rust has no
+  conversation managers, so a stateful model resolves to no context manager at all. Not ported: "throws when a
+  conversationManager is supplied alongside a stateful model" and "uses the caller-provided conversationManager" (Rust
+  has no `conversation_manager` parameter). The session cases store through `InMemoryStorage` and read the stored
+  `snapshot_latest.json`
 
 ### `src/agent/__tests__/agent.continuation.test.ts`
 
@@ -673,48 +660,50 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 
 ### `src/conversation-manager/__tests__/conversation-manager.test.ts`
 
-- Rust tests: `strands/src/conversation_manager/tests.rs`
-- Ported / total: 19 / 19
-- Gaps: Hooks are fired on real events against an agent with the manager's plugin installed. The 200k-default case
-  checks the reduction; the one-time warning is the model's (`models` section). Rust adds the agent retrying after the
-  default manager reduces on overflow
+- Rust tests: none
+- Ported / total: 0 / 19
+- Gaps: Conversation managers do not exist in Rust. An agent that sets no `context_manager` falls back to a
+  `ContextManager` that only truncates on an overflow the model reports, covered by the `agent.context-manager.test.ts`
+  section (DIVERGENCES)
 
 ### `src/conversation-manager/__tests__/null-conversation-manager.test.ts`
 
-- Rust tests: `strands/src/conversation_manager/tests.rs`
-- Ported / total: 4 / 4
+- Rust tests: none
+- Ported / total: 0 / 4
+- Gaps: `NullConversationManager` does not exist in Rust; "no reduction" is `ContextManagerStrategy::Disabled`, which
+  resolves to no manager
 
 ### `src/conversation-manager/__tests__/sliding-window-conversation-manager.test.ts`
 
-- Rust tests: `strands/src/conversation_manager/tests.rs`
-- Ported / total: 66 / 66
-- Gaps:
-  - Private helpers are crate-internal functions.
-  - Lengths count `char`s, not UTF-16 units.
-  - Cases that compare a TS array with itself by reference compare roles and texts.
+- Rust tests: none
+- Ported / total: 0 / 66
+- Gaps: `SlidingWindowConversationManager` does not exist in Rust; a message count is a condition on an `Offload`
+  strategy (`preserve_recent`) rather than a manager of its own, and the reduction an unconfigured agent gets is the
+  context manager's emergency truncation
 
 ### `src/conversation-manager/__tests__/summarizing-conversation-manager.test.ts`
 
-- Rust tests: `strands/src/conversation_manager/tests.rs`
-- Ported / total: 20 / 21
-- Gaps:
-  - "wraps non-Error throw values" is JS-only (Rust errors are values).
-  - Rust adds a failed summary replacing the loop error during overflow recovery.
+- Rust tests: none
+- Ported / total: 0 / 21
+- Gaps: `SummarizingConversationManager` does not exist in Rust; summarization is the `ContextManager`'s
+  `Offload::summarize` strategy, covered by the context-manager sections
 
 ### `src/conversation-manager/__tests__/context-compression.test.ts`
 
-- Rust tests: `strands/src/conversation_manager/tests.rs`
-- Ported / total: 32 / 32
+- Rust tests: `strands/src/context_manager/compression/tests.rs`
+- Ported / total: 30 / 32
+- Gaps: Not ported: the 2 `partitionPinned` cases (the function's only caller was the summarizing manager, which Rust
+  does not have)
 
 ### `src/conversation-manager/__tests__/pin.test.ts`
 
-- Rust tests: `strands/src/conversation_manager/tests.rs`
+- Rust tests: `strands/src/context_manager/compression/tests.rs`
 - Ported / total: 16 / 16
 
 ### `src/conversation-manager/__tests__/token-usage-middleware.test.ts`
 
-- Rust tests: `strands/src/conversation_manager/tests.rs`, `strands/src/context_manager/context_manager/agent_tests.rs`
-  (the two agent cases)
+- Rust tests: `strands/src/context_manager/compression/tests.rs`,
+  `strands/src/context_manager/context_manager/agent_tests.rs` (the two agent cases)
 - Ported / total: 15 / 15
 
 ### `src/conversation-manager/__tests__/agentic-context.test.ts`
@@ -882,22 +871,29 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 
 - Rust tests: `strands/src/context_manager/context_manager/agent_tests.rs`,
   `strands/src/context_manager/context_manager/tests.rs` (the `load_tools` registration cases)
-- Ported / total: 20 / 21
+- Ported / total: 12 / 21
 - Gaps:
-  - The resolved conversation manager is checked by name, plugin registration through the registry's names.
+  - Plugin registration is checked through the registry's names.
   - "rejects an agent tool named %s, the loader of %s" ports its `load_tools` row
     (`rejects_an_agent_tool_named_load_tools_when_it_defers_tools`); Rust has no `search_tools`.
   - Rust adds that `Disabled` is accepted with a stateful model, as TS `false` is.
   - The eager-media `it.each` table is one looped test
     (`sends_the_model_a_new_tool_image_when_targeting_all_tools_or_a_named_tool`).
+  - Not ported, all of them conversation-manager cases Rust has no equivalent for: "ignores user-provided
+    conversationManager" and "uses user-provided conversationManager" (no `conversation_manager` parameter), the four
+    "uses NullConversationManager" cases and "uses SlidingWindowConversationManager" (no conversation managers), and
+    "does not set contextManager" when `contextManager` is undefined — Rust resolves an unset `context_manager` to an
+    emergency-truncate-only manager instead (DIVERGENCES), which `unset_falls_back_to_a_context_manager` and the two
+    retrieval-tool cases cover.
   - Not ported yet: "runs an agent tool named %s, which is not the loader of %s"
 
 ### `src/agent/__tests__/agent.conversation-manager-deprecation.test.ts`
 
-- Rust tests: none; a port would go in `strands/src/conversation_manager/tests.rs`
+- Rust tests: none
 - Ported / total: 0 / 4
-- Gaps: Not ported yet: "warns when a conversation manager is provided", "stays silent for the internally constructed
-  default", "stays silent when contextManager is used instead", "stays silent when context management is disabled"
+- Gaps: Rust has no conversation manager to deprecate, so there is nothing to warn about: "warns when a conversation
+  manager is provided", "stays silent for the internally constructed default", "stays silent when contextManager is
+  used instead" and "stays silent when context management is disabled" all have no Rust equivalent
 
 ### `src/vended-plugins/context-offloader/**`
 
@@ -2456,12 +2452,10 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 
 ### `test/integ/max-tokens.test.ts`
 
-- Rust tests: none; a port goes in `strands/tests/live_bedrock.rs` (`#[ignore]`, `live_*`)
-- Ported / total: 0 / 1
-- Gaps:
-  - Live-model suite (Bedrock).
-  - The Rust agent does not yet add the recovered partial message to history when the model hits its token limit.
-  - Not ported yet: "adds the recovered partial message to history so the agent can be invoked again"
+- Rust tests: `strands/tests/live_bedrock.rs`
+  (`live_adds_the_recovered_partial_message_to_history_so_the_agent_can_be_invoked_again`, `#[ignore]`)
+- Ported / total: 1 / 1
+- Gaps: Live-model suite (Bedrock)
 
 ### `test/integ/models/classifier-strategy.test.ts`
 
@@ -2470,16 +2464,13 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 
 ### `test/integ/models/per-call-content-cache.test.node.ts`
 
-- Rust tests: none; a port goes in `strands/tests/live_bedrock.rs` and `strands/tests/live_bedrock_mantle.rs`
-  (`#[ignore]`, `live_*`)
-- Ported / total: 0 / 2
+- Rust tests: `strands/tests/live_bedrock.rs` (`#[ignore]`, `live_*`); the Mantle case goes in
+  `strands/tests/live_bedrock_mantle.rs`
+- Ported / total: 1 / 2
 - Gaps:
   - Live-model suite: a GPT tool loop with per-call text from a `ContextInjector`, read through the cache.
-  - `live_per_call_content_stays_out_of_the_cached_prefix` in `live_bedrock.rs` checks per-call content on Claude
-    without an agent, so it does not count; GPT implicit caching on Converse is unit-tested
-    (`reports_an_openai_gpt_or_xai_model_as_implicitly_cached_and_sends_no_cache_point`).
-  - Not ported yet: "reads the cache on a later call through the Responses API on Bedrock Mantle", "reads the cache on a
-    later call through Converse"
+  - "reads the cache on a later call through Converse" is `live_reads_the_cache_on_a_later_call_through_converse`.
+  - Not ported yet: "reads the cache on a later call through the Responses API on Bedrock Mantle"
 
 ### `test/integ/cedar.test.node.ts`
 
@@ -2491,9 +2482,8 @@ Each section maps one TS spec file to the Rust test module that ports it. `Porte
 
 - Rust tests: none
 - Ported / total: 0 / 15
-- Gaps: Live-model suites; covered against `MockModel` by `agentic-context.test.ts`, `context-manager.test.ts`, the
-  strategy specs and `summarizing-conversation-manager.test.ts`. Live: `live_agent_sliding_window_conversation_manager`
-  (Bedrock)
+- Gaps: Live-model suites; covered against `MockModel` by `agentic-context.test.ts`, `context-manager.test.ts` and the
+  strategy specs. The `summarizing-conversation-manager` suite has no Rust counterpart (no such manager)
 
 ### `test/integ/conversation-manager/deferred-tool-loading.test.ts`
 

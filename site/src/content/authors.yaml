@@ -1,3 +1,8 @@
+- id: joshua-samuel
+  name: Joshua Samuel
+  role: "Software Engineer, AWS"
+  bio: Joshua Samuel is a Software Engineer at AWS.
+
 - id: namrataghadi-galileo
   name: Namrata Ghadi
   role: "Engineer, Galileo"
@@ -351,3 +356,13 @@
   name: Xiangyi Chen
   role: "Senior Applied Scientist, AWS"
   bio: Xiangyi Chen is a Senior Applied Scientist at AWS.
+
+- id: david-patlut
+  name: David Patlut
+  role: "Developer Experience Engineer, AWS"
+  bio: David Patlut is a Developer Experience Engineer at AWS.
+
+- id: jonathan-segev
+  name: Jonathan Segev
+  role: "Software Development Manager, AWS"
+  bio: Jonathan Segev is a Software Development Manager at AWS leading the team behind Strands.
