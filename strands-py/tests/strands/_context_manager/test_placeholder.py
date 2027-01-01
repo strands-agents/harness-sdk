@@ -42,10 +42,10 @@ class TestOffloadPlaceholder:
         )
 
         text = block["text"]
-        assert "retrieve_context" in text
-        assert "pattern" in text
-        assert "line_range" in text
-        assert text.endswith(" [ref: tu-1]")
+        assert text == (
+            "[Truncated: 1 block, 2,000 lines, ~9,503 tokens]\n\nhead\n\n"
+            "Use retrieve_context for more detail [ref: tu-1]"
+        )
         assert block["offloaded"] == {"method": "truncate", "ref": "tu-1", "tokens": 9503}
 
 

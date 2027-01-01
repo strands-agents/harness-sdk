@@ -128,11 +128,8 @@ def _line_count(lines: int | None) -> str:
 
 
 def _retrieval_guidance(tool_name: str) -> str:
-    """One-line hint naming ``tool_name`` and its lookup modes before the trailing archive reference."""
-    return (
-        f"If you need more detail, use {tool_name} with this reference and: "
-        "pattern (regex/keyword), line_range ({ start, end }), or omit both for full content."
-    )
+    """Short hint naming ``tool_name`` before the trailing archive reference."""
+    return f"Use {tool_name} for more detail"
 
 
 def _with_body(header: str, body: str | None) -> str:

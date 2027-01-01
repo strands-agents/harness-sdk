@@ -622,9 +622,7 @@ class TestPlaceholderRetrievalGuidance:
         assert f"1 block, {expected_lines}," in placeholder
         assert placeholder.endswith(" [ref: tu-big]")
         if retrieval_tool_enabled:
-            assert RETRIEVAL_TOOL_NAME in placeholder
-            assert "pattern" in placeholder
-            assert "line_range" in placeholder
+            assert placeholder.endswith(f"\n\nUse {RETRIEVAL_TOOL_NAME} for more detail [ref: tu-big]")
         else:
             assert RETRIEVAL_TOOL_NAME not in placeholder
 
@@ -644,7 +642,4 @@ class TestPlaceholderRetrievalGuidance:
 
         marker = _marker_of(messages)
         reference = marker["offloaded"]["ref"]
-        assert RETRIEVAL_TOOL_NAME in marker["text"]
-        assert "pattern" in marker["text"]
-        assert "line_range" in marker["text"]
-        assert marker["text"].endswith(f" [ref: {reference}]")
+        assert marker["text"].endswith(f"\n\nUse {RETRIEVAL_TOOL_NAME} for more detail [ref: {reference}]")
