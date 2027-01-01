@@ -586,6 +586,24 @@ def _structured_output_response(tool_input, tool_use_id):
     }
 
 
+SCHEMA_FAILED_RESPONSE = {"role": "assistant", "content": [{"text": '{"name": "Ali'}]}
+
+
+class _SchemaEnforcementModel(MockedModelProvider):
+    """Mocked provider whose first ``fail_count`` responses stop with schema_enforcement_failed."""
+
+    def __init__(self, agent_responses, fail_count=1):
+        super().__init__(agent_responses)
+        self.fail_count = fail_count
+
+    def map_agent_message_to_events(self, agent_message, usage=None, metrics=None):
+        for event in super().map_agent_message_to_events(agent_message, usage=usage, metrics=metrics):
+            if "messageStop" in event and self.index < self.fail_count:
+                yield {"messageStop": {"stopReason": "schema_enforcement_failed"}}
+            else:
+                yield event
+
+
 class TestAgentStructuredOutputAttemptLimit:
     """Tests for the structured_output_attempts limit."""
 
@@ -912,3 +930,45 @@ class TestAgentStructuredOutputAttemptLimit:
 
         assert result.structured_output == UserModel(**VALID_USER)
         assert model.index == 2
+
+    @pytest.mark.asyncio
+    async def test_invoke_async_counts_schema_enforcement_failure_toward_attempt_limit(self):
+        # Guards #7440: a schema_enforcement_failed stop is a failed attempt, and its partial
+        # output stays out of the conversation history.
+        model = _SchemaEnforcementModel(
+            [SCHEMA_FAILED_RESPONSE, SCHEMA_FAILED_RESPONSE, _structured_output_response(VALID_USER, "valid")],
+            fail_count=2,
+        )
+        agent = Agent(model=model, callback_handler=None)
+
+        result = await agent.invoke_async(
+            "Extract the data", structured_output_model=UserModel, limits={"structured_output_attempts": 2}
+        )
+
+        assert result.stop_reason == "limit_structured_output_attempts"
+        assert result.structured_output is None
+        assert model.index == 2
+        assert SCHEMA_FAILED_RESPONSE["content"] not in [message["content"] for message in agent.messages]
+
+    @pytest.mark.asyncio
+    async def test_invoke_async_raises_after_schema_enforcement_failure_on_forced_retry(self):
+        model = _SchemaEnforcementModel([SCHEMA_FAILED_RESPONSE, SCHEMA_FAILED_RESPONSE], fail_count=2)
+        agent = Agent(model=model, callback_handler=None)
+
+        with pytest.raises(StructuredOutputException, match="schema_enforcement_failed"):
+            await agent.invoke_async("Extract the data", structured_output_model=UserModel)
+
+        assert model.index == 2
+
+    @pytest.mark.asyncio
+    async def test_invoke_async_recovers_after_schema_enforcement_failure(self):
+        model = _SchemaEnforcementModel(
+            [SCHEMA_FAILED_RESPONSE, _structured_output_response(VALID_USER, "valid")], fail_count=1
+        )
+        agent = Agent(model=model, callback_handler=None)
+
+        result = await agent.invoke_async("Extract the data", structured_output_model=UserModel)
+
+        assert result.structured_output == UserModel(**VALID_USER)
+        assert model.index == 2
+        assert SCHEMA_FAILED_RESPONSE["content"] not in [message["content"] for message in agent.messages]

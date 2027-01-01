@@ -61,6 +61,7 @@ StopReason = Literal[
     "max_tokens",
     "model_context_window_exceeded",
     "refusal",
+    "schema_enforcement_failed",
     "stop_sequence",
     "tool_use",
 ]
@@ -80,6 +81,7 @@ StopReason = Literal[
 - "max_tokens": The model provider's per-call output cap was reached
 - "model_context_window_exceeded": The response filled the model's context window
 - "refusal": A streaming classifier intervened to handle a potential policy violation
+- "schema_enforcement_failed": The provider could not produce output matching the requested schema
 - "stop_sequence": Stop sequence encountered
 - "tool_use": Model requested to use a tool
 """

@@ -4961,3 +4961,37 @@ def test_agent_keeps_content_filtered_partial_output_out_of_history_and_next_req
         "same_tracking_id": True,
         "sent_partial": False,
     }
+
+
+def test_agent_keeps_schema_enforcement_failed_partial_output_out_of_history_and_next_request():
+    # Guards #7440: output the provider discarded for failing schema enforcement is not replayed.
+    partial = {"role": "assistant", "content": [{"text": '{"name": "Jo'}]}
+    model = _FilteredThenOkModel(
+        [partial, {"role": "assistant", "content": [{"text": "ok"}]}], "schema_enforcement_failed"
+    )
+    stream_spy = unittest.mock.Mock(wraps=model.stream)
+    model.stream = stream_spy
+    agent = Agent(model=model, callback_handler=None)
+
+    first = agent("first")
+    agent("second")
+
+    sent_messages = stream_spy.call_args_list[1].args[0]
+    assert {
+        "stop_reason": first.stop_reason,
+        "stored": agent.messages[1]["content"],
+        "same_tracking_id": agent.messages[1]["tracking_id"] == first.message["tracking_id"],
+        "sent_partial": any(
+            block.get("text") == '{"name": "Jo' for message in sent_messages for block in message["content"]
+        ),
+    } == {
+        "stop_reason": "schema_enforcement_failed",
+        "stored": [
+            {
+                "text": "[This response failed schema enforcement (stop reason: schema_enforcement_failed). "
+                "Its partial output was removed from the conversation.]"
+            }
+        ],
+        "same_tracking_id": True,
+        "sent_partial": False,
+    }
