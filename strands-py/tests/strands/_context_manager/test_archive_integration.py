@@ -359,6 +359,23 @@ class TestServerSideSummaryWithArchive:
         assert (await _retrieve(archive, reference))["content"] == flatten_messages_to_content(covered)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("inputs", [{"pattern": "compacted"}, {"line_range": {"start": 2, "end": 2}}])
+    async def test_search_finds_the_previous_summary_after_a_second_compaction(self, archive, inputs):
+        messages = _server_side_history()
+        context = make_context(messages, archive=archive, utilization=0.9, model=_server_side_model())
+        strategy = self._strategy()
+        assert await strategy.apply(context)
+        messages.extend([_text_message("assistant", "reply", "m5"), _text_message("user", "follow up", "m6")])
+        assert await strategy.apply(context)
+        reference = _reference_of(messages)
+
+        assert {"text": "compacted"} in (await _retrieve(archive, reference))["content"]
+        result = await _retrieve(archive, reference, **inputs)
+
+        assert result["status"] == "success"
+        assert "2| compacted" in result["content"][0]["text"]
+
+    @pytest.mark.asyncio
     async def test_stands_on_its_own_when_the_archive_write_fails(self, archive):
         archive.store_removed = unittest.mock.AsyncMock(side_effect=RuntimeError("storage unavailable"))
         messages = _server_side_history()
