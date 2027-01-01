@@ -5,12 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { fileMarker } from '../../src/terminal/composer.js'
 import { ChatController } from '../../src/ui/chat/controller.js'
-import type {
-  DevChatCommand,
-  DevChatCommandContext,
-  DevChatPanelView,
-  NewChatPanel,
-} from '../../src/ui/chat/controller.js'
+import type { DevChatCommand, DevChatCommandContext, DevChatPanelView } from '../../src/ui/chat/controller.js'
 import { ConversationManager } from '../../src/ui/chat/conversations.js'
 import {
   type ChatAttachment,
@@ -3668,7 +3663,7 @@ describe('ChatController', () => {
   })
 
   describe('/qq', () => {
-    function asking() {
+    function asking(extra: Partial<ChatBackend> = {}) {
       const target = backend(async function* () {
         yield { type: 'toolStart', toolUseId: '1', name: 'shell', input: { command: 'npm test' } }
         await finished
@@ -3682,7 +3677,7 @@ describe('ChatController', () => {
           calls.push({ prompt, signal, say, end: resolve })
           signal.addEventListener('abort', () => reject(new Error('stopped')))
         })
-      const controller = new ChatController(target)
+      const controller = new ChatController(Object.assign(target, extra))
       return { controller, calls, finish: () => finish() }
     }
 
@@ -3737,13 +3732,27 @@ describe('ChatController', () => {
     })
 
     it('goes on behind a permission request', async () => {
-      const { controller, calls } = asking()
+      let askPermission: ((request: ChatPermissionRequest | undefined) => void) | undefined
+      const { controller, calls } = asking({
+        watchPermissions(listener) {
+          askPermission = listener
+          return () => {}
+        },
+      })
       await controller.submit('/qq first?')
-      const panels = controller as unknown as { _pushPanel(panel: NewChatPanel): void; _panelStack: unknown[] }
-      const request = { id: '1', toolName: 'shell', input: {}, options: [], action: 'ls' }
-      panels._pushPanel({ kind: 'permission', title: 'Permission', rows: [], request })
+      askPermission!({ id: '1', toolName: 'shell', input: {}, options: [], action: 'ls' })
+      expect(controller.getSnapshot().panel?.kind).toBe('permission')
+
       calls[0]!.end('All of it.')
-      await vi.waitFor(() => expect(panels._panelStack).toMatchObject([{ kind: 'question', body: 'All of it.' }]))
+      await new Promise(setImmediate)
+      expect(controller.getSnapshot().panel?.kind).toBe('permission')
+      askPermission!(undefined)
+
+      expect(controller.getSnapshot().panel).toMatchObject({
+        kind: 'question',
+        answer: 'complete',
+        body: 'All of it.',
+      })
       expect(calls[0]!.signal.aborted).toBe(false)
     })
 
@@ -4270,8 +4279,9 @@ describe('dev chat commands', () => {
     const controller = new ChatController(idleBackend(), { devCommands: [devCommand()] })
     await controller.submit('/optimize')
     const panel = controller.getSnapshot().panel
+    if (panel?.kind !== 'dev') throw new Error('The dev panel did not open.')
 
-    if (panel?.kind === 'dev') panel.close()
+    panel.close()
 
     expect(controller.getSnapshot().panel).toBeUndefined()
   })
@@ -4280,9 +4290,10 @@ describe('dev chat commands', () => {
     const controller = new ChatController(idleBackend(), { devCommands: [devCommand()] })
     await controller.submit('/optimize')
     const panel = controller.getSnapshot().panel
+    if (panel?.kind !== 'dev') throw new Error('The dev panel did not open.')
     await controller.submit('/help')
 
-    if (panel?.kind === 'dev') panel.close()
+    panel.close()
 
     expect(controller.getSnapshot().panel?.kind).toBe('help')
   })
@@ -4404,13 +4415,16 @@ describe('dev chat commands', () => {
     const detach = controller.attachFileOpener(opener)
 
     await context!.openFile!('/w/a.json')
-    const removeNewer = controller.attachFileOpener(vi.fn())
-    removeNewer()
-    // An older opener's removal leaves a newer state alone.
+    const newer = vi.fn(async (_path: string): Promise<void> => {})
+    const removeNewer = controller.attachFileOpener(newer)
+    // An older opener's removal leaves a newer one in place.
     detach()
+    await context!.openFile!('/w/b.json')
+    removeNewer()
 
-    expect(opener).toHaveBeenCalledWith('/w/a.json')
-    await expect(context!.openFile!('/w/b.json')).rejects.toThrow('This terminal cannot open an editor.')
+    expect(opener.mock.calls).toEqual([['/w/a.json']])
+    expect(newer.mock.calls).toEqual([['/w/b.json']])
+    await expect(context!.openFile!('/w/c.json')).rejects.toThrow('This terminal cannot open an editor.')
   })
 
   it('shouldKeepOnePanelWaitingUnderAPermissionPromptWhenTheToolAsksTwice', async () => {

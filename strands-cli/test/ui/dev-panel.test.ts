@@ -533,22 +533,15 @@ describe('a sticky question panel', () => {
   })
 
   it('shouldNotTakeTheKeyboardBackWhileTheDeveloperDragsToSelectText', async () => {
-    const { press, screen } = await openAsk()
-    await press('\u001b[B')
-    const row = screen()
-      .split('\n')
-      .findIndex((line) => line.includes('question keys:'))
-    expect(row).toBeGreaterThanOrEqual(0)
-    const composer = (): string =>
-      screen()
-        .split('\n')
-        .filter((line) => line.includes('Viewing /ask') || line.includes('Enter drops the question'))
-        .join()
-    const before = composer()
+    const { at, press, screen } = await openAsk()
+    const [from, to] = [at('question'), at('keys:')]
 
-    await press(`\u001b[<0;6;${row + 1}M`, `\u001b[<32;12;${row + 1}M`, `\u001b[<32;20;${row + 1}M`)
+    await press(`\u001b[<0;${from}M`, `\u001b[<32;${to}M`, 'x')
+    expect(screen()).toContain('│ x▌')
+    await press(`\u001b[<0;${to}m`, 'y')
 
-    expect(composer()).toBe(before)
+    expect(screen()).toContain('│ xy▌')
+    expect(screen()).toContain('question keys:[]')
   })
 
   it('shouldSayEnterSendsOnBothSidesOfAQuestion', async () => {
