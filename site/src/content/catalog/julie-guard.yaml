@@ -1,0 +1,11 @@
+name: julie-guard
+description: "Pre-swap token quarantine and risk gate for agents: newly created tokens stay uncertified until certified, technical risk reported separately."
+integrationType: tool
+maintainedBy: community
+languages:
+  python:
+    package: julie-guard
+  typescript:
+    package: julie-guard
+github: https://github.com/demetriusrjames-png/julie-honeypot-gate
+addedDate: 2027-01-01
