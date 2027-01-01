@@ -432,6 +432,25 @@ def test_swarm_tool_creation_and_execution():
     assert "not found" in error_result["content"][0]["text"]
 
 
+@pytest.mark.parametrize("prior_handoff", [False, True])
+def test_handoff_to_agent_invalid_context_preserves_pending_handoff(mock_swarm, prior_handoff):
+    state = mock_swarm.state
+    state.completion_status = Status.EXECUTING
+    state.current_node = mock_swarm.nodes["coordinator"]
+    handoff = mock_swarm._create_handoff_tool()
+    if prior_handoff:
+        handoff("specialist", "Investigate", {"ticket": "original"})
+    exp_handoff = (state.handoff_node, state.handoff_message)
+    exp_context = {"coordinator": {"ticket": "original"}} if prior_handoff else {}
+
+    result = handoff("reviewer", "Review", {"ticket": "other", " ": "invalid"})
+
+    assert result["status"] == "error"
+    tru_handoff = (state.handoff_node, state.handoff_message)
+    assert tru_handoff == exp_handoff
+    assert mock_swarm.shared_context.context == exp_context
+
+
 def test_swarm_failure_handling(mock_strands_tracer, mock_use_span):
     """Test swarm execution with agent failures."""
     # Test execution with agent failures

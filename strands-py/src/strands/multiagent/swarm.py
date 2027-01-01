@@ -19,7 +19,7 @@ import json
 import logging
 import sys
 import time
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal, Optional, cast
 
@@ -139,12 +139,17 @@ class SharedContext:
 
     def add_context(self, node: SwarmNode, key: str, value: Any) -> None:
         """Add context."""
-        self._validate_key(key)
-        self._validate_json_serializable(value)
+        self._add_entries(node, [(key, value)])
 
-        if node.node_id not in self.context:
-            self.context[node.node_id] = {}
-        self.context[node.node_id][key] = value
+    def _add_entries(self, node: SwarmNode, entries: Iterable[tuple[str, Any]]) -> None:
+        """Validate the entire handoff before sharing any of its entries."""
+        validated = {}
+        for key, value in entries:
+            self._validate_key(key)
+            self._validate_json_serializable(value)
+            validated[key] = value
+        if validated:
+            self.context.setdefault(node.node_id, {}).update(validated)
 
     def _validate_key(self, key: str) -> None:
         """Validate that a key is valid.
@@ -736,13 +741,9 @@ class Swarm(MultiAgentBase):
 
         current_node = cast(SwarmNode, self.state.current_node)
 
+        self.shared_context._add_entries(current_node, context.items())
         self.state.handoff_node = target_node
         self.state.handoff_message = message
-
-        # Store handoff context as shared context
-        if context:
-            for key, value in context.items():
-                self.shared_context.add_context(current_node, key, value)
 
         logger.debug(
             "from_node=<%s>, to_node=<%s> | handing off from agent to agent",
