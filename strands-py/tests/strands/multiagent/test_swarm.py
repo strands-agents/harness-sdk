@@ -1,7 +1,9 @@
 import asyncio
 import shutil
 import tempfile
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import ANY, MagicMock, Mock, patch
 
 import pytest
@@ -9,7 +11,12 @@ import pytest
 from strands import tool
 from strands.agent import Agent, AgentResult
 from strands.agent.state import AgentState
-from strands.hooks import AfterMultiAgentInvocationEvent, AfterNodeCallEvent, BeforeNodeCallEvent
+from strands.hooks import (
+    AfterMultiAgentInvocationEvent,
+    AfterNodeCallEvent,
+    BeforeMultiAgentInvocationEvent,
+    BeforeNodeCallEvent,
+)
 from strands.hooks.registry import HookRegistry
 from strands.interrupt import Interrupt, _InterruptState
 from strands.multiagent.base import NodeResult, Status
@@ -18,6 +25,8 @@ from strands.session.file_session_manager import FileSessionManager
 from strands.session.session_manager import SessionManager
 from strands.types._events import MultiAgentNodeStartEvent
 from strands.types.content import ContentBlock
+from strands.types.exceptions import ConcurrencyException
+from tests.fixtures.mock_multiagent_hook_provider import MockMultiAgentHookProvider
 from tests.fixtures.mocked_model_provider import MockedModelProvider
 
 
@@ -2615,3 +2624,179 @@ def test_swarm_new_task_clears_interrupted_node_agent():
     assert agent._interrupt_state.activated is False
     assert swarm._interrupt_state.activated is False
     assert swarm.state.task == "new task"
+
+
+@pytest.mark.asyncio
+async def test_invoke_async_rejects_concurrent_run_and_preserves_inflight_state():
+    # Guards against concurrent Swarm runs overwriting each other's state (#7664).
+    reviewer_entered = asyncio.Event()
+    release_reviewer = asyncio.Event()
+
+    handoff_message = {
+        "role": "assistant",
+        "content": [
+            {
+                "toolUse": {
+                    "toolUseId": "handoff-1",
+                    "name": "handoff_to_agent",
+                    "input": {"agent_name": "reviewer", "message": "review task A", "context": {"owner": "A"}},
+                }
+            }
+        ],
+    }
+    coder_model = MockedModelProvider(
+        [
+            handoff_message,
+            {"role": "assistant", "content": [{"text": "coder handed off A"}]},
+            {"role": "assistant", "content": [{"text": "coder handled C"}]},
+        ]
+    )
+    reviewer_model = MockedModelProvider([{"role": "assistant", "content": [{"text": "reviewer answers A"}]}])
+
+    original_reviewer_stream = reviewer_model.stream
+
+    async def gated_reviewer_stream(*args, **kwargs):
+        reviewer_entered.set()
+        await release_reviewer.wait()
+        async for chunk in original_reviewer_stream(*args, **kwargs):
+            yield chunk
+
+    reviewer_model.stream = gated_reviewer_stream  # type: ignore[method-assign]
+
+    hook_provider = MockMultiAgentHookProvider([BeforeMultiAgentInvocationEvent, AfterMultiAgentInvocationEvent])
+    coder = Agent(name="coder", model=coder_model, callback_handler=None)
+    reviewer = Agent(name="reviewer", model=reviewer_model, callback_handler=None)
+    swarm = Swarm([coder, reviewer], entry_point=coder, hooks=[hook_provider])
+
+    task_a = asyncio.create_task(swarm.invoke_async("task-A"))
+    try:
+        await asyncio.wait_for(reviewer_entered.wait(), timeout=5.0)
+
+        # Second concurrent invocation must fail fast without touching run A's state or hooks.
+        with pytest.raises(ConcurrencyException, match="already processing a request"):
+            await swarm.invoke_async("task-B")
+
+        assert hook_provider.event_types_received == [BeforeMultiAgentInvocationEvent]
+        assert swarm.state.task == "task-A"
+        assert swarm.shared_context.context == {"coder": {"owner": "A"}}
+    finally:
+        release_reviewer.set()
+
+    result_a = await asyncio.wait_for(task_a, timeout=5.0)
+    assert result_a.status == Status.COMPLETED
+    assert set(result_a.results.keys()) == {"coder", "reviewer"}
+    assert "reviewer answers A" in str(result_a.results["reviewer"].result)
+    assert hook_provider.event_types_received == [BeforeMultiAgentInvocationEvent, AfterMultiAgentInvocationEvent]
+
+    # Lock is released after completion so subsequent sequential runs succeed.
+    result_c = await swarm.invoke_async("task-C")
+    assert result_c.status == Status.COMPLETED
+    assert set(result_c.results.keys()) == {"coder"}
+
+
+@pytest.mark.asyncio
+async def test_stream_async_releases_lock_on_early_close_and_cancellation():
+    # Guards against leaving Swarm permanently locked after early stream close or task cancel (#7664).
+    entered = asyncio.Event()
+    gate = asyncio.Event()
+    agent = create_mock_agent("worker", "done")
+
+    async def gated_stream(*args, **kwargs):
+        entered.set()
+        await gate.wait()
+        yield {"result": agent.return_value}
+
+    agent.stream_async = Mock(side_effect=gated_stream)
+    swarm = Swarm([agent])
+
+    # Early stream close via aclose() releases the lock.
+    stream = swarm.stream_async("first")
+    first_event = await stream.__anext__()
+    assert first_event["type"] == "multiagent_node_start"
+    with pytest.raises(ConcurrencyException, match="already processing a request"):
+        await swarm.invoke_async("overlap")
+    await stream.aclose()
+
+    # Cancellation of an invoke_async task also releases the lock.
+    entered.clear()
+    cancelled_task = asyncio.create_task(swarm.invoke_async("second"))
+    await asyncio.wait_for(entered.wait(), timeout=5.0)
+    with pytest.raises(ConcurrencyException, match="already processing a request"):
+        await swarm.invoke_async("overlap-during-node")
+    cancelled_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await cancelled_task
+
+    # Subsequent invocation acquires the lock and completes cleanly.
+    gate.set()
+    result = await swarm.invoke_async("third")
+    assert result.status == Status.COMPLETED
+
+
+@pytest.mark.asyncio
+async def test_stream_async_releases_lock_on_hook_errors():
+    # Guards against leaking the invocation lock when lifecycle hooks raise during start or aclose (#7664).
+    agent = create_mock_agent("worker", "ok")
+    swarm = Swarm([agent])
+
+    fail_before = True
+    fail_after = False
+
+    def flaky_before_hook(_event: BeforeMultiAgentInvocationEvent) -> None:
+        nonlocal fail_before
+        if fail_before:
+            fail_before = False
+            raise RuntimeError("before hook failed")
+
+    def flaky_after_hook(_event: AfterMultiAgentInvocationEvent) -> None:
+        nonlocal fail_after
+        if fail_after:
+            fail_after = False
+            raise RuntimeError("after hook failed")
+
+    swarm.add_hook(flaky_before_hook, BeforeMultiAgentInvocationEvent)
+    swarm.add_hook(flaky_after_hook, AfterMultiAgentInvocationEvent)
+
+    with pytest.raises(RuntimeError, match="before hook failed"):
+        await swarm.invoke_async("first")
+
+    # Early aclose() triggers AfterMultiAgentInvocationEvent; lock must still be released if that hook raises.
+    fail_after = True
+    stream = swarm.stream_async("second")
+    first_event = await stream.__anext__()
+    assert first_event["type"] == "multiagent_node_start"
+    with pytest.raises(RuntimeError, match="after hook failed"):
+        await stream.aclose()
+
+    result = await swarm.invoke_async("third")
+    assert result.status == Status.COMPLETED
+
+
+def test_call_rejects_concurrent_cross_thread_invocation():
+    # Guards against overlapping synchronous calls across threads/event loops (#7664).
+    entered = threading.Event()
+    release = threading.Event()
+    agent = create_mock_agent("worker", "thread-ok")
+
+    async def blocking_stream(*args, **kwargs):
+        entered.set()
+        await asyncio.to_thread(release.wait, 5.0)
+        yield {"result": agent.return_value}
+
+    agent.stream_async = Mock(side_effect=blocking_stream)
+    swarm = Swarm([agent])
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future_first = pool.submit(swarm, "task-1")
+        try:
+            assert entered.wait(timeout=5.0)
+            with pytest.raises(ConcurrencyException, match="already processing a request"):
+                swarm("task-2")
+        finally:
+            release.set()
+
+        first_result = future_first.result(timeout=5.0)
+        assert first_result.status == Status.COMPLETED
+
+    next_result = swarm("task-3")
+    assert next_result.status == Status.COMPLETED
