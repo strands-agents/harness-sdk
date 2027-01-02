@@ -116,6 +116,30 @@ class TestAdd:
         assert content == "Python is great\nFast prototyping"
 
     @pytest.mark.asyncio
+    async def test_preserves_distinct_oneline_entries_sharing_truncated_slug(self, store, storage):
+        first = "The user's favorite programming language for backend services is Python"
+        second = "The user's favorite programming language for backend services is Rust"
+        key_a = await store.add(first)
+        key_b = await store.add(second)
+        assert key_a == key_b
+
+        scoped = storage.namespace("memory/test-store")
+        content = (await scoped.read(key_a)).decode()
+        assert content == f"{first}\n{second}"
+
+        # Re-adding the same collided one-line entry does not duplicate it.
+        await store.add(second)
+        assert (await scoped.read(key_a)).decode() == f"{first}\n{second}"
+
+    @pytest.mark.asyncio
+    async def test_preserves_distinct_oneline_entries_differing_only_in_punctuation(self, store, storage):
+        await store.add("Team uses C")
+        key = await store.add("Team uses C++")
+        scoped = storage.namespace("memory/test-store")
+        content = (await scoped.read(key)).decode()
+        assert content == "Team uses C\nTeam uses C++"
+
+    @pytest.mark.asyncio
     async def test_fallback_slug_when_content_produces_empty(self, store, storage):
         await store.add("!!!???")
         scoped = storage.namespace("memory/test-store")
