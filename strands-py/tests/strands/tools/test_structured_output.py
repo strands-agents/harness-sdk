@@ -1,8 +1,9 @@
 from enum import Enum
-from typing import Any, Literal, Optional
+from typing import Annotated, Any, Literal, Optional, Union
 
 import pytest
 from pydantic import BaseModel, Field, RootModel
+from typing_extensions import TypeAliasType
 
 from strands.tools.structured_output import convert_pydantic_to_tool_spec
 from strands.types.tools import ToolSpec
@@ -769,6 +770,185 @@ def test_convert_pydantic_with_unions():
     assert tru_spec == exp_spec
 
 
+def test_convert_pydantic_with_discriminated_unions():
+    """Test that discriminated unions reach the model with every branch expanded."""
+
+    class Cat(BaseModel):
+        kind: Literal["cat"]
+        meows: int
+
+    class Dog(BaseModel):
+        kind: Literal["dog"]
+        barks: int
+
+    AnyPet = Annotated[Cat | Dog, Field(discriminator="kind")]
+
+    class Owner(BaseModel):
+        pet: AnyPet
+
+    class Household(BaseModel):
+        pet: AnyPet
+        maybe_pet: AnyPet | None = None
+        maybe_pets: list[AnyPet] | None = None
+        owner: Owner
+
+    schema = convert_pydantic_to_tool_spec(Household)["inputSchema"]["json"]
+
+    cat_schema = {
+        "title": "Cat",
+        "type": "object",
+        "properties": {
+            "kind": {"const": "cat", "title": "Kind", "type": "string"},
+            "meows": {"title": "Meows", "type": "integer"},
+        },
+        "required": ["kind", "meows"],
+    }
+    dog_schema = {
+        "title": "Dog",
+        "type": "object",
+        "properties": {
+            "kind": {"const": "dog", "title": "Kind", "type": "string"},
+            "barks": {"title": "Barks", "type": "integer"},
+        },
+        "required": ["kind", "barks"],
+    }
+    properties = schema["properties"]
+    assert properties["pet"]["oneOf"] == [cat_schema, dog_schema]
+    maybe_pet, null = properties["maybe_pet"]["anyOf"]
+    assert maybe_pet["oneOf"] == [cat_schema, dog_schema]
+    assert null == {"type": "null"}
+    assert properties["maybe_pets"]["type"] == ["array", "null"]
+    assert properties["maybe_pets"]["items"]["oneOf"] == [cat_schema, dog_schema]
+    assert properties["owner"]["properties"]["pet"]["oneOf"] == [cat_schema, dog_schema]
+    assert schema["required"] == ["pet", "owner"]
+
+
+def test_convert_pydantic_with_optional_dict_of_models():
+    """Test that the values and keys of an optional dict are expanded."""
+
+    class Size(str, Enum):
+        SMALL = "small"
+        LARGE = "large"
+
+    class Item(BaseModel):
+        name: str
+
+    class Order(BaseModel):
+        items: dict[str, Item] | None = None
+        by_size: dict[Size, list[Item]] | None = None
+
+    properties = convert_pydantic_to_tool_spec(Order)["inputSchema"]["json"]["properties"]
+
+    item_schema = {
+        "title": "Item",
+        "type": "object",
+        "properties": {"name": {"title": "Name", "type": "string"}},
+        "required": ["name"],
+    }
+    assert properties["items"] == {"additionalProperties": item_schema, "type": ["object", "null"]}
+    assert properties["by_size"] == {
+        "additionalProperties": {"items": item_schema, "type": "array"},
+        "propertyNames": {"enum": ["small", "large"], "title": "Size", "type": "string"},
+        "type": ["object", "null"],
+    }
+
+
+def test_convert_pydantic_with_unions_behind_named_types():
+    """Test that a type alias or a RootModel is expanded like the type it names."""
+
+    class Cat(BaseModel):
+        kind: Literal["cat"]
+
+    class Dog(BaseModel):
+        kind: Literal["dog"]
+
+    AnyPet = Annotated[Cat | Dog, Field(discriminator="kind")]
+    PetAlias = TypeAliasType("PetAlias", AnyPet)
+
+    class PetRoot(RootModel[AnyPet]):
+        pass
+
+    class CatRoot(RootModel[Cat]):
+        pass
+
+    class CatList(RootModel[list[Cat]]):
+        pass
+
+    CatListAlias = TypeAliasType("CatListAlias", CatList)
+
+    class Household(BaseModel):
+        alias: PetAlias
+        maybe_alias: PetAlias | None = None
+        aliases: list[PetAlias]
+        maybe_root: PetRoot | None = None
+        maybe_cat: CatRoot | None = None
+        maybe_cats: CatList | None = None
+        maybe_cats_alias: CatListAlias | None = None
+
+    properties = convert_pydantic_to_tool_spec(Household)["inputSchema"]["json"]["properties"]
+
+    cat_schema, dog_schema = (
+        {
+            "title": name,
+            "type": "object",
+            "properties": {"kind": {"const": name.lower(), "title": "Kind", "type": "string"}},
+            "required": ["kind"],
+        }
+        for name in ("Cat", "Dog")
+    )
+    assert properties["alias"]["oneOf"] == [cat_schema, dog_schema]
+    assert properties["aliases"]["items"]["oneOf"] == [cat_schema, dog_schema]
+    for name in ("maybe_alias", "maybe_root"):
+        union, null = properties[name]["anyOf"]
+        assert union["oneOf"] == [cat_schema, dog_schema]
+        assert null == {"type": "null"}
+        assert "type" not in properties[name]
+    assert properties["maybe_cat"]["properties"] == cat_schema["properties"]
+    assert properties["maybe_cat"]["type"] == ["object", "null"]
+    assert properties["maybe_cats"]["items"] == cat_schema
+    assert properties["maybe_cats_alias"]["items"] == cat_schema
+
+
+def test_convert_pydantic_keeps_descriptions_next_to_references():
+    """Test that a description on a union branch or a dict value survives expansion."""
+
+    class Cat(BaseModel):
+        kind: Literal["cat"]
+
+    class Dog(BaseModel):
+        kind: Literal["dog"]
+
+    class Household(BaseModel):
+        pet: Annotated[Annotated[Cat, Field(description="Indoor cat")] | Dog, Field(discriminator="kind")]
+        cats: dict[str, Annotated[Cat, Field(description="A cat by name")]] | None = None
+
+    properties = convert_pydantic_to_tool_spec(Household)["inputSchema"]["json"]["properties"]
+
+    assert properties["pet"]["oneOf"][0]["description"] == "Indoor cat"
+    assert properties["pet"]["oneOf"][0]["properties"]["kind"]["const"] == "cat"
+    assert properties["cats"]["additionalProperties"]["description"] == "A cat by name"
+
+
+def test_convert_pydantic_with_circular_discriminated_union_and_dict():
+    """Test that circular references inside a oneOf or an optional dict don't recurse without end."""
+
+    class Leaf(BaseModel):
+        kind: Literal["leaf"]
+
+    class Branch(BaseModel):
+        kind: Literal["branch"]
+        child: Annotated[Union[Leaf, "Branch"], Field(discriminator="kind")]
+        named: dict[str, "Branch"] | None = None
+
+    class Forest(BaseModel):
+        trees: list[Branch]
+
+    branch = convert_pydantic_to_tool_spec(Forest)["inputSchema"]["json"]["properties"]["trees"]["items"]
+
+    assert branch["properties"]["child"]["oneOf"] == [{"$ref": "#/$defs/Leaf"}, {"$ref": "#/$defs/Branch"}]
+    assert branch["properties"]["named"]["additionalProperties"] == {"$ref": "#/$defs/Branch"}
+
+
 def test_convert_pydantic_required_nested_object_stays_required():
     """Guards https://github.com/strands-agents/harness-sdk/issues/4379.
 
@@ -802,3 +982,18 @@ def test_convert_pydantic_required_nested_object_stays_required():
     exp_required = ["inner"]
     assert tru_required_optional_last == exp_required
     assert tru_required_required_last == exp_required
+
+
+def test_convert_pydantic_optional_alias_of_union():
+    """An optional alias of a plain union must keep accepting the types in the union."""
+    Id = TypeAliasType("Id", int | str)
+
+    class Order(BaseModel):
+        order_id: Id | None = None
+
+    schema = convert_pydantic_to_tool_spec(Order)["inputSchema"]["json"]["properties"]["order_id"]
+
+    assert "type" not in schema
+    options = schema["anyOf"]
+    assert {"type": "null"} in options
+    assert "integer" in str(options) and "string" in str(options)

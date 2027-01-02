@@ -107,6 +107,7 @@ def _process_property(
         # Check if this is an Optional[...] case (one null, one type)
         null_type = False
         non_null_type = None
+        unresolved: dict[str, Any] = {}
 
         for option in prop["anyOf"]:
             if option.get("type") == "null":
@@ -115,19 +116,21 @@ def _process_property(
             elif "$ref" in option:
                 ref_path = option["$ref"].split("/")[-1]
                 if ref_path in defs:
+                    unresolved = defs[ref_path]
                     non_null_type = _process_schema_object(defs[ref_path], defs, fully_expand)
                 else:
                     # Handle missing reference path gracefully
                     raise ValueError(f"Missing reference: {ref_path}")
             else:
-                non_null_type = option
+                unresolved = option
+                non_null_type = {key: _inline_refs(key, value, defs) for key, value in option.items()}
 
         if null_type and non_null_type:
             # For Optional fields, we mark as nullable but copy all properties from the non-null option
             result = non_null_type.copy() if isinstance(non_null_type, dict) else {}
 
-            # Preserve anyOf when enum/const is present — a null type with non-null enum/const values is invalid.
-            if "enum" in result or "const" in result:
+            # Preserve anyOf when enum/const or a union is present — a null type alongside them still rejects null.
+            if any(key in result for key in ("enum", "const", "oneOf", "anyOf")):
                 result = {"anyOf": [non_null_type, {"type": "null"}]}
                 # Carry over top-level metadata from the original property
                 for key, value in prop.items():
@@ -149,8 +152,8 @@ def _process_property(
                 result["description"] = prop["description"]
 
             # Need to process item refs as well (#337)
-            if "items" in result:
-                result["items"] = _process_property(result["items"], defs)
+            if "items" in unresolved:
+                result["items"] = _process_property(unresolved["items"], defs)
 
             return result
 
@@ -171,6 +174,8 @@ def _process_property(
         if key not in ["$ref", "anyOf"]:
             if isinstance(value, dict):
                 result[key] = _process_nested_dict(value, defs)
+            elif key == "oneOf":
+                result[key] = _inline_refs(key, value, defs)
             elif key == "type" and not is_required and not is_nullable and "enum" not in prop and "const" not in prop:
                 # For non-required fields, ensure type is a list with "null"
                 if isinstance(value, str):
@@ -196,6 +201,55 @@ def _has_multiple_non_null_branches(prop: dict[str, Any]) -> bool:
     """
     non_null_branches = [option for option in prop.get("anyOf", []) if option.get("type") != "null"]
     return len(non_null_branches) > 1
+
+
+def _inline_refs(key: str, value: Any, defs: dict[str, Any]) -> Any:
+    """Resolve the references in a schema keyword's value.
+
+    Args:
+        key: The keyword
+        value: The keyword's value
+        defs: The definitions dictionary for resolving references
+
+    Returns:
+        The value with references resolved, or unchanged if they are circular and can't be inlined
+    """
+    is_union = key in ("oneOf", "anyOf")
+    if not (is_union or isinstance(value, dict)) or _is_circular(value, defs, frozenset(), set()):
+        return value
+
+    def inline(schema: dict[str, Any]) -> dict[str, Any]:
+        # _process_property keeps keywords next to the $ref, such as a description.
+        return _process_property(schema, defs, True) if "$ref" in schema else _process_nested_dict(schema, defs)
+
+    return [inline(option) for option in value] if is_union else inline(value)
+
+
+def _is_circular(value: Any, defs: dict[str, Any], followed: frozenset[str], acyclic: set[str]) -> bool:
+    """Whether following the references in a value leads back to a reference already followed.
+
+    Args:
+        value: The schema, or part of one, to inspect
+        defs: The definitions dictionary for resolving references
+        followed: Names of the definitions followed to reach this value
+        acyclic: Names of the definitions already found not to be circular, updated in place
+
+    Returns:
+        True if the value can't be fully inlined
+    """
+    if isinstance(value, list):
+        return any(_is_circular(item, defs, followed, acyclic) for item in value)
+    if not isinstance(value, dict):
+        return False
+    if not isinstance(ref := value.get("$ref"), str):
+        return any(_is_circular(item, defs, followed, acyclic) for item in value.values())
+    name = ref.split("/")[-1]
+    if name in followed:
+        return True
+    if name not in acyclic and _is_circular(defs.get(name), defs, followed | {name}, acyclic):
+        return True
+    acyclic.add(name)
+    return False
 
 
 def _process_union(prop: dict[str, Any], defs: dict[str, Any], fully_expand: bool = True) -> dict[str, Any]:
@@ -231,12 +285,16 @@ def _process_schema_object(
     Returns:
         Processed schema object with all properties resolved
     """
+    # A definition can itself be a reference, such as RootModel[Model]
+    if "$ref" in schema_obj and not _is_circular(schema_obj, defs, frozenset(), set()):
+        return _process_property(schema_obj, defs, is_required=True, fully_expand=fully_expand)
+
     result = {}
 
     # Copy basic attributes
     for key, value in schema_obj.items():
         if key != "properties" and key != "required" and key != "$defs":
-            result[key] = value
+            result[key] = _inline_refs(key, value, defs)
 
     # Process properties if present
     if "properties" in schema_obj:
