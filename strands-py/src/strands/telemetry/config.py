@@ -62,6 +62,36 @@ def _telemetry_disabled() -> bool:
     return any(os.environ.get(name, "").strip().lower() == "true" for name in _DISABLE_ENV_VARS)
 
 
+# Per-call identifiers that the built-in metrics would otherwise export as
+# attributes: ``event_loop_cycle_id`` (a fresh UUID per event-loop cycle) and
+# ``tool_use_id`` (fresh per tool call). Both values are unique per call, so
+# exporting them creates brand-new time series for every model and tool call
+# in any backend that groups by attribute set - which makes aggregation hard
+# and inflates pay-per-label billing (#7660, see also #843). They remain
+# available where they belong: spans (``event_loop.cycle_id``,
+# ``gen_ai.tool.call.id``) and the in-memory summary. Set
+# ``STRANDS_OTEL_METRICS_INCLUDE_CALL_IDS=false`` to strip them from exported
+# metric attributes; the default (unset or ``"true"``) keeps the historical
+# behavior. Unlike the disable variables above, this one is read when each
+# metric is recorded rather than once at construction, so it can be flipped
+# without rebuilding the process-lifetime singletons.
+_METRIC_CALL_ID_ATTRS = frozenset({"event_loop_cycle_id", "tool_use_id"})
+
+_METRICS_INCLUDE_CALL_IDS_ENV_VAR = "STRANDS_OTEL_METRICS_INCLUDE_CALL_IDS"
+
+
+def _metrics_include_call_ids() -> bool:
+    """Return True when per-call IDs may be exported as metric attributes.
+
+    Defaults to True (include, the historical behavior). Set
+    ``STRANDS_OTEL_METRICS_INCLUDE_CALL_IDS`` to ``"false"``
+    (case-insensitive) to strip ``event_loop_cycle_id`` and ``tool_use_id``
+    from metric attributes (#7660).
+    """
+    value = os.environ.get(_METRICS_INCLUDE_CALL_IDS_ENV_VAR, "").strip().lower()
+    return value != "false"
+
+
 class StrandsTelemetry:
     """OpenTelemetry configuration and setup for Strands applications.
 
@@ -94,6 +124,13 @@ class StrandsTelemetry:
         constructed. Those are process-lifetime singletons, so the variable has
         to be set before the first agent / tracer / metrics call — changing it
         afterwards has no effect for the remainder of the process.
+
+        STRANDS_OTEL_METRICS_INCLUDE_CALL_IDS: Strands-specific. Set to "false"
+        to keep per-call identifiers (``event_loop_cycle_id``, ``tool_use_id``)
+        off the built-in metrics' exported attributes; they stay on spans and in
+        the in-memory summary (#7660). Unset or "true" exports them, the default
+        behavior. Unlike the disable variables, this one is read when each
+        metric is recorded, not once at construction.
 
     Examples:
         Quick setup with method chaining:

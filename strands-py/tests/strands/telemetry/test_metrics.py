@@ -803,3 +803,74 @@ def test_projected_context_size_does_not_double_count_subset_cache_tokens(event_
     )
 
     assert event_loop_metrics.projected_context_size == 12946
+
+
+def test_metric_attributes_default_includes_call_ids(monkeypatch):
+    """Default (env unset): per-call IDs stay in exported attributes, as before (#7660)."""
+    monkeypatch.delenv("STRANDS_OTEL_METRICS_INCLUDE_CALL_IDS", raising=False)
+    attributes = {"tool_name": "t", "tool_use_id": "u1", "event_loop_cycle_id": "c1"}
+    assert strands.telemetry.metrics._metric_attributes(attributes) == attributes
+
+
+def test_metric_attributes_strips_call_ids_when_knob_off(monkeypatch):
+    """STRANDS_OTEL_METRICS_INCLUDE_CALL_IDS=false strips per-call IDs from export attributes."""
+    monkeypatch.setenv("STRANDS_OTEL_METRICS_INCLUDE_CALL_IDS", "false")
+    attributes = {"tool_name": "t", "tool_use_id": "u1", "event_loop_cycle_id": "c1"}
+    assert strands.telemetry.metrics._metric_attributes(attributes) == {"tool_name": "t"}
+
+
+def test_metric_attributes_passes_through_none():
+    assert strands.telemetry.metrics._metric_attributes(None) is None
+
+
+@unittest.mock.patch.object(strands.telemetry.metrics.time, "time")
+def test_cycle_metrics_export_without_call_ids_when_knob_off(
+    mock_time, event_loop_metrics, mock_get_meter_provider, monkeypatch
+):
+    """With the knob off, cycle metrics export no cycle ID; internal bookkeeping keeps it."""
+    monkeypatch.setenv("STRANDS_OTEL_METRICS_INCLUDE_CALL_IDS", "false")
+    mock_time.return_value = 1
+    event_loop_metrics.reset_usage_metrics()
+
+    start_time, cycle_trace = event_loop_metrics.start_cycle(attributes={"event_loop_cycle_id": "i1"})
+    event_loop_metrics.end_cycle(
+        start_time=start_time, cycle_trace=cycle_trace, attributes={"event_loop_cycle_id": "i1"}
+    )
+
+    client = event_loop_metrics._metrics_client
+    for call in client.event_loop_cycle_count.add.call_args_list:
+        attrs = (
+            call.kwargs.get("attributes")
+            if call.kwargs.get("attributes") is not None
+            else (call.args[1] if len(call.args) > 1 else {})
+        )
+        assert "event_loop_cycle_id" not in (attrs or {})
+    assert "event_loop_cycle_id" not in (client.event_loop_cycle_duration.record.call_args.args[1] or {})
+    # Internal bookkeeping keeps the cycle ID even though export drops it.
+    assert event_loop_metrics.agent_invocations[0].cycles[0].event_loop_cycle_id == "i1"
+
+
+def test_add_tool_usage_export_without_tool_use_id_when_knob_off(
+    trace, event_loop_metrics, mock_get_meter_provider, monkeypatch
+):
+    """With the knob off, tool metrics export only tool_name; the summary keeps the call ID."""
+    monkeypatch.setenv("STRANDS_OTEL_METRICS_INCLUDE_CALL_IDS", "false")
+    tool = {"name": "tool1", "toolUseId": "abc", "input": {}}
+    event_loop_metrics.add_tool_usage(tool, 1.0, trace, True)
+
+    client = event_loop_metrics._metrics_client
+    assert client.tool_call_count.add.call_args.kwargs["attributes"] == {"tool_name": "tool1"}
+    assert client.tool_duration.record.call_args.kwargs["attributes"] == {"tool_name": "tool1"}
+    assert event_loop_metrics.get_summary()["tool_usage"]["tool1"]["tool_info"]["tool_use_id"] == "abc"
+
+
+def test_add_tool_usage_export_with_tool_use_id_by_default(
+    trace, event_loop_metrics, mock_get_meter_provider, monkeypatch
+):
+    """Default (env unset): tool metrics still carry tool_use_id, as before (#7660)."""
+    monkeypatch.delenv("STRANDS_OTEL_METRICS_INCLUDE_CALL_IDS", raising=False)
+    tool = {"name": "tool1", "toolUseId": "abc", "input": {}}
+    event_loop_metrics.add_tool_usage(tool, 1.0, trace, True)
+
+    client = event_loop_metrics._metrics_client
+    assert client.tool_call_count.add.call_args.kwargs["attributes"] == {"tool_name": "tool1", "tool_use_id": "abc"}

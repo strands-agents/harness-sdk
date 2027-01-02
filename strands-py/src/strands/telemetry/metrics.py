@@ -12,12 +12,27 @@ import opentelemetry.metrics as metrics_api
 from opentelemetry.metrics import Counter, Histogram, Meter
 
 from ..telemetry import metrics_constants as constants
-from ..telemetry.config import _telemetry_disabled
+from ..telemetry.config import _METRIC_CALL_ID_ATTRS, _metrics_include_call_ids, _telemetry_disabled
 from ..types.content import Message
 from ..types.event_loop import Metrics, Usage
 from ..types.tools import ToolUse
 
 logger = logging.getLogger(__name__)
+
+
+def _metric_attributes(attributes: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Return attributes for metric export, dropping per-call IDs when the knob is off.
+
+    ``event_loop_cycle_id`` and ``tool_use_id`` are unique per call, so
+    exporting them as metric attributes creates one time series per call and
+    inflates pay-per-label billing (#7660). With
+    ``STRANDS_OTEL_METRICS_INCLUDE_CALL_IDS=false`` they are stripped here;
+    they remain on spans and in the in-memory summary either way. The default
+    (unset or ``"true"``) returns ``attributes`` unchanged.
+    """
+    if attributes is None or _metrics_include_call_ids():
+        return attributes
+    return {key: value for key, value in attributes.items() if key not in _METRIC_CALL_ID_ATTRS}
 
 
 class Trace:
@@ -287,8 +302,9 @@ class EventLoopMetrics:
         Returns:
             A tuple containing the start time and the cycle trace object.
         """
-        self._metrics_client.event_loop_cycle_count.add(1, attributes=attributes)
-        self._metrics_client.event_loop_start_cycle.add(1, attributes=attributes)
+        otel_attributes = _metric_attributes(attributes)
+        self._metrics_client.event_loop_cycle_count.add(1, attributes=otel_attributes)
+        self._metrics_client.event_loop_start_cycle.add(1, attributes=otel_attributes)
         self.cycle_count += 1
         start_time = time.time()
         cycle_trace = Trace(f"Cycle {self.cycle_count}", start_time=start_time)
@@ -311,10 +327,11 @@ class EventLoopMetrics:
             cycle_trace: The trace object for this cycle.
             attributes: attributes of the metrics.
         """
-        self._metrics_client.event_loop_end_cycle.add(1, attributes)
+        otel_attributes = _metric_attributes(attributes)
+        self._metrics_client.event_loop_end_cycle.add(1, otel_attributes)
         end_time = time.time()
         duration = end_time - start_time
-        self._metrics_client.event_loop_cycle_duration.record(duration, attributes)
+        self._metrics_client.event_loop_cycle_duration.record(duration, otel_attributes)
         self.cycle_durations.append(duration)
         cycle_trace.end(end_time)
 
@@ -354,10 +371,12 @@ class EventLoopMetrics:
             duration,
             success,
             self._metrics_client,
-            attributes={
-                "tool_name": tool_name,
-                "tool_use_id": tool_use_id,
-            },
+            attributes=_metric_attributes(
+                {
+                    "tool_name": tool_name,
+                    "tool_use_id": tool_use_id,
+                }
+            ),
         )
         tool_trace.end()
 
