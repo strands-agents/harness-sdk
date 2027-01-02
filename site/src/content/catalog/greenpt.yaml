@@ -1,0 +1,9 @@
+name: GreenPT
+description: Use DeepSeek V4.1 Flash 1214 or GLM-5.4 through GreenPT's EU endpoint with the built-in Strands OpenAI model provider.
+integrationType: model-provider
+maintainedBy: partner
+languages:
+  python: {}
+github: https://github.com/Green-PT/strands-greenpt
+docsUrl: https://github.com/Green-PT/strands-greenpt/blob/main/GUIDE.md
+addedDate: 2026-12-27
