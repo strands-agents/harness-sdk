@@ -264,6 +264,142 @@ describe('Multi-agent interrupts: round-trip', () => {
     expect(interrupterResult?.interrupts).toHaveLength(1)
   })
 
+  // https://github.com/strands-agents/harness-sdk/issues/5066
+  describe('Graph: interrupt while a ready node is still unscheduled', () => {
+    // With maxConcurrency 1, 'first' completes and readies 'downstream' while 'interrupter' runs,
+    // so 'downstream' is queued but unscheduled when the interrupt lands.
+    function createGraph(): Graph {
+      const first = new Agent({
+        model: new MockMessageModel().addTurn({ type: 'textBlock', text: 'first done' }),
+        printer: false,
+        id: 'first',
+      })
+      const interrupterModel = new MockMessageModel()
+        .addTurn({ type: 'toolUseBlock', name: 'confirmTool', toolUseId: 'tool-i', input: {} })
+        .addTurn({ type: 'textBlock', text: 'interrupter done' })
+      const interrupter = new Agent({
+        model: interrupterModel,
+        tools: [interruptingTool('confirmTool', 'confirm', 'approved')],
+        printer: false,
+        id: 'interrupter',
+      })
+      const downstream = new Agent({
+        model: new MockMessageModel().addTurn({ type: 'textBlock', text: 'downstream done' }),
+        printer: false,
+        id: 'downstream',
+      })
+      return new Graph({
+        nodes: [first, interrupter, downstream],
+        edges: [['first', 'downstream']],
+        maxConcurrency: 1,
+      })
+    }
+
+    const nodeStatuses = (result: MultiAgentResult) => result.results.map(({ nodeId, status }) => ({ nodeId, status }))
+
+    it('ends the run INTERRUPTED without running the unscheduled node', async () => {
+      const result = await createGraph().invoke('begin')
+
+      expect({ status: result.status, nodes: nodeStatuses(result) }).toEqual({
+        status: Status.INTERRUPTED,
+        nodes: [
+          { nodeId: 'first', status: Status.COMPLETED },
+          { nodeId: 'interrupter', status: Status.INTERRUPTED },
+        ],
+      })
+    }, 2_000)
+
+    it('runs the unscheduled node on resume', async () => {
+      const graph = createGraph()
+      const paused = await graph.invoke('begin')
+      const response = new InterruptResponseContent({ interruptId: paused.interrupts![0]!.id, response: 'yes' })
+
+      const result = await graph.invoke([response])
+
+      expect({ status: result.status, nodes: nodeStatuses(result) }).toEqual({
+        status: Status.COMPLETED,
+        nodes: [
+          { nodeId: 'first', status: Status.COMPLETED },
+          { nodeId: 'interrupter', status: Status.COMPLETED },
+          { nodeId: 'downstream', status: Status.COMPLETED },
+        ],
+      })
+    }, 2_000)
+
+    it('runs an unscheduled source on resume when no node completed before the pause', async () => {
+      const interrupterModel = new MockMessageModel()
+        .addTurn({ type: 'toolUseBlock', name: 'confirmTool', toolUseId: 'tool-i', input: {} })
+        .addTurn({ type: 'textBlock', text: 'interrupter done' })
+      const interrupter = new Agent({
+        model: interrupterModel,
+        tools: [interruptingTool('confirmTool', 'confirm', 'approved')],
+        printer: false,
+        id: 'interrupter',
+      })
+      const second = new Agent({
+        model: new MockMessageModel().addTurn({ type: 'textBlock', text: 'second done' }),
+        printer: false,
+        id: 'second',
+      })
+      const graph = new Graph({ nodes: [interrupter, second], edges: [], maxConcurrency: 1 })
+      const paused = await graph.invoke('begin')
+      expect(nodeStatuses(paused)).toEqual([{ nodeId: 'interrupter', status: Status.INTERRUPTED }])
+      const response = new InterruptResponseContent({ interruptId: paused.interrupts![0]!.id, response: 'yes' })
+
+      const result = await graph.invoke([response])
+
+      expect({ status: result.status, nodes: nodeStatuses(result) }).toEqual({
+        status: Status.COMPLETED,
+        nodes: [
+          { nodeId: 'interrupter', status: Status.COMPLETED },
+          { nodeId: 'second', status: Status.COMPLETED },
+        ],
+      })
+    }, 2_000)
+
+    it('runs an unscheduled explicit source with an incoming cycle edge on resume', async () => {
+      const interrupterModel = new MockMessageModel()
+        .addTurn({ type: 'toolUseBlock', name: 'confirmTool', toolUseId: 'tool-i', input: {} })
+        .addTurn({ type: 'textBlock', text: 'interrupter done' })
+      const interrupter = new Agent({
+        model: interrupterModel,
+        tools: [interruptingTool('confirmTool', 'confirm', 'approved')],
+        printer: false,
+        id: 'interrupter',
+      })
+      const cycleEntry = new Agent({
+        model: new MockMessageModel().addTurn({ type: 'textBlock', text: 'cycleEntry done' }),
+        printer: false,
+        id: 'cycleEntry',
+      })
+      const cycleNext = new Agent({
+        model: new MockMessageModel().addTurn({ type: 'textBlock', text: 'cycleNext done' }),
+        printer: false,
+        id: 'cycleNext',
+      })
+      const graph = new Graph({
+        nodes: [interrupter, cycleEntry, cycleNext],
+        edges: [['cycleEntry', 'cycleNext'], { source: 'cycleNext', target: 'cycleEntry', handler: () => false }],
+        sources: ['interrupter', 'cycleEntry'],
+        maxConcurrency: 1,
+      })
+      const paused = await graph.invoke('begin')
+      expect(nodeStatuses(paused)).toEqual([{ nodeId: 'interrupter', status: Status.INTERRUPTED }])
+      const response = new InterruptResponseContent({ interruptId: paused.interrupts![0]!.id, response: 'yes' })
+
+      const result = await graph.invoke([response])
+
+      expect({ status: result.status, nodes: nodeStatuses(result) }).toEqual({
+        status: Status.COMPLETED,
+        nodes: [
+          { nodeId: 'interrupter', status: Status.COMPLETED },
+          { nodeId: 'cycleEntry', status: Status.COMPLETED },
+          { nodeId: 'cycleNext', status: Status.COMPLETED },
+        ],
+      })
+    }, 2_000)
+  })
+
   it('Nested orchestrator: interrupts bubble up on first run but do not round-trip without a nested SessionManager', async () => {
     // Nested orchestrator has no SessionManager of its own, only the outer one does.
     // First run works (interrupt bubbles up through MultiAgentNode into outer result).
