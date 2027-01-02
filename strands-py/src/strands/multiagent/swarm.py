@@ -18,8 +18,9 @@ import copy
 import json
 import logging
 import sys
+import threading
 import time
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal, Optional, cast
 
@@ -55,6 +56,7 @@ from ..types._events import (
 from ..types.agent import Limits
 from ..types.content import ContentBlock, Messages, SystemContentBlock
 from ..types.event_loop import _LIMIT_STOP_REASONS, Metrics, Usage, _limit_stop_message
+from ..types.exceptions import ConcurrencyException
 from ..types.multiagent import MultiAgentInput
 from ..types.session import decode_bytes_values, encode_bytes_values
 from ..types.traces import AttributeValue
@@ -351,6 +353,8 @@ class Swarm(MultiAgentBase):
         self._resume_from_session = False
 
         self._turn: _InflightTurn | None = None
+        # Non-blocking threading lock guards single-flight execution across both asyncio tasks and threads.
+        self._invocation_lock = threading.Lock()
 
         self._setup_swarm(nodes)
         self._inject_swarm_tools()
@@ -392,6 +396,7 @@ class Swarm(MultiAgentBase):
             **kwargs: Keyword arguments allowing backward compatible future changes.
 
         Raises:
+            ConcurrencyException: If another invocation is already in progress on this swarm instance.
             TypeError: If ``limits`` contains an unrecognized key or a value that is not a positive
                 integer, or ``invocation_context`` was not created by the SDK.
         """
@@ -426,6 +431,7 @@ class Swarm(MultiAgentBase):
             **kwargs: Keyword arguments allowing backward compatible future changes.
 
         Raises:
+            ConcurrencyException: If another invocation is already in progress on this swarm instance.
             TypeError: If ``limits`` contains an unrecognized key or a value that is not a positive
                 integer, or ``invocation_context`` was not created by the SDK.
         """
@@ -477,13 +483,38 @@ class Swarm(MultiAgentBase):
             - result: Final swarm result
 
         Raises:
+            ConcurrencyException: If another invocation is already in progress on this swarm instance.
             TypeError: If ``limits`` contains an unrecognized key or a value that is not a positive
                 integer, or ``invocation_context`` was not created by the SDK.
         """
         if invocation_state is None:
             invocation_state = {}
 
-        self._current_invocation_context = _resolve_invocation_context(limits, invocation_context)
+        resolved_invocation_context = _resolve_invocation_context(limits, invocation_context)
+
+        if not self._invocation_lock.acquire(blocking=False):
+            raise ConcurrencyException(
+                "Swarm is already processing a request. Concurrent invocations are not supported."
+            )
+
+        stream = self._stream_locked(task, invocation_state, resolved_invocation_context)
+        try:
+            async for event in stream:
+                yield event
+        finally:
+            try:
+                await stream.aclose()
+            finally:
+                self._invocation_lock.release()
+
+    async def _stream_locked(
+        self,
+        task: MultiAgentInput,
+        invocation_state: dict[str, Any],
+        invocation_context: InvocationContext,
+    ) -> AsyncGenerator[dict[str, Any], None]:
+        """Run a swarm invocation while holding ``self._invocation_lock``."""
+        self._current_invocation_context = invocation_context
         self.state.invocation_context = self._current_invocation_context
 
         await self.hooks.invoke_callbacks_async(
