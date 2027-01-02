@@ -321,6 +321,61 @@ describe('FileStorage', () => {
     })
   })
 
+  // Regression: https://github.com/strands-agents/harness-sdk/issues/6273
+  describe('stale temporary file cleanup', () => {
+    const location: SnapshotLocation = { sessionId: 'test-session', scope: 'agent', scopeId: SCOPE_ID }
+    const staleDate = new Date(Date.now() - 2 * 60 * 60 * 1000)
+
+    it('removes stale temporary files in the target directory on the next save and keeps fresh or unrelated files', async () => {
+      const snapshotsDir = join(testDir, location.sessionId, 'scopes', location.scope, location.scopeId, 'snapshots')
+      const historyDir = join(snapshotsDir, 'immutable_history')
+      await fs.mkdir(historyDir, { recursive: true })
+
+      const staleLatestTmp = `snapshot_latest.json.${globalThis.crypto.randomUUID()}.tmp`
+      const staleManifestTmp = `manifest.json.${globalThis.crypto.randomUUID()}.tmp`
+      const freshLatestTmp = `snapshot_latest.json.${globalThis.crypto.randomUUID()}.tmp`
+      const legacyTmp = 'snapshot_latest.json.tmp'
+      const staleHistoryTmp = `snapshot_1.json.${globalThis.crypto.randomUUID()}.tmp`
+
+      for (const name of [staleLatestTmp, staleManifestTmp, freshLatestTmp, legacyTmp]) {
+        await fs.writeFile(join(snapshotsDir, name), 'payload')
+      }
+      await fs.utimes(join(snapshotsDir, staleLatestTmp), staleDate, staleDate)
+      await fs.utimes(join(snapshotsDir, staleManifestTmp), staleDate, staleDate)
+      await fs.utimes(join(snapshotsDir, legacyTmp), staleDate, staleDate)
+
+      await fs.writeFile(join(historyDir, staleHistoryTmp), 'payload')
+      await fs.utimes(join(historyDir, staleHistoryTmp), staleDate, staleDate)
+
+      await storage.saveSnapshot({ location, snapshotId: '1', isLatest: true, snapshot: createTestSnapshot() })
+      await storage.saveSnapshot({ location, snapshotId: '2', isLatest: false, snapshot: createTestSnapshot() })
+
+      expect((await fs.readdir(snapshotsDir)).sort()).toEqual(
+        ['immutable_history', 'snapshot_latest.json', legacyTmp, freshLatestTmp].sort()
+      )
+      expect(await fs.readdir(historyDir)).toEqual(['snapshot_2.json'])
+    })
+
+    it.skipIf(process.platform === 'win32')(
+      'does not remove a symbolic link matching the temporary file pattern',
+      async () => {
+        const snapshotsDir = join(testDir, location.sessionId, 'scopes', location.scope, location.scopeId, 'snapshots')
+        const outsidePath = join(testDir, 'outside.json')
+        await fs.mkdir(snapshotsDir, { recursive: true })
+        await fs.writeFile(outsidePath, 'keep')
+
+        const linkName = `snapshot_latest.json.${globalThis.crypto.randomUUID()}.tmp`
+        await fs.symlink(outsidePath, join(snapshotsDir, linkName))
+        await fs.lutimes(join(snapshotsDir, linkName), staleDate, staleDate)
+
+        await storage.saveSnapshot({ location, snapshotId: '1', isLatest: true, snapshot: createTestSnapshot() })
+
+        expect((await fs.readdir(snapshotsDir)).sort()).toEqual([linkName, 'snapshot_latest.json'].sort())
+        expect(await fs.readFile(outsidePath, 'utf8')).toBe('keep')
+      }
+    )
+  })
+
   // Regression: https://github.com/strands-agents/harness-sdk/issues/6248
   describe('private storage', () => {
     const location: SnapshotLocation = { sessionId: 'test-session', scope: 'agent', scopeId: SCOPE_ID }

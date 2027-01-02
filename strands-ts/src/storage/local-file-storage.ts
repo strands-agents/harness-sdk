@@ -7,6 +7,9 @@ import { logger } from '../logging/logger.js'
 import { warnOnce } from '../logging/warn-once.js'
 import { NAMESPACED, normalizeKey, normalizePrefix } from './storage.js'
 import { KeywordSearchStrategy } from './search/keyword.js'
+import { cleanupStaleTempFiles } from './temp-file-cleanup.js'
+
+const STALE_TMP_PATTERN = /^.+\.__strands_tmp_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /**
  * A search strategy that works when the storage is bound to a sandbox. Strategies that read or write
@@ -233,6 +236,7 @@ export class LocalFileStorage implements Storage {
       return
     }
     let tmpPath: string | undefined
+    let targetDir: string
     try {
       await this._warnIfRootIsOpen()
       const { mkdir, writeFile, rename } = await import('node:fs/promises')
@@ -243,7 +247,8 @@ export class LocalFileStorage implements Storage {
       // Directories above the storage root keep the default mode. Windows rejects mkdir on a drive
       // root, and a real failure here also fails the mkdir below.
       await mkdir(dirname(resolve(this._rootDir)), { recursive: true }).catch(() => {})
-      await mkdir(dirname(path), { recursive: true, mode: 0o700 })
+      targetDir = dirname(path)
+      await mkdir(targetDir, { recursive: true, mode: 0o700 })
       const { randomUUID } = await import('node:crypto')
       tmpPath = `${path}.__strands_tmp_${randomUUID()}`
       await writeFile(tmpPath, data, { mode: 0o600, flag: 'wx' })
@@ -257,6 +262,8 @@ export class LocalFileStorage implements Storage {
       }
       throw new StorageError(`Failed to write '${normalized}' to local storage`, { cause: error })
     }
+
+    await cleanupStaleTempFiles(targetDir, STALE_TMP_PATTERN)
 
     if (this._searchStrategy) {
       await this._searchStrategy.index?.(this, normalized, data)
