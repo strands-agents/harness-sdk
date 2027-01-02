@@ -160,6 +160,7 @@ async def _perform_request(
 
     try:
         _check_cancelled(cancel_signal)
+        response: httpx.Response | None = None
         try:
             extensions: dict[str, object] = {}
             if timeout is not None:
@@ -177,23 +178,20 @@ async def _perform_request(
                 extensions=extensions,
             )
             response = await active_client.send(request, stream=True)
+            headers_out = _response_headers(response)
+
+            if response.status_code >= 400:
+                raise HttpRequestError(f"HTTP {response.status_code} {response.reason_phrase}: {method} {url}")
+
+            body_text = await _read_body(response, cancel_signal)
         except httpx.TimeoutException as error:
             raise HttpRequestError(f"Request timed out: {error}") from error
         except httpx.TooManyRedirects as error:
             raise HttpRequestError(f"Too many redirects: {error}") from error
         except httpx.RequestError as error:
             raise HttpRequestError(f"Request failed: {error}") from error
-
-        try:
-            headers_out = _response_headers(response)
-
-            if response.status_code >= 400:
-                await response.aclose()
-                raise HttpRequestError(f"HTTP {response.status_code} {response.reason_phrase}: {method} {url}")
-
-            body_text = await _read_body(response, cancel_signal)
         finally:
-            if not response.is_closed:
+            if response is not None and not response.is_closed:
                 await response.aclose()
 
         return HttpRequestOutput(
