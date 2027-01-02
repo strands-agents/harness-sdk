@@ -923,6 +923,23 @@ class TestResolveUrlSkills:
         assert len(plugin.get_available_skills()) == 0
         assert "failed to load skill from URL" in caplog.text
 
+    def test_resolve_url_timeout_keeps_other_skills(self, caplog):
+        """Test that a URL that times out is skipped with a warning and the other skills still load."""
+        from unittest.mock import patch
+
+        skill = _make_skill()
+        with (
+            patch(
+                f"{self._SKILL_MODULE}.urllib.request.urlopen",
+                side_effect=TimeoutError("The read operation timed out"),
+            ),
+            caplog.at_level(logging.WARNING),
+        ):
+            plugin = AgentSkills(skills=["https://example.com/slow/SKILL.md", skill])
+
+        assert plugin.get_available_skills() == [skill]
+        assert "The read operation timed out" in caplog.text
+
     def test_resolve_duplicate_url_skills_warns(self, caplog):
         """Test that duplicate skill names from URLs log a warning."""
         import logging
