@@ -4,12 +4,14 @@ import type { Snapshot, SnapshotManifest } from './types.js'
 import { SessionError } from '../errors.js'
 import { logger } from '../logging/logger.js'
 import { warnOnce } from '../logging/warn-once.js'
+import { cleanupStaleTempFiles } from '../storage/temp-file-cleanup.js'
 import { validateIdentifier, validateScope, validateUuidV7 } from './validation.js'
 
 const MANIFEST = 'manifest.json'
 const SNAPSHOT_LATEST = 'snapshot_latest.json'
 const IMMUTABLE_HISTORY = 'immutable_history'
 const SNAPSHOT_REGEX = /snapshot_([\w-]+)\.json$/
+const STALE_TMP_PATTERN = /^.+\.json\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/i
 const SCHEMA_VERSION = '1.0'
 // Windows may reject simultaneous replacements of the same destination.
 const PENDING_RENAMES = new Map<string, Promise<void>>()
@@ -181,9 +183,12 @@ export class FileStorage implements SnapshotStorage {
    */
   private async _writeJSON(path: string, data: unknown): Promise<void> {
     let tmpPath: string | undefined
+    let targetDir: string
+    let fs: (typeof import('fs'))['promises']
     try {
-      const { promises: fs } = await (fsModule ??= import('fs'))
+      ;({ promises: fs } = await (fsModule ??= import('fs')))
       const { dirname, resolve } = await (pathModule ??= import('path'))
+      targetDir = dirname(path)
       const uniquePath = `${path}.${globalThis.crypto.randomUUID()}.tmp`
       tmpPath = uniquePath
       const target = resolve(path)
@@ -195,7 +200,7 @@ export class FileStorage implements SnapshotStorage {
         // Directories above the storage root keep the default mode. Windows rejects mkdir on a drive
         // root, and a real failure here also fails the mkdir below.
         await fs.mkdir(dirname(resolve(this._baseDir)), { recursive: true }).catch(() => {})
-        await fs.mkdir(dirname(path), { recursive: true, mode: 0o700 })
+        await fs.mkdir(targetDir, { recursive: true, mode: 0o700 })
         await this._warnIfRootIsOpen()
         await fs.writeFile(uniquePath, JSON.stringify(data, null, 2), { encoding: 'utf8', mode: 0o600, flag: 'wx' })
       })()
@@ -217,6 +222,8 @@ export class FileStorage implements SnapshotStorage {
       }
       throw new SessionError(`Failed to write file ${path}`, { cause: error })
     }
+
+    await cleanupStaleTempFiles(targetDir, STALE_TMP_PATTERN, undefined, fs)
   }
 
   /**

@@ -5,7 +5,7 @@ import type { SearchStrategy } from '../search/types.js'
 import { NotASandboxLocalEnvironment } from '../../sandbox/not-a-sandbox-local-environment.js'
 import { SandboxPathNotFoundError } from '../../sandbox/errors.js'
 import { logger } from '../../logging/logger.js'
-import { chmod, lstat, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { chmod, lstat, lutimes, mkdir, readdir, readFile, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
@@ -95,6 +95,57 @@ describe('LocalFileStorage', () => {
         await chmod(dir, 0o755)
       }
     })
+  })
+
+  // Regression: https://github.com/strands-agents/harness-sdk/issues/6273
+  describe('stale temporary file cleanup', () => {
+    const staleDate = new Date(Date.now() - 2 * 60 * 60 * 1000)
+
+    it('removes stale temporary files in the target directory on the next write and keeps fresh or unrelated files', async () => {
+      const targetDir = join(baseDir, 's')
+      await mkdir(targetDir, { recursive: true })
+      const staleSameTarget = `snapshot.json.__strands_tmp_${randomUUID()}`
+      const staleSibling = `other.json.__strands_tmp_${randomUUID()}`
+      const freshSameTarget = `snapshot.json.__strands_tmp_${randomUUID()}`
+      const nonUuidScratch = 'snapshot.json.__strands_tmp'
+      const unrelatedTmp = 'notes.tmp'
+
+      for (const name of [staleSameTarget, staleSibling, freshSameTarget, nonUuidScratch, unrelatedTmp]) {
+        await writeFile(join(targetDir, name), 'payload')
+      }
+      await utimes(join(targetDir, staleSameTarget), staleDate, staleDate)
+      await utimes(join(targetDir, staleSibling), staleDate, staleDate)
+      await utimes(join(targetDir, nonUuidScratch), staleDate, staleDate)
+      await utimes(join(targetDir, unrelatedTmp), staleDate, staleDate)
+
+      await storage.write('s/snapshot.json', new TextEncoder().encode('{}'))
+
+      expect((await readdir(targetDir)).sort()).toEqual(
+        [freshSameTarget, nonUuidScratch, unrelatedTmp, 'snapshot.json'].sort()
+      )
+    })
+
+    it.skipIf(process.platform === 'win32')(
+      'does not remove symbolic links or directories matching the temporary file pattern',
+      async () => {
+        const targetDir = join(baseDir, 's')
+        const outsidePath = join(baseDir, 'outside.txt')
+        await mkdir(targetDir, { recursive: true })
+        await writeFile(outsidePath, 'keep')
+
+        const linkName = `snapshot.json.__strands_tmp_${randomUUID()}`
+        const dirName = `dir.json.__strands_tmp_${randomUUID()}`
+        await symlink(outsidePath, join(targetDir, linkName))
+        await lutimes(join(targetDir, linkName), staleDate, staleDate)
+        await mkdir(join(targetDir, dirName))
+        await utimes(join(targetDir, dirName), staleDate, staleDate)
+
+        await storage.write('s/snapshot.json', new TextEncoder().encode('{}'))
+
+        expect((await readdir(targetDir)).sort()).toEqual([dirName, linkName, 'snapshot.json'].sort())
+        expect(await readFile(outsidePath, 'utf8')).toBe('keep')
+      }
+    )
   })
 
   // Regression: https://github.com/strands-agents/harness-sdk/issues/6248
